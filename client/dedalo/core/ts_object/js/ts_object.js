@@ -1911,9 +1911,6 @@ ts_object.prototype.delete_term_record = async function(options) {
 		const section_tipo		= options.section_tipo
 		// const caller_dataframe	= options.caller_dataframe || null
 
-	// delete_diffusion_records
-		const delete_diffusion_records = self.delete_diffusion_records ?? true
-
 	// create the instance of the section called by the row of the portal,
 	// section will be in list because it's not necessary get all data, only the instance context to be deleted it.
 		const instance_options = {
@@ -1943,10 +1940,9 @@ ts_object.prototype.delete_term_record = async function(options) {
 
 	// call to the section and delete it
 		const delete_section_result = await section.delete_section({
-			sqo							: sqo,
-			delete_mode					: 'delete_record',
-			// caller_dataframe			: caller_dataframe,
-			delete_diffusion_records	: delete_diffusion_records
+			sqo			: sqo,
+			delete_mode	: 'delete_record'
+			// caller_dataframe	: caller_dataframe
 		})
 
 	// destroy section after use it

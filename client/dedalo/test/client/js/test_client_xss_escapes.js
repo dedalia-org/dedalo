@@ -219,7 +219,7 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 			assert.equal(window.__xss_fired, undefined, 'no payload may run')
 		} finally {
 			container.remove()
-			localStorage.removeItem('service_autocomplete_' + id_base)
+			localStorage.removeItem('service_autocomplete_unticked_' + id_base)
 		}
 	})
 

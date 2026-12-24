@@ -1,11 +1,28 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, before, after */
+/*global it, describe, assert, before, after, page_globals */
 /*eslint no-undef: "error"*/
 
 import { ApiError, is_api_error } from '../../../core/common/js/api_error.js';
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
+import {
+	deregister_unsaved_instance,
+	get_unsaved_instances,
+	register_unsaved_instance,
+} from '../../../core/common/js/events.js';
 import { ui } from '../../../core/common/js/ui.js';
-import { commit_selection } from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js';
+import { component_filter_records } from '../../../core/component_filter_records/js/component_filter_records.js';
+import { view_default_edit_filter_records } from '../../../core/component_filter_records/js/view_default_edit_filter_records.js';
+import { component_geolocation } from '../../../core/component_geolocation/js/component_geolocation.js';
+import { get_content_value as geolocation_content_value } from '../../../core/component_geolocation/js/view_default_edit_geolocation.js';
+import { render_common_section } from '../../../core/section/js/render_common_section.js';
+import { section } from '../../../core/section/js/section.js';
+import {
+	commit_selection,
+	render_filters_selector,
+} from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js';
+import { render_delete_record_dialog } from '../../../core/ts_object/js/render_ts_dialogs.js';
+import { ts_object } from '../../../core/ts_object/js/ts_object.js';
 
 /**
  * TEST_CLIENT_ACTION_OUTCOME
@@ -328,6 +345,220 @@ describe('CLIENT_ACTION_OUTCOME', function () {
 			}
 		});
 	}); //end describe CLI-16
+
+	describe('a record form stores what the user typed, once', () => {
+		// the four inputs of an empty geolocation, with no map
+		const make_coordinates = () => {
+			const self = Object.create(component_geolocation.prototype);
+			Object.assign(self, {
+				model: 'component_geolocation',
+				tipo: 'test100',
+				permissions: 2,
+				current_value: [],
+				data: { entries: [] },
+				show_interface: {},
+				context: {},
+				events_tokens: [],
+				default_view: { lat: 20, lon: 0, zoom: 2 },
+			});
+			const node = geolocation_content_value(0, null, self);
+			const type = (name, text) => {
+				const input = node.querySelector(`input[data-name="${name}"]`);
+				input.value = text;
+				input.dispatchEvent(new Event('change'));
+				return input;
+			};
+			return { self, type };
+		};
+
+		it("a decimal comma is read as a point; '41.38 N' is refused where it was typed (RDA-882)", () => {
+			const { self, type } = make_coordinates();
+			const lat = type('lat', '41,3874');
+			assert.strictEqual(self.current_value[0].lat, 41.3874, 'the whole number, not 41');
+			assert.equal(lat.value, '41.3874', 'the field shows what is held');
+
+			const refused = type('lat', '41.38 N');
+			assert.strictEqual(self.current_value[0].lat, 41.3874, 'nothing written');
+			assert.equal(refused.value, '41.38 N', 'the text stays to be corrected');
+			assert.equal(refused.getAttribute('aria-invalid'), 'true');
+
+			type('lat', '41.38');
+			assert.strictEqual(self.current_value[0].lat, 41.38);
+			assert.isFalse(refused.hasAttribute('aria-invalid'));
+		});
+
+		it('Enter in a new row of the records filter is one save (RDA-901)', async () => {
+			const self = Object.create(component_filter_records.prototype);
+			Object.assign(self, {
+				model: 'component_filter_records',
+				mode: 'edit',
+				permissions: 2,
+				show_interface: {},
+				context: {},
+				data: { entries: [], datalist: [{ tipo: 'test3', label: 'zz section' }] },
+			});
+			const saves = [];
+			self.change_value = async (options) => saves.push(...options.changed_data);
+
+			const node = await view_default_edit_filter_records.render(self, { render_level: 'content' });
+			const input = node.querySelector('.input_value');
+			input.value = '5,7';
+			// what a browser fires for Enter in an edited text input
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+			input.dispatchEvent(new Event('change'));
+			input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			assert.deepEqual(saves, [
+				{ action: 'update', id: null, value: { tipo: 'test3', value: [5, 7] }, key: 0 },
+			]);
+		});
+
+		it('a filter value the browser has not seen comes up ticked; an unticked one stays so (RDA-904)', () => {
+			const id_base = `zz_picker_${Date.now()}`;
+			const old_key = `service_autocomplete_${id_base}`;
+			const new_key = `service_autocomplete_unticked_${id_base}`;
+			const render = (ar_search_section_tipo) => {
+				const self = {
+					id_base,
+					list_name: 'zz_list',
+					ar_search_section_tipo,
+					ar_filter_by_list: [],
+					autocomplete_search: async () => ({ ok: true, data: null }),
+					request_config_object: {
+						sqo: { section_tipo: ar_search_section_tipo.map((tipo) => ({ tipo, label: tipo })) },
+					},
+					rqo_search: { sqo_options: {} },
+				};
+				const node = render_filters_selector(self);
+				return { self, box: (tipo) => node.querySelector(`input[id="${tipo}"]`) };
+			};
+			try {
+				// the list an older client left: the ids it knew as ticked
+				localStorage.setItem(old_key, JSON.stringify(['test3']));
+				const first = render(['test3', 'test65']);
+				assert.isTrue(first.box('test65').checked, 'not in the old list, still ticked');
+
+				localStorage.setItem(new_key, JSON.stringify(['test3']));
+				const second = render(['test3', 'test65', 'test38']);
+				assert.isFalse(second.box('test3').checked, 'the user unticked it');
+				assert.isTrue(second.box('test38').checked, 'a new section');
+				assert.deepEqual(second.self.ar_search_section_tipo, ['test65', 'test38']);
+			} finally {
+				localStorage.removeItem(old_key);
+				localStorage.removeItem(new_key);
+			}
+		});
+	});
+
+	describe('a delete takes its own record along, and says what happens to the published copy', () => {
+		const modals = () => [...document.querySelectorAll('dd-modal')];
+
+		it("'Delete data' with text still pending leaves nothing to write back (RDA-913)", async () => {
+			const make_field = (section_id) => ({
+				model: 'component_input_text',
+				section_tipo: 'test3',
+				section_id,
+				data: { changed_data: [{ action: 'update', id: 1, value: 'zz pending' }] },
+			});
+			const emptied = make_field(41);
+			const other = make_field(42);
+			const self = Object.create(section.prototype);
+			Object.assign(self, { model: 'section', tipo: 'test3', section_tipo: 'test3', section_id: 41 });
+
+			const native_request = data_manager.request;
+			const native_active = page_globals.component_active;
+			let committed = false;
+			page_globals.component_active = {
+				// the text still in the field is taken in only when it is asked for
+				commit_typing: async () => {
+					committed = true;
+					register_unsaved_instance(emptied);
+				},
+			};
+			register_unsaved_instance(other);
+			data_manager.request = async () => ({ ok: true, data: [41] });
+			try {
+				assert.isTrue(
+					await self.delete_section({
+						sqo: { section_tipo: ['test3'], filter_by_locators: [] },
+						delete_mode: 'delete_data',
+					}),
+				);
+				assert.isTrue(committed, 'the typing was taken in first');
+				const waiting = get_unsaved_instances();
+				assert.isFalse(waiting.includes(emptied), 'the emptied record has nothing to send');
+				assert.isTrue(waiting.includes(other), "another record's edit stays");
+				assert.isEmpty(emptied.data.changed_data ?? []);
+			} finally {
+				data_manager.request = native_request;
+				page_globals.component_active = native_active;
+				deregister_unsaved_instance(emptied);
+				deregister_unsaved_instance(other);
+			}
+		});
+
+		it('the record dialog states both cases and offers no choice (RDA-887)', async () => {
+			const modal = await render_common_section.render_delete_record_dialog({
+				section: {
+					label: 'zz',
+					section_tipo: 'test3',
+					section_id: 1,
+					ar_instances: [],
+					events_tokens: [],
+					delete_section: async () => true,
+				},
+				section_id: 1,
+				section_tipo: 'test3',
+				sqo: {},
+			});
+			try {
+				const notes = [...modal.querySelectorAll('.published_copy_note')];
+				assert.lengthOf(notes, 2, 'delete the record, delete its data');
+				assert.notEqual(notes[0].textContent, notes[1].textContent);
+				assert.isNull(modal.querySelector('input[type="checkbox"]'));
+			} finally {
+				modal.remove();
+			}
+		});
+
+		it('the thesaurus dialog states it too, and the request carries no choice (RDA-887)', async () => {
+			const self = Object.create(ts_object.prototype);
+			Object.assign(self, {
+				section_tipo: 'test3',
+				section_id: 1,
+				permissions: 2,
+				ar_instances: [],
+				events_tokens: [],
+			});
+			const before = new Set(modals());
+			render_delete_record_dialog({
+				self,
+				section_id: 1,
+				section_tipo: 'test3',
+				has_descriptor_children: false,
+			});
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			const modal = modals().find((el) => !before.has(el));
+			const native_request = data_manager.request;
+			const bodies = [];
+			data_manager.request = async (options) => {
+				bodies.push(options.body);
+				return { ok: true, data: [1] };
+			};
+			try {
+				assert.lengthOf([...modal.querySelectorAll('.published_copy_note')], 1);
+				assert.isNull(modal.querySelector('input[type="checkbox"]'));
+				await self.delete_term_record({ section_tipo: 'test3', section_id: 1 });
+				const body = bodies.find((el) => el.action === 'delete');
+				assert.isOk(body, 'the delete was sent');
+				assert.notInclude(JSON.stringify(body), 'delete_diffusion_records');
+			} finally {
+				data_manager.request = native_request;
+				modal?.remove();
+			}
+		});
+	});
 
 	describe('sanity: the client error model used above', () => {
 		it('an ApiError is recognised as one', () => {
