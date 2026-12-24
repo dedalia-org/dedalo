@@ -32,7 +32,7 @@ Mosaic view (`view_tool_cataloging_mosaic.js`): builds the section as a one-colu
 
 Drop flow (the heart of the tool): the **thesaurus** owns the drop target. When a record is dropped on a tree node, the thesaurus creates the new term (its own tree API call) and then publishes the `ts_add_child_tool_cataloging` event with `{new_ts_section, locator, callback}`. `tool_cataloging.js` subscribes on `init` and handles it.
 
-The drop is refused before any term is created when the new term could not hold the link: the section of the node dropped on must be the `section_tipo` of `set_new_thesaurus_value`, or a section of the tree that has that component (the tool asks the server for this when it opens). If the link still cannot be saved, the tool offers to delete the new term, which is empty.
+The drop is refused before any term is created when the new term could not hold the link: the section of the node dropped on must be the `section_tipo` of `set_new_thesaurus_value`, or a section of the tree that has that component (the tool asks the server for this when it opens, and once more at the drop for a section it could not read). A refused drop shows a notice with the reason. If the link still cannot be saved, the tool offers to delete the new term, which is empty.
 
 Steps:
 
