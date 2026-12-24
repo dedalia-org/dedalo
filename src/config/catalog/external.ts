@@ -83,6 +83,7 @@ DEDALO_EXTERNAL_ALLOWED_HOSTS=zenon.dainst.org
 	},
 	DEDALO_EXTERNAL_TIMEOUT_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 4000,
 		clamp: { min: 1 },

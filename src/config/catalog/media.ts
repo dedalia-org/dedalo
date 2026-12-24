@@ -409,11 +409,7 @@ DEDALO_BINARY_BASE="/usr/local/bin"
 		defaultDoc: '`<DEDALO_BINARY_BASE>/file`',
 		heading: 'External binaries',
 		typeLabel: 'string',
-		doc: `This parameter defines the path to the \`file\` utility in the server, the program that reports the type of a file from its content.
-
-The path is derived from DEDALO_BINARY_BASE and is resolved together with the rest of the external binaries when the server boots, so on a standard install there is nothing to set. Point it at an explicit location only when the utility is not installed alongside the other binaries.
-
-Note that Dédalo does not depend on it to accept an upload: the upload endpoint validates every file by reading its signature bytes with its own detector and refuses anything whose content does not match the declared extension, so an install without this utility still uploads and processes media normally.
+		doc: `**This parameter has no effect.** It names the path of the \`file\` utility, but Dédalo never runs that program: an upload is checked by reading the signature bytes of the file with Dédalo's own detector. There is no need to install the utility or to set this key.
 
 \`\`\`bash
 DEDALO_FILE_BIN_PATH="/usr/bin/file"
@@ -639,6 +635,7 @@ DEDALO_MAGICK_LIMIT_LIST_LENGTH=4096
 	},
 	DEDALO_MAGICK_LIMIT_TIME: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 900,
 		heading: 'ImageMagick resource limits',
@@ -982,6 +979,7 @@ DEDALO_MEDIA_COPY_MAX_DELETE_SHARE=0.5
 	},
 	DEDALO_MEDIA_CONVERT_QUEUE_SECONDS: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 120,
 		heading: 'Defining how long a conversion waits for a free lane',
@@ -1019,6 +1017,7 @@ DEDALO_MEDIA_AV_CONCURRENCY=4
 	},
 	DEDALO_MEDIA_AV_QUEUE_SECONDS: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 120,
 		heading: 'Defining how long an audio or video conversion waits for a free lane',
@@ -1568,6 +1567,8 @@ A file arriving in chunks is written there piece by piece, under a subdirectory 
 
 The default is \`upload/service_upload/tmp\`, and there is normally no reason to change it. A change is only useful to move the staging tree to a different subdirectory of the media volume — it must stay inside it, because the final move has to be a rename on the same filesystem, not a copy.
 
+Do not run a cleanup job of your own over this directory. Dédalo removes abandoned uploads itself, after 24 hours without a change, and keeps the finished files that users have staged for a later import: your job would delete those.
+
 \`\`\`bash
 DEDALO_UPLOAD_TMP_SUBDIR="upload/service_upload/tmp"
 \`\`\``,
@@ -1603,7 +1604,7 @@ MEDIA_DEV_ROUTE_ENABLED=false
 
 Unset, it defaults to \`media\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree \`<install dir>/media\` location are not moved: that directory keeps being used, and the server logs a one-line warning naming this key as the fix. The choice between the two places is made ONCE, at the first start with this key unset, and recorded: moving, emptying or filling either directory later does not change it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
 
-The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
+The directory can be set to any path. The server needs read/write access to this directory as its owner. The web server must serve this same directory: if you change this key, change the web server's media path too.
 
 The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action.
 
@@ -1643,7 +1644,7 @@ MEDIA_TREE_BOOT_BUDGET_MS=5000
 		defaultDoc: '`<DEDALO_BINARY_BASE>/pdftotext`',
 		heading: 'PDF',
 		typeLabel: 'string',
-		doc: `This parameter defines the path to the library, usually [xpdf](http://www.xpdfreader.com/download.html) (pdftotext), to be used for process the pdf to extract the information, this library will be used get the text fo the pdf files and store in the component_text_area. The text will be use to search inside the pdf information.
+		doc: `This parameter defines the path to the library, usually Poppler (\`pdftotext\`, package \`poppler-utils\`), to be used for process the pdf to extract the information, this library will be used get the text fo the pdf files and store in the component_text_area. The text will be use to search inside the pdf information.
 
 \`\`\`bash
 PDF_AUTOMATIC_TRANSCRIPTION_ENGINE="/usr/bin/pdftotext"

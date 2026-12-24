@@ -160,7 +160,43 @@ export function readNumber(key: string): number {
 		if (clamp.min !== undefined) value = Math.max(clamp.min, value);
 		if (clamp.max !== undefined) value = Math.min(clamp.max, value);
 	}
+	refuseTimerOverflow(key, value, entry.timerUnit);
 	return value;
+}
+
+/** The longest wait a JS timer takes, in ms; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** A timeout longer than any timer can wait — a BOOT refusal, like ConfigValueRefusal. */
+class ConfigTimerRefusal extends Error {
+	constructor(
+		readonly key: string,
+		/** The largest value the key takes, in its own unit. */
+		readonly limit: number,
+		unit: 'ms' | 's',
+	) {
+		super(
+			`Config key '${key}' is longer than a timer can wait: the most it takes is ${limit} ${unit === 's' ? 'seconds' : 'milliseconds'} (about 24 days). See install/sample.env.`,
+		);
+		this.name = 'ConfigTimerRefusal';
+	}
+}
+
+/** Refuse a timeout key's value past the timer limit (see CatalogEntry.timerUnit). */
+function refuseTimerOverflow(key: string, value: number, unit: CatalogEntry['timerUnit']): void {
+	if (unit === undefined) return;
+	const limit = unit === 's' ? Math.floor(MAX_TIMER_MS / 1000) : MAX_TIMER_MS;
+	if (value > limit) throw new ConfigTimerRefusal(key, limit, unit);
+}
+
+/**
+ * EVERY timeout key is read ONCE at config build, so one that is too long refuses the boot
+ * and not the first request that arms its timer (owner ruling T-4, 2026-12-24).
+ */
+export function assertTimerConfigValues(): void {
+	for (const [key, entry] of Object.entries(CONFIG_CATALOG)) {
+		if ((entry as CatalogEntry).timerUnit !== undefined) readNumber(key);
+	}
 }
 
 /** Keys already reported as non-numeric — one loud line per key per process. */

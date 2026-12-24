@@ -674,6 +674,7 @@ DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS=536870912
 	},
 	DEDALO_JOB_DEADLINE_EXPORT_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 0,
 		heading: 'Defining the export job deadline',
@@ -693,6 +694,7 @@ DEDALO_JOB_DEADLINE_EXPORT_S=0
 	},
 	DEDALO_JOB_DEADLINE_EXPORT_FILE_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 0,
 		heading: 'Defining the export file job deadline',
@@ -709,17 +711,23 @@ DEDALO_JOB_DEADLINE_EXPORT_FILE_S=0
 	},
 	DEDALO_JOB_DEADLINE_MAINTENANCE_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 21600,
 		heading: 'Defining the maintenance job deadline',
 		typeLabel: 'int',
 		doc: `This parameter defines how long, in seconds, a maintenance job may run before Dédalo cancels it.
 
-Maintenance jobs are the work an administrator starts: a code or data update, a cache rebuild, a
-bulk import, a value propagated across records. Six hours by default, which is generous for a
-full cache rebuild of a large collection and far more than any update needs. A job that passes
-its deadline is asked to stop and its record is marked stopped, so the lane is not held for ever
-by work that will never finish.
+Maintenance jobs are work done over many records or a whole installation: a cache rebuild, a bulk
+import, a value propagated across records. Six hours by default, which is generous for a full
+cache rebuild of a large collection. A job that passes its deadline is asked to stop and its
+record is marked stopped, so the lane is not held for ever by work that will never finish.
+
+Three kinds of maintenance job have **no deadline**, whatever this value is: the data version
+update, a database backup and the transforms that move data (*Move to portal*, *Move to table*
+and the others). Each is one unit of work: stopping it near the end would throw all of it away.
+They end when they finish, when an administrator presses *Stop*, or when the server stops (a
+database dump already being written may still finish).
 
 Set it to \`0\` to switch the deadline off, on an installation whose imports legitimately run
 longer than the default. Raise it rather than switching it off if you can name the ceiling: a
@@ -731,6 +739,7 @@ DEDALO_JOB_DEADLINE_MAINTENANCE_S=21600
 	},
 	DEDALO_JOB_DEADLINE_MEDIA_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 0,
 		heading: 'Defining the media job deadline',
@@ -752,6 +761,7 @@ DEDALO_JOB_DEADLINE_MEDIA_S=0
 	},
 	DEDALO_JOB_DEADLINE_RAG_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 3600,
 		heading: 'Defining the index job deadline',
@@ -772,6 +782,7 @@ DEDALO_JOB_DEADLINE_RAG_S=3600
 	},
 	DEDALO_JOB_DEADLINE_TRANSCRIPTION_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 14400,
 		heading: 'Defining the transcription job deadline',

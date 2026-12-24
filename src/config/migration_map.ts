@@ -18,8 +18,9 @@
  *            MOVED into the tool's Tools-configuration record (dd996) by
  *            `--execute` (core/tools/tool_config_move.ts), never into the .env
  *
- * ALIAS and RENAMED are DERIVED from the tables in `env.ts` rather than
- * restated, so a future rename cannot fall out of step with the migration.
+ * ALIAS, RENAMED and the keys retired without a replacement are DERIVED from the
+ * tables in `env.ts` rather than restated, so a future rename cannot fall out of step
+ * with the migration.
  * `test/unit/config_census_tripwire.test.ts` proves the rest: every legacy
  * constant is classified, and every non-DROPPED target is a key the engine
  * actually reads.
@@ -30,7 +31,7 @@
  */
 
 import { EXCLUDED_ELEMENTS_LOCATION, parseElementTipoList } from './element_tipo_list.ts';
-import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS } from './env.ts';
+import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS, RETIRED_IGNORED_KEYS } from './env.ts';
 import { trimEndChars } from './linear_text.ts';
 import { asUpdateServers } from './update_hosts.ts';
 
@@ -86,7 +87,6 @@ const SAME_KEYS: readonly string[] = [
 	'DEDALO_DEFAULT_PROJECT',
 	'DEDALO_FILTER_SECTION_TIPO_DEFAULT',
 	'DEDALO_LOCK_COMPONENTS',
-	'DEDALO_NOTIFICATIONS',
 	'DEDALO_AR_EXCLUDE_COMPONENTS',
 	// media — image
 	'DEDALO_IMAGE_FOLDER',
@@ -737,6 +737,11 @@ function build(): Readonly<Record<string, MigrationRule>> {
 		map[retired] = { cls: 'RENAMED', target: replacement };
 	}
 
+	// Retired without a replacement — derived from env.ts, with its sentence as the reason.
+	for (const [retired, instead] of Object.entries(RETIRED_IGNORED_KEYS)) {
+		map[retired] = { cls: 'DROPPED', reason: `retired: ${instead}` };
+	}
+
 	Object.assign(map, RESHAPED, DROPPED, TOOL_CONFIG);
 	return Object.freeze(map);
 }
@@ -855,7 +860,6 @@ export const NEW_IN_V7: readonly string[] = [
 	'SESSION_WARNING_SECONDS',
 	'SESSION_COOKIE_SECURE',
 	'DEDALO_SESSION_DB_PATH',
-	'DEDALO_SESSION_CACHE_EXPIRE',
 	'DEDALO_SINGLE_SESSION',
 	'LOGIN_MAX_ATTEMPTS',
 	'LOGIN_ATTEMPT_WINDOW',
@@ -888,7 +892,6 @@ export const NEW_IN_V7: readonly string[] = [
 	// is a JSON map, always produced garbage and fell through to a hardcoded
 	// 'lg-spa,lg-cat,lg-eng' literal. Same defect as the rsc92 picker bug (see
 	// core/resolve/component_data.ts). They now read config.menu.projectsDefaultLangs.
-	'DEDALO_SECTION_USERS_TIPO',
 	'DEDALO_SEARCH_CLIENT_MAX_LIMIT',
 	// DEDALO_OBSERVER_CASCADE was DELETED here (2026-08-02, same day it landed):
 	// the D1/D2 rollout flag gated whether declared observer edges fire, i.e.
@@ -1117,6 +1120,7 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_DB_SOCKET_CONN',
 	'DEDALO_RAG_DB_USERNAME_CONN',
 	'DEDALO_RAG_DB_PASSWORD_CONN',
+	'DEDALO_RAG_DB_SSLMODE',
 	'RAG_DB_NAME',
 	// The test-vector-database seam: repoints the RAG pool AND arms the marker
 	// guard (src/ai/rag/test_rag_db.ts). NEW_IN_V7 by construction — v6 had no

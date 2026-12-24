@@ -4,7 +4,7 @@
  * GENERATED SCAFFOLD (probe_emit_catalog.ts). Hand-edit from here on.
  */
 
-import type { CatalogEntry } from '../catalog_types.ts';
+import type { CatalogEntry, CatalogGet } from '../catalog_types.ts';
 
 export const AI_KEYS = {
 	AGENT_MODEL: {
@@ -397,18 +397,15 @@ DEDALO_RAG_BATCH_SIZE=32
 		default: 'structural_semantic',
 		heading: 'Defining the chunking strategy',
 		typeLabel: 'string',
-		doc: `How Dédalo cuts a long text into the fragments it indexes for semantic search. Two
-strategies exist:
+		doc: `**This parameter has no effect today.** It names how a long text is cut into the fragments
+indexed for semantic search: \`structural\` (by the text's own structure) or
+\`structural_semantic\` (by structure, and also where the meaning shifts). The indexer has only
+the first: every text is cut on its headings, paragraphs, pages and transcription time-codes,
+and packed sentence by sentence up to \`DEDALO_RAG_CHUNK_TOKENS\`, whatever this key says.
+Re-indexing after changing it produces the same fragments.
 
-* \`structural_semantic\` (the default) — split on the text's own structure (headings,
-  paragraphs, transcription time-codes), then also where the meaning shifts, so a fragment
-  stays about one thing;
-* \`structural\` — split on structure only. Cheaper and fully deterministic; a reasonable
-  choice for short, uniform fields.
-
-A component may override the installation-wide choice in the ontology
-(\`properties.rag.strategy\`). Changing this value only affects fragments produced from then
-on — re-index a section if you want the whole of it recut.
+What does change the fragments is \`DEDALO_RAG_CHUNK_TOKENS\` and
+\`DEDALO_RAG_CHUNK_MIN_TOKENS\`, or the \`chunk\` and \`mode\` of an embed group.
 
 \`\`\`bash
 DEDALO_RAG_CHUNK_STRATEGY="structural_semantic"
@@ -427,7 +424,8 @@ precisely but may arrive without the sentence that explains them.
 
 450 suits the descriptive prose typical of catalogue records. Raise it for long-form
 transcriptions where an answer usually needs a whole paragraph; lower it for short, dense
-fields. A component may override it in the ontology (\`properties.rag\`).
+fields. An embed group of a section may override it (\`chunk\` in the section map's
+\`rag.embed\`, see the [RAG cookbook](../ai/rag_cookbook.md)); a single component cannot.
 
 Changing this only affects fragments produced from then on — re-index a section to recut it.
 
@@ -458,15 +456,12 @@ DEDALO_RAG_CHUNK_MIN_TOKENS=120
 		default: 0.92,
 		heading: 'Defining the semantic breakpoint sensitivity',
 		typeLabel: 'float',
-		doc: `Under the \`structural_semantic\` strategy, how different two consecutive passages must be
-before the chunker cuts between them. It is a similarity threshold between 0 and 1: the cut
-is made when similarity falls *below* it.
+		doc: `**This parameter has no effect today**: the indexer does not cut a text by meaning (see
+\`DEDALO_RAG_CHUNK_STRATEGY\`).
 
-A HIGHER value cuts more eagerly (more, tighter fragments); a lower value cuts only at a
-pronounced change of subject (fewer, broader fragments). 0.92 is deliberately close to 1 —
-catalogue prose tends to stay on topic, so only a clear shift should split a record.
-
-Has no effect under the \`structural\` strategy.
+It is the setting of that second cut: a percentile, between 0 and 1, of the distances in meaning
+between consecutive sentences. A text would be cut only where the distance is above that
+percentile, so a HIGHER value means fewer cuts.
 
 \`\`\`bash
 DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD=0.92
@@ -555,6 +550,27 @@ vector database sits on a separate server needs.
 
 \`\`\`bash
 DEDALO_RAG_DB_SOCKET_CONN="/var/run/postgresql"
+\`\`\``,
+	},
+	DEDALO_RAG_DB_SSLMODE: {
+		type: 'string',
+		scope: 'operator',
+		// Owner ruling 2026-12-24 (RDA-872): its host and credentials may differ from the
+		// main database's, so its TLS mode may too. Read by src/ai/rag/vector_store.ts.
+		default: (get: CatalogGet) => get('DB_SSLMODE'),
+		defaultDoc: 'the value of `DB_SSLMODE`',
+		emptyIsUnset: true,
+		heading: 'Defining the semantic index database connection',
+		typeLabel: 'string',
+		doc: `The TLS mode of the connections to the vector database, in the same words as
+\`DB_SSLMODE\`: \`disable\`, \`allow\`, \`prefer\`, \`require\`, \`verify-ca\` or \`verify-full\`.
+Unset (the default), the vector database uses the mode of the main database.
+
+Set it when the two databases live in different places: for example \`require\` for a vector
+database on another host, while the main database is reached on this machine without TLS.
+
+\`\`\`bash
+DEDALO_RAG_DB_SSLMODE="require"
 \`\`\``,
 	},
 	DEDALO_RAG_DB_USERNAME_CONN: {
@@ -666,10 +682,13 @@ and the search and question-answering actions built on them. With the default \`
 subsystem costs nothing — no indexing work is queued when a record is saved, and every
 semantic-search request is declined.
 
-Turning it on is only the first half of the decision: nothing is indexed until you also opt
-each section and component in through the ontology (\`properties.rag\`), so enabling the switch
-never sweeps the whole repository into an index by surprise. It needs the vector database to
-exist (see \`DEDALO_RAG_DB_NAME\`).
+Turning it on is only the first half of the decision: no text is indexed until the section says
+so in the ontology. The section map of the section names one or more **embed groups**
+(\`rag.embed\`), each with the components whose text it joins; a \`rag\` setting on a component
+itself is not read. The steps are in the
+[RAG cookbook](../ai/rag_cookbook.md#enable-the-two-checklists). So enabling the switch never
+sweeps the whole repository into an index by surprise. It needs the vector database to exist
+(see \`DEDALO_RAG_DB_NAME\`).
 
 \`\`\`bash
 DEDALO_RAG_ENABLED=true
@@ -702,8 +721,10 @@ A question a user types is the user's own words and always reaches the configure
 to \`true\` to let outside models receive record text, minus whatever you list in
 \`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS\`.
 
-After changing this value, re-index (\`rag_drain --reindex\`): records withheld earlier are not
-queued again by themselves.
+After allowing an outside model, re-index: records withheld earlier are not queued again by
+themselves. The command takes one section, so run it once for each section that declares embed
+groups: \`bun run src/ai/rag/cli/rag_drain.ts --reindex <section_tipo>\` (see *Backfill* in
+[Semantic search](../ai/rag.md)).
 
 \`\`\`bash
 DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=false
@@ -790,16 +811,14 @@ DEDALO_RAG_MEDIA_ENABLED=true
 		default: 'local',
 		heading: 'Defining the image embedding provider',
 		typeLabel: 'string',
-		doc: `Which service turns an image into a vector — and, the load-bearing part, whether that
-service runs on your own machine. \`local\` (the default) declares an on-premise image
-embedder; **any other value declares an external one**, whose every call carries the image
-itself off your server.
+		doc: `The name of the service that turns an image into a vector. \`local\` (the default) says
+that you run it yourself; **any other value declares it external**, whatever its address is.
 
-That declaration is what \`DEDALO_RAG_IMAGE_EGRESS_POLICY\` acts on: while the policy is at
-its default, naming an external provider here is refused as a configuration error rather
-than quietly honoured. So name the service you actually run — \`local\` for a container of
-your own, the vendor's name for a hosted one. Calling a hosted service \`local\` does not
-make it one; it only disables the check.
+The name can only make the service external, never local. Whether images would leave your
+premises is decided by the **address** in \`DEDALO_RAG_MULTIMODAL_ENDPOINT\`: this machine or
+an address literal on your private network is local; a public address and any DNS name are
+external, even under the name \`local\`. What an external service may receive is decided by
+\`DEDALO_RAG_IMAGE_EGRESS_POLICY\`.
 
 \`\`\`bash
 DEDALO_RAG_MULTIMODAL_PROVIDER="local"
@@ -842,6 +861,10 @@ a built-in, network-free stand-in, so the whole pipeline stays exercisable offli
 reproducible vectors that are not semantic. Any installation that wants real image search
 sets one.
 
+Name a service on your own network by its **IP address**. A DNS name counts as external, because
+only an address proves where a request goes, and with the default
+\`DEDALO_RAG_IMAGE_EGRESS_POLICY\` an external service is refused.
+
 \`\`\`bash
 DEDALO_RAG_MULTIMODAL_ENDPOINT="http://127.0.0.1:8089"
 \`\`\``,
@@ -873,20 +896,20 @@ DEDALO_RAG_MULTIMODAL_API_KEY="sk-..."
 		doc: `Whether the photographs of your objects may be sent to an embedding service outside your
 server. It is the institution's own decision, stated once:
 
-* \`local_only\` (the default) — images are embedded only by a provider declared \`local\`
-  (\`DEDALO_RAG_MULTIMODAL_PROVIDER\`). Configuring an external one while this policy holds
-  is refused loudly as a configuration error, so no image leaves the building through an
-  oversight in a settings file.
-* \`allow_external\` — an external provider is permitted, because the institution has
+* \`local_only\` (the default) — images are embedded only by a service on your premises. The
+  endpoint's **address** decides: this machine, or an address literal on your private network
+  (\`DEDALO_RAG_MULTIMODAL_ENDPOINT\`). A DNS name, a public address, or a provider name other
+  than \`local\` is external: image search is then refused as a configuration error and the
+  log says why, so no image leaves the building through an oversight in a settings file.
+* \`allow_external\` — an external service is permitted, because the institution has
   decided its material may be processed by a third party. Know what that means in
   practice: the image bytes are transmitted to that service on every embedding call.
 
-The policy governs the **provider**, not the record — it is a switch you hold, not a
-hidden restriction on what may be published. Which record *text* may reach an external
-language model is a separate question, answered by
-\`DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT\` and
-\`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS\`. An unrecognized value is treated as
-\`local_only\` and logged, so a typo can never open the gate.
+With \`allow_external\`, the photographs of the sections listed in
+\`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS\` are still withheld from an external service:
+that list covers a record's images as well as its text. Which record *text* may leave is decided by
+\`DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT\` and \`DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT\`.
+An unrecognized value is treated as \`local_only\` and logged, so a typo can never open the gate.
 
 \`\`\`bash
 DEDALO_RAG_IMAGE_EGRESS_POLICY="local_only"
@@ -989,6 +1012,7 @@ DEDALO_RAG_SIMILAR_MAX_SEEDS=8
 	},
 	DEDALO_RAG_PROVIDER_TIMEOUT: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 30,
 		heading: 'Defining the embedding service timeout',
@@ -1035,10 +1059,11 @@ transcription tool, translation for the language tool. The directory is served r
 large and served with a long-lived cache, so an anonymous request is refused with the same
 \`404\` as a missing model.
 
-This is what makes local inference genuinely local. Without a store, the runtime falls back
-to downloading weights from a public model hub, which an air-gapped institution cannot do at
-all and which tells a third party when a recording is being worked on. Seed the store with
-\`bun run scripts/fetch_ai_models.ts\`, or copy it in with rsync where there is no network.
+This is what makes local inference genuinely local: the browser reads the models from this
+server, never from a public model hub. Without a store, or while the chosen model is not in it,
+the tool refuses and says so. Seed the store with the download button of the transcription tool
+(global administrators), with \`bun run scripts/fetch_ai_models.ts\`, or copy it in with rsync
+where there is no network.
 
 Relative values resolve against the private directory. Unset, the store is
 \`<private>/ai_models\`. Expect roughly 1.5 GB for a large speech model.
@@ -1053,13 +1078,12 @@ DEDALO_AI_MODEL_STORE="/data/dedalo/ai_models"
 		default: false,
 		heading: 'Allowing model downloads from a public hub',
 		typeLabel: 'bool',
-		doc: `Whether the browser may fetch model weights from a public model hub when they are not in
-the local store.
+		doc: `**Leave it at \`false\`.** The key was meant to let the browser fetch model weights from a
+public model hub when they are not in the local store. It does not do that: with \`true\`, the
+transcription in the browser no longer reads the local store, and the security policy of the page
+blocks the public hub, so the transcription fails, also with models that are installed.
 
-The default \`false\` keeps the promise the local engines are chosen for: nothing about a
-recording — not even the fact that one is being transcribed — reaches a third party, and the
-installation works with no outbound internet. Set it to \`true\` only where the convenience of
-on-demand downloads outweighs that, and never for collections holding personal data.
+To add a model, download it into the store (see \`DEDALO_AI_MODEL_STORE\`).
 
 \`\`\`bash
 DEDALO_AI_MODEL_ALLOW_HUB=false

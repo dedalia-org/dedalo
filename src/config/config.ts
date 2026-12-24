@@ -43,6 +43,7 @@ import { trimEndChars } from './linear_text.ts';
 import {
 	assertBooleanConfigValues,
 	assertChoiceConfigValues,
+	assertTimerConfigValues,
 	readBool,
 	readJsonArray,
 	readList,
@@ -354,7 +355,7 @@ export interface MediaBinariesConfig {
 	 * (engine/ghostscript.ts). The hardened policy denies that delegate.
 	 */
 	readonly ghostscript: string;
-	readonly file: string; // libmagic CLI fallback for ambiguous MIME sniffs
+	readonly file: string; // the `file` utility's path; no engine code runs it (RDA-1329)
 	/**
 	 * librsvg's CLI (DEDALO_RSVG_CONVERT_PATH) — the ONLY SVG rasterizer in the
 	 * engine. ImageMagick cannot be used for this: the hardened policy disables
@@ -378,8 +379,6 @@ export interface MediaUploadConfig {
 	 * no such ini, so it is an explicit setting (DEDALO_UPLOAD_MAX_SIZE_BYTES).
 	 */
 	readonly maxSizeBytes: number;
-	/** Session cache expiry in minutes, reported verbatim by get_system_info (DEDALO_SESSION_CACHE_EXPIRE). */
-	readonly sessionCacheExpire: number;
 	/**
 	 * Bytes one user may hold staged at once, in-flight parts included
 	 * (DEDALO_UPLOAD_STAGING_QUOTA_BYTES, RCY-115); 0 = no quota. Never below
@@ -608,8 +607,6 @@ export interface LangConfig {
 export interface FeaturesConfig {
 	/** Enable component locking while users edit fields (PHP DEDALO_LOCK_COMPONENTS). */
 	readonly lockComponents: boolean;
-	/** Send browser notifications, e.g. current locks (PHP DEDALO_NOTIFICATIONS). */
-	readonly notifications: boolean;
 	/**
 	 * One active session per user (DEDALO_SINGLE_SESSION, default false). When
 	 * true, login evicts the user's OTHER sessions (AUTHZ-04) — a new login
@@ -861,9 +858,10 @@ export interface DedaloConfig {
 	 */
 	readonly mediaDir: string;
 	/**
-	 * Ontology tipo of the users section (PHP DEDALO_SECTION_USERS_TIPO, default
-	 * 'dd128'). Holds user records incl. password hashes — the raw-view endpoint
-	 * denies raw reads of it. Config-driven so a reconfigured install stays covered.
+	 * Ontology tipo of the users section: the constant dd128, never configured (its key
+	 * was retired 2026-12-24, owner ruling J-3 — another value took the protections away
+	 * from the accounts, which stay in dd128). Holds user records incl. password hashes:
+	 * the raw-view endpoint denies raw reads of it.
 	 */
 	readonly usersSectionTipo: string;
 	/**
@@ -1077,7 +1075,6 @@ function buildMediaConfig(): MediaConfig {
 			maxConcurrent: readNumber('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT'),
 			tmpSubdir: readString('DEDALO_UPLOAD_TMP_SUBDIR'),
 			maxSizeBytes: readNumber('DEDALO_UPLOAD_MAX_SIZE_BYTES'),
-			sessionCacheExpire: readNumber('DEDALO_SESSION_CACHE_EXPIRE'),
 			stagingQuotaBytes: readNumber('DEDALO_UPLOAD_STAGING_QUOTA_BYTES'),
 			stagingMaxTransfers: readNumber('DEDALO_UPLOAD_STAGING_MAX_TRANSFERS'),
 			stagingMaxEntries: readNumber('DEDALO_UPLOAD_STAGING_MAX_ENTRIES'),
@@ -1100,6 +1097,7 @@ if (retiredKeyRefusal !== null) throw new Error(retiredKeyRefusal);
 // and off in another. Any other spelling refuses the boot, naming the key.
 assertBooleanConfigValues();
 assertChoiceConfigValues();
+assertTimerConfigValues();
 
 /**
  * Build the config once at import time and freeze it. A boot failure here is a
@@ -1293,6 +1291,8 @@ warnRetiredOntologyServerCode(
 	readEnv('ONTOLOGY_SERVER_CODE'),
 );
 
+const USERS_SECTION_TIPO = 'dd128';
+
 export const config: DedaloConfig = Object.freeze({
 	entity: requireString('ENTITY'),
 	mainSection: readString('MAIN_SECTION'),
@@ -1303,7 +1303,7 @@ export const config: DedaloConfig = Object.freeze({
 		zoom: readNumber('DEDALO_GEO_DEFAULT_ZOOM'),
 	}),
 	timezone: readString('DEDALO_TIMEZONE'),
-	usersSectionTipo: readString('DEDALO_SECTION_USERS_TIPO'),
+	usersSectionTipo: USERS_SECTION_TIPO,
 	db: Object.freeze({
 		database: requireString('DB_NAME'),
 		host: requireString('DB_HOST'),
@@ -1357,7 +1357,6 @@ export const config: DedaloConfig = Object.freeze({
 	}),
 	features: Object.freeze({
 		lockComponents: readString('DEDALO_LOCK_COMPONENTS') === 'true',
-		notifications: readString('DEDALO_NOTIFICATIONS') === 'true',
 		singleSession: readString('DEDALO_SINGLE_SESSION') === 'true',
 		searchClientMaxLimit: Math.max(1, readNumber('DEDALO_SEARCH_CLIENT_MAX_LIMIT')),
 		arExcludeComponents: readList('DEDALO_AR_EXCLUDE_COMPONENTS'),
