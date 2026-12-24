@@ -2,18 +2,18 @@
 
 > See also: [JSON API v1](../dedalo_api_v1.md) · [component_text_area](../../core/components/component_text_area.md) · [dispatch](dispatch.md)
 
-Transcription **tags**: resolve the marks a transcription carries into the records they point at, and delete one tag from every language of the text.
+Transcription **tags**: resolve the marks a transcription carries into the records they point at, delete one tag from every language of the text, and create the note of a Time Machine row.
 
-Registered actions (`src/core/api/handlers/dd_component_text_area_api.ts`): `get_tags_info`, `delete_tag`.
+Registered actions (`src/core/api/handlers/dd_component_text_area_api.ts`): `get_tags_info`, `delete_tag`, `create_tm_note`.
 
 ## How to call
 
-- POST JSON to `/api/v1/json` with `dd_api: "dd_component_text_area_api"` and `action` set to one of the two.
-- The **record coordinates** ride in `rqo.source` (`tipo` = the `component_text_area` node, plus `section_tipo` / `section_id`); everything else rides in `rqo.options`.
+- POST JSON to `/api/v1/json` with `dd_api: "dd_component_text_area_api"` and `action` set to one of the three.
+- For the two tag actions the **record coordinates** ride in `rqo.source` (`tipo` = the `component_text_area` node, plus `section_tipo` / `section_id`); everything else rides in `rqo.options`. `create_tm_note` names no record: it takes only `rqo.options`.
 
 ## Notes
 
-- Both actions require a **session** and are **CSRF-gated** by the dispatcher; neither is in the no-login set.
+- Every action requires a **session** and is **CSRF-gated** by the dispatcher; none is in the no-login set.
 - A transcription's stored text carries only tag **marks** — `[index-n-58-…]`, `[note-a-3-data:{…}:data]`. What a mark *means* lives in other records, so a consumer asks `get_tags_info` **once** and resolves every mark locally instead of one request per mark.
 - Which tag families a text area has at all is declared in its own ontology `properties`: `tags_index`, `tags_reference`, `tags_notes`, `tags_persons`. A family the node does not declare is simply **absent** from the answer — never an error, never an empty key.
 - `section_id` is an int on the wire: every locator's `section_id` is canonicalized on the way out, whichever form the stored row happens to hold (an external remote id such as `"001338683"` survives verbatim). Every OTHER stored key travels as it is stored, `section_top_id` included — hence the mixed forms in the sample below. `tag_id` is **not** an address and deliberately stays a **string**: it is a token matched against text captured out of the transcription.
@@ -160,5 +160,59 @@ This action removes the **marks in the text** only. The tag's locator in the ind
   "data": true,
   "langs_changed": ["lg-spa", "lg-eng"],
   "removed_count": 2
+}
+```
+
+## create_tm_note
+
+### Purpose
+
+Create the note of one **Time Machine** row, or answer the note that row already has. A Time Machine note is created only here: the engine writes the row id into the note itself, in the same transaction that creates the record, so no note exists without its row.
+
+### Accepts
+
+- `options.matrix_id`: int (required) — the id of the Time Machine row, as the Time Machine list served it (a string of digits is accepted).
+
+`source` is not read.
+
+### Authorization
+
+The caller must be the **author** of the Time Machine row — nobody else, root and global administrators included, annotates a change they did not make — and must have access to the Time Machine list of the section the row belongs to. No grant on the notes section is asked.
+
+A row that does not exist, a row of another user and a row of a section without Time Machine access all answer the same `perm.denied`.
+
+### Returns
+
+`{ ok: true, data: { section_id: <int> }, created: <boolean> }`.
+
+- `section_id` — the record id of the note.
+- `created` — `true` when this call created it; `false` when the row already had a note, which is answered and never duplicated (extension key).
+
+### Errors
+
+| code | when |
+| --- | --- |
+| `request.invalid_data` | `matrix_id` missing or not a positive integer. |
+| `perm.denied` | the caller may not annotate that row (see *Authorization*). |
+| `record.save_failed` | the note could not be bound to the row; nothing was created. |
+
+### Example request
+
+```json
+{
+  "dd_api": "dd_component_text_area_api",
+  "action": "create_tm_note",
+  "options": { "matrix_id": 52417 }
+}
+```
+
+### Example response
+
+```json
+{
+  "ok": true,
+  "request_id": "c0ffee02",
+  "data": { "section_id": 14 },
+  "created": true
 }
 ```

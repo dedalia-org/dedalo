@@ -889,7 +889,7 @@
 			"file": "test/unit/api_action_docs_tripwire.test.ts",
 			"kind": "docs",
 			"tier": "hermetic",
-			"invariant": "The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26).",
+			"invariant": "The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26). Each class page (`docs/api/classes/`) documents exactly its class's registered actions (RDA-998, RDA-1025).",
 			"findings": ["P3-26"]
 		},
 		{

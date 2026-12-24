@@ -29,6 +29,8 @@ Every action resolves the same media context first, and refuses in the same orde
 | `perm.denied` | section permission below the action's level. |
 | `request.invalid_model` | `source.tipo` is not a `component_av`. |
 | `request.invalid_tipo` | `source.tipo` is not a component of `source.section_tipo` (a section's own components only — a section that grants every component, such as a user's presets, cannot carry another section's media component). |
+| `request.invalid_options` | the component is translatable and the request names a language (`source.lang`, or `options.lang`) that is not one of the installation's project languages. |
+| `media.build_running` | `create_posterframe` / `delete_posterframe` only (HTTP 409): an upload, a version build or another operation holds the component. Nothing was changed. `retryable` is `false` — the client does not repeat it by itself; send the request again when the running operation ends ([`get_record_jobs`](dd_utils_api.md#get_record_jobs) lists a build; a short operation, such as another posterframe, is not a job and is not listed). |
 | `media.action_failed` | the media operation failed (ffprobe/ffmpeg, missing spec, fragment build). The engine's own reason names filesystem paths, so it stays on the log line and the `cause` chain — never on the wire. |
 
 !!! note

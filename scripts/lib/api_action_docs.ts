@@ -194,6 +194,27 @@ export function unreadTableRows(section: string): string[] {
 	return unread;
 }
 
+/** The folder of the class pages: one `<dd_api>.md` per registered class. */
+export const API_CLASS_PAGES_DIR = 'docs/api/classes';
+
+/**
+ * The actions a class page's `Registered action(s) (…): \`a\`, \`b\`.` line lists, in page
+ * order; `null` when the page has no such line. A line that opens that way but does not
+ * read as a plain list THROWS: a list nobody can read is not a list that agrees.
+ */
+export function listedClassActions(page: string): string[] | null {
+	const line = page.split('\n').find((candidate) => /^Registered actions?\b/.test(candidate));
+	if (line === undefined) return null;
+	const list = /^Registered actions? \([^)]*\): ((?:`[a-z0-9_]+`(?:, )?)+)\.(?: |$)/.exec(line);
+	if (list === null) throw new Error(`unreadable action list: ${line.slice(0, 120)}`);
+	return [...(list[1] as string).matchAll(/`([^`]+)`/g)].map((match) => match[1] as string);
+}
+
+/** The actions a class page documents: every `## ` heading that is a bare action name, in page order. */
+export function classPageSections(page: string): string[] {
+	return [...page.matchAll(/^## ([a-z][a-z0-9_]*)$/gm)].map((match) => match[1] as string);
+}
+
 /** A row text that states a session or CSRF rule — the rule lives in the generated index only. */
 export function statesGateRule(text: string): boolean {
 	return /\b(?:no-login|csrf|exempt)\b/i.test(text);

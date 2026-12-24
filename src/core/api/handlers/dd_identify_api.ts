@@ -72,14 +72,17 @@
  *
  * THE VISION SPEND IS A GRANTED TOOL (closure Step 3, TOOLS-4's grant half;
  * WC-2026-10-01-identify-vision-grant). A model call is a resource with an
- * owner: `get_proposals` with the vision source, and `identify_by_image` on an
- * EXTERNAL multimodal provider, require the caller's profile to authorize
+ * owner: `get_proposals` with the vision source, and `identify_by_image` on a
+ * multimodal endpoint OFF THE PREMISES — its ADDRESS decides, never its label
+ * (loopback or a private-network literal is on them; any DNS name is not:
+ * WC-2026-12-20-ai-egress-by-address) — require the caller's profile to authorize
  * `tool_identify` (the same dd1067 grant the tool itself is opened with; no
  * admin flag — `assertToolGranted`). Refused as `tool.not_authorized` BEFORE
  * the profile is loaded, the image embedded or any model is called. The
- * structural halves (find_matches, the neighbour vote, a local encoder) spend
- * nothing and stay ungranted. The per-user budget is the other half of TOOLS-4
- * and lands with its ledger.
+ * structural halves (find_matches, the neighbour vote, an on-premises encoder)
+ * spend nothing and stay ungranted. The other half of TOOLS-4 is the per-user
+ * budget: each granted call is charged to the caller's daily vision allowance
+ * (`ai.budget_exhausted` / `ai.budget_unavailable`).
  */
 
 /** The tool whose grant authorizes a vision-model spend. */
