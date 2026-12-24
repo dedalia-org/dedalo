@@ -278,6 +278,68 @@ describe('the media store copies what the museum has, or fails', () => {
 			expect(outage.status).not.toBe(0);
 			expect(outage.stderr).toContain(`the media folder(s) ${folder} of`);
 			expect(outage.names).toHaveLength(2);
+			// RDA-937: the engine's boot fills the bare mount point with empty quality folders
+			mkdirSync(join(root, 'media', folder, 'original/0'), { recursive: true });
+			mkdirSync(join(root, 'media', folder, 'thumb'));
+			const booted = night(root, 4);
+			expect(booted.status).not.toBe(0);
+			expect(booted.stderr).toContain(`the media folder(s) ${folder} of`);
+			expect(booted.names).toHaveLength(2);
 		}
 	}, 30_000);
+
+	test('RDA-937: generations of an outage already recorded do not hide the one that holds the images', () => {
+		const root = join(ROOT, 'recorded_outage');
+		put(join(root, 'media/image/original/a.jpg'));
+		put(join(root, 'media/av/original/x.mp4'));
+		expect(night(root, 1).status).toBe(0);
+		// what an earlier release wrote on the nights after: the folders, without a file
+		for (const day of ['02', '03'])
+			mkdirSync(join(root, `dest/2026-12-${day}_030000/image/original`), { recursive: true });
+		rmSync(join(root, 'media/image/original/a.jpg'));
+		expect(night(root, 4).stderr).toContain('NOT MOUNTED');
+	});
+
+	test('RDA-937: a museum with no image yet is not an outage: the empty quality folders are backed up every night', () => {
+		const root = join(ROOT, 'no_image_yet');
+		mkdirSync(join(root, 'media/image/original'), { recursive: true });
+		put(join(root, 'media/av/original/x.mp4'));
+		for (const day of [1, 2, 3]) {
+			const run = night(root, day);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.names).toHaveLength(day);
+		}
+	});
+
+	// The markers say what is public NOW: a copy of them, put back, opened again the media of
+	// a record unpublished since.
+	test('RDA-902: the publication markers are in no generation, and the documented restore leaves the live ones', () => {
+		const root = join(ROOT, 'markers');
+		const marker = 'media/.publication/pub/test3_7';
+		put(join(root, 'media/image/original/a.jpg'));
+		put(join(root, marker));
+		const first = night(root, 1);
+		expect(first.status).toBe(0);
+		expect(readdirSync(first.generation)).toEqual(['image']);
+		// a generation of an earlier release holds them; unpublished since; the page's command
+		put(join(first.generation, '.publication/pub/test3_7'));
+		rmSync(join(root, marker));
+		rmSync(join(root, 'media/image/original/a.jpg'));
+		const page = readFileSync(join(import.meta.dir, '../../docs/administration/backup.md'), 'utf8');
+		const command = /^\s*(rsync -a .*<generation>.*)$/m.exec(page)?.[1];
+		expect(command, 'the media restore command of backup.md').toBeDefined();
+		const restored = spawnSync(
+			'sh',
+			[
+				'-c',
+				(command as string)
+					.replace('<backup directory>/media/<generation>', first.generation)
+					.replace('<media directory>', join(root, 'media')),
+			],
+			{ encoding: 'utf8' },
+		);
+		expect(restored.stderr).toBe('');
+		expect(existsSync(join(root, 'media/image/original/a.jpg'))).toBe(true);
+		expect(existsSync(join(root, marker))).toBe(false);
+	});
 });

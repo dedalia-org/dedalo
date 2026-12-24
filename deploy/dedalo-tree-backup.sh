@@ -41,10 +41,15 @@
 # run copied nothing, said "complete", spent a retention slot, and made the next good run
 # link against nothing (a full second copy). So a source that holds nothing while a kept
 # generation holds something is refused. For the media store (--source-key MEDIA_PATH) the
-# same is asked of every media type folder, because each may be a volume of its own; the
-# engine fills those folders with quality directories at boot, so an empty one is never a
-# museum that deleted its images. LIMIT: a boot during such an outage fills the bare mount
-# point of ONE type folder with those (empty) directories, and nothing here can tell.
+# same is asked of every media type folder, because each may be a volume of its own — and
+# there only a FILE counts (RDA-937): the engine's boot fills the bare mount point of a type
+# folder with empty quality directories, and counting those let every night succeed without
+# the images until retention had removed the last generation that held them. LIMIT: one file
+# written to that bare mount point during the outage (an upload) makes the folder count.
+#
+# THE PUBLICATION MARKERS ARE NOT COPIED (RDA-902). `/.publication` in the media store says
+# which records' files anyone may open NOW. It is derived (Maintenance → Rebuild media
+# index); a copy put back would open again the media of a record unpublished since.
 #
 # A LINKED MEDIA FOLDER IS COPIED AS WHAT IT HOLDS (RDA-600). The manual lets a media type
 # folder be a symbolic link to a directory on another volume. rsync --archive copies a link
@@ -257,10 +262,14 @@ generations_after_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") > 
 # Does this directory hold anything? (A fresh ext volume's own lost+found is nothing.)
 holds() { [ -n "$(find "$1/" -mindepth 1 -maxdepth 1 ! -name 'lost+found' 2>/dev/null | head -n 1)" ]; }
 
-# The newest genuine generation in which <path> is a real directory that holds something.
+# Does it hold a FILE, at any depth? The question for a media type folder (header, RDA-937).
+holds_file() { [ -n "$(find "$1/" -type f ! -path '*/lost+found/*' 2>/dev/null | head -n 1)" ]; }
+
+# The newest genuine generation in which <path> is a real directory that <test> (holds,
+# or holds_file) says yes to.
 newest_holding() {
 	generations_until_now | LC_ALL=C sort -r | while IFS= read -r stamp; do
-		if [ ! -L "$DEST/$stamp/$1" ] && holds "$DEST/$stamp/$1"; then
+		if [ ! -L "$DEST/$stamp/$1" ] && "${2:-holds}" "$DEST/$stamp/$1"; then
 			echo "$stamp"
 			break
 		fi
@@ -308,7 +317,7 @@ media_type_folders() {
 # The type folders a kept generation holds and the source does not.
 lost_type_folders() {
 	media_type_folders | while IFS= read -r folder; do
-		[ -n "$folder" ] && ! holds "$SOURCE/$folder" && [ -n "$(newest_holding "$folder")" ] && echo "$folder"
+		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && [ -n "$(newest_holding "$folder" holds_file)" ] && echo "$folder"
 	done
 }
 first_level_links() { find "$1/" -mindepth 1 -maxdepth 1 -type l 2>/dev/null | sed 's|.*/||'; }
@@ -327,7 +336,7 @@ linked_outside() {
 links=''
 if [ "$SOURCE_KEY" = MEDIA_PATH ]; then
 	lost=$(lost_type_folders)
-	[ -z "$lost" ] || not_mounted "the media folder(s) $(echo "$lost" | tr '\n' ' ')of '$SOURCE' are missing or empty, but an earlier generation holds them"
+	[ -z "$lost" ] || not_mounted "the media folder(s) $(echo "$lost" | tr '\n' ' ')of '$SOURCE' are missing or hold no file, but an earlier generation holds files of them"
 	links=$(linked_outside)
 	bare=$(printf '%s\n' "$links" | while IFS= read -r entry; do [ -z "$entry" ] || holds "$SOURCE/$entry" || echo "$entry"; done)
 	[ -z "$bare" ] || not_mounted "the link(s) $(echo "$bare" | tr '\n' ' ')in '$SOURCE' lead nowhere or to an empty directory"
@@ -374,7 +383,7 @@ emptied_meanwhile() {
 	[ "$SOURCE_KEY" = MEDIA_PATH ] || return 0
 	lost_type_folders
 	media_type_folders | while IFS= read -r folder; do
-		[ -n "$folder" ] && ! holds "$SOURCE/$folder" && holds "$WORK/$folder" && echo "$folder"
+		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && holds_file "$WORK/$folder" && echo "$folder"
 	done
 }
 second_pass() {
@@ -391,7 +400,9 @@ copy_into() {
 	into=$1
 	against=$2
 	set -- --archive
-	for pattern in $EXCLUDES; do
+	markers=''
+	[ "$SOURCE_KEY" != MEDIA_PATH ] || markers=/.publication # RDA-902: never copied (header)
+	for pattern in $markers $EXCLUDES; do
 		# A pattern anchored at the source's root, seen from inside one of its folders.
 		case "$into:$pattern" in
 		:*) ;;

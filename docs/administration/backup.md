@@ -308,7 +308,7 @@ A Docker stack has none of these units: use
     run the door again.
 
 3. Restore the media files from a backup generation older than the problem
-   (see below), rebuild the derivatives with the *update cache* tool, and start
+   ([with this command](#backup-of-media-files)), rebuild the derivatives with the *update cache* tool, and start
    the engine **and its watchdog timer** again. Stopping a timer leaves it off
    until the next boot, and without it a failed code update is never rolled
    back:
@@ -352,17 +352,32 @@ generations cost little more disk than one, and a file deleted by mistake is
 still in every generation older than the mistake. The number kept is the
 `--keep` value of the job. To restore, copy the generation you want back over
 the media directory — never the newest one if the newest one already contains
-the mistake.
+the mistake:
+
+```shell
+rsync -a --keep-dirlinks --exclude /.publication "<backup directory>/media/<generation>/" "<media directory>/"
+```
+
+**Leave `.publication` out.** That directory of the media tree says which
+records' files anyone may open now. The nightly copy does not include it, but a
+generation made by 7.0.0-beta.10 or earlier does, and putting it back would open
+again the media of records unpublished or deleted since that night. If it was
+lost with the media, or was restored by mistake, run **Rebuild media index** in
+Maintenance ([Media protection](configuration/media_protection.md#the-media_control-widget)):
+it writes the markers again from the publication databases. Until then published
+media stays closed to visitors.
 
 A media type directory (`image`, `av`…) that is a symbolic link to another
-volume is copied as what it holds. When you restore into a media directory that
-has such a link, add `--keep-dirlinks` to `rsync`, or the link is replaced by a
+volume is copied as what it holds. `--keep-dirlinks` keeps such a link in the
+media directory you restore into; without it, the link is replaced by a
 directory on the system disk. Links deeper in the tree are copied as links, and
-Dédalo does not use the files behind them.
+Dédalo does not use the files behind them. On a production installation, mount the
+volume at the type directory instead of linking it: the service cannot write
+behind such a link ([`MEDIA_PATH`](configuration/config.md#defining-media-base-path)).
 
-The media backup fails, and raises the backup alarm, when the media directory or
-one of its media type directories is empty or missing while an earlier generation
-holds it, or when a linked directory leads nowhere: the volume is not mounted.
+The media backup fails, and raises the backup alarm, when the media directory is
+empty, or one of its media type directories is missing or holds no file, while an
+earlier generation holds files of it, or when a linked directory leads nowhere: the volume is not mounted.
 Nothing is copied and the earlier generations stay. Mount the volume and run the
 backup again. If you did empty the directory on purpose, move the generations
 that still hold it out of the backup directory.
@@ -377,11 +392,12 @@ dated `rsync --link-dest` generations, or filesystem snapshots.
 You can use rsync with a cron or other backup solution to create a incremental script.
 
 ```shell
-rsync -avzui --human-readable --copy-dirlinks --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
+rsync -avzui --human-readable --copy-dirlinks --exclude=/media/.publication --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
 ```
 
 `--copy-dirlinks` copies what a linked media directory holds. Without it the
-backup keeps only the link.
+backup keeps only the link. `--exclude=/media/.publication` leaves out the files
+that say what is public now: restoring old ones opens unpublished media again.
 
 !!! note "ssh access to backup host"
     If you want to run the script automatically, maybe you will need to create a ssh keys access to backup system to log it directly without password. You can set it following this [instructions](https://help.ubuntu.com/community/SSH/OpenSSH/Keys) or [this](https://www.digitalocean.com/community/tutorials/how-to-set-up-ssh-keys-on-rocky-linux-8).
