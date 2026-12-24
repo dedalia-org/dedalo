@@ -20,6 +20,8 @@
  * (the panel's manual door may still stage such a file, logged UNVERIFIED — an
  * unattended run never does; review 2026-10-30 #14). A step with `min` (an
  * ontology precondition of the release) also requires the source's version ≥ min.
+ * An active TLD that no declaring source lists is never asked for: the phase names
+ * it (`warning`, RDA-1091) and goes on.
  *
  * Seams: the catalog, the active TLDs, the manifest reader and the door.
  */
@@ -28,6 +30,7 @@ import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isReportIssue, type ReportEntry, reportEntryText } from '../../errors/report_issue.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import type { ManifestResult } from '../../ontology/ontology_manifest.ts';
 import {
 	fetchOntologyManifest,
@@ -326,6 +329,30 @@ async function runPickedPhase(
 		: { outcome: 'failed', evidence: { sources: [line], summary: failureLine(line) } };
 }
 
+/**
+ * The TLDs this installation tracks that no source of the unattended run declares (D-8,
+ * RDA-1091): the run updates none of them. Empty while one source serves everything, and on
+ * an ontology SERVER, whose own TLDs no provider lists on purpose.
+ */
+function unassignedTlds(deps: ResolvedDeps): string[] {
+	const declared = sourcesOf(deps.catalog).map((source) => source.tlds);
+	if (deps.catalog.isOntologyServer || declared.includes(undefined)) return [];
+	const taken = new Set(declared.flatMap((tlds) => tlds ?? []));
+	const scope = deps.scope;
+	return [...admissibleUpdateTlds(deps.activeTlds)].filter(
+		(tld) => !taken.has(tld) && (scope === undefined || scope.includes(tld)),
+	);
+}
+
+/** The phase's word on them, in the journal (`bun run update status`) and the log. */
+function unassignedWarning(deps: ResolvedDeps): { warning?: string } {
+	const tlds = unassignedTlds(deps);
+	if (tlds.length === 0) return {};
+	const warning = `not updated: ${tlds.join(', ')} — no ONTOLOGY_SERVERS entry lists them in its tlds`;
+	reportDegraded('ontology_update', 'tld.unassigned', warning);
+	return { warning };
+}
+
 /** The phase: the operator's pick, else every unattended source in catalog order; failed when any failed. */
 export async function runOntologyPhase(
 	step: ReleaseStep,
@@ -344,8 +371,12 @@ export async function runOntologyPhase(
 		return { outcome: 'failed', evidence: { summary } };
 	}
 	const failed = sources.filter((line) => line.succeeded !== true);
-	if (failed.length === 0) return { outcome: 'ok', evidence: { sources } };
-	return { outcome: 'failed', evidence: { sources, summary: failed.map(failureLine).join('; ') } };
+	const evidence = { sources, ...unassignedWarning(resolved) };
+	if (failed.length === 0) return { outcome: 'ok', evidence };
+	return {
+		outcome: 'failed',
+		evidence: { ...evidence, summary: failed.map(failureLine).join('; ') },
+	};
 }
 
 /**

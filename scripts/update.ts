@@ -72,11 +72,12 @@ function result(code: number, json: unknown, lines: string[]): CliResult {
 	return { code, json, lines };
 }
 
-/** The phases run so far (a rerun phase shows twice), then the plan still ahead. */
+/** The phases run so far (a rerun phase shows twice), each with its warning, then the plan still ahead. */
 function phaseLines(journal: RunJournal): string[] {
-	const ran = journal.phases.map(
-		(phase) => `  ${phase.release} ${phase.step.kind} — ${phase.outcome}`,
-	);
+	const ran = journal.phases.flatMap((phase) => [
+		`  ${phase.release} ${phase.step.kind} — ${phase.outcome}`,
+		...(typeof phase.evidence.warning === 'string' ? [`    ${phase.evidence.warning}`] : []),
+	]);
 	const last = journal.phases.at(-1);
 	const ahead = completedPhases(journal) + (last !== undefined && last.outcome !== 'ok' ? 1 : 0);
 	const pending = journal.plan

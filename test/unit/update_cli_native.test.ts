@@ -104,6 +104,14 @@ describe('status', () => {
 		expect(text.split('to do (as root)').length).toBe(2);
 	});
 
+	test("status prints a phase's warning under it (RDA-1091)", async () => {
+		const root = scratch();
+		const warning = 'not updated: zzupcli — no ONTOLOGY_SERVERS entry lists them in its tlds';
+		await writeRunJournal(root, finishPhase(startPhase(runAt(0)), 'ok', { warning }));
+		const { lines } = await cli(root, 'status');
+		expect(lines[lines.indexOf('  7.0.2 ontology — ok') + 1]).toBe(`    ${warning}`);
+	});
+
 	test('an unreadable journal → 4', async () => {
 		const root = scratch();
 		writeFileSync(join(root, '20261030T000000Z_torn.json'), '{"format":');

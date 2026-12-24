@@ -364,6 +364,31 @@ describe('3. the remaining legs, through seams', () => {
 			await (await enterDoor(SWITCH, SUPERUSER, { value: false }, at(finished)))();
 	});
 
+	test('RDA-1197: maintenance mode is not turned OFF while an image update is requested or claimed; ON always is, and a closed request gives the switch back', async () => {
+		const SWITCH = 'check_config.set_maintenance_mode';
+		const channel = scratchRoot();
+		const lock = lockSpy();
+		const deps = {
+			runsRoot: scratchRoot(),
+			requireBackup: async () => {},
+			acquire: lock.acquire,
+			imageRequestOutstanding: () => requestOutstanding(channel),
+		};
+		const turn = (value: boolean) => enterDoor(SWITCH, SUPERUSER, { value }, deps);
+		for (const file of [REQUEST_FILE, INFLIGHT_FILE]) {
+			writeFileSync(join(channel, file), '{}');
+			const refusal: unknown = await turn(false).catch((error: unknown) => error);
+			expect(refusal, file).toMatchObject({
+				code: 'update.refused',
+				coordinates: { rule: 'image_update_outstanding' },
+			});
+			expect(lock.state.held, file).toBe(false);
+			await (await turn(true))();
+			rmSync(join(channel, file));
+			await (await turn(false))();
+		}
+	});
+
 	test('the lock: held while a door runs, refused to a second door, released after; a job door leaves it to its job', async () => {
 		setServerState({ maintenance_mode: true });
 		const root = scratchRoot();

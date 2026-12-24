@@ -25,7 +25,11 @@
  * instance is the registry entry whose install folder holds the tree, never
  * the folder's name — the installer's default folder is /home/ded_<i>) — unless
  * the unit is no installer unit (a hand-deployed `dedalo-ts@master7.dedalo.dev`),
- * then the units are `hand_managed` and nothing is offered. The templates are root's,
+ * then the units are `hand_managed` and nothing is offered. A manifest stamped
+ * `manual` — or, before the manifest, a server drop-in with that stamp — is a hand
+ * install's (`hand_installed`, RDA-1047): the command reads an install record it does
+ * not have, so what it owes is named with the manual's own remedy and nothing is
+ * offered. The templates are root's,
  * world-readable (0644), so the service user reads them.
  *
  * WHY THIS MODULE RENDERS NOTHING THROUGH src/core/install/host/: that tree is
@@ -118,8 +122,22 @@ export type HostUnitsState =
 	 * (and reloads the web server, either one — RCY-058) — offered.
 	 */
 	| { kind: 'media_rules_stale'; refresh: string; copies: string[] }
-	/** Every template is this release's. */
-	| { kind: 'current'; refresh: string }
+	/**
+	 * An instance manual_install.md built (its manifest, or the server drop-in of a
+	 * beta.6-beta.8 page that wrote none, is stamped `manual` — RDA-1047): no install
+	 * record, so the re-render command always refuses it — none is offered.
+	 * `templates` / `copies` as above; `manifest`: `none` named by the drop-in, one
+	 * that `predates_plan` (no `planned`), or `current`. At least one is owed.
+	 */
+	| {
+			kind: 'hand_installed';
+			instance: string;
+			templates: string[];
+			copies: string[];
+			manifest: 'none' | 'predates_plan' | 'current';
+	  }
+	/** Every template is this release's (`refresh`: the command of an instance that has one). */
+	| { kind: 'current'; refresh?: string }
 	/** Templates that are not this release's (absent counts), and the root command that re-renders them. */
 	| { kind: 'differs'; refresh: string; templates: string[] };
 
@@ -368,9 +386,23 @@ export async function runningUnit(
 }
 
 /** The instance name of a `dedalo-ts@<i>.service` unit this installer makes, else null. */
-export function installerInstance(unit: string): string | null {
-	const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
+export function installerInstance(unit: string | null): string | null {
+	const instance = /^dedalo-ts@(.+)\.service$/.exec(unit ?? '')?.[1];
 	return instance !== undefined && INSTANCE_PATTERN.test(instance) ? instance : null;
+}
+
+/** The stamp of an instance built by hand, in its manifest and its drop-ins (docs/install/manual_install.md › host_units). */
+const MANUAL_STAMP = 'manual';
+
+/** `instance` when the hand-install page wrote its server drop-in — the first line says so (`# dedalo-install <i> manual`) —, else null. */
+async function instanceStampedByHand(
+	instance: string | null,
+	readText: (path: string) => Promise<string | null>,
+): Promise<string | null> {
+	if (instance === null) return null;
+	const dropin = join(SYSTEMD_DIR, `dedalo-ts@${instance}.service.d`, '10-dedalo-install.conf');
+	const stamp = (await readText(dropin))?.split('\n', 1)[0]?.trim();
+	return stamp === `# dedalo-install ${instance} ${MANUAL_STAMP}` ? instance : null;
 }
 
 /**
@@ -379,18 +411,20 @@ export function installerInstance(unit: string): string | null {
  * image, RCD-10) — told apart by the host, not assumed. A NAMED manifest with no
  * templates in the tree is a broken tree: it throws in the caller's path.
  */
-async function unmanifestedState(
-	source: string,
-	readText: (path: string) => Promise<string | null>,
-	listDir: (path: string) => Promise<string[]>,
-): Promise<HostUnitsState> {
+async function unmanifestedState(reads: HostUnitsReads): Promise<HostUnitsState> {
+	const { readText, listDir, source } = resolvedReads(reads);
 	if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
 	const templates = await differingTemplates(source, readText);
 	// the running unit first (it IS the instance); the registry when it cannot be read
 	const unit = await runningUnit(readText);
-	const fromUnit = unit === null ? null : installerInstance(unit);
+	const fromUnit = installerInstance(unit);
 	if (unit !== null && fromUnit === null) return { kind: 'hand_managed', unit, templates };
 	const instance = fromUnit ?? (await registeredInstance(source, readText, listDir));
+	const byHand = await instanceStampedByHand(instance, readText);
+	if (byHand !== null) {
+		const copies = staleServedCopies(reads, byHand);
+		return { kind: 'hand_installed', instance: byHand, templates, copies, manifest: 'none' };
+	}
 	return {
 		kind: 'legacy',
 		instance,
@@ -400,15 +434,45 @@ async function unmanifestedState(
 	};
 }
 
+/** A hand-installed instance: everything it owes at once — each part is written by hand. */
+function handInstalledState(
+	manifest: WritableRootsManifest,
+	templates: string[],
+	copies: string[],
+): HostUnitsState {
+	const planned = manifestCarriesPlan(manifest);
+	if (templates.length + copies.length === 0 && planned) return { kind: 'current' };
+	return {
+		kind: 'hand_installed',
+		instance: manifest.instance,
+		templates,
+		copies,
+		manifest: planned ? 'current' : 'predates_plan',
+	};
+}
+
 /** Judge the host's templates (see the header). Never throws on a host fact: every outcome is a state. */
 export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<HostUnitsState> {
-	const { manifestPath, readText, listDir, source } = resolvedReads(reads);
-	if (manifestPath === null) return unmanifestedState(source, readText, listDir);
+	const { manifestPath, readText, source } = resolvedReads(reads);
+	if (manifestPath === null) return unmanifestedState(reads);
 	const manifest = await readManifest(manifestPath, readText);
 	if ('kind' in manifest) return manifest;
+	const templates = await differingTemplates(source, readText);
+	if (manifest.stamp === MANUAL_STAMP) {
+		return handInstalledState(manifest, templates, staleServedCopies(reads, manifest.instance));
+	}
+	return plannedState(manifest, manifestPath, templates, reads);
+}
+
+/** An instance the installer rendered: the first thing root's command would repair. */
+function plannedState(
+	manifest: WritableRootsManifest,
+	manifestPath: string,
+	templates: string[],
+	reads: HostUnitsReads,
+): HostUnitsState {
 	// derived from the instance, never the manifest's own `refresh` (see the header)
 	const refresh = unitsRefreshCommand(manifest.instance);
-	const templates = await differingTemplates(source, readText);
 	if (templates.length > 0) return { kind: 'differs', refresh, templates };
 	if (!manifestCarriesPlan(manifest)) {
 		return { kind: 'manifest_predates_plan', path: manifestPath, refresh };

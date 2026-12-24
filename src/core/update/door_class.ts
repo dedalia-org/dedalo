@@ -132,7 +132,8 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	},
 	'build_database_version.restore_dd_ontology_recovery_from_file': {
 		...D,
-		reason: 'replaces dd_ontology wholesale from a recovery file',
+		reason:
+			'recreates the shared table dd_ontology_recovery from a file (dd_ontology is not touched)',
 	},
 	// --- update_run: the door starts an update run ---
 	'update_code.update_code': { class: 'update_run' },
@@ -587,8 +588,10 @@ const liftsMaintenance = (what: string, options: Record<string, unknown>): boole
 
 /**
  * Maintenance mode cannot be LIFTED under the work that requires it (RDA-379): an update run
- * in flight — between its processes too, so its journal answers — or a destructive
- * operation holding the update lock. Editors would save into a database being rewritten, and
+ * in flight — between its processes too, so its journal answers —, a destructive
+ * operation holding the update lock, or an image update the host was asked for (RDA-1197:
+ * it writes no journal and holds no lock, and the host dumps the database minutes before it
+ * swaps the container; asked under the lock, which the request is written under). Editors would save into a database being rewritten, and
  * a restore from the run's backup would then lose what they saved. A finished run's open
  * order does not hold the switch: the operator may re-open the installation. Turning it ON
  * is never refused.
@@ -608,6 +611,9 @@ async function refuseLiftedUnderWork(deps: DoorDeps = productionDeps()): Promise
 			'An update or another operation that rewrites the database is running and needs maintenance mode: let it end first',
 		);
 	}
+	await underLockOrRelease(lock, async () =>
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding),
+	);
 	await lock.release();
 }
 

@@ -126,6 +126,36 @@ describe('the run computes the ontology request itself', () => {
 		]);
 	});
 
+	test('RDA-1091: an active TLD no declaring master lists is named, never silently left behind', async () => {
+		const manifests = {
+			[`${ORIGIN_A}/api/`]: manifestOf(ORIGIN_A, ['zzupopa', 'zzupopb']),
+		};
+		const evidenceOf = async (tlds: string[] | undefined, more = {}) => {
+			const { run, calls } = phase({
+				servers: [{ url: `${ORIGIN_A}/api/`, code: 'k', ...(tlds === undefined ? {} : { tlds }) }],
+				manifests,
+				...more,
+			});
+			const result = await run;
+			expect(result.outcome).toBe('ok');
+			expect(calls).toHaveLength(1);
+			return result.evidence;
+		};
+		const core = ['ontology', 'ontologytype'];
+		const partial = String((await evidenceOf(['zzupopa', ...core])).warning);
+		expect(partial).toContain('zzupopb, matrix_dd');
+		expect(partial).toContain('ONTOLOGY_SERVERS');
+		// the local overrides TLD is never updated, so it is never missing either
+		expect(partial).not.toContain('localontology');
+		// every TLD listed, one source for all, a scope that leaves it out: nothing to say
+		const every = ['zzupopa', 'zzupopb', 'matrix_dd', ...core];
+		expect(await evidenceOf(every)).not.toHaveProperty('warning');
+		expect(await evidenceOf(undefined)).not.toHaveProperty('warning');
+		expect(await evidenceOf(['zzupopa'], { scope: ['zzupopa'] })).not.toHaveProperty('warning');
+		// an ontology SERVER's own TLDs are listed by no provider on purpose
+		expect(await evidenceOf(['zzupopa'], { master: true })).not.toHaveProperty('warning');
+	});
+
 	test('a min the source cannot meet fails before any update', async () => {
 		const { run, calls } = phase({
 			servers: [{ url: `${ORIGIN_A}/api/`, code: 'k' }],
@@ -222,6 +252,18 @@ describe('an ontology SERVER promotes from remote providers (master7 pulling bet
 			// the remote is never read; the server's own export is the source, as before
 			expect(sources).toEqual(['localhost']);
 		}
+	});
+
+	test('RDA-1090: the declared list binds the automatic run only — a panel pick takes every ticked TLD', async () => {
+		const { run, calls } = phase({
+			master: true,
+			servers: [{ url: BETA, code: 'beta-code', tlds: ['zzupopa'] }],
+			manifests: readManifest,
+			source: BETA,
+			scope: ['zzupopa', 'zzupopb', 'matrix_dd'],
+		});
+		expect((await run).outcome).toBe('ok');
+		expect(calls).toEqual([{ url: BETA, tlds: ['matrix_dd', 'zzupopa', 'zzupopb'], picked: true }]);
 	});
 
 	test('mixed list: providers only for the tlds entries; the code-only entry is not read, localhost is dropped', async () => {

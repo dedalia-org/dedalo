@@ -203,6 +203,34 @@ function handManagedDetail(state: Extract<HostUnitsState, { kind: 'hand_managed'
 		: `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed (templates not this release's render: ${state.templates.join(', ')}) — the update ran as the service user and never writes /etc/systemd; before adopting this release's dedalo-ts@.service (ProtectSystem=strict), open ReadWritePaths= for the instance's writable roots in its own drop-in, or it runs read-only`;
 }
 
+/** What a hand-installed instance owes of its writable-roots manifest. */
+const HAND_MANIFEST_OWED: Record<
+	Extract<HostUnitsState, { kind: 'hand_installed' }>['manifest'],
+	string
+> = {
+	none: 'its drop-in names no writable-roots manifest and opens no ReadWritePaths= (this release\'s template would run it read-only at its next restart): write its drop-ins and its manifest as "host_units" prints them, then systemctl daemon-reload and a restart of the instance',
+	predates_plan:
+		'its writable-roots manifest carries no `planned` places: write it again as "host_units" prints it',
+	current: '',
+};
+
+/**
+ * A hand-installed instance (RDA-1047): what it owes, each part with the manual's remedy.
+ * Never the re-render command — it reads an install record, and refuses this instance.
+ */
+function handInstalledDetail(state: Extract<HostUnitsState, { kind: 'hand_installed' }>): string {
+	const owed = [
+		state.templates.length === 0
+			? ''
+			: `the unit templates are not this release's render (${state.templates.join(', ')}): write its drop-ins and its manifest again as "host_units" prints them, then the templates — a template only once every other instance on the host has this release's drop-ins —, then systemctl daemon-reload and a restart of the instance`,
+		HAND_MANIFEST_OWED[state.manifest],
+		state.copies.length === 0
+			? ''
+			: `the web server serves root's copies of the media rules (${state.copies.join(', ')}), older than the rules this release generated: until they are written again it keeps serving the old gate. Copy this release's root-run scripts to /opt/dedalo/instances/${state.instance}/bin as "host_runtime" prints it, then run dedalo-media-rules.sh as "Changing the media access mode" prints it (docs/install/production.md)`,
+	].filter((part) => part !== '');
+	return `instance ${state.instance} was installed by hand and has no install record: no command renders its files again. Owed as root, from this release's Install by hand page (docs/install/manual_install.md) — ${owed.join('; ')}`;
+}
+
 /** One sentence per host-units state (the verdict's `detail`), by kind — a table, not a branch per kind. */
 const HOST_UNITS_DETAIL: {
 	[K in HostUnitsKind]: (state: Extract<HostUnitsState, { kind: K }>) => string;
@@ -212,6 +240,7 @@ const HOST_UNITS_DETAIL: {
 		`the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: ${unitsRefreshClause(UNNAMED_INSTANCE)})`,
 	legacy: legacyHostUnitsDetail,
 	hand_managed: handManagedDetail,
+	hand_installed: handInstalledDetail,
 	manifest_predates_plan: (state) =>
 		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${unitsRefreshClauseOf(state.refresh)}`,
 	media_rules_stale: (state) =>
@@ -231,7 +260,8 @@ function hostUnitsDetail(state: HostUnitsState): string {
  * an OFFER — the instance's own root re-render command, read from the writable-
  * roots manifest the drop-in names (host_units.ts), or derived on a pre-C32
  * instance (`legacy`: named from the running unit, else the host registry).
- * Hand-managed units (`hand_managed`): guidance, no command — ok like `legacy`,
+ * Hand-managed units (`hand_managed`) and an instance installed by hand
+ * (`hand_installed`): guidance, no command — ok like `legacy`,
  * since the run cannot and does not touch them. Not a systemd instance: nothing
  * to judge, said so.
  */
@@ -247,6 +277,7 @@ const OFFERED_HOST_UNITS: ReadonlySet<HostUnitsKind> = new Set([
 const NOTICE_HOST_UNITS_KINDS: ReadonlySet<HostUnitsKind> = new Set([
 	...OFFERED_HOST_UNITS,
 	'hand_managed',
+	'hand_installed',
 ]);
 
 /** The root re-render command to offer, if any: a command with the <i> placeholder is no command to run — said, never offered. */

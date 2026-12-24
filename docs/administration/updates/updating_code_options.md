@@ -21,7 +21,7 @@ The panel shows a phase track while the update runs. The phases, in order:
 | `restart` | The server restarts itself so the supervisor boots the new code. The run's journal keeps the `code` phase open across the restart; the new code settles it at start and runs the remaining phases. |
 | `health` | The **browser** polls the server's health endpoint until the new version answers (or reports a rollback / a server that did not come back). |
 
-Nothing before the `swap` phase touches the live tree: dependencies are installed and the new tree is boot-tested in quarantine first, so any failure up to and including `preflight` leaves the installation exactly as it was.
+Nothing before the `swap` phase touches the live tree: dependencies are installed and the new tree is boot-tested in quarantine first, so any failure up to and including `preflight` leaves the code and the data exactly as they were. The `preflight` phase can add lines at the end of `../private/.env`: when the new release renames a configuration key you use, it appends the new name with your value, and never changes your own line. The added line stays if the update then fails; the running release ignores it. See [Retired configuration keys](../../install/upgrading.md#retired-configuration-keys).
 
 !!! note "What the smoke boot does — and does not — prove"
     The pre-flight boot proves the new tree parses, starts, and answers one request. It deliberately does **not** run the release's database migrations (the run's `schema` phase applies them after the swap, in the new code), and it says nothing about behaviour under load.
@@ -67,7 +67,7 @@ Each of these refuses with a message naming the problem, and changes nothing:
 
 The swap moves the whole previous tree into the code backup directory — `DEDALO_BACKUP_PATH` (default `../backups/code`) — as `dedalo_<previous version>[_<digest>]_<timestamp>/` — the version is the release name the replaced code called itself (`7.0.0-beta.7`, `7.0.0`, `7.0.1-dev`), the digest the first seven characters of the archive it was installed from — including its `node_modules`, so the backed-up tree is bootable offline, with no network and no dependency install. The backup directory must be on the same filesystem as the install so the renames are atomic; the update refuses otherwise.
 
-`../private/` — your configuration and secrets — lives outside the code tree entirely and is never touched.
+`../private/` — your configuration and secrets — lives outside the code tree entirely, and the swap does not touch it. Only the `preflight` phase can add to it: the new name of a [retired key](../../install/upgrading.md#retired-configuration-keys).
 
 ## Rollback
 
@@ -188,8 +188,10 @@ Each of these refuses with a message naming the problem, and changes nothing:
     an error.
 - **The backup root inside the code tree, or on another filesystem** — the
   renames must be atomic, as for an update.
-- **A leftover staging directory**, or **an update or another restore already
-  running** — both share one run lock.
+- **An update or another restore already running** — both share one run lock.
+- **A staging directory that holds the code tree of a swap that failed half-way**
+  — it is the only copy of that tree: recover it as the message says, never
+  delete it. Any other leftover staging directory is cleaned away without asking.
 - **A failed pre-flight boot** of the restore point, where one was run.
 - **A failed swap** — the previous tree is put back in place and nothing
   changed; if that repair also fails, both trees are preserved and the panel

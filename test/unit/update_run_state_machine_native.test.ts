@@ -630,6 +630,37 @@ describe('post-verify', () => {
 		expect(handCurrent.offer).toBeUndefined();
 		expect(handCurrent.detail).toContain('already on this release');
 		expect(handCurrent.detail).not.toContain('before adopting');
+		// RDA-1047: installed by hand — no install record, so the command would refuse it: what is
+		// owed, each with the manual's remedy, and no command
+		const byHand = await of({
+			kind: 'hand_installed',
+			instance: 'zzhu',
+			templates: ['dedalo-ts@.service'],
+			copies: ['/etc/nginx/dedalo/zzhu/media_protection.conf'],
+			manifest: 'predates_plan',
+		});
+		expect(byHand).toMatchObject({ ok: true, notice: true });
+		expect(byHand.offer).toBeUndefined();
+		expect(byHand.detail).not.toContain('--refresh-units');
+		for (const said of [
+			'dedalo-ts@.service',
+			'/etc/nginx/dedalo/zzhu/media_protection.conf',
+			'keeps serving the old gate',
+			'`planned`',
+			'docs/install/manual_install.md',
+		])
+			expect(byHand.detail).toContain(said);
+		const byHandBefore = await of({
+			kind: 'hand_installed',
+			instance: 'zzhu',
+			templates: [],
+			copies: [],
+			manifest: 'none',
+		});
+		expect(byHandBefore).toMatchObject({ ok: true, notice: true });
+		expect(byHandBefore.offer).toBeUndefined();
+		expect(byHandBefore.detail).toContain('ReadWritePaths=');
+		expect(byHandBefore.detail).toContain('host_units');
 		// the manifest named but unreadable: ok, no command to offer (the engine names the script)
 		const unreadable = await of({
 			kind: 'manifest_unreadable',
@@ -729,6 +760,20 @@ describe('post-verify', () => {
 			instance: 'zzhu',
 			refresh: expect.stringContaining('--instance zzhu'),
 		});
+		// RDA-1047: the same instance made from the hand-install page of beta.6 to beta.8, which
+		// wrote no manifest: its drop-in's stamp says so — no command, its record does not exist
+		const handDropin = join(SYSTEMD_DIR, 'dedalo-ts@zzhu.service.d', '10-dedalo-install.conf');
+		files.set(handDropin, '# dedalo-install zzhu manual\n[Service]\nUser=zzhu\n');
+		expect(await underUnit('dedalo-ts@zzhu.service')).toEqual({
+			kind: 'hand_installed',
+			instance: 'zzhu',
+			templates: [...UNIT_TEMPLATES].sort(),
+			copies: [],
+			manifest: 'none',
+		});
+		files.set(handDropin, '# dedalo-install zzhu 0a1b2c3d\n[Service]\nUser=zzhu\n');
+		expect(await underUnit('dedalo-ts@zzhu.service')).toMatchObject({ kind: 'legacy' });
+		files.delete(handDropin);
 		// a hand-deployed unit (dots — INSTANCE_PATTERN refuses it, so no install record,
 		// no re-render can serve it) or a foreign unit: `hand_managed`, offered NO command
 		expect(await underUnit('dedalo-ts@master7.dedalo.dev.service')).toEqual({
@@ -887,6 +932,35 @@ describe('post-verify', () => {
 			path: manifest,
 			refresh,
 		});
+		files.set(manifest, withPlan);
+		// RDA-1047: the same host, its manifest stamped by the hand-install page: current owes
+		// nothing; a stale template, a stale copy and a missing plan are one state, no command
+		const byHand = (patch: object) =>
+			files.set(manifest, JSON.stringify({ ...JSON.parse(withPlan), stamp: 'manual', ...patch }));
+		byHand({});
+		expect(await readHostUnitsState({ manifestPath: manifest, readText, source })).toEqual({
+			kind: 'current',
+		});
+		byHand({ planned: undefined });
+		const server = join(SYSTEMD_DIR, 'dedalo-ts@.service');
+		const rendered = files.get(server) as string;
+		files.set(server, `${rendered}# earlier\n`);
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: apache(true),
+			}),
+		).toEqual({
+			kind: 'hand_installed',
+			instance: manifestInstance,
+			templates: ['dedalo-ts@.service'],
+			copies: [apacheConf],
+			manifest: 'predates_plan',
+		});
+		files.set(server, rendered);
 		files.set(manifest, withPlan);
 		// the placeholder law: a render for ANY PostgreSQL unit name is this release's; another
 		// unit name, or one extra byte, is not (no host fact decides)

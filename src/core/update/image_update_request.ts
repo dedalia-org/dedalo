@@ -374,8 +374,9 @@ function dataVersionRefusalId(coordinates: unknown): DataVersionRefusal {
 /**
  * Withdraw an UNCLAIMED request. Superuser only — and deliberately NOT the
  * maintenance-mode half of checkUpdatePreconditions: withdrawing an update is
- * never the risky direction, and an operator who left maintenance mode after
- * requesting must still be able to take the request back. (The `maintenance:
+ * never the risky direction, and it is the way out of the switch that an
+ * outstanding request holds on (door_class.ts refuseLiftedUnderWork, RDA-1197);
+ * a request must stay withdrawable whatever the state file says. (The `maintenance:
  * false` flag is a shrink-only census in update_preconditions.test.ts; this
  * door asks the superuser question alone instead of joining it.)
  */
