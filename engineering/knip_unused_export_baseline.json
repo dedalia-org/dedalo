@@ -4,7 +4,7 @@
 	"files": {
 		"src/ai/agent/anthropic_provider.ts": 3,
 		"src/ai/agent/change_plan.ts": 4,
-		"src/ai/agent/egress.ts": 4,
+		"src/ai/agent/egress.ts": 3,
 		"src/ai/agent/egress_door.ts": 2,
 		"src/ai/agent/loop.ts": 6,
 		"src/ai/agent/model_catalog.ts": 2,
@@ -56,7 +56,7 @@
 		"src/config/lang_code.ts": 1,
 		"src/config/migration_map.ts": 3,
 		"src/config/php_defines.ts": 1,
-		"src/config/readers.ts": 5,
+		"src/config/readers.ts": 4,
 		"src/config/render.ts": 4,
 		"src/config/tcp_listener.ts": 3,
 		"src/config/tipo_code.ts": 1,
@@ -83,7 +83,7 @@
 		"src/core/api/health_payload.ts": 2,
 		"src/core/api/peer_warm_set.ts": 2,
 		"src/core/api/process_health.ts": 1,
-		"src/core/api/proxy_body_limits.ts": 4,
+		"src/core/api/proxy_body_limits.ts": 2,
 		"src/core/api/request_budget.ts": 1,
 		"src/core/api/static_asset.ts": 8,
 		"src/core/archive/extract.ts": 1,
@@ -153,7 +153,6 @@
 		"src/core/concepts/context_data.ts": 4,
 		"src/core/concepts/ddo.ts": 4,
 		"src/core/concepts/geo_coordinate.ts": 1,
-		"src/core/concepts/item_value.ts": 1,
 		"src/core/concepts/locator.ts": 4,
 		"src/core/concepts/media.ts": 5,
 		"src/core/concepts/ontology.ts": 2,
@@ -614,7 +613,7 @@
 		"src/core/section/record/record_defaults.ts": 4,
 		"src/core/section/record/record_info.ts": 4,
 		"src/core/section/record/refresh_data.ts": 4,
-		"src/core/section/record/save_component.ts": 6,
+		"src/core/section/record/save_component.ts": 5,
 		"src/core/section/record/stored_members.ts": 1,
 		"src/core/section/record/temporal.ts": 2,
 		"src/core/section/record/temporal_store.ts": 7,
@@ -655,7 +654,6 @@
 		"src/core/security/root_password_reset.ts": 2,
 		"src/core/security/scope_ledger.ts": 2,
 		"src/core/security/search_element_grant.ts": 3,
-		"src/core/security/secret_value.ts": 1,
 		"src/core/security/security_cache.ts": 3,
 		"src/core/security/session_gate.ts": 1,
 		"src/core/security/session_media.ts": 1,
@@ -684,7 +682,7 @@
 		"src/core/tm_record/relation_snapshot_shape.ts": 1,
 		"src/core/tm_record/tm_note_create.ts": 2,
 		"src/core/tm_record/tm_record.ts": 2,
-		"src/core/tools/babel.ts": 5,
+		"src/core/tools/babel.ts": 4,
 		"src/core/tools/background.ts": 1,
 		"src/core/tools/config.ts": 1,
 		"src/core/tools/csl_json.ts": 2,
@@ -800,7 +798,6 @@
 		"src/diffusion/jobs/schema.ts": 2,
 		"src/diffusion/jobs/sse.ts": 1,
 		"src/diffusion/jobs/target_fence.ts": 1,
-		"src/diffusion/parsers/item_bridge.ts": 1,
 		"src/diffusion/parsers/parser_date.ts": 2,
 		"src/diffusion/parsers/parser_helper.ts": 4,
 		"src/diffusion/parsers/record_slot.ts": 1,
@@ -893,7 +890,6 @@
 		"tools/tool_numisdata_acquisition/server/lib/extraction/parser-utils.ts": 5,
 		"tools/tool_numisdata_acquisition/server/lib/sources/biddr/identifiers.ts": 1,
 		"tools/tool_numisdata_acquisition/server/lib/sources/biddr/lot-parser.ts": 1,
-		"tools/tool_numisdata_acquisition/server/lib/sources/numisbids/parser.ts": 1,
 		"tools/tool_numisdata_acquisition/server/lib/sources/sixbid/api.ts": 2,
 		"tools/tool_ontology/server/tool_ontology.ts": 2,
 		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": 2,
@@ -910,8 +906,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 906,
-		"total": 3875
+		"files": 902,
+		"total": 3865
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -928,7 +924,6 @@
 		"src/ai/agent/egress.ts": [
 			"exports:EGRESS_GATED_READ_TOOLS",
 			"exports:EGRESS_STRUCTURE_EXEMPT",
-			"exports:collectSectionTipos",
 			"exports:defaultAgentEgressEnv"
 		],
 		"src/ai/agent/egress_door.ts": ["exports:WITHHELD_ANSWER", "exports:sealIsValid"],
@@ -1227,7 +1222,6 @@
 		"src/config/readers.ts": [
 			"exports:ConfigBooleanRefusal",
 			"exports:ConfigValueRefusal",
-			"exports:RETIRED_UPDATE_HOST",
 			"exports:readMap",
 			"exports:warnRetiredUpdateHost"
 		],
@@ -1362,9 +1356,7 @@
 		"src/core/api/process_health.ts": ["exports:resetProcessPoisonForTests"],
 		"src/core/api/proxy_body_limits.ts": [
 			"exports:API_BODY_LIMIT_BYTES",
-			"exports:MIB",
-			"exports:UPLOAD_BODY_LIMIT_BYTES",
-			"exports:proxyLimitBytes"
+			"exports:UPLOAD_BODY_LIMIT_BYTES"
 		],
 		"src/core/api/request_budget.ts": ["exports:REQUEST_BUDGET_KEYS"],
 		"src/core/api/static_asset.ts": [
@@ -1792,7 +1784,6 @@
 			"types:DdoMap"
 		],
 		"src/core/concepts/geo_coordinate.ts": ["exports:parseCoordinate"],
-		"src/core/concepts/item_value.ts": ["exports:namesNoItemId"],
 		"src/core/concepts/locator.ts": [
 			"exports:DEFAULT_LOCATOR_KEY_PROPERTIES",
 			"exports:LOCATOR_KEY_DELIMITER",
@@ -4410,7 +4401,6 @@
 		"src/core/section/record/save_component.ts": [
 			"exports:ExternalWriteRefused",
 			"exports:applyUpdate",
-			"exports:getIdFromKey",
 			"exports:normalizeItemId",
 			"exports:ontologyTldRefusal",
 			"types:AppendImportOptions"
@@ -4629,7 +4619,6 @@
 			"exports:searchElementGrant",
 			"exports:searchGrantMembers"
 		],
-		"src/core/security/secret_value.ts": ["exports:isSecretComponent"],
 		"src/core/security/security_cache.ts": [
 			"exports:bumpSecurityGeneration",
 			"exports:currentSecurityGeneration",
@@ -4760,8 +4749,7 @@
 			"exports:BABEL_INVALID_RESPONSES",
 			"exports:babelErrorIn",
 			"exports:decodeBabelEntities",
-			"exports:sanitizeBabelResult",
-			"exports:stripTagsAllowing"
+			"exports:sanitizeBabelResult"
 		],
 		"src/core/tools/background.ts": ["exports:resetBackgroundJobs"],
 		"src/core/tools/config.ts": ["exports:getToolClientConfig"],
@@ -5309,7 +5297,6 @@
 		],
 		"src/diffusion/jobs/sse.ts": ["exports:formatElapsed"],
 		"src/diffusion/jobs/target_fence.ts": ["exports:RUNNER_POOL_MIN"],
-		"src/diffusion/parsers/item_bridge.ts": ["exports:fromItems"],
 		"src/diffusion/parsers/parser_date.ts": ["exports:ddDateToUnix", "exports:formatDdDate"],
 		"src/diffusion/parsers/parser_helper.ts": [
 			"exports:cleanupFormatting",
@@ -5829,9 +5816,6 @@
 		],
 		"tools/tool_numisdata_acquisition/server/lib/sources/biddr/lot-parser.ts": [
 			"exports:BIDDR_TITLE_PREFIX"
-		],
-		"tools/tool_numisdata_acquisition/server/lib/sources/numisbids/parser.ts": [
-			"exports:parseNumisbidsTotalPages"
 		],
 		"tools/tool_numisdata_acquisition/server/lib/sources/sixbid/api.ts": [
 			"exports:parseSixbidSearchUrl",

@@ -17,6 +17,8 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Published texts composed from several fields keep every field in every language.
+    - A publication field that asks for the first date of a record publishes only that one.
     - An export asked through the API without a selection of records is refused
     - The nightly media backup copies linked media folders, and fails when the media volume is not mounted.
     - A quality folder that is a symbolic link is no longer used.
@@ -51,6 +53,12 @@ Merged since the last release; these ship with the next one.
 ### For users
 
 #### Security
+
+- **The oral history widgets no longer show recordings and terms outside your projects.**
+
+    The *descriptors* and *media icons* blocks of an interview listed the terms and the duration of every linked recording, also of recordings and terms in projects the user cannot open. Those now read *restricted*, as in the lists. Publications and exports leave them out.
+
+    Wire contract: `WC-2026-12-23-relation-cell-targets`.
 
 - **The activity figures of an area no longer count records of other projects.**
 
@@ -379,6 +387,210 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A saved auction page is imported under its own sale.**
+
+    In *Numisdata acquisition*, the address of the first saved page stayed in the URL field, so a
+    second page was imported with its lots linked to the first sale's Auction. The field now follows
+    the file you choose (an address you typed is never changed), and the tool refuses a page that is
+    not from the sale of its URL. A saved page that is one of several now says how many pages of the
+    listing it does not hold. Lots imported before are not changed: if you imported several saved
+    pages one after another, check that their Auction is the one their web address names.
+
+    Wire contract: `WC-2026-12-23-acquisition-one-auction-per-sale`.
+
+- **One link to a section that is wrongly defined no longer stops a form, a list or a term from opening.**
+
+    When a record named a speaker, an index term, a related term or a coin of a section whose table is wrong in the ontology, the whole page answered an error. That link now shows as blank, like a link to a deleted record, and the rest opens. Opening the wrong section itself still says what is wrong with it.
+
+    Wire contract: `WC-2026-10-28-section-definition-defects`.
+
+- **An editor whose field was taken over by another user is told while still typing.**
+
+    With field locking on, the holder of a field could lose the lock, and the page ignored the server's answer that somebody else was editing it. Both users then wrote over each other. The page now shows the notice of the field in use when that answer arrives, at most 45 seconds later.
+
+- **The delete dialogs say what happens to the published copy.**
+
+    They offered a *Delete diffusion records* box that had no effect. The box is gone from the record, list and portal dialogs, and a line says what the engine does: deleting a record always withdraws its published copy; *Delete data* empties the record and leaves the published copy online until it is published again.
+
+- **Typed coordinates are read whole, or refused, and are kept while the map loads.**
+
+    A coordinate typed with a decimal comma (41,3874) was stored as 41 while the field went on showing the full value. Latitude, longitude, zoom and altitude now accept a comma or a point, and the field shows the value that will be stored. Text that is not a number, or a latitude or longitude out of range, is marked as an error and is not taken. A coordinate typed before the map finished loading is no longer replaced by the stored one, and after a refused save the Save button works again.
+
+- **A marker or shape deleted from the map is deleted from the record.**
+
+    In a geolocation field a shape removed with a right click, or with the bin tool while another layer was selected, disappeared from the map and stayed in the record, and it was still published. Deleting, cutting and drawing now change the layer the shape belongs to.
+
+- **Opening the graph of a record saves what is being typed first.**
+
+    The *Graph* button of the inspector closed the form without saving or asking. The text was lost, and on return the page could show it as if it were stored. The form is now saved first; if something cannot be saved, the usual question about unsaved changes appears and *Cancel* keeps the form.
+
+- **Object identification finds matches by date ranges and durations.**
+
+    A rule that compares dates looked only at a start date. On a field that stores a duration it found nothing, and on one that stores a range it missed records whose range began earlier and covered the date. Each kind of date is now searched in the form it is stored.
+
+    Wire contract: `WC-2026-12-23-identify-answers-what-it-compared`.
+
+- **The dialog that links a drawing of an image to a term opens again after its first use.**
+
+    Once an image record held one term linked to a drawing, the draw button of the text did nothing for any mark of that record. The dialog, and the one for references, now open and list the linked terms. A term with no name in the current data language is shown in another language, or by its section and number when it has none.
+
+- **The media import reads the names of .mp4 and .mp3 files.**
+
+    In *Import files*, the filename rules ignored any file whose extension has a digit or five
+    letters (`.mp4`, `.mp3`, `.pages`): with *Prefix indicates id*, `73.mp4` created a new record
+    instead of going to record 73, *Same name same record* gave each file its own record, and the
+    `-A`/`-B` suffix was not applied. These files now follow the same rules as the others. Recordings
+    imported before with those options are in the records the import created: check them, and revert
+    the run if needed. The manual now also says that a value typed in the Values form replaces that
+    field on every record of the import.
+
+    Wire contract: `WC-2026-12-24-import-filename-extension`.
+
+- **Imports no longer lose part of a value without saying so.**
+
+    - **Zotero**: names lost their particle and suffix ("Vincent van Gogh" was stored as "Vincent Gogh",
+      "King Jr." as "King"). They are now stored whole; import the same references again to correct the
+      records.
+    - **MARC21**: text in angle brackets in a formatted-text field (`lacks <title page>`, `<http://…>`) was
+      read as markup: it was not shown, and it could cut off the rest of the note. It is now kept as text.
+    - **CSV**: a date or number cell whose item has none of the fields the component reads
+      (`[{"value":"1990"}]` in a date) emptied the field and was counted as updated. It is now refused.
+    - **CSV**: digits in brackets in a text column (`[1987]`) are read as a list and lose the brackets. The
+      report and the check before importing now say so, with the form that keeps them.
+
+    Wire contract: `WC-2026-12-23-import-reports-count-everything`.
+
+- **The list of a term’s indexations shows web addresses, maps, JSON and widget columns.**
+
+    A column with a web address, a map position or an information widget was always empty in that list, and a JSON column showed `[object Object]`. They now show the same text as the other lists. A column of a component this version does not know is reported as an error instead of shown empty.
+
+    Wire contract: `WC-2026-12-06-indexation-grid-column-gate`.
+
+- **Searching a JSON field for *not empty* no longer finds emptied fields.**
+
+    After the content of a JSON field was removed, the record was found both by *empty* (`!*`) and by *not empty* (`*`), and also by *different from* (`!=`). It is now found by *empty* only.
+
+    Wire contract: `WC-055`.
+
+- **New and Duplicate open the new record also from a filtered list.**
+
+    With a search active, the page looked for the new record inside the search. A blank record does not match it, so the form showed *No records found* although the record had been created, and a second press created another one. The new record now opens, and the list keeps its search when you go back.
+
+- **Set Original / Copy keeps the copies already linked to a coin.**
+
+    In the *Order coins* tool, **Set Original / Copy** replaced the equivalences of each original
+    with the copies selected at that moment, so linking one more copy erased the earlier links,
+    and selecting only an original erased all of them. The selected copies are now added to the
+    links the coin already has. Links lost before can be restored from the
+    [Time machine](./using/tools/using_time_machine.md) of the original's equivalents field.
+
+- **In Korean, Chinese and Japanese a period of three months no longer reads as "March".**
+
+    The word for a number of months was the calendar word (3 월, 3 月). Periods now say 3 개월, 3 个月 and 3 か月, on screen and
+    in published data.
+
+- **A link picker no longer hides records behind filter boxes nobody unticked.**
+
+    Each browser remembered the ticked boxes of a picker's filters, so a value or a section added later came up unticked and its records were left out without a word. The browser now remembers only the boxes you untick. Boxes unticked before this version have to be unticked once more.
+
+- **A linked record can be dragged to another field whatever that field already holds.**
+
+    Dragging a row from one portal to another was refused when the target held an item with the same internal number, which is the usual case for two fields with one link each. The page then sent the refused link again before every later change of the target field, and nothing in it could be saved until the page was reloaded. The dragged link now gets its own number in the target field.
+
+- **A related field placed on a printed page shows the related record, not the record that has the same number.**
+
+    In the Print tool, a field reached by opening a relation and dropped into a cell or onto the page printed the value of whichever related record had the same id as the printed one. It now prints the relation with that field as its column. A saved template with such a cell is corrected when you open it; save it to keep the correction, and check sheets printed with it before. Dropping a field on a table no longer replaces its default columns either. See [Print](./using/tools/using_print.md).
+
+- **Free text on a printed page keeps words in angle brackets.**
+
+    In the Print tool, a text cell with `<sic>` or `<illegible>` lost those words the next time the page was drawn, and on paper. They now stay as typed. A text saved by an earlier version cannot be told from old markup: if the words are missing, type them again and save the template. See [Print](./using/tools/using_print.md).
+
+- **Propagate Add, Delete and Replace work on records that already hold values.**
+
+    The tool applied the value together with the internal item numbers of the record it was
+    composed on. **Add** was refused on most records that already held another value,
+    **Delete** left the value in place wherever a record held it at another position and still
+    reported success, and **Replace** could leave the label or qualifier of the old value
+    attached to the new one, or drop it although the value had not changed. The value is now
+    matched by what it says, never by its number. If you ran a Delete over text, date, number or
+    link fields, search for the value again: some records may still hold it.
+
+- **A radio button field keeps one option when a tool or the assistant writes it.**
+
+    Adding an option to a radio button field from outside the form (the *Propagate* tool with *Add*, the assistant, an import) stored a second option that no page showed. The new option now replaces the stored one, and *Propagate* refuses *Add* on these fields. The same applies to the model field of a thesaurus term.
+
+    Wire contract: `WC-2026-09-03-monovalue-insert-replaces`.
+
+- **Import RDF writes texts without a language in the language it shows.**
+
+    The *Default language* selector showed the language of the interface, but texts without a language
+    tag were written in your data language: with the interface in English and the data in Spanish,
+    English texts were stored as Spanish. The selector now starts at your data language, lists every
+    data language of the installation, and what it shows is what is written. It no longer changes the
+    languages of your session. Texts imported before are not changed: if your two languages differed,
+    check the language of the imported texts.
+
+    Wire contract: `WC-2026-12-24-rdf-import-named-language`.
+
+- **Import RDF keeps the valid links of a term when another of its fields is refused.**
+
+    When a linked term (a mint, for example) was created from its own page, one field the ontology maps
+    wrongly made the import drop every record that term links, and a later import did not add them. Only
+    the refused field is skipped now. A page that repeats one very long address many times is refused
+    instead of using up the server's memory.
+
+- **Saving many changes to one field in a single request no longer holds up the whole server.**
+
+    A save that replaced or removed many items at once went back over every item already released for each new change, so a request with thousands of changes could keep the server busy for minutes while everyone else waited. Each released item is now noted once. What is stored is the same.
+
+- **The *new record* button of a drop-down list is shown to users who may create records.**
+
+    The **+** button beside a drop-down list (*select*), which creates a record in the list of values and chooses it, was never shown. It is now shown when your profile lets you create records in that list of values.
+
+    Wire contract: `WC-2026-11-10-add-new-element-create-gate`.
+
+- **Seeing the latest changes of a record no longer frees the field you are editing.**
+
+    With field locking on, the history lists of the inspector released the lock of the field being edited each time they loaded, also after every save. Another user could then open the same field, and the last one to save replaced the text of the other.
+
+    Wire contract: `WC-2026-11-28-tm-bulk-label-read`.
+
+- **A transcription is followed to its real end, and never mixes recordings or languages**
+
+    - An on-premise transcription of more than half an hour is no longer given up: the server waits for it and saves the text.
+    - An on-premise engine also fills a language whose text you deleted. Before, it refused when another language had text.
+    - When an on-premise run ends, changes you have not saved in the editor are kept. The tool tells you the transcription was saved. Before, the editor was reloaded and they were lost.
+    - A second window on the same recording no longer stays on "Processing" when the run ends.
+    - A browser run says "Transcription completed" only once the text is saved.
+    - **Cancel** also works while the audio is being prepared. Before, the run went on.
+    - An interrupted transcription is offered only for the same recording. Before, the text of a replaced file could be added to the new one. Runs interrupted before this update are not offered, because they do not say which recording they belong to.
+    - A language the speech models do not know is refused. Before, the recording was transcribed as if it were English. More languages are known, such as Swahili and Yoruba.
+    - When both speaker models are downloaded, a failure of either one is shown.
+
+- **The Local AI translator translates every value of a field, and an empty source is said to be empty.**
+
+    In a field with several values only the first one was translated, and the tool reported a completed translation. All of them are now translated and saved together, or none if one fails. When the source language holds no text, both translation tools now say that nothing was saved instead of *Translation completed*. A source holding only blank values no longer empties the target language when it is translated with Babel. See [Translate a field](./using/tools/using_lang.md).
+
+- **Automatic translation keeps `<`, `>` and `&` as they are written.**
+
+    A text with a `<` followed by a letter or a number (`weight <5 g`, `<unknown mint>`) was cut at that point by the Babel engine, and the cut text was saved as a completed translation. The Local AI translator saved `&` as `&amp;` in short-text fields such as a title, and turned `C<AES>AR` into something else. Both engines now save these characters as written. Translations made before this version are not repaired: check those of texts that hold such characters. See [Translate a field](./using/tools/using_lang.md).
+
+- **Two translations started together no longer mix or overwrite each other.**
+
+    With the Local AI translator, pressing the button of a second language while the first was still being translated could save the first language's text in the second. Translations now wait their turn. In both translation tools a second click on the same language starts nothing until the first run ends, so a correction typed after it is not overwritten. See [Translate to many languages](./using/tools/using_lang_multi.md).
+
+- **The thesaurus tree shows a new child in a long list, and recovers from a read that failed.**
+
+    A term added under a parent with more children than one page was created but not shown, and the pages already opened were folded away: both now stay on screen. "Show more" and the expand arrow work again after a failed read. The arrow follows the descriptors of a term, so it no longer disappears while terms are still to load, nor stays over a term that only has non-descriptors. The non-descriptors panel stays open when the term is saved. Deleting a root term closes the dialog and removes the term. A list of indexations that could not be read shows the error and reads again, instead of staying empty.
+
+- **In the thesaurus tree, a term whose save failed keeps its editor and the typed text.**
+
+    The tree showed the new text as if it were stored, closed the editor and lost what was typed. The label now stays as it is stored, and the editor stays open with its error until the save succeeds.
+
+- **What is typed while the same field is being saved is no longer lost.**
+
+    On a slow connection an editor could save a text and go on typing. When the first save was answered, the later text was treated as saved too: the Save button did nothing, no warning appeared on leaving, and the text was gone. The field now keeps what the save did not carry, saves it next and warns until it is stored. A first text whose save was refused is also no longer stored twice when it is saved again. A link that the server refuses for good is also no longer kept: it stayed in the page, counted against the field's limit and was sent again before every later change of the field, which was then refused with it.
+
 - **Lots imported one by one from the same sale link to one Auction record.**
 
     With sources that print no auction number, importing single lots of one sale created a new Auction record for each lot. All of them now use the code of the sale, which the review screen shows. Auctions already created are left as they are: review the ones whose code belongs to a lot. The tool also says when a listing has more pages than it reads.
@@ -694,7 +906,7 @@ Merged since the last release; these ship with the next one.
 
 - **The web version of a recording carries every microphone.**
 
-    A recording with one audio track per microphone was converted with the first track alone, so the other speaker was not heard, nor transcribed. The tracks are now mixed. Tracks that declare another language than the first are not mixed, and the upload shows a note with how many were left out. Recordings converted before need their versions built again.
+    A recording with one audio track per microphone was converted with the first track alone, so the other speaker was not heard, nor transcribed. The tracks are now mixed. Tracks that declare another language than the first are not mixed, and the upload shows a note with how many were left out. A track in a format the server cannot read (the spatial audio of some phones) no longer makes the conversion fail: the other tracks are used. **Conform headers** refuses a file it would lose such a track from, and says why. Recordings converted before need their versions built again.
 
     Wire contract: `WC-2026-12-23-av-tracks-not-mixed-notice`.
 
@@ -1265,9 +1477,9 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-numisdata-widgets-locator-law`, `WC-2026-11-28-locator-id-int4`.
 
-- **Appending a large CSV column of links or values onto records that already hold many no longer slows the import to a crawl.**
+- **Appending a large CSV column of links, values or text onto records that already hold many no longer slows the import to a crawl.**
 
-    An import in append mode checked every new link or value against everything the field already held by copying and rescanning the whole list once per new entry, so the time grew with the square of the field's size. Each entry is now checked once against an index of what is already there. The result is the same: the same entries are added, the same duplicates are skipped, and a duplicate still points to the item it repeats.
+    An import in append mode checked every new link or value against everything the field already held by copying and rescanning the whole list once per new entry, so the time grew with the square of the field's size. Each entry is now checked once against an index of what is already there. Long text fields, where each new paragraph was looked for in the whole text again, and fields with translations are covered too. The result is the same: the same entries are added, the same duplicates are skipped, and a duplicate still points to the item it repeats.
 
 - **Lists with choice fields stay fast while other people are saving, and their labels follow edits to the terms they show.**
 
@@ -1676,6 +1888,40 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **An outside AI model no longer receives restricted text through a computed field, an inverse reference or a list label.**
+
+    The assistant refused an answer that named a restricted section, but some values do not name the record they come from: the terms shown by an information widget, the records listed as pointing at this one, the label of a select. They could reach an outside model. The check now covers the section each of them is read from. Asking whether an index or a list of children is empty is checked in the same way, because it is a question about the records that point here. When a value does not say its source, every section its field can read is checked, so a read may be refused for a section the field only could show. Assistants running on a local model are not affected. See [privacy and security](./administration/ai/assistant/privacy_and_security.md#the-egress-gate).
+
+    Wire contract: `WC-2026-12-23-ai-egress-hop-targets`.
+
+- **The server refuses to start when `DEDALO_SECTION_USERS_TIPO` is not `dd128`.**
+
+    The manual said that this key moved the users section. The accounts are always kept in `dd128`: another value only took away the protections of that section, so a user with read access to it could list every account of the installation. Any other value now stops the server at start, naming the key. Remove the line from `../private/.env`; an unset or empty key means `dd128`.
+
+- **Terms kept from a deleted hierarchy can no longer be taken over by re-creating it.**
+
+    Deleting a hierarchy keeps its terms. A user who could edit hierarchy records but had no access to those terms could create the hierarchy again and get write access to them. Now this needs a global administrator, or a user who may already edit those terms and models. Activating a hierarchy with a new TLD works as before. See [the hierarchy tool](./using/tools/using_hierarchy.md#options).
+
+    Wire contract: `WC-2026-11-10-hierarchy-rebuild-ownership`.
+
+- **A hierarchy set up by root no longer gives the shared User profile write access.**
+
+    When root or the installer set up a hierarchy, every user with the same profile as root (in a new installation, the *User* profile) could edit its terms and models. Now root's setup changes no profile, and the result says so: give access in **Profiles**. Access already granted stays as it is: check the *User* profile on existing installations. If any other user sets up a hierarchy and their own access cannot be saved, the installation result now says so. See [the hierarchy sections](./core/ontology/hierarchy.md).
+
+    Wire contract: `WC-2026-11-10-hierarchy-rebuild-ownership`.
+
+- **Restoring media from a backup no longer reopens media unpublished since.**
+
+    The nightly copy held the files that say which media anyone may open, and the documented restore put the old ones back: the media of a record unpublished or deleted after that night was public again. The nightly copy no longer includes them, and the manual gives the [restore command](./administration/backup.md#backup-of-media-files) that leaves them out of the copies you already have. If you restored media before this release, run **Rebuild media index** in Maintenance once.
+
+- **The password recovery screen no longer tells an anonymous visitor whether an account exists.**
+
+    Asking for a recovery code always answered the same, but the second step did not: after five wrong codes a request made for a real account said "too many attempts", and one made for an unknown name kept saying the code was invalid. Both now answer the same messages after the same number of tries, and cost the server the same check.
+
+- **Site builder: the pairing script now runs as the engine account and refuses root.**
+
+    The manual and the script told the operator to run `scripts/site_builder_pair.ts` with `sudo`, inside a checkout that the engine service account can rewrite. The script now runs as that account and refuses root, which only reads the credential and pipes it in with `--token-stdin` ([the command](./administration/site_builder.md#5-pair-the-engine)).
 
 - **An outside AI model can no longer test values in a restricted section through a link field that also points to a public one.**
 
@@ -3094,6 +3340,182 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **The configuration migration from v6 points the update servers at the v7 ones.**
+
+    A v6 configuration names `master.dedalo.dev` in `CODE_SERVERS` and `ONTOLOGY_SERVERS`, and the migration copied it unchanged. That server updates v6 installations only, so the migrated v7 installation could get no code, security or ontology update, and nothing said why.
+
+    The migration now writes the official v7 server (`master7.dedalo.dev`) in those entries and carries your own mirrors unchanged. **If you migrated with an earlier beta**, check both keys in `../private/.env`: while an entry names the v6 server, the log has one line at startup with the address to write ([Hand-set keys](./install/migrating_from_v6.md#52-hand-set-keys)).
+
+- **Published texts composed from several fields keep every field in every language.** *(action needed)*
+
+    A published column that joins several fields could lose or mix some of them:
+
+    - a code without language beside a translated name was missing from the translated rows, and an untranslated
+      language showed the code alone;
+    - the titles of a relations column (`parser_map::custom`) joined every translation: *"Ánfora, Amphora"*;
+    - a list of people composed as *name surname* and then merged came out as one entry, *"Ana Ruiz | Luis Gil, "*;
+    - a value that its parser left empty (an empty paragraph, the ancestors of a root term) was published unparsed.
+
+    Each language now shows every field: its own text, else the one without language, else the main language's. **Publish
+    again** the sections whose columns use `text_format`, `parser_map::custom` or `merge`: the published tables keep the
+    old texts until then. See [diffusion parsers](./diffusion/parsers.md).
+
+    Wire contract: `WC-2026-12-24-diffusion-composed-cells`.
+
+- **A publication field that asks for the first date of a record publishes only that one.** *(action needed)*
+
+    `parser_date::string_date` and `parser_date::unix_timestamp` publish the first stored date unless their `keys` option
+    names others. On a record with several dates they published all of them, and a field asking for the second date
+    published nothing. **Publish again** the sections whose dates use these parsers and hold more than one date. Records
+    with one date are not affected. See [publishing a date](./diffusion/parsers.md).
+
+    Wire contract: `WC-2026-12-24-diffusion-date-keys`.
+
+- **A map whose drawn shapes were erased publishes the record's point again.**
+
+    A text field that publishes the shapes of its map (`get_geojson_data`) published an empty layer when every shape had
+    been erased, or when a map tag was inserted and nothing was drawn. It now publishes the record's own point, or nothing
+    when there is none, like the other map fields.
+
+- **Docker: raised request-body limits, and other edits of the nginx site, survive an image update.**
+
+    The manual told you to raise the limits inside the generated nginx site, and the next image update wrote the default limits back without a word. Set `DEDALO_PROXY_BODY_LIMITS` in `.dedalo.env` and run `./deploy/dedalo-image-update.sh --site`: the site is rendered with those limits, now and at every update ([how](./install/docker.md#configuration)). An update no longer replaces a generated site that was edited; the first one after 7.0.0-beta.10 cannot tell, so it keeps the previous file as `nginx.docker.generated.conf.replaced`.
+
+- **Docker: after an image update or its rollback, the web server follows the media rules of the version that runs.**
+
+    The script that copies the media rules knows the rules of one release, and the nginx container keeps the one it started with. After an update that changed only that script, nginx kept the previous rules, and a later change of the media access mode did not reach it. After a rollback, the older engine met the newer script, and from the next start of nginx published media was hidden from visitors. An update now recreates nginx when the script changed, and a rollback brings the previous script back or says what to do. The steps for [rolling back by hand](./install/docker.md#rolling-back-by-hand) include the checkout, the site and nginx.
+
+- **A failed name lookup no longer empties published values from an external service.**
+
+    When the server could not resolve the name of an external service such as Zenon, it treated the fault as a blocked address. A publication then wrote the record with that value empty, and editors were told to ask an administrator. It is now an outage like any other: the request is retried, the previously published row is kept and the publication report names the record. An address that is refused stays a configuration error.
+
+    Wire contract: `WC-2026-11-13-external-outage-keeps-previous-row`.
+
+- **Comparing records with thousands of values no longer stalls the server.**
+
+    Object identification compared every value of one record with every value of the other. A few records with thousands of dates or numbers could hold the server for many seconds. The work now grows with the number of values, it counts towards the limit of a request, and a run you cancel stops during its last step too, keeping the groups it found.
+
+- **A job deadline of more than 24 days no longer stops every job at once**
+
+    A `DEDALO_JOB_DEADLINE_*` value above 2147483 seconds stopped each job of that lane as soon as it started. Such a value is now respected.
+
+- **Texts in every language with a two-letter code are imported, published and transcribed under it.**
+
+    Dédalo knew the two-letter code of 28 languages only. Now it knows it for every language that has one. An RDF import finds the texts in, for example, Estonian or Korean; an RDF publication with texts in them is no longer refused; and an XML publication names the element of each language by that code (`et`, `ko`). If a program reads the published XML in one of these languages, check the element name it expects, and publish again so that all the files use the same one.
+
+    Wire contract: `WC-2026-12-23-diffusion-published-values`.
+
+- **A power loss no longer blocks the renewal of the local certificate.**
+
+    The renewal left a lock behind that names a process number. After a restart another program could have that number, and every renewal was refused until the certificate expired. Two runs could also take over the same abandoned lock. The refusal now names the lock and how to clear it.
+
+- **A maintenance panel that could not read its state, or whose action was refused, says so.**
+
+    A panel whose value could not be read was drawn as if the value were empty: "Data format is updated", no area denied, every tool active, each with its button working. It now shows the error and a Reload button, and nothing to press until the value is read. Update data and Make backup print the server's reason for a refusal (the backup that is missing, the folder that cannot be written) in the panel, and say when it is not known whether the run started. Check configuration lists what its audit found, body limits of the web server and languages published against the policy included, and its card turns red. Leaving Make backup in the map view with its file list open no longer repeats an error every two seconds until the page is reloaded.
+
+- **The nightly media backup fails when the images are missing, instead of dropping the copies that hold them.**
+
+    When a media folder on its own volume (for example `image`) was not mounted at a restart, the server created its empty subfolders on the bare mount point, and the backup took them for content. Every night then succeeded without images, and after fourteen nights no copy held any. The backup now looks for files, fails, raises the backup alarm and keeps the earlier copies ([Backup of media files](./administration/backup.md#backup-of-media-files)).
+
+- **The media control panel no longer says that a web server reload applies a new access mode.**
+
+    On a host set up by hand before 2026-10-12 (the single-unit set), the message after a mode change asked only for
+    `nginx -s reload`. The site serves root's copy of the media rules, so the reload read the previous rules again: after
+    turning the protection on, the media stayed public. The panel and the manual now ask for the refresh of that copy.
+    **If you changed the mode on such a host with a reload alone, refresh the copy**: see
+    [Changing the media access mode](./install/production.md#changing-the-media-access-mode).
+
+    Wire contract: `WC-2026-12-17-media-control-served-copies`.
+
+- **An image folder with a dot in its name no longer hides published media.**
+
+    With a folder such as `/image.v2` in `DEDALO_IMAGE_FOLDER`, the script that copies the media rules to the web server refused the correct rules. The Docker stack then hid published media from visitors, and on other servers a change of the media access mode did not arrive.
+
+- **Moving fields into a portal leaves the history of qualifiers that stay.**
+
+    A *move to portal* definition may map a qualifier field that two fields share. On a record where only the field that stays has qualifiers, the qualifiers stayed, but history rows recorded under the qualifier field itself were moved to the new record. They now stay with the qualifiers.
+
+- **Repairing observer mirrors from the maintenance area records who pressed the button, and lists the mirrors it could not check.**
+
+    The repair wrote its Time Machine rows and "modified by" as the superuser, whoever ran it; they now name the administrator who did. A mirror whose definition the engine cannot apply was left out of the report, which then said everything agreed: it is now counted and listed as unresolved. The repair an update runs by itself is still recorded as the system's.
+
+- **Saving a user profile keeps the permissions the form cannot show.**
+
+    Permissions on denied areas, excluded fields or ontologies that are not installed have no row in the profile form. Saving any other change of the profile deleted them, so removing an area from the deny list did not bring its access back. They are now kept as they were.
+
+- **Propagating a very long list of values no longer stops the server.**
+
+    **Add** and **Delete** compared every value sent with every value stored, so one request
+    with thousands of values could keep the server from answering anyone for minutes. The
+    comparison now takes time in proportion to the list, and the length of the list counts
+    against the request's work budget (`SERVER_REQUEST_WORK_UNITS`).
+
+- **Publication host: a lost audit trail is reported, not sealed as intact.**
+
+    When the agent's current audit trail (`audit.jsonl`) was lost and created again empty, or replaced
+    by a restore, the hourly check still answered *intact*, and the next rotation sealed the gap as a
+    normal month. The check now prints `BROKEN` and fails the timer's unit, and the gap stays recorded in the sealed
+    segment. See [the operations guide](./install/publication_host_operations.md).
+
+- **Publication host: a file with a very long name no longer stops `provision apply`.**
+
+    A file with a name near the system's 255-byte limit in the directory of web server contributions
+    made every `provision apply` on that host fail while removing it. It is now removed like any other
+    stray file.
+
+- **Publication host: a service account that belongs to the engine's group is refused.**
+
+    On one machine, the group named in `engine_group` opens the agent's control socket. If the agent's
+    account or an API's account had been added to it by hand, the public API's processes could open that
+    socket too, and `provision check` said nothing. The check and the apply now refuse it and print the
+    `gpasswd -d` command that takes the account out.
+
+- **The semantic search database follows the same limits and encryption setting as the main one.**
+
+    The connection to the vector database ignored `DB_SSLMODE`, `DB_STATEMENT_TIMEOUT_MS` and the wait for a free connection, and its statements were not timed. A slow search could hold a request without end. All four now apply, and its slow statements appear in the log with the mark `[vector store]`. Building an index is exempt from the time limit, as other maintenance is.
+
+- **Pressing Enter in a user's *Records* filter no longer stores the list twice.**
+
+    The first list typed for a section could be saved as two lists when Enter was pressed on a slow connection. The form then edited one of them and the engine applied both, so a list narrowed or cleared later still gave access to the first set of records. If a user reaches records the form does not show, clear that section's row, save, reload and repeat until it stays empty.
+
+- **Manual: removing one of several instances no longer leaves the web server unable to start.**
+
+    The steps for [removing an instance](./install/multi_instance.md#removing-an-instance) now include the files all instances share: the nginx media map, the catch-all site and, on Debian and Ubuntu, `a2dissite`. [Installing by hand](./install/manual_install.md#manual-host_units) now says when a shared systemd unit may be replaced: only once every other instance has the unit settings of the same release.
+
+- **The settings reference says what several keys really do.**
+
+    Corrected in the [settings reference](./administration/configuration/config.md) and in the sample configuration:
+
+    - `DEDALO_MEDIA_ACCESS_MODE` and `DEDALO_MEDIA_PUBLIC_QUALITIES`: on **Apache too**, a change protects or opens nothing until root's copy of the rules is [refreshed](./install/production.md#changing-the-media-access-mode). If you changed either on Apache and did not refresh the copy, do it now.
+    - `DEDALO_AR_EXCLUDE_COMPONENTS` hides a component from the permissions tree; it does not block access. Revoke the grants first.
+    - `MEDIA_PATH`: on a production installation, mount another volume at a media type directory; do not link it, because the service cannot write behind the link. Media kept in the old `<install dir>/media` place is moved in two steps: move the directory **and** set the key. The code update and the start-up warning now say so too.
+    - `DEDALO_MAGICK_PATH` is the program (`/usr/bin/magick`), not its directory.
+    - `DEDALO_LOCK_COMPONENTS` is on by default, and `DEDALO_NOTIFICATIONS` has no effect.
+    - `DEDALO_SESSION_CACHE_EXPIRE` is only shown. Abandoned uploads are collected after 24 hours and finished ones are kept.
+    - `DEDALO_MEDIA_PROCESSES_DIR`: a restart interrupts the running media jobs; they do not continue.
+    - `DEDALO_HTML_FILES_FOLDER` is reserved; the images of rich text are in `DEDALO_IMAGE_WEB_FOLDER`.
+    - `DEDALO_RAG_EMBEDDING_EGRESS` and `DEDALO_RAG_LLM_EGRESS`: a value other than `address` or `external` stops the server at start. An empty line no longer does.
+
+- **Site builder: one museum's service files can no longer lie inside another museum's folders.**
+
+    On a host with several instances, `provision check` accepted a declaration whose Dédalo checkout,
+    Bun, reviewer password file, polkit rules directory or tmpfiles directory was inside another
+    instance's workspaces or webspaces, where that instance's agent can write. It is now refused, and
+    the message names both instances and the path.
+
+- **Site builder: a webspace under /home can be written by its service.**
+
+    The service of each instance ran with all of `/home` hidden, so an instance whose webspaces are
+    under `/home` (the default place) could not write them, although its unit listed them as writable.
+    The unit now shows it exactly those directories and hides the rest of `/home`; run
+    `provision apply` to install the new unit. A Dédalo checkout, a Bun, a workspaces root, a state
+    base or a configuration base under `/home`, `/root` or `/run/user` is now refused with the reason,
+    because the units that need them cannot see them there.
+
+- **"Migrating from v6: the manual gives a remedy that works for rows that did not convert"**
+
+    A record that fails to convert does not stop the migration, and the database is then stamped 7.0.0. The guide said to run the migration again, but a stamped database is refused. It now gives the two ways that work: redo the migration from the backup the run took, or enter the listed values by hand on v7. The command it gives to search the log now also prints the records concerned. After a killed run, the guide says how to tell whether to run the migration again or only its last phases. See [After the run](./install/migrating_from_v6.md#34-after-the-run-what-to-check).
 
 - **The move_tld, move_locator and move_to_portal transforms move everything that names a record, its media files included.**
 
@@ -5686,7 +6108,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 213 entries"
+??? note "Wire contract — 217 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -5901,6 +6323,10 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-23-tm-order-applied-or-refused`
     - `WC-2026-12-23-tool-stream-session-bound`
     - `WC-2026-12-23-verify-model-unreadable`
+    - `WC-2026-12-24-diffusion-composed-cells`
+    - `WC-2026-12-24-diffusion-date-keys`
+    - `WC-2026-12-24-import-filename-extension`
+    - `WC-2026-12-24-rdf-import-named-language`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

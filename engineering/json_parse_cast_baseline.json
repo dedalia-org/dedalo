@@ -13,7 +13,7 @@
 		"src/core/api/dispatch.ts": 1,
 		"src/core/api/handlers/dd_core_api/start.ts": 2,
 		"src/core/api/json_body.ts": 1,
-		"src/core/archive/manifest.ts": 2,
+		"src/core/archive/manifest.ts": 1,
 		"src/core/archive/restore.ts": 1,
 		"src/core/area_maintenance/backup.ts": 1,
 		"src/core/area_maintenance/restore_sidecar_identity.ts": 1,
@@ -103,7 +103,7 @@
 	},
 	"summary": {
 		"files": 98,
-		"total": 135
+		"total": 134
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": ["af87924edb16"],
@@ -117,7 +117,7 @@
 		"src/core/api/dispatch.ts": ["071f56df73fa"],
 		"src/core/api/handlers/dd_core_api/start.ts": ["9016ba553294", "da209b09d392"],
 		"src/core/api/json_body.ts": ["a486ce98ad8c"],
-		"src/core/archive/manifest.ts": ["62d376af6c45", "92513b6e7413"],
+		"src/core/archive/manifest.ts": ["92513b6e7413"],
 		"src/core/archive/restore.ts": ["866cacd5bf21"],
 		"src/core/area_maintenance/backup.ts": ["b2595c854350"],
 		"src/core/area_maintenance/restore_sidecar_identity.ts": ["5341840a2fea"],

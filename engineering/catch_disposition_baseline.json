@@ -29,7 +29,7 @@
 		"src/config/env_retired_rename.ts": 3,
 		"src/config/install_state.ts": 2,
 		"src/config/legacy_dir_default.ts": 2,
-		"src/config/readers.ts": 10,
+		"src/config/readers.ts": 9,
 		"src/core/archive/restore.ts": 3,
 		"src/core/area/read.ts": 2,
 		"src/core/area_maintenance/backup.ts": 28,
@@ -329,7 +329,7 @@
 	},
 	"summary": {
 		"files": 324,
-		"total": 910,
+		"total": 909,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -390,7 +390,6 @@
 			"4fef3de8c330",
 			"6c8337bcc563",
 			"7f823ddeaa5c",
-			"85dbeb1f6622",
 			"98e050278be1",
 			"c1a74f41ef9f",
 			"e50c377e12c7",

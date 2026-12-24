@@ -154,7 +154,7 @@
 		"src/core/resolve/related_sections.ts": 1,
 		"src/core/resolve/relation_list.ts": 4,
 		"src/core/resolve/section_elements_context.ts": 1,
-		"src/core/resolve/structure_context.ts": 23,
+		"src/core/resolve/structure_context.ts": 22,
 		"src/core/retention/prune.ts": 3,
 		"src/core/search/builders/builder_references.ts": 1,
 		"src/core/search/builders/builder_relation_index.ts": 2,
@@ -258,7 +258,7 @@
 	},
 	"summary": {
 		"files": 253,
-		"total": 1322
+		"total": 1321
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -1188,7 +1188,6 @@
 			"d10c10b2e244",
 			"dfc855db1b80",
 			"e87d315bcba8",
-			"f4c03c2e4537",
 			"fa3f5caac062"
 		],
 		"src/core/retention/prune.ts": ["79688994f2a8", "94fd938107cc", "e8a2cc35604e"],

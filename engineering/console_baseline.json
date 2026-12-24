@@ -281,9 +281,9 @@
 		"src/config/config.ts": ["00c29e551af8", "322a70ea80d5", "326e75f2b65e", "813aa56cbb13"],
 		"src/config/env_retired_rename.ts": ["2d07b605e227", "86d0d96a5355", "addc62e8dee0"],
 		"src/config/instance_color.ts": ["c52ef6befd3a"],
-		"src/config/legacy_dir_default.ts": ["ab2e1c959e37", "b62e7efc26f8"],
+		"src/config/legacy_dir_default.ts": ["b62e7efc26f8", "bdffcc3636b9"],
 		"src/config/readers.ts": [
-			"24d0a0249c9b",
+			"33bea93aeea9",
 			"3e86e9fa6cfb",
 			"3ef08ecc9dd2",
 			"67c3cd67edb5",
@@ -310,7 +310,7 @@
 		"src/core/api/map_tile.ts": ["2a63f1c67c9e", "9db93b106e3c"],
 		"src/core/api/process_health.ts": ["61aea2cfb776"],
 		"src/core/api/raw_view.ts": ["3162bdb8861a", "3293dcf834b7"],
-		"src/core/archive/restore.ts": ["101bae5f9444", "4c4a2df972c2", "a4b1dc4a8ee9", "f03498f3dfbb"],
+		"src/core/archive/restore.ts": ["4c4a2df972c2", "523d5c6a963b", "a4b1dc4a8ee9", "f03498f3dfbb"],
 		"src/core/area/read.ts": ["b370e4935843"],
 		"src/core/area_maintenance/backup.ts": [
 			"2afb8cc54d86",
@@ -1028,6 +1028,14 @@
 				"tools/tool_time_machine/server/tool_time_machine.ts"
 			],
 			"reason": "P2-23 moved console lines inside publication_host_setup, upload.ts (quarantinedRefusal helper), background.ts (logTerminalState prints the thrown value whole) and tool_time_machine.ts; count per file is unchanged, only fingerprints moved; pdf_ocr, delete_record and tool_ontology_parser shrink (total 864->861)"
+		},
+		{
+			"files": [
+				"src/config/legacy_dir_default.ts",
+				"src/config/readers.ts",
+				"src/core/archive/restore.ts"
+			],
+			"reason": "same count: the warning's wording moved into a returned string, the capture's refusal reworded; no new console site"
 		}
 	]
 }
