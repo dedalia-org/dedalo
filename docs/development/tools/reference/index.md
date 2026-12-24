@@ -99,7 +99,7 @@ Section-level tools surface on the section itself. A tool's own `isAvailable(con
 
 | Tool | Purpose | Reference |
 | --- | --- | --- |
-| `tool_lang` | Automatic translation of a component's data from a source to a target language using configured external services (Babel/Google) | [reference](tool_lang.md) |
+| `tool_lang` | Automatic translation of a component's data from a source to a target language using the configured Babel service or a model in the browser | [reference](tool_lang.md) |
 | `tool_lang_multi` | Translates a source component into multiple target languages at once, delegating to tool_lang's translation logic with its own defense-in-depth gate | [reference](tool_lang_multi.md) |
 | `tool_dd_label` | Helper for authoring multi-language tool UI labels across all project languages, generating the component_json (dd1372) labels payload; UI-only | [reference](tool_dd_label.md) |
 

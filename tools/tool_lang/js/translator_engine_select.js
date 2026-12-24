@@ -6,6 +6,8 @@ import { make_activable } from '../../../core/common/js/a11y.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 import { register_error_policy } from '../../../core/common/js/error_policy.js';
 // imports
+import { request_failed, response_extension } from '../../../core/common/js/api_error.js';
+import { error_text } from '../../../core/common/js/render_api_error.js';
 import { ui } from '../../../core/common/js/ui.js';
 import { offered_models } from './browser_models.js';
 
@@ -288,5 +290,28 @@ export const model_dtypes = (model) => {
 	}
 	return model?.dtype ? [model.dtype] : [];
 }; //end model_dtypes
+
+/**
+ * SERVER_TRANSLATION_MESSAGE
+ * What a server engine's answer means to the user. A failure is the coded, translated error.
+ * A success states in `count` how many values were stored: none when the source language has
+ * no text, which is not a completed translation (RDA-1325).
+ * @param {Object} response - automatic_translation's envelope
+ * @param {Function} get_label - (key) => string|null; the tool label resolver
+ * @returns {{text: string, type: string}} ready for ui.show_message
+ */
+export const server_translation_message = (response, get_label) => {
+	if (request_failed(response)) {
+		return { text: error_text(response.error), type: 'error' };
+	}
+	if (response_extension(response, 'count') === 0) {
+		const empty = get_label('source_empty') || 'The source language has no text to translate';
+		const nothing =
+			get_label('nothing_saved') ||
+			'Nothing was saved. The existing text in the target language is unchanged.';
+		return { text: `${empty}. ${nothing}`, type: 'warning' };
+	}
+	return { text: get_label('translation_completed') || 'Translation completed', type: 'ok' };
+};
 
 // @license-end

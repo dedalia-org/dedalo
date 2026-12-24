@@ -380,8 +380,14 @@ const get_content_data_edit = async function(self) {
 				inner_html		: self.get_tool_label('copy_to_target') || 'Copy to target',
 				parent			: buttons_container
 			})
+			self.button_copy_to_target = copy_to_target
 			copy_to_target.addEventListener('click', async function(e){
 				e.stopPropagation()
+
+				// a translation is being written into the same language
+					if (self.translation_running) {
+						return
+					}
 
 				// (!) v7 data lives in `data.entries` ([{id, lang, value}]); the
 				// legacy `data.value` is undefined, which made this button a no-op
@@ -685,13 +691,26 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 			parent			: automatic_translation_container
 		})
 
+		// ONE run at a time. The buttons sit outside the panels: left active, a second click
+		// started a second run, and the first answer unlocked the panels while the second was
+		// still to overwrite the correction typed meanwhile (RDA-1488)
 		const set_panels_busy = (busy) => {
+			self.translation_running = busy
 			components_container.classList.toggle('loading', busy)
 			components_container.inert = busy
+			for (const button of [button_automatic_translation, self.button_copy_to_target]) {
+				if (button) {
+					button.disabled = busy
+				}
+			}
 		}
 
 		const click_handler = (e) => {
 			e.stopPropagation()
+
+			if (self.translation_running) {
+				return
+			}
 
 			// a panel still loading another language: its data is not that language's yet
 			if (self.main_element.lang_switch || self.target_component?.lang_switch) {

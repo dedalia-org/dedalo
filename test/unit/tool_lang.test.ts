@@ -7,7 +7,8 @@
 // Migrated to the generic `test` TLD 2026-08-19: the translated component is an opaque
 // input_text tipo, so it now names the generic `test52`.
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
 import { readTranslationCatalog } from '../../scripts/lib/ai_model_register.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { pinnedRevision } from '../../src/core/model_store/model_pins.ts';
@@ -24,6 +25,7 @@ import {
 	translateItems,
 } from '../../src/core/tools/translation.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { FakeNode, fakeElement, serveToolClient } from '../helpers/served_tool_client.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const NO_ACCESS: Principal = { userId: 999999, isGlobalAdmin: false, isDeveloper: false };
@@ -357,5 +359,215 @@ describe('resolveTranslatorConfig reads the real getToolConfig shape', () => {
 
 	test('an unknown engine is still null', () => {
 		expect(resolveTranslatorConfig({ translator_config: [entry] }, 'google')).toBeNull();
+	});
+});
+
+/**
+ * THE TWO PANELS, over fake nodes: the tools' own render and request code, with the page's
+ * `ui` and the server's answers stood in.
+ */
+describe('one translation at a time, and an honest account of it (RDA-1488, RDA-1325)', () => {
+	type Message = { text: string; type: string };
+	const messages: Message[] = [];
+	/** The server requests waiting for an answer, by target language. */
+	const waiting: { lang: string; answer: (body: unknown) => void }[] = [];
+	const ui = {
+		create_dom_element: fakeElement,
+		build_select_lang: (options: { selected: string }) => fakeElement({ value: options.selected }),
+		show_message: (_node: unknown, text: string, type: string) => messages.push({ text, type }),
+		load_item_with_spinner: async (options: {
+			container: FakeNode;
+			callback: () => Promise<FakeNode>;
+		}) => options.container.appendChild(await options.callback()),
+		tool: {
+			build_content_data: () => new FakeNode(),
+			build_wrapper_edit: async (_self: unknown, items: { content_data: FakeNode }) =>
+				items.content_data,
+		},
+	};
+	const served = serveToolClient(
+		['tool_lang', 'tool_lang_multi'],
+		{
+			ui,
+			tool_common: class {},
+			common: class {},
+			create_source: () => ({}),
+			clone: structuredClone,
+			error_text: (error: { code: string }) => error.code,
+			instance_scope: () => ({ add: () => () => {} }),
+			data_manager: {
+				set_local_db_data: () => {},
+				get_local_db_data: async () => null,
+				request: (options: { body: { options: { target_lang: string } } }) =>
+					new Promise((resolve) => {
+						waiting.push({ lang: options.body.options.target_lang, answer: resolve });
+					}),
+			},
+		},
+		['core/common/js/api_error.js'],
+	);
+	// biome-ignore lint/suspicious/noExplicitAny: the browser globals the modules read
+	const page = globalThis as any;
+	const KEYS = [
+		'DocumentFragment',
+		'SHOW_DEBUG',
+		'SHOW_DEVELOPER',
+		'get_label',
+		'confirm',
+		'window',
+	];
+	const before = KEYS.map((key) => [key, page[key]] as const);
+	Object.assign(page, {
+		DocumentFragment: FakeNode,
+		SHOW_DEBUG: false,
+		SHOW_DEVELOPER: false,
+		get_label: {},
+		confirm: () => true,
+		// too narrow for the panes' drag handle
+		window: { innerWidth: 0 },
+	});
+	afterAll(() => {
+		for (const [key, value] of before) page[key] = value;
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	const component = (lang: string, text: string) => ({
+		tipo: 'test52',
+		section_tipo: 'test2',
+		section_id: '1',
+		lang,
+		context: { render_class: 'text' },
+		show_interface: {},
+		data: { entries: text === '' ? [] : [{ id: 1, value: text }] },
+		saves: 0,
+		async save() {
+			this.saves++;
+			return { ok: true };
+		},
+		refresh: async () => true,
+		async render() {
+			const node = new FakeNode();
+			node.appendChild(fakeElement({ class_name: 'buttons_fold' }));
+			return node;
+		},
+	});
+	const context = {
+		config: { translator_engine: { value: [{ name: 'babel', label: 'Babel', type: 'server' }] } },
+	};
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+	const done = (count: number) => ({ ok: true, data: true, msg: '', count });
+
+	/** tool_lang's panel, built whole. */
+	async function openToolLang() {
+		const { tool_lang } = await served.load('tools/tool_lang/js/tool_lang.js');
+		const self = Object.assign(new tool_lang(), {
+			context,
+			langs: [],
+			source_lang: 'lg-eng',
+			target_lang: 'lg-spa',
+			main_element: component('lg-eng', 'cat'),
+			target_component: component('lg-spa', ''),
+			ar_instances: [],
+			get_tool_label: () => null,
+		});
+		const root: FakeNode = await self.edit({ render_level: 'content' });
+		self.translator_engine_select.value = 'babel';
+		return {
+			self,
+			translate: mustGet(root.querySelector('.button_automatic_translation'), 'translate'),
+			copy: mustGet(root.querySelector('.copy_to_target'), 'copy'),
+			panels: mustGet(root.querySelector('.components_container'), 'panels'),
+		};
+	}
+
+	test('tool_lang: a second click starts nothing, and copy waits, until the run ends', async () => {
+		const { self, translate, copy, panels } = await openToolLang();
+		await translate.fire('click');
+		await translate.fire('click');
+		await copy.fire('click');
+		expect(waiting.map((item) => item.lang)).toEqual(['lg-spa']);
+		expect(self.target_component.saves).toBe(0);
+		expect([translate.disabled, copy.disabled, panels.inert]).toEqual([true, true, true]);
+		waiting.pop()?.answer(done(1));
+		await settle();
+		expect([translate.disabled, copy.disabled, panels.inert]).toEqual([false, false, false]);
+		expect(messages.splice(0)).toEqual([{ text: 'Translation completed', type: 'ok' }]);
+		await copy.fire('click');
+		expect(self.target_component.saves).toBe(1);
+		await translate.fire('click');
+		expect(waiting.length).toBe(1);
+		waiting.pop()?.answer(done(0));
+		await settle();
+		const [empty] = messages.splice(0);
+		expect(empty?.type).toBe('warning');
+		expect(empty?.text).toContain('no text to translate. Nothing was saved');
+	});
+
+	/** tool_lang_multi with its slots loaded. */
+	async function openMulti() {
+		const { tool_lang_multi } = await served.load('tools/tool_lang_multi/js/tool_lang_multi.js');
+		const { create_target_component } = await served.load(
+			'tools/tool_lang_multi/js/render_tool_lang_multi.js',
+		);
+		const texts: Record<string, string> = { 'lg-eng': 'cat', 'lg-spa': '', 'lg-fra': '' };
+		const self = Object.assign(new tool_lang_multi(), {
+			context,
+			lang: 'lg-eng',
+			langs: Object.keys(texts).map((value) => ({ value, label: value })),
+			lang_components: {},
+			lang_containers: {},
+			main_element: component('lg-eng', 'cat'),
+			ar_instances: [],
+			get_tool_label: () => null,
+			get_component: async (lang: string) => component(lang, texts[lang] ?? ''),
+			translator_engine_select: { value: 'babel' },
+		});
+		const button: Record<string, FakeNode> = {};
+		for (const lang of self.langs) {
+			const slot: FakeNode = create_target_component(lang, self);
+			await settle();
+			button[lang.value] = mustGet(slot.querySelector('.button.lang'), lang.value);
+		}
+		return { self, button };
+	}
+
+	test('tool_lang_multi: one run at a time into a language, from its button or from "all"', async () => {
+		const { self, button } = await openMulti();
+		const own = [button['lg-spa']?.fire('click'), button['lg-spa']?.fire('click')];
+		const all = self.automatic_translation_all({ event: { altKey: true } });
+		const late = button['lg-fra']?.fire('click');
+		await settle();
+		expect(waiting.map((item) => item.lang)).toEqual(['lg-spa', 'lg-fra']);
+		for (const item of waiting.splice(0)) item.answer(done(1));
+		await Promise.all([...own, late]);
+		expect((await all).map((item: { lang: string; ok: boolean }) => [item.lang, item.ok])).toEqual([
+			['lg-fra', true],
+		]);
+		// free again
+		const again = button['lg-fra']?.fire('click');
+		await settle();
+		expect(waiting.map((item) => item.lang)).toEqual(['lg-fra']);
+		waiting.pop()?.answer(done(1));
+		await again;
+	});
+
+	test('tool_lang_multi: a language with nothing saved is not counted as translated', async () => {
+		const { self } = await openMulti();
+		const all = self.automatic_translation_all({ event: { altKey: true } });
+		await settle();
+		for (const [i, item] of waiting.splice(0).entries()) item.answer(done(i));
+		expect((await all).map((item: { ok: boolean }) => item.ok)).toEqual([false, true]);
+	});
+
+	test('a plain-text value in angle brackets is text, markup alone in an html one is not', async () => {
+		const { is_component_empty } = await served.load(
+			'tools/tool_lang_multi/js/render_tool_lang_multi.js',
+		);
+		const holding = (render_class: string, value: string) => ({
+			context: { render_class },
+			data: { entries: [{ id: 1, value }] },
+		});
+		expect(is_component_empty(holding('text', '<Traianus>'))).toBe(false);
+		expect(is_component_empty(holding('html', '<p></p>'))).toBe(true);
 	});
 });

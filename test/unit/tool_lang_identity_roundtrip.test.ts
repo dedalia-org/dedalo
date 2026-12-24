@@ -90,6 +90,17 @@ else {
 						: undefined;
 				},
 			);
+			// the REAL worker file runs in the driver leg: only its model runtime is stood in
+			build.onResolve({ filter: /^\/dedalo\/lib\/transformers\/dist\/transformers\.js$/ }, () => ({
+				path: 'transformers',
+				namespace: 'tool-lang-model-stub',
+			}));
+			build.onLoad({ filter: /.*/, namespace: 'tool-lang-model-stub' }, () => ({
+				contents:
+					'export const env = {};\n' +
+					'export const pipeline = async (task, model_id) => async (text) => [{ translation_text: await globalThis.zz_model(model_id, text) }];\n',
+				loader: 'js',
+			}));
 			build.onLoad({ filter: /.*/, namespace: 'tool-lang-identity-stub' }, () => ({
 				contents:
 					'export const clone = (value) => (value === undefined || value === null ? value : structuredClone(value));\n' +
@@ -237,8 +248,9 @@ else {
 	async function pipeline(
 		html: string,
 		model: (text: string, block: number) => string = (text) => text,
+		render_class: 'html' | 'text' = 'html',
 	): Promise<Run> {
-		const prepared = B.prepare_translation(html);
+		const prepared = B.prepare_translation(html, render_class);
 		if (prepared.refused) {
 			return {
 				refusedBefore: prepared.refused,
@@ -2547,6 +2559,330 @@ else {
 				expect(run.report.refused, `${atom}: ${JSON.stringify(run.report)}`).toBe(false);
 				expect(run.out, atom).toContain(mark);
 			}
+		});
+	});
+
+	describe('a plain-text component (render class text) comes back byte for byte (RDA-892)', () => {
+		const PLAIN = [
+			'Coins & medals',
+			'weight < 5 g, 3 > 2',
+			'weight <5 g',
+			'IMP C<A>ESAR AVG',
+			'IMP C<AES>AR',
+			'<Traianus>',
+			'"Denario" l\'any 10\u00a0km',
+			'the text &amp; the text &lt;b&gt; &nbsp;',
+			'<p>not a paragraph</p> <br> *star* _low_ `tick` \\',
+			'line one\nline two\n\nline four',
+			'  two  spaces  ',
+			`${'a sentence & its <end>. '.repeat(30)}fin`,
+		];
+		for (const text of PLAIN) {
+			test(JSON.stringify(text.slice(0, 50)), async () => {
+				const run = await pipeline(text, undefined, 'text');
+				expect(run.report.refused, JSON.stringify(run.report)).toBe(false);
+				expect(run.out).toBe(text);
+			});
+		}
+	});
+
+	describe('the length guard measures scripts alike (RDA-1228)', () => {
+		const FAITHFUL = [
+			[
+				'大英博物馆收藏的青铜器于一九三五年在河南安阳出土',
+				'The bronze vessel in the collection of the British Museum was unearthed in Anyang, Henan Province in 1935',
+			],
+			[
+				'この青銅器は大英博物館の所蔵品で、一九三五年に河南省安陽で出土した',
+				'Este recipiente de bronce, que pertenece a la colección del Museo Británico, fue hallado en Anyang, provincia de Henan, en 1935',
+			],
+			[
+				'The bronze vessel in the collection of the British Museum was unearthed in Anyang, Henan Province in 1935, during the excavations of the royal tombs',
+				'大英博物馆收藏的这件青铜器于一九三五年在河南省安阳市王陵的考古发掘中出土，发掘工作由中央研究院主持进行并留有详细的记录和照片',
+			],
+		] as const;
+		for (const [source, answer] of FAITHFUL) {
+			test(`a faithful translation is saved: ${source.slice(0, 20)}`, async () => {
+				const run = await pipeline(`<p>${source}</p>`, () => answer);
+				expect(run.failed).toEqual([]);
+				expect(run.report.refused, JSON.stringify(run.report)).toBe(false);
+				expect(run.out).toBe(`<p>${answer}</p>`);
+			});
+		}
+
+		test('a runaway answer to the same source is still refused, in the block and in the value', async () => {
+			const [source, answer] = FAITHFUL[0];
+			const runaway = `${answer}. It was made, kept, moved, sold, bought, shown, lent, drawn, cast, weighed, cleaned and photographed there`;
+			const run = await pipeline(`<p>${source}</p>`, () => runaway);
+			expect(run.failed.map((item) => item.code)).toEqual(['repetition']);
+			const report = B.validate_translation(`<p>${source}</p>`, `<p>${runaway}</p>`, {});
+			expect(report.degenerate).toBe(true);
+		});
+	});
+
+	/**
+	 * THE WHOLE CLIENT RUN: translate_component_browser and the real worker file, wired by a
+	 * Worker stand-in that carries the messages. Only the model is a function here.
+	 */
+	describe('the driver and the shared worker', () => {
+		type Entry = { id?: number; value: string };
+		// biome-ignore lint/suspicious/noExplicitAny: globals the browser modules read
+		const page = globalThis as any;
+		const saved: Record<string, unknown> = {};
+		const KEYS = ['document', 'Worker', 'location', 'postMessage', 'onmessage', 'zz_model'];
+		/** Blocks the model is holding, by model id; released by the test. */
+		const held = new Map<string, () => void>();
+		const node = () => {
+			const lines: string[] = [];
+			const element = {
+				className: '',
+				innerHTML: '',
+				innerText: '',
+				lines,
+				set textContent(text: string) {
+					lines.push(text);
+				},
+				classList: { add: () => {}, remove: () => {} },
+				appendChild: (child: { lines: string[] }) => lines.push(...child.lines),
+				replaceChildren: (child: { lines: string[] }) => {
+					lines.length = 0;
+					lines.push(...child.lines);
+				},
+			};
+			return element;
+		};
+		let listening: { onmessage: ((event: unknown) => void) | null } | null = null;
+
+		beforeAll(async () => {
+			for (const key of KEYS) saved[key] = page[key];
+			page.document = { createElement: node };
+			page.location = { origin: 'http://localhost' };
+			page.postMessage = (data: unknown) => listening?.onmessage?.({ data: structuredClone(data) });
+			await import('../../tools/tool_lang/translators/browser_transformer/browser_transformer.js');
+			const worker_onmessage = page.onmessage;
+			page.Worker = class {
+				onmessage = null;
+				onerror = null;
+				constructor() {
+					listening = this;
+				}
+				postMessage(data: unknown) {
+					worker_onmessage({ data: structuredClone(data) });
+				}
+				terminate() {}
+			};
+		});
+		afterAll(() => {
+			for (const key of KEYS) page[key] = saved[key];
+		});
+
+		const { create_scope } = require('../../client/dedalo/core/common/js/lifecycle.js');
+
+		/** One run into `lang`; the target's data after it, what it saved and what it said. */
+		function start(
+			lang: string,
+			values: Entry[],
+			target_entries: Entry[] = [],
+			render_class = 'text',
+			owner = create_scope({ label: 'zz_driver' }),
+		) {
+			const saves: { id: unknown; value: Entry }[][] = [];
+			const target = {
+				lang: `lg-${lang}`,
+				context: { render_class },
+				data: { entries: structuredClone(target_entries) } as { entries: Entry[] },
+				save: async (items: never) => {
+					saves.push(structuredClone(items));
+					return { ok: true, data: {} };
+				},
+				refresh: async () => true,
+			};
+			const status = node();
+			const done = B.translate_component_browser({
+				source_component: { data: { entries: values } },
+				target_component: target,
+				source_lang: 'lg-spa',
+				target_lang: `lg-${lang}`,
+				device: 'wasm',
+				model: {
+					name: 'engine',
+					model_id: '{src}-{tgt}',
+					task: 'translation',
+					shape: 'seq2seq_pair',
+					dtype: 'q8',
+					langs: 'pairs',
+				},
+				status_container: status,
+				json_langs: ['spa:es', 'eng:en', 'fra:fr'].map((pair) => ({
+					dd_lang: `lg-${pair.split(':')[0]}`,
+					locale: pair.split(':')[1],
+				})),
+				get_label: () => null,
+				owner_scope: owner,
+			}).then(
+				(value: unknown) => ({ value, error: null }),
+				(error: unknown) => ({ value: null, error }),
+			);
+			// a run that never ends is a red case, not a hung file
+			const hung = new Promise<{ value: unknown; error: unknown }>((resolve) =>
+				setTimeout(() => resolve({ value: 'never ended', error: null }), 3000),
+			);
+			return { done: Promise.race([done, hung]), saves, target, status, owner };
+		}
+		const translate_to = (model_id: string, text: string) => `${model_id.slice(3)}:${text}`;
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+		test('two languages asked for at once: each saves its own text (RDA-919)', async () => {
+			page.zz_model = async (model_id: string, text: string) => {
+				await new Promise<void>((resolve) => held.set(model_id, resolve));
+				return translate_to(model_id, text);
+			};
+			const english = start('eng', [{ id: 1, value: 'moneda' }]);
+			await settle();
+			const french = start('fra', [{ id: 1, value: 'moneda' }]);
+			await settle();
+			expect([...held.keys()]).toEqual(['es-en']);
+			held.get('es-en')?.();
+			expect((await english.done).value).toMatchObject({ result: true });
+			await settle();
+			expect(french.saves).toEqual([]);
+			held.get('es-fr')?.();
+			expect((await french.done).value).toMatchObject({ result: true });
+			expect(english.saves).toEqual([
+				[{ action: 'update', id: 1, value: { id: 1, value: 'en:moneda' } }] as never,
+			]);
+			expect(french.saves).toEqual([
+				[{ action: 'update', id: 1, value: { id: 1, value: 'fr:moneda' } }] as never,
+			]);
+			held.clear();
+		});
+
+		test('a run abandoned mid-block does not answer the next one, and the worker is free', async () => {
+			const asked: string[] = [];
+			page.zz_model = async (model_id: string, text: string) => {
+				asked.push(model_id);
+				if (model_id === 'es-en') await new Promise<void>((resolve) => held.set(model_id, resolve));
+				return translate_to(model_id, text);
+			};
+			const english = start('eng', [{ id: 1, value: 'moneda' }]);
+			await settle();
+			const french = start('fra', [{ id: 1, value: 'moneda' }]);
+			english.owner.dispose();
+			expect((await english.done).value).toMatchObject({ code: 'owner_ended' });
+			await settle();
+			// the model is still on the abandoned block: it is never given two at once
+			expect(asked).toEqual(['es-en']);
+			held.get('es-en')?.();
+			expect((await french.done).value).toMatchObject({ result: true });
+			expect(english.saves).toEqual([]);
+			expect(french.target.data.entries).toEqual([{ id: 1, value: 'fr:moneda' }]);
+			held.clear();
+		});
+
+		test('a cancel stops the run going and the ones waiting; a closed tool leaves the queue', async () => {
+			page.zz_model = async (model_id: string, text: string) => {
+				await new Promise<void>((resolve) => held.set(model_id, resolve));
+				return translate_to(model_id, text);
+			};
+			const english = start('eng', [{ id: 1, value: 'moneda' }]);
+			await settle();
+			const waiting = start('fra', [{ id: 1, value: 'moneda' }]);
+			const closed = start('fra', [{ id: 1, value: 'moneda' }]);
+			await settle();
+			closed.owner.dispose();
+			expect((await closed.done).value).toMatchObject({ code: 'owner_ended' });
+			B.cancel_browser_translation();
+			held.get('es-en')?.();
+			expect((await english.done).value).toMatchObject({ result: false });
+			expect((await waiting.done).value).toMatchObject({ result: false });
+			expect([...english.saves, ...waiting.saves]).toEqual([]);
+			held.clear();
+			page.zz_model = async (model_id: string, text: string) => translate_to(model_id, text);
+			const after = start('fra', [{ id: 1, value: 'moneda' }]);
+			expect((await after.done).value).toMatchObject({ result: true });
+		});
+
+		test('every value of the field is translated, each under its item id, in one save (RDA-1227)', async () => {
+			page.zz_model = async (model_id: string, text: string) => translate_to(model_id, text);
+			const run = start(
+				'eng',
+				[
+					{ id: 1, value: 'Denario' },
+					{ id: 2, value: ' ' },
+					{ id: 3, value: 'Plata & <oro>' },
+					{ id: 4, value: 'Roma' },
+				],
+				[
+					{ id: 3, value: 'old three' },
+					{ id: 9, value: 'only here' },
+				],
+			);
+			expect((await run.done).value).toEqual({
+				result: true,
+				msg: 'OK. Translation completed',
+				warnings: null,
+			});
+			expect(run.saves.length).toBe(1);
+			expect(run.saves[0]?.map((item) => item.value)).toEqual([
+				{ id: 1, value: 'en:Denario' },
+				{ id: 3, value: 'en:Plata & <oro>' },
+				{ id: 4, value: 'en:Roma' },
+			]);
+			expect(run.target.data.entries).toEqual([
+				{ id: 3, value: 'en:Plata & <oro>' },
+				{ id: 9, value: 'only here' },
+				{ id: 1, value: 'en:Denario' },
+				{ id: 4, value: 'en:Roma' },
+			]);
+		});
+
+		test('the entry of a BLANK source item is never overwritten by another one', async () => {
+			page.zz_model = async (model_id: string, text: string) => translate_to(model_id, text);
+			const target = [
+				{ id: 9, value: 'only here' },
+				{ id: 1, value: 'human text' },
+			];
+			const run = start(
+				'eng',
+				[
+					{ id: 1, value: '' },
+					{ id: 2, value: 'Plata' },
+				],
+				target,
+			);
+			expect((await run.done).value).toMatchObject({ result: true });
+			expect(run.target.data.entries).toEqual([...target, { id: 2, value: 'en:Plata' }]);
+		});
+
+		test('one refused value: nothing of the field is saved, its block is named among all', async () => {
+			page.zz_model = async (model_id: string, text: string) => {
+				if (text === 'Plata') throw new Error('zz model crash');
+				return translate_to(model_id, text);
+			};
+			const run = start(
+				'eng',
+				[
+					{ id: 1, value: 'Denario' },
+					{ id: 2, value: 'Plata' },
+				],
+				[{ id: 1, value: 'human text' }],
+			);
+			expect((await run.done).error).toBeInstanceOf(Error);
+			expect(run.saves).toEqual([]);
+			expect(run.target.data.entries).toEqual([{ id: 1, value: 'human text' }]);
+			expect(run.status.lines.join('\n')).toContain('2/2: zz model crash');
+		});
+
+		test('an empty source and a class the engine does not know are refused before the model', async () => {
+			page.zz_model = async () => {
+				throw new Error('the model must not be asked');
+			};
+			const empty = start('eng', [{ id: 1, value: ' ' }]);
+			expect((await empty.done).error).toBeInstanceOf(Error);
+			expect(empty.status.lines.join(' ')).toContain('no text to translate');
+			const number = start('eng', [{ id: 1, value: '5' }], [], 'number');
+			expect((await number.done).error).toBeInstanceOf(Error);
+			expect([...empty.saves, ...number.saves]).toEqual([]);
 		});
 	});
 }

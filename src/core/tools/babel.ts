@@ -14,16 +14,17 @@
  * `<apertium-notrans>` before the text leaves the building, and unwrapped on the
  * way back.
  *
- * The PHP pipeline, in order (class.babel.php:79-159), reproduced here exactly:
- *   1. wrap every protected mark in `<apertium-notrans>` and `trim()`;
+ * The pipeline, in order (PHP class.babel.php:79-159, except where 4 and 5 say):
+ *   1. wrap every protected mark in `<apertium-notrans>` and `trim()`; a plain-text
+ *      value is entity-encoded first, so none of its characters is markup;
  *   2. POST {key, text, direction};
  *   3. screen the RAW body for the known provider-error strings — on a hit the
  *      call FAILS; the body is never a translation;
- *   4. `html_entity_decode($result, ENT_COMPAT, 'UTF-8')` — Babel returns the
- *      special characters entity-encoded;
- *   5. `strip_tags($result, '<p><br><strong><em>')` — removes the residual
- *      `<apertium-notrans>` wrappers (and anything else the engine invented),
- *      restoring the protected marks byte-for-byte.
+ *   4. remove the residual `<apertium-notrans>` wrappers and any other element the
+ *      engine invented, restoring the protected marks byte-for-byte;
+ *   5. decode the entities. PHP decoded BEFORE its `strip_tags`, so a literal `<5 g`
+ *      became a tag and cut the value there (RDA-905): tags first, entities after,
+ *      and an `html` value keeps `&lt;` `&gt;` `&amp;`, its stored form.
  *
  * Steps 1, 3, 4 and 5 were ALL missing from the TS port (audit 2026-08 §5.6):
  * the raw body — including `Error: Mode …` — was written straight over the
@@ -78,7 +79,7 @@ const notrans = (mark: string): string => `<apertium-notrans>${mark}</apertium-n
  * Wrap every Dédalo mark in `<apertium-notrans>` so the engine leaves it alone
  * (PHP TR::addBabelTagsOnTheFly). Prose is untouched.
  */
-export function addBabelNotransTags(text: string): string {
+function addBabelNotransTags(text: string): string {
 	let out = text;
 	for (const family of BABEL_PROTECTED_FAMILIES) {
 		// PHP: preg_replace($pattern, '<apertium-notrans>$0</apertium-notrans>').
@@ -202,77 +203,185 @@ export function decodeBabelEntities(text: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 5. strip_tags with the PHP allowlist (class.babel.php:228-234)
+// 5. The provider's tags — removed BEFORE any entity is decoded (RDA-905)
 // ---------------------------------------------------------------------------
 
-/** PHP `strip_tags($result, '<p><br><strong><em>')`. */
+/**
+ * What the text IS, from the component's declared render class: `html` is markup
+ * (a literal `<` is stored as `&lt;`), `text` is plain characters (a literal `<`
+ * is stored as itself, and no character is markup).
+ */
+export type BabelTextFormat = 'html' | 'text';
+
+/** The inline markup a transcription legitimately carries. */
 const BABEL_ALLOWED_TAGS: ReadonlySet<string> = new Set(['p', 'br', 'strong', 'em']);
 
+/** The wrapper this module adds, and the HTML element names an engine may invent. */
+const BABEL_KNOWN_TAGS: ReadonlySet<string> = new Set(
+	(
+		'apertium-notrans a abbr address area article aside audio b base bdi bdo big blockquote body br ' +
+		'button canvas caption center cite code col colgroup data datalist dd del details dfn dialog div ' +
+		'dl dt em embed fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hr html ' +
+		'i iframe img input ins kbd label legend li link main map mark math menu meta meter nav noscript ' +
+		'object ol optgroup option output p param picture pre progress q rp rt ruby s samp script section ' +
+		'select small source span strike strong style sub summary sup svg table tbody td template textarea ' +
+		'tfoot th thead time title tr track tt u ul var video wbr'
+	).split(' '),
+);
+
 /**
- * `strip_tags` twin, matching PHP's state machine (this and
- * `decodeBabelEntities` were diffed against a real `php 8` run over 44 inputs —
- * 0 divergences — when they were written):
- *   - `<` followed by WHITESPACE (or ending the string) is literal text
- *     (`'a < b'` survives intact);
- *   - `<!-- … -->` is dropped whole;
- *   - anything else from `<` to the next `>` is a tag: kept verbatim (attributes
- *     included) when its name is allowlisted, dropped otherwise;
- *   - an UNTERMINATED tag drops the rest of the string — PHP does exactly this,
- *     and for a sanitiser the fail-closed direction is the right one anyway.
+ * The name a raw tag opens or closes, lower case, or '' when it has none. A name runs as
+ * HTML reads it (`o:p`, `st1:place`: the Word markup old records hold); a declaration
+ * (`<![endif]>`, `<?xml … >`) is named by its mark.
  */
-export function stripTagsAllowing(
-	input: string,
-	allowed: ReadonlySet<string> = BABEL_ALLOWED_TAGS,
-): string {
+function tagName(tag: string): string {
+	const name = /^<\/?(?:([a-zA-Z][^\s/<>&]*)[\s/>]|([!?]))/.exec(tag);
+	return (name?.[1] ?? name?.[2] ?? '').toLowerCase();
+}
+
+/** The names behind each opener of `pattern` (its group 1), lower case. */
+function namesIn(text: string, pattern: RegExp): Set<string> {
+	const names = new Set<string>();
+	for (const match of text.matchAll(pattern)) names.add((match[1] as string).toLowerCase());
+	return names;
+}
+
+/** Element names the sent text held as raw markup, and those it held as escaped characters. */
+function sentNames(sent: string): { markup: Set<string>; literal: Set<string> } {
+	const markup = namesIn(sent, /<\/?([a-zA-Z][^\s/<>&]*|[!?])/g);
+	const escaped = namesIn(sent, /&lt;\/?([a-zA-Z][^\s/<>&]*|[!?])/g);
+	return { markup, literal: new Set([...escaped].filter((name) => !markup.has(name))) };
+}
+
+/** Drop every whole `<!-- … -->`, a `>` inside it included. */
+function dropComments(text: string): string {
 	let out = '';
 	let index = 0;
-	while (index < input.length) {
-		const lt = input.indexOf('<', index);
-		if (lt === -1) {
-			out += input.slice(index);
-			break;
-		}
-		const next = input[lt + 1];
-		if (next === undefined || /\s/.test(next)) {
-			// Not a tag opener — PHP keeps the '<' as text.
-			out += input.slice(index, lt + 1);
-			index = lt + 1;
-			continue;
-		}
-		out += input.slice(index, lt);
-		if (input.startsWith('<!--', lt)) {
-			const end = input.indexOf('-->', lt + 4);
-			if (end === -1) return out;
-			index = end + 3;
-			continue;
-		}
-		const gt = input.indexOf('>', lt + 1);
-		if (gt === -1) return out;
-		const name = /^\/?\s*([a-zA-Z][a-zA-Z0-9]*)/.exec(input.slice(lt + 1, gt))?.[1]?.toLowerCase();
-		if (name !== undefined && allowed.has(name)) out += input.slice(lt, gt + 1);
-		index = gt + 1;
+	for (;;) {
+		const open = text.indexOf('<!--', index);
+		const close = open === -1 ? -1 : text.indexOf('-->', open + 4);
+		if (close === -1) return out + text.slice(index);
+		out += text.slice(index, open);
+		index = close + 3;
 	}
-	return out;
 }
 
 /**
- * PHP `babel::sanitize_result` — drop the residual `<apertium-notrans>`
- * wrappers (and every other tag the engine invented), keeping the inline HTML a
- * transcription legitimately carries.
+ * Walk the raw `<…>` runs of `text`, in linear time. `onTag` answers what
+ * replaces one; `null` means "this `<` is a character", and it is then written as
+ * `literal` and the scan resumes right after it. Nothing is ever dropped because
+ * a `>` is missing: an unterminated `<` is a character too.
  */
-export function sanitizeBabelResult(result: string): string {
-	return stripTagsAllowing(result);
+function mapRawTags(text: string, literal: string, onTag: (tag: string) => string | null): string {
+	let out = '';
+	let index = 0;
+	let gt = -1;
+	for (let lt = text.indexOf('<'); lt !== -1; lt = text.indexOf('<', index)) {
+		out += text.slice(index, lt);
+		if (gt < lt) gt = text.indexOf('>', lt + 1);
+		// no '>' after this '<' means none after any later one either
+		if (gt === -1) return out + text.slice(lt).replaceAll('<', literal);
+		const tag = text.slice(lt, gt + 1);
+		const mapped = onTag(tag);
+		out += mapped ?? literal;
+		index = mapped === null ? lt + 1 : gt + 1;
+	}
+	return out + text.slice(index);
 }
 
 /**
- * The whole post-processing half in PHP's order: error screen → entity decode →
- * strip_tags. Returns `{ ok:false, msg }` when the body is a provider error, so
- * a caller CANNOT accidentally persist it.
+ * Drop the residual `<apertium-notrans>` wrappers and every other element the
+ * engine invented; keep the allowlisted inline HTML of an `html` value.
+ *
+ * ONLY AN ELEMENT IS A TAG. PHP's `strip_tags` takes any `<` followed by a
+ * character for one, up to the next `>` or to the END of the value: `<5 g`,
+ * `<1900` or `<unknown mint>` cut the text there, and the cut value was saved over
+ * the target language as a success (RDA-905). A `<` that opens neither a known
+ * element nor one the sent text held is a character and stays: as `&lt;` in an
+ * `html` value, as itself in a `text` one.
+ */
+export function sanitizeBabelResult(
+	result: string,
+	format: BabelTextFormat = 'html',
+	sent = '',
+): string {
+	const allowed = format === 'html' ? BABEL_ALLOWED_TAGS : new Set<string>();
+	const { markup, literal } = sentNames(sent);
+	// a comment that left as escaped characters comes back as characters
+	const body = sent.includes('&lt;!--') ? result : dropComments(result);
+	return mapRawTags(body, format === 'html' ? '&lt;' : '<', (tag) => {
+		const name = tagName(tag);
+		// a `<b>` that left as escaped characters comes back as characters
+		if (literal.has(name)) return null;
+		if (allowed.has(name)) return tag;
+		return BABEL_KNOWN_TAGS.has(name) || markup.has(name) ? '' : null;
+	});
+}
+
+/** An escape of an escape (`&amp;lt;`), which only a second encoding produces. */
+const DOUBLE_ESCAPE = /&amp;(?:amp|lt|gt|quot|#[0-9]+);/;
+
+/**
+ * Undo ONE whole-body encoding, when the service applied one to its answer: it
+ * holds escapes of escapes the sent text did not have, or an element of the sent
+ * text came back with its `<` escaped. Judged against what was SENT, so a curator's
+ * literal `&lt;` is never read as the service's, not even when the service dropped
+ * every tag it was sent.
+ */
+function undoTransportEncoding(sent: string, answer: string): string {
+	const twice = DOUBLE_ESCAPE.test(answer) && !DOUBLE_ESCAPE.test(sent);
+	const tagsEscaped =
+		!answer.includes('<') &&
+		[...sentNames(sent).markup].some((name) => answer.toLowerCase().includes(`&lt;${name}`));
+	return twice || tagsEscaped ? decodeBabelEntities(answer) : answer;
+}
+
+/** The markup characters, whose escape IS the stored form of an `html` value. */
+const MARKUP_ESCAPE = /&(?:amp|lt|gt|#0*(?:38|60|62)|#[xX]0*(?:26|3[cCeE]));/g;
+
+/** Decode an answer to the stored form of its format, markup already removed. */
+function decodeForFormat(text: string, format: BabelTextFormat): string {
+	if (format === 'text') {
+		// ONE pass, the apostrophe ENT_COMPAT leaves included: `text` has no quoted locators
+		return text
+			.split(/(&(?:apos|#0*39|#[xX]0*27);)/)
+			.map((part, index) => (index % 2 === 1 ? "'" : decodeBabelEntities(part)))
+			.join('');
+	}
+	let out = '';
+	let index = 0;
+	for (const match of text.matchAll(MARKUP_ESCAPE)) {
+		out += decodeBabelEntities(text.slice(index, match.index)) + match[0];
+		index = match.index + match[0].length;
+	}
+	return out + decodeBabelEntities(text.slice(index));
+}
+
+/** The body text of one request: a `text` value travels escaped, so no character of it is markup. */
+export function babelRequestText(text: string, format: BabelTextFormat = 'html'): string {
+	const markup =
+		format === 'text'
+			? text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+			: text;
+	return addBabelNotransTags(markup).trim();
+}
+
+/**
+ * The whole post-processing half: error screen, then the engine's tags, then the
+ * entities — in that order, so an escaped `<` is never read as a tag. Returns
+ * `{ ok:false, msg }` when the body is a provider error, so a caller CANNOT
+ * accidentally persist it. `sent` is the text `babelRequestText` built.
  */
 export function processBabelResponse(
 	rawResult: string,
+	format: BabelTextFormat = 'html',
+	sent = '',
 ): { ok: true; value: string } | { ok: false; msg: string } {
 	const error = babelErrorIn(rawResult);
 	if (error !== null) return { ok: false, msg: error };
-	return { ok: true, value: sanitizeBabelResult(decodeBabelEntities(rawResult)) };
+	const answer = undoTransportEncoding(sent, rawResult);
+	return { ok: true, value: decodeForFormat(sanitizeBabelResult(answer, format, sent), format) };
 }
+
+/** For the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { addBabelNotransTags };

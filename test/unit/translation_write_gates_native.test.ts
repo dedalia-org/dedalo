@@ -247,11 +247,23 @@ describe('A1/A4 — a hostile provider result is stored as the save door stores 
 
 describe('A2 — the real Babel round trip does not resurrect entity-encoded markup', () => {
 	test('`&lt;strong onmouseover=…&gt;` source text is not stored live', async () => {
-		const answer = '<p>&lt;strong onmouseover=&quot;alert(1)&quot;&gt;hola&lt;/strong&gt;</p>';
+		// The service answers the source as it got it: the text the curator typed.
+		const literal = '<p>&lt;strong onmouseover="alert(1)"&gt;hello&lt;/strong&gt;</p>';
+		globalThis.fetch = (async (_url: unknown, init: { body: URLSearchParams }) =>
+			new Response(init.body.get('text') ?? '', { status: 200 })) as unknown as typeof fetch;
+		const id = await mint(TEXT_AREA, [{ id: 1, lang: 'lg-eng', value: literal }]);
+		const outcome = await translate(id, TEXT_AREA, TEXT_AREA_MODEL, babelProvider);
+		expect(outcome.ok).toBe(true);
+		const stored = String(await storedValue(id, TEXT_AREA, 'lg-spa'));
+		expect(stored).not.toContain('<strong');
+		expect(stored).toContain('&lt;strong');
+		expect(stored).toBe((await saveDoorStored(literal, 'lg-spa')) as string);
+	});
+
+	test('a LIVE attribute in the answer is cleaned by the write gate, not by the provider', async () => {
+		const answer = '<p><strong onmouseover="alert(1)">hola</strong></p>';
 		globalThis.fetch = (async () =>
 			new Response(answer, { status: 200 })) as unknown as typeof fetch;
-		// What the provider itself hands the writer (decode + strip_tags allowlist):
-		// the parity raw value, and proof the provider alone does NOT neutralise it.
 		const provided = await babelProvider({
 			uri: URI,
 			key: 'k',
@@ -259,17 +271,10 @@ describe('A2 — the real Babel round trip does not resurrect entity-encoded mar
 			targetLang: 'lg-spa',
 			text: 'x',
 		});
-		expect(provided.ok).toBe(true);
+		// proof the provider alone does NOT neutralise it
 		const raw = (provided as { text: string }).text;
 		expect(raw).toContain('onmouseover');
-
-		const id = await mint(TEXT_AREA, [
-			{
-				id: 1,
-				lang: 'lg-eng',
-				value: '<p>&lt;strong onmouseover=&quot;alert(1)&quot;&gt;hello&lt;/strong&gt;</p>',
-			},
-		]);
+		const id = await mint(TEXT_AREA, [{ id: 1, lang: 'lg-eng', value: '<p>hello</p>' }]);
 		const outcome = await translate(id, TEXT_AREA, TEXT_AREA_MODEL, babelProvider);
 		expect(outcome.ok).toBe(true);
 		const stored = await storedValue(id, TEXT_AREA, 'lg-spa');
@@ -300,6 +305,27 @@ describe('A3 — a result empty AFTER the gate is refused, never written', () =>
 		expect(await storedItems(id, TEXT_AREA)).toEqual(seeded);
 		expect(await tmRows(id, TEXT_AREA)).toHaveLength(0);
 	});
+});
+
+describe('a source without visible text is an empty source (RDA-1325)', () => {
+	test.each([
+		[TEXT_AREA, TEXT_AREA_MODEL, '<p></p>'],
+		[INPUT_TEXT, INPUT_TEXT_MODEL, ' '],
+	])(
+		'%s: count 0, the provider not asked, the target keeps its text',
+		async (tipo, model, blank) => {
+			const seeded = [
+				{ id: 1, lang: 'lg-eng', value: blank },
+				{ id: 1, lang: 'lg-spa', value: 'human text' },
+			];
+			const id = await mint(tipo, seeded);
+			const outcome = await translate(id, tipo, model, async () => {
+				throw new Error('the provider must not be asked');
+			});
+			expect(outcome).toMatchObject({ ok: true, count: 0 });
+			expect(await storedItems(id, tipo)).toEqual(seeded);
+		},
+	);
 });
 
 describe('A5/A6 — benign rich text intact; other languages untouched', () => {

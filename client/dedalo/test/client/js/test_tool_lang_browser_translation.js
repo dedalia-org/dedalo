@@ -119,6 +119,7 @@ const make_fake_worker = (behaviour) =>
 			this.onerror = null;
 			this.posted = [];
 			this.cancelled = false;
+			this.cancelled_runs = new Set();
 			last_worker = this;
 			workers_constructed++;
 		}
@@ -126,11 +127,14 @@ const make_fake_worker = (behaviour) =>
 			this.posted.push(message);
 			if (message?.cancel) {
 				this.cancelled = true;
+				this.cancelled_runs.add(message.run_id);
 				return;
 			}
+			// every answer carries the id of the run it answers (RDA-919), as the worker's does
+			const run_id = message.run_id;
 			const deliver = (msg) => {
 				if (typeof this.onmessage === 'function') {
-					this.onmessage({ data: structuredClone(msg) });
+					this.onmessage({ data: structuredClone({ ...msg, run_id }) });
 				}
 			};
 			setTimeout(() => {
@@ -145,7 +149,7 @@ const make_fake_worker = (behaviour) =>
 					mark_patterns: message.options.mark_patterns,
 					translate: behaviour.translate,
 					post: deliver,
-					is_cancelled: () => this.cancelled && !behaviour.ignore_cancel,
+					is_cancelled: () => this.cancelled_runs.has(run_id) && !behaviour.ignore_cancel,
 				});
 			}, 0);
 		}
@@ -1282,7 +1286,7 @@ describe('TOOL_LANG BROWSER TRANSLATION — every Dédalo mark accounted for (A1
 		assert.instanceOf(run.rejected, Error);
 		assert.deepEqual(run.target.data.value, [STORED]);
 		assert.isTrue(run.overlay.classList.contains('hide'), 'the streaming overlay is taken down');
-		assert.deepInclude(last_worker.posted, { cancel: true }, 'the worker is told to stop');
+		assert.isTrue(last_worker.cancelled, 'the worker is told to stop');
 		assert.include(run.status_text, 'Nothing was saved');
 	});
 
@@ -1524,20 +1528,23 @@ describe('TOOL_LANG BROWSER TRANSLATION — the shared worker is HELD by its too
 		assert.deepEqual(terminated, [1], 'the last tool to close frees the model');
 	});
 
-	it("two tools' runs overlap on the shared worker: closing the first never stops the second", async function () {
+	it("two tools' runs on the shared worker: the second waits its turn, and closing the first never stops it", async function () {
 		window.Worker = make_fake_worker({ translate: () => new Promise(() => {}) });
 		const tool_a = tool_scope('tool_lang');
 		const tool_b = tool_scope('tool_lang_multi');
 		const first = start_run(tool_a);
 		const worker = last_worker;
 		await until(() => worker.posted.length > 0);
-		// B starts while A's run is still in flight: the worker now talks to B
+		// B is asked for while A's run is still in flight: one run at a time (RDA-919)
 		const second = start_run(tool_b, '<p>Another paragraph to translate.</p>');
-		await until(() => worker.posted.length > 1);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.strictEqual(worker.posted.length, 1, 'the worker is given one run at a time');
 		tool_a.dispose();
 		assert.strictEqual((await first.run).code, 'owner_ended', "A's await ends");
-		assert.isFalse(worker.cancelled, "A's close does not stop B's run");
-		assert.isFunction(worker.onmessage, 'B still listens');
+		const runs = () => worker.posted.filter((message) => message.options);
+		await until(() => runs().length > 1, "B's turn");
+		assert.isFalse(worker.cancelled_runs.has(runs()[1].run_id), "A's close does not stop B's run");
+		assert.isFunction(worker.onmessage, 'B listens');
 		tool_b.dispose();
 		assert.strictEqual((await second.run).code, 'owner_ended');
 	});

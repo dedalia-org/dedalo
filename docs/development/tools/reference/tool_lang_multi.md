@@ -11,7 +11,7 @@ Translates one source text component into **every** configured project language 
 
 Reach for it when a component needs to be populated across many languages from one written source — for example a museum whose *Objects* catalogue publishes in eight languages and wants the Spanish *Description* propagated to all of them in one pass. For a focused, one-language-at-a-time edit with the source pinned beside the target, use `tool_lang` instead.
 
-The tool supports the same two engine families as `tool_lang`: a **server** engine (Babel / Google), which reaches the server action below, and a **browser** engine (the shared in-page `browser_translation.js` worker running the model chosen in the shared picker — see tool_lang's model catalogue), which never calls the server. The engine list and its secrets come from `tool_lang`'s configuration — this tool ships no config of its own.
+The tool supports the same two engine families as `tool_lang`: a **server** engine (Babel), which reaches the server action below, and a **browser** engine (the shared in-page `browser_translation.js` worker running the model chosen in the shared picker — see tool_lang's model catalogue), which never calls the server. The engine list and its secrets come from `tool_lang`'s configuration — this tool ships no config of its own.
 
 ## How it works (server + client)
 
@@ -30,7 +30,7 @@ export const tool: ToolServerModule = {
 };
 ```
 
-Because it calls `runAutomaticTranslation(ctx, 'tool_lang')` (`src/core/tools/translation.ts`), the server behavior — the write-door gate (section floor 1, the `(section_tipo, component_tipo)` pair at level 2, the record in write scope), the source-value read, the target-value write, and the config resolution (the stored config only; `options.config` is ignored) — is **identical** to `tool_lang`'s, and the engine list is read from `tool_lang`'s configuration (dd996 / dd1633), not from `tool_lang_multi`. `configFrom: 'tool_lang'` makes the client context carry the same engine list (`tool_lang`'s `client:true` config keys); without engines the translate buttons are not rendered. The "multi" is a **client-side affordance**: the browser fires one `automatic_translation` request per target language. See [tool_lang](tool_lang.md) for the full description of the core gate and provider seam.
+Because it calls `runAutomaticTranslation(ctx, 'tool_lang')` (`src/core/tools/translation.ts`), the server behavior — the write-door gate (section floor 1, the `(section_tipo, component_tipo)` pair at level 2, the record in write scope), the source-value read, the target-value write, and the config resolution (the stored config only; `options.config` is ignored) — is **identical** to `tool_lang`'s, and the engine list is read from `tool_lang`'s configuration (dd996 / dd1633), not from `tool_lang_multi`. `configFrom: 'tool_lang'` makes the client context carry the same engine list (`tool_lang`'s `client:true` config keys); without engines the translate buttons are not rendered. The "multi" is a **client-side affordance**: the browser fires one `automatic_translation` request per target language. One translation at a time goes into a language (`take_lang` / `free_lang`): while one is going, or waiting its turn, the language's own button and *translate all* start no second one. See [tool_lang](tool_lang.md) for the full description of the core gate and provider seam.
 
 **Client** (`tools/tool_lang_multi/js/`):
 
@@ -65,7 +65,7 @@ Response: the same as `tool_lang` (the shared core) — on success `{ ok: true, 
 
 `tools/tool_lang_multi/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). What it carries:
 
-- `dd1326` name = `tool_lang_multi`; `dd1327` version `2.1.0`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_lang_multi`; `dd1327` version `2.1.1`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
 - `dd799` label = *Multi-language*; `dd612` description = "Tool to translate the content to any other configured language."; `dd1362` a config help note.
 - `dd1372` labels supply the localized UI strings (`automatic_translation`, `translate_all_confirm`, `skip_non_empty`, `overwrite`, `cpu_device`, `loading`, `empty_source`, `translation_completed`, …).
 - The affected_models / show_in_inspector / show_in_component / require_translatable / active flags (`dd1330` / `dd1331` / `dd1332` / `dd1333` / `dd1354`) appear as **relations** to their ontology records in this dump rather than as inline values. There is **no** `dd1350` affected_tipos and **no** per-tool config record — the engine list is resolved from `tool_lang`.

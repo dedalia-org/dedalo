@@ -166,11 +166,45 @@ const MIN_UNIGRAM_REPEATS = 5;
 
 /**
  * A translation is roughly as long as its source; past this multiple it is not a
- * translation any more. (v6; the main thread applies the same ratio to the whole value —
- * browser_translation.js is_degenerate.)
+ * translation any more. (v6; is_too_long applies it to a block here and to the whole value
+ * on the main thread — browser_translation.js is_degenerate.)
  * @type {number}
  */
 export const MAX_LENGTH_RATIO = 2.5;
+
+/**
+ * How many letters of an alphabet one character of these scripts stands for. An ideograph is
+ * a word or half of one, a kana or a hangul block a syllable: a faithful English text is 4 to
+ * 5.5 times as long as its Chinese source in characters (RDA-1228), and a third of that here,
+ * in both directions.
+ * @type {Array<{script: RegExp, letters: number}>}
+ */
+const DENSE_SCRIPTS = [
+	{ script: /\p{Script=Han}/gu, letters: 3 },
+	{ script: /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, letters: 2 },
+];
+
+/**
+ * SCRIPT_LENGTH
+ * The length of a text in letters of an alphabet, comparable across scripts.
+ * @param {string} text
+ * @returns {number}
+ */
+export const script_length = (text) =>
+	DENSE_SCRIPTS.reduce(
+		(length, { script, letters }) => length + (text.match(script) || []).length * (letters - 1),
+		[...text].length,
+	);
+
+/**
+ * IS_TOO_LONG
+ * Is this answer too long to be a translation of its source?
+ * @param {string} text
+ * @param {string} source_text
+ * @returns {boolean}
+ */
+export const is_too_long = (text, source_text) =>
+	script_length(text) > script_length(source_text) * MAX_LENGTH_RATIO;
 
 /**
  * RUN_PRECONDITION
@@ -360,7 +394,7 @@ export const detect_repetition = (text, source_text) => {
 		return false;
 	}
 
-	if (source_text && source_text.length > 0 && text.length > source_text.length * MAX_LENGTH_RATIO) {
+	if (source_text && source_text.length > 0 && is_too_long(text, source_text)) {
 		return true;
 	}
 

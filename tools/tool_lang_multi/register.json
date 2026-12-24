@@ -145,7 +145,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "2.1.0"
+        "value": "2.1.1"
       }
     ],
     "dd1328": [
@@ -2959,6 +2959,56 @@
             "lang": "lg-spa",
             "name": "translation_degenerate",
             "value": "El modelo se ha repetido en lugar de traducir."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "source_empty",
+            "value": "La llengua d’origen no té text per traduir"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "source_empty",
+            "value": "Die Ausgangssprache enthält keinen Text zum Übersetzen"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "source_empty",
+            "value": "Η γλώσσα πηγής δεν έχει κείμενο για μετάφραση"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "source_empty",
+            "value": "The source language has no text to translate"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "source_empty",
+            "value": "Jatorrizko hizkuntzak ez du itzultzeko testurik"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "source_empty",
+            "value": "La langue source n’a pas de texte à traduire"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "source_empty",
+            "value": "La lingua di origine non ha testo da tradurre"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "source_empty",
+            "value": "स्रोत भाषामा अनुवाद गर्ने पाठ छैन"
+          },
+          {
+            "lang": "lg-por",
+            "name": "source_empty",
+            "value": "A língua de origem não tem texto para traduzir"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "source_empty",
+            "value": "El idioma de origen no tiene texto que traducir"
           }
         ]
       }

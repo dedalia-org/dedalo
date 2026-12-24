@@ -47,3 +47,21 @@ writers pass the same gates, and the census's `exact_revert` verdict is gone —
 list from `record_write.ts` (every exported `persist*`), so no chokepoint entry is "named, not
 derived" any more; the vocabulary is `gated` / `non_literal`, shrink-only.
 
+## Addendum 2026-12-24 — Babel's elements are removed BEFORE its entities are decoded (RDA-905)
+
+- **Before:** the service's answer was entity-decoded and then passed through a PHP `strip_tags`
+  twin, so a literal `<` followed by a character (`&lt;5 g`, `<unknown mint>`) became a tag: the
+  value was cut there, stored, and answered as a success.
+- **Now:** known elements (and the `<apertium-notrans>` wrapper) are removed first, any other `<` is
+  a character, and the entities are decoded last; an `html` value keeps `&lt;` `&gt;` `&amp;`. The
+  value of a plain-text component is sent to the service entity-encoded and stored as plain
+  characters. What the sent value itself held as markup (`<o:p>`, `<!-- … -->`) is markup in the
+  answer too, and is removed as before.
+- **`count: 0`** keeps its meaning (nothing stored), the clients now read it, and it is also the
+  answer for a source whose values are all blank: they were sent to the service, and the blank
+  result was stored over the target language.
+- **What stays true:** the provider's result is never trusted as stored form; the gates above still
+  run on it. Text a curator typed as `&lt;strong …&gt;` now stays that text instead of being cleaned
+  away.
+- **Gate:** `test/unit/translation_pipeline_native.test.ts` (round trips over services that encode
+  their answer in different ways), `test/unit/translation_write_gates_native.test.ts` A2.

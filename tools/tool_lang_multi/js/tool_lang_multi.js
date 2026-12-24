@@ -7,8 +7,7 @@
 // import
 	import {clone, dd_console, get_json_langs} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {request_failed, response_extension} from '../../../core/common/js/api_error.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {tool_common, load_component} from '../../../core/tools_common/js/tool_common.js'
@@ -16,7 +15,7 @@
 	import {translate_component_browser, mark_report_lines} from '../../tool_lang/js/browser_translation.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {instance_scope} from '../../../core/common/js/lifecycle.js'
-	import {selected_browser_options} from '../../tool_lang/js/translator_engine_select.js'
+	import {selected_browser_options, server_translation_message} from '../../tool_lang/js/translator_engine_select.js'
 
 
 
@@ -333,16 +332,13 @@ tool_lang_multi.prototype.automatic_translation = async function(translator, sou
 			dd_console("-> automatic_translation API api_response:",'DEBUG', api_response);
 		}
 
-		// user messages. Envelope v2: a failure carries the coded, translated error
-		// (`error_text`); a success carries no prose on the wire, so the tool's own
-		// label speaks.
-			const failed = request_failed(api_response)
+		// user message (server_translation_message, shared with tool_lang)
+			const failed	= request_failed(api_response)
+			const message	= server_translation_message(api_response, (key) => self.get_tool_label(key))
 			ui.show_message(
 				buttons_container,
-				failed
-					? error_text(api_response.error)
-					: (self.get_tool_label('translation_completed') || 'Translation completed'),
-				failed ? 'error' : 'ok',
+				message.text,
+				message.type,
 				'component_message',
 				true // one current message per slot, not a growing list
 			)
@@ -408,6 +404,33 @@ tool_lang_multi.prototype.set_source_lang = function(lang) {
 
 	return true
 }//end set_source_lang
+
+
+
+/**
+* TAKE_LANG / FREE_LANG
+* One translation at a time INTO a language. Two of them end one after the other, and the
+* second overwrites what the user corrected after the first unlocked the slot (RDA-1488).
+* @param {string} lang - the target language
+* @returns {boolean} false: a translation into it is already going or waiting its turn
+*/
+tool_lang_multi.prototype.take_lang = function(lang) {
+
+	const self = this
+
+	self.busy_langs = self.busy_langs || new Set()
+	if (self.busy_langs.has(lang)) {
+		return false
+	}
+	self.busy_langs.add(lang)
+
+	return true
+}//end take_lang
+
+tool_lang_multi.prototype.free_lang = function(lang) {
+
+	this.busy_langs?.delete(lang)
+}//end free_lang
 
 
 
@@ -732,7 +755,9 @@ tool_lang_multi.prototype.automatic_translation_all = async function(options={})
 		}
 
 	// target langs (all configured except the source)
-		const targets = self.langs.filter(item => item.value!==source_lang)
+	// and not being translated already: taken now, all at once, so no slot's own button
+	// starts a second run into a language this one has yet to reach
+		const targets = self.langs.filter(item => item.value!==source_lang && self.take_lang(item.value))
 
 	// resolve engine type once
 		const { translator_name, is_browser, browser_options } = self.resolve_engine(translator_engine)
@@ -785,7 +810,8 @@ tool_lang_multi.prototype.automatic_translation_all = async function(options={})
 					// a refusal (e.g. translation.empty_result: the engine does not
 					// support this lang) resolves, it does not throw: count it here
 					const api_response = await self.automatic_translation(translator_name, source_lang, lang.value, container)
-					ok = !request_failed(api_response)
+					// and so does an empty source (count 0): nothing was saved
+					ok = !request_failed(api_response) && response_extension(api_response, 'count')!==0
 				}
 			} catch (error) {
 				console.error('automatic_translation_all error for', lang.value, error)
@@ -797,6 +823,15 @@ tool_lang_multi.prototype.automatic_translation_all = async function(options={})
 			return { lang: lang.value, label: lang.label, ok: ok, warnings: warnings }
 		}//end translate_one
 
+	// however a language ends (skipped included), it is free for its own button
+		const run_target = async (lang) => {
+			try {
+				return await translate_one(lang)
+			} finally {
+				self.free_lang(lang.value)
+			}
+		}
+
 	// schedule. The browser engine reuses a single GPU/worker, so it must run
 	// one lang at a time. The server engine (babel/google) fires independent
 	// network requests, so we run them in bounded-concurrency batches to avoid
@@ -804,7 +839,7 @@ tool_lang_multi.prototype.automatic_translation_all = async function(options={})
 		const results = []
 		if (is_browser) {
 			for (let i = 0; i < targets.length; i++) {
-				const result = await translate_one(targets[i])
+				const result = await run_target(targets[i])
 				if (result) {
 					results.push(result)
 				}
@@ -813,7 +848,7 @@ tool_lang_multi.prototype.automatic_translation_all = async function(options={})
 			const SERVER_CONCURRENCY = 4
 			for (let i = 0; i < targets.length; i += SERVER_CONCURRENCY) {
 				const batch		= targets.slice(i, i + SERVER_CONCURRENCY)
-				const settled	= await Promise.all(batch.map(translate_one))
+				const settled	= await Promise.all(batch.map(run_target))
 				for (let j = 0; j < settled.length; j++) {
 					if (settled[j]) {
 						results.push(settled[j])

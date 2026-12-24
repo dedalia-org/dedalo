@@ -22,7 +22,7 @@ import type { Principal } from '../security/permissions.ts';
 import { currentRequestContext } from '../security/request_context.ts';
 import { fetchGuardedText, isSsrfRefusal } from '../security/ssrf_guard.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../security/write_door.ts';
-import { addBabelNotransTags, processBabelResponse } from './babel.ts';
+import { type BabelTextFormat, babelRequestText, processBabelResponse } from './babel.ts';
 
 export interface TranslateRequest {
 	uri: string;
@@ -30,6 +30,8 @@ export interface TranslateRequest {
 	sourceLang: string;
 	targetLang: string;
 	text: string;
+	/** What `text` is: markup, or plain characters. Absent, markup. */
+	format?: BabelTextFormat | undefined;
 }
 
 /** The current RQO's id (the tool dispatcher opens the scope), or '' outside a request. */
@@ -88,6 +90,7 @@ export interface TranslateItemsConfig {
 	key: string;
 	sourceLang: string;
 	targetLang: string;
+	format?: BabelTextFormat | undefined;
 }
 
 /** One target-language item; `id` is the source item's, when it had one. */
@@ -144,6 +147,7 @@ export async function translateItems(
 			sourceLang: cfg.sourceLang,
 			targetLang: cfg.targetLang,
 			text,
+			format: cfg.format,
 		});
 		if (!res.ok) return { items: [], error: truncateProviderMessage(res.msg) };
 		if (res.text.startsWith('Sorry. Quota exceeded')) {
@@ -152,7 +156,7 @@ export async function translateItems(
 		// A service that does not know the language pair answers 200 with NO text
 		// (Babel/Apertium for a missing direction). That is not a translation: refuse
 		// it, so the target language keeps what it holds instead of being blanked.
-		if (isEmptyTranslation(text, res.text)) {
+		if (isEmptyTranslation(text, res.text, cfg.format)) {
 			return {
 				items: [],
 				error: `empty translation for ${cfg.sourceLang} → ${cfg.targetLang}`,
@@ -162,6 +166,14 @@ export async function translateItems(
 		out.push(targetItem(item, res.text, cfg.targetLang));
 	}
 	return { items: out, error: null };
+}
+
+/** The declared render class decides: only an `html` model stores markup. */
+async function translationFormat(model: string): Promise<BabelTextFormat> {
+	// lazy:cold a translation run is an operator's action, like every import of this module
+	const { getComponentModel, getRenderClass } = await import('../components/registry.ts');
+	const html = getComponentModel(model) !== undefined && getRenderClass(model) === 'html';
+	return html ? 'html' : 'text';
 }
 
 /** The text a source item hands the provider: its `value`, or the bare scalar. */
@@ -176,9 +188,8 @@ function sourceText(item: unknown): string {
  * engine's value gates, exactly like a save (`write_value_gates.ts` — the
  * rich-text sanitizer + WC-042 media-src relativize for an `html` model; PHP
  * `component_text_area::save` → `clean_text`). Babel's own post-processing is
- * a `strip_tags` allowlist that KEEPS attributes, and its entity decode turns
- * literal text into live markup, so the provider result is never trusted as
- * stored form.
+ * a tag allowlist that KEEPS attributes, so the provider result is never trusted
+ * as stored form.
  *
  * The visible-text check runs again on the GATED value: a result whose only
  * content was hostile markup sanitizes to nothing, and writing that would blank
@@ -192,8 +203,9 @@ async function gateTranslatedItems(
 ): Promise<{ items: unknown[]; emptyMsg: string | null }> {
 	const { gateComponentItems } = await import('../section/record/write_value_gates.ts');
 	const items = await gateComponentItems(model, direction.componentTipo, targetItems);
+	const format = await translationFormat(model);
 	const emptied = items.some((item, index) =>
-		isEmptyTranslation(sourceText(sourceSlice[index]), sourceText(item)),
+		isEmptyTranslation(sourceText(sourceSlice[index]), sourceText(item), format),
 	);
 	return {
 		items,
@@ -203,12 +215,21 @@ async function gateTranslatedItems(
 	};
 }
 
-/** Visible text: markup removed, whitespace trimmed. */
-const visibleText = (value: string): string => stripTags(value).trim();
+/** Visible text, trimmed: without its markup, or whole when the value is plain characters. */
+const visibleText = (value: string, format: BabelTextFormat): string =>
+	(format === 'text' ? value : stripTags(value)).trim();
+
+/** No item at all, or only blank ones: translated, those would blank the target language. */
+const hasNoText = (items: readonly unknown[], format: BabelTextFormat): boolean =>
+	items.every((item) => visibleText(sourceText(item), format) === '');
 
 /** True when a source with visible text came back with none. */
-export function isEmptyTranslation(source: string, result: string): boolean {
-	return visibleText(source) !== '' && visibleText(result) === '';
+export function isEmptyTranslation(
+	source: string,
+	result: string,
+	format: BabelTextFormat = 'html',
+): boolean {
+	return visibleText(source, format) !== '' && visibleText(result, format) === '';
 }
 
 /**
@@ -246,7 +267,7 @@ export function babelDirection(sourceLang: string, targetLang: string): string {
 /**
  * Real Babel provider — the IO shell of PHP `babel::translate`. Everything that
  * is not the HTTP call lives in `babel.ts` (pure, unit-tested): mark protection
- * on the way out, and the error screen + entity decode + tag strip on the way
+ * on the way out, and the error screen + tag removal + entity decode on the way
  * back.
  *
  * THE RULE THIS ENFORCES: a body that is not a translation must NEVER become
@@ -256,12 +277,12 @@ export function babelDirection(sourceLang: string, targetLang: string): string {
  * PHP's — HTTP 200 is not proof of a translation.
  */
 export const babelProvider: TranslationProvider = async (req) => {
+	// The timecode/index/person/note/reference/svg/geo/page marks travel inside
+	// <apertium-notrans> so the engine cannot rewrite them.
+	const text = babelRequestText(req.text ?? '', req.format);
 	const body = new URLSearchParams({
 		key: req.key,
-		// PHP: trim(TR::addBabelTagsOnTheFly($text)) — the timecode/index/person/
-		// note/reference/svg/geo/page marks travel inside <apertium-notrans> so
-		// the engine cannot rewrite them.
-		text: addBabelNotransTags(req.text ?? '').trim(),
+		text,
 		direction: babelDirection(req.sourceLang, req.targetLang),
 	});
 	try {
@@ -285,7 +306,7 @@ export const babelProvider: TranslationProvider = async (req) => {
 			maxBytes: 8 * 1024 * 1024,
 			init: { method: 'POST', body },
 		});
-		const processed = processBabelResponse(rawResult);
+		const processed = processBabelResponse(rawResult, req.format, text);
 		return processed.ok
 			? { ok: true, text: processed.value, msg: 'ok', rawResult }
 			: { ok: false, msg: processed.msg };
@@ -503,20 +524,15 @@ export async function translateAndWrite(
 	const record = await readMatrixRecord(table, input.sectionTipo, input.sectionId);
 	const allItems = record !== null ? (readComponentItems(record, dataTipo, input.model) ?? []) : [];
 	const sourceSlice = filterItemsByLang(allItems, input.sourceLang);
-	if (sourceSlice.length === 0)
+	const format = await translationFormat(input.model);
+	if (hasNoText(sourceSlice, format))
 		return { ok: true, msg: 'Ignored empty result. Nothing is saved!', count: 0 };
 
 	// OUTSIDE the transaction: a translator can take minutes, and a row lock held
 	// across it would block every other writer of the record.
-	const translated = await translateItems(sourceSlice, input.provider, {
-		uri: input.uri,
-		key: input.key,
-		sourceLang: input.sourceLang,
-		targetLang: input.targetLang,
-	});
+	const translated = await translateItems(sourceSlice, input.provider, { ...input, format });
 	const gate = await gateOrRefuse(input.model, sourceSlice, translated, input);
 	if (gate.refusal !== null) return gate.refusal;
-	const gated = gate.gated;
 
 	return await withTransaction(async () => {
 		// TAKE THE ROW LOCK. The merge base must be the row as it stands NOW, not
@@ -572,7 +588,7 @@ export async function translateAndWrite(
 						(item as { lang?: string }).lang === input.targetLang
 					),
 			),
-			...gated.items,
+			...gate.gated.items,
 		];
 		// Chokepoint write: translated value + modified stamps in one update (PHP
 		// tool_lang saves via component->save(), which stamps).
@@ -600,7 +616,7 @@ export async function translateAndWrite(
 			{ before: { value: currentItems, slots }, after: { value: merged, slots } },
 			historyStamp(input.userId, null),
 		);
-		return { ok: true, msg: 'OK. Request done', count: gated.items.length };
+		return { ok: true, msg: 'OK. Request done', count: gate.gated.items.length };
 	});
 }
 

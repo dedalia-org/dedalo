@@ -316,6 +316,10 @@ export const create_target_component = (lang, self) => {
 										}
 									}
 
+								// one translation at a time into this language
+									if (!self.take_lang(lang.value)) {
+										return
+									}
 								self.set_slot_busy(target_component_container, true)
 
 								try {
@@ -330,6 +334,7 @@ export const create_target_component = (lang, self) => {
 									console.error('translate_target error:', error)
 								}
 								self.set_slot_busy(target_component_container, false)
+								self.free_lang(lang.value)
 							}//end fn_click
 							button_translate.addEventListener('click', fn_click)
 						}
@@ -375,8 +380,15 @@ export const is_component_empty = (component) => {
 			const text = (typeof item==='string')
 				? item
 				: (item?.value || '')
-			// markup is not text (same rule as the server's isEmptyTranslation): '<p></p>' is empty
-			return typeof text==='string' && text.replace(/<[^>]*>/g, '').trim()!==''
+			if (typeof text!=='string') {
+				return false
+			}
+			// markup is not text (same rule as the server's isEmptyTranslation): '<p></p>' is
+			// empty. In a plain-text component '<Traianus>' is the text (RDA-892)
+			const visible = component.context?.render_class==='text'
+				? text
+				: text.replace(/<[^>]*>/g, '')
+			return visible.trim()!==''
 		})
 }//end is_component_empty
 

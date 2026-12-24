@@ -62,7 +62,9 @@ import {
 } from '../../src/core/resolve/tr_marks.ts';
 import { fragmentFromTag } from '../../src/core/section/indexation_grid.ts';
 import { escapeHtml } from '../../src/core/security/html_escape.ts';
-import { addBabelNotransTags } from '../../src/core/tools/babel.ts';
+import { __test as babel } from '../../src/core/tools/babel.ts';
+
+const { addBabelNotransTags } = babel;
 
 // ---------------------------------------------------------------------------
 // The seeded text generator

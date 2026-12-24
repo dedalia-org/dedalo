@@ -15,9 +15,9 @@
  *
  * Communication protocol (postMessage):
  *   Main → Worker:
- *     { options: { blocks[], sourceLangCode, targetLangCode, device, dtype?, engine?, model, alternatives? } }
- *     { cancel: true }                     – abort in-progress translation
- *   Worker → Main:
+ *     { run_id, options: { blocks[], sourceLangCode, targetLangCode, device, dtype?, engine?, model, alternatives? } }
+ *     { cancel: true, run_id }             – stop that run, going or waiting its turn
+ *   Worker → Main (every message also carries the run_id it answers):
  *     { status: 'init',           data: { progress, status, device, file, engine } }        – model loading
  *     { status: 'on_chunk',       data: { accumulated_text, remaining, repair_stats, failed_blocks } }
  *     { status: 'on_block_error', data: { message, code, detail, block, total, accumulated_text, remaining } }
@@ -310,10 +310,16 @@ let cached_translator = null;
 let cached_signature = null;
 
 /**
- * Flag set by the main thread to cancel an in-progress translation.
- * @type {boolean}
+ * The runs the main thread cancelled, going or still queued.
+ * @type {Set<number>}
  */
-let cancelled = false;
+const cancelled_runs = new Set();
+
+/**
+ * The end of the last run asked for; the next one starts after it.
+ * @type {Promise<void>}
+ */
+let run_queue = Promise.resolve();
 
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -347,29 +353,31 @@ function max_new_tokens_for(text) {
 /**
  * SOFT_ERROR
  * Post a soft error: the user's choice cannot run here; the worker stays usable. (v6)
+ * @param {Function} post - the run's own (message) => void
  * @param {string} code
  * @param {string} message
  * @returns {void}
  */
-function soft_error(code, message) {
-	self.postMessage({ status : 'error', data : { message, code } });
+function soft_error(post, code, message) {
+	post({ status : 'error', data : { message, code } });
 }
 
 /**
  * LOAD_PIPELINE
+ * @param {Function} post - the run's own (message) => void
  * @param {Object} model
  * @param {string} model_id
  * @param {string} device
  * @param {string} dtype
  * @returns {Promise<Function>}
  */
-function load_pipeline(model, model_id, device, dtype) {
+function load_pipeline(post, model, model_id, device, dtype) {
 	return pipeline(model.task, model_id, {
 		device : device,
 		dtype  : dtype,
 		progress_callback: ({ progress, status, file }) => {
 			// Relay download/compile progress to the UI thread
-			self.postMessage({
+			post({
 				status : 'init',
 				data   : { progress, status, device, file, engine : model.name }
 			});
@@ -380,25 +388,45 @@ function load_pipeline(model, model_id, device, dtype) {
 
 // ── Message handler ────────────────────────────────────────────────────────
 
-self.onmessage = async (e) => {
-
-	// ── Cancel command ──────────────────────────────────────────────────
+/**
+ * ONE RUN AT A TIME, EACH ANSWERING UNDER ITS OWN ID (RDA-919). The worker is shared by every
+ * run of the page, and a run is a chain of awaits: without a queue a second message started a
+ * second run inside the first, and answers without an id were read by whichever run listened
+ * last — English saved as French.
+ */
+self.onmessage = (e) => {
 	if (e.data.cancel) {
-		cancelled = true;
+		cancelled_runs.add(e.data.run_id);
 		return;
 	}
+	run_queue = run_queue
+		.then(() => translate_run(e.data))
+		.catch((error) => console.error('[browser_transformer] run failed:', error));
+};
+
+/**
+ * TRANSLATE_RUN
+ * One run, from its options to its 'end', 'cancelled' or 'error'.
+ * @param {{run_id: number, options: Object}} data
+ * @returns {Promise<void>}
+ */
+async function translate_run(data) {
+
+	const run_id       = data.run_id;
+	const post         = (message) => self.postMessage({ ...message, run_id });
+	const is_cancelled = () => cancelled_runs.has(run_id);
 
 	// ── Validate input ──────────────────────────────────────────────────
-	const options = e.data?.options;
+	const options = data?.options;
 	if (!options || !Array.isArray(options.blocks) || options.blocks.length === 0) {
-		self.postMessage({
+		post({
 			status : 'error',
 			data   : { message: 'Invalid or missing options.blocks' }
 		});
 		return;
 	}
 	if (typeof options.blocks[0]?.text !== 'string') {
-		self.postMessage({
+		post({
 			status : 'error',
 			data   : { message: 'options.blocks must be objects: { text, placeholders, restore_map }' }
 		});
@@ -409,7 +437,7 @@ self.onmessage = async (e) => {
 	// a guessed model or an 'en' → 'es' guess would save the wrong text)
 	const precondition = run_precondition(options);
 	if (precondition) {
-		soft_error(precondition.code, precondition.message);
+		soft_error(post, precondition.code, precondition.message);
 		return;
 	}
 
@@ -424,7 +452,7 @@ self.onmessage = async (e) => {
 
 	const handler = SHAPE_HANDLERS[model.shape];
 	if (!handler) {
-		self.postMessage({
+		post({
 			status : 'error',
 			data   : { message: `Model '${engine_name}' has an unknown shape '${model.shape}'. Known: ${Object.keys(SHAPE_HANDLERS).join(', ')}` }
 		});
@@ -433,7 +461,7 @@ self.onmessage = async (e) => {
 
 	// refuse a pair the model KNOWS it cannot do, before touching the network
 	if (!supports_langs(model.langs, source_lang_code, target_lang_code)) {
-		soft_error('unsupported_pair', `The '${engine_name}' model does not support ${source_lang_code} → ${target_lang_code}.`);
+		soft_error(post, 'unsupported_pair', `The '${engine_name}' model does not support ${source_lang_code} → ${target_lang_code}.`);
 		return;
 	}
 
@@ -443,16 +471,20 @@ self.onmessage = async (e) => {
 		const webgpu_available = (typeof navigator!=='undefined') && !!navigator.gpu;
 		if (device!=='webgpu' || !webgpu_available) {
 			// the advice names the OFFERED catalogue (options.alternatives), never a fixed list
-			soft_error('needs_webgpu', needs_webgpu_message(engine_name, webgpu_available, options.alternatives));
+			soft_error(post, 'needs_webgpu', needs_webgpu_message(engine_name, webgpu_available, options.alternatives));
 			return;
 		}
 	}
 
+	// stopped while it waited its turn: the model is not loaded for it
+	if (is_cancelled()) {
+		cancelled_runs.delete(run_id);
+		post({ status : 'cancelled', data : {} });
+		return;
+	}
+
 	const dtype    = options.dtype || model.dtype;
 	const model_id = resolve_model_id(model.model_id, source_lang_code, target_lang_code);
-
-	// Reset cancel flag for this run
-	cancelled = false;
 
 	try {
 
@@ -465,20 +497,20 @@ self.onmessage = async (e) => {
 
 		if (!cached_translator) {
 			try {
-				cached_translator = await load_pipeline(model, model_id, device, dtype);
+				cached_translator = await load_pipeline(post, model, model_id, device, dtype);
 				cached_signature  = signature;
 			} catch (load_error) {
 
 				// a model that is not in this install's store: this engine has no model for
 				// the pair (the common case for opus). Soft, and the worker stays usable. (v6)
 				if (is_model_not_found(load_error)) {
-					soft_error('unsupported_pair', `The '${engine_name}' model for ${source_lang_code} → ${target_lang_code} is not installed in this installation's model store.`);
+					soft_error(post, 'unsupported_pair', `The '${engine_name}' model for ${source_lang_code} → ${target_lang_code} is not installed in this installation's model store.`);
 					return;
 				}
 
 				// a model that does not fit in memory is a limit of the machine, not a crash (v6)
 				if (is_allocation_failure(load_error)) {
-					soft_error('model_too_large', too_large_message(engine_name, options.alternatives));
+					soft_error(post, 'model_too_large', too_large_message(engine_name, options.alternatives));
 					return;
 				}
 
@@ -495,11 +527,11 @@ self.onmessage = async (e) => {
 				if (!is_gpu_error) {
 					throw load_error;
 				}
-				self.postMessage({
+				post({
 					status : 'init',
 					data   : { progress : 0, status : 'fallback_to_wasm', device : 'wasm', file : null, engine : engine_name }
 				});
-				cached_translator = await load_pipeline(model, model_id, 'wasm', dtype);
+				cached_translator = await load_pipeline(post, model, model_id, 'wasm', dtype);
 				cached_signature  = `${engine_name}:${model_id}:wasm:${dtype}`;
 			}
 		}
@@ -511,8 +543,8 @@ self.onmessage = async (e) => {
 		await run_blocks({
 			blocks       : options.blocks,
 			mark_patterns: options.mark_patterns,
-			post         : (message) => self.postMessage(message),
-			is_cancelled : () => cancelled,
+			post         : post,
+			is_cancelled : is_cancelled,
 			translate    : (text, overrides, label) => with_timeout(
 				translate_text(handler, cached_translator, text, source_lang_code, target_lang_code, overrides),
 				BLOCK_TIMEOUT_MS,
@@ -523,7 +555,7 @@ self.onmessage = async (e) => {
 	} catch (error) {
 
 		// Fatal error (pipeline load failed, GPU out of memory, etc.)
-		self.postMessage({
+		post({
 			status : 'error',
 			data   : {
 				message : error?.message || '',
@@ -531,8 +563,10 @@ self.onmessage = async (e) => {
 				stack   : error?.stack || ''
 			}
 		});
+	} finally {
+		cancelled_runs.delete(run_id);
 	}
-};
+}
 
 
 /**
