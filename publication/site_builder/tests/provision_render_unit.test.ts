@@ -27,6 +27,7 @@ import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
 import { derive, isWritablePath, MODES, readWritePaths } from '../src/provision/layout';
 import { unitRenderer } from '../src/provision/render/unit';
 import { parseManifest } from '../src/provision/schema';
+import { mountVisible, mountWritable } from './support/systemd_reach';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures
@@ -130,6 +131,11 @@ function valuesOf(body: string, key: string): string[] {
     .map(directive => directive.value);
 }
 
+/** What the unit makes writable: named in place, or bound back into the tmpfs over a home tree. */
+function writableOf(body: string): string[] {
+  return [...valuesOf(body, 'ReadWritePaths'), ...valuesOf(body, 'BindPaths')].sort();
+}
+
 function valueOf(body: string, key: string): string {
   const values = valuesOf(body, key);
   expect(values).toHaveLength(1);
@@ -211,7 +217,41 @@ describe('the identity comes from the layout', () => {
 describe('ReadWritePaths= is readWritePaths(layout)', () => {
   test('one entry per line, in the layout’s order, and nothing else', () => {
     const { layout, body } = renderFrom(baseDoc());
-    expect(valuesOf(body, 'ReadWritePaths')).toEqual(readWritePaths(layout));
+    expect(writableOf(body)).toEqual(readWritePaths(layout));
+  });
+
+  // RDA-933: the default webspace base is under /home, and the unit hid it from the daemon.
+  test('every writable path is VISIBLE and writable in the unit’s own mount view, wherever it lies; nothing beside it is', () => {
+    const declarations = {
+      default: {},
+      outsideHome: { webspace_base: '/srv/www' },
+      auditInRoot: { webspace_base: '/srv/www', roots: { audit: '/root/audit' } },
+      adoptedHome: { sites: [{ slug: 'one', domain: 'one.example.org', webspace: '/home/legacy/public_html' }] },
+    };
+    for (const [name, patch] of Object.entries(declarations)) {
+      const { layout, body } = renderFrom(docWith(patch));
+      const props = directivesOf(body).filter(d => d.section === 'Service').map(d => `${d.key}=${d.value}`);
+      const lost = readWritePaths(layout).filter(path => !mountWritable(props, join(path, 'a-file')));
+      expect({ name, lost }).toEqual({ name, lost: [] });
+      const seen = ['/home/other/x', '/home/www/of_another_museum/x', '/root/.ssh/id'].filter(path => mountVisible(props, path));
+      expect({ name, seen }).toEqual({ name, seen: [] });
+    }
+  });
+
+  test('what a unit reads in place and cannot see in a home tree is refused: code, Bun, workspaces, agent HOMEs, the site table', () => {
+    const engine = baseDoc().engine;
+    const elsewhere = { workspaces: '/srv/state/workspaces', audit: '/srv/state/audit' };
+    for (const patch of [
+      { engine: { ...engine, checkout_dir: '/home/dedalo/master_dedalo' } },
+      { engine: { ...engine, bun_bin: '/root/.bun/bin/bun' } },
+      { paths: { state_base: '/home/state' } },
+      // The roots moved out: the agent units still bind each door's HOME from the state base…
+      { paths: { state_base: '/home/state' }, roots: elsewhere },
+      // …and the daemon still reads its site table from the config base.
+      { paths: { config_base: '/root/instances' } },
+    ]) {
+      expect(() => renderFrom(docWith(patch))).toThrow(/is under \/home, \/root or \/run\/user, which the systemd units hide/);
+    }
   });
 
   test('every root the daemon writes is covered, wherever an override put it', () => {
@@ -228,7 +268,7 @@ describe('ReadWritePaths= is readWritePaths(layout)', () => {
       ],
     });
     const { layout, body } = renderFrom(doc);
-    const declared = valuesOf(body, 'ReadWritePaths');
+    const declared = writableOf(body);
 
     for (const path of [
       layout.roots.workspaces,
@@ -251,7 +291,7 @@ describe('ReadWritePaths= is readWritePaths(layout)', () => {
 
   test('the control paths are NOT writable — the daemon cannot rewrite its own config', () => {
     const { layout, body } = renderFrom(baseDoc());
-    const declared = valuesOf(body, 'ReadWritePaths');
+    const declared = writableOf(body);
     for (const control of [layout.configDir, layout.secretsDir, layout.envFile, layout.stateDir]) {
       expect(declared).not.toContain(control);
       expect(isWritablePath(layout, control)).toBe(false);
@@ -259,8 +299,8 @@ describe('ReadWritePaths= is readWritePaths(layout)', () => {
   });
 
   test('adding a site adds its webspace', () => {
-    const one = valuesOf(bodyOf(baseDoc()), 'ReadWritePaths');
-    const two = valuesOf(
+    const one = writableOf(bodyOf(baseDoc()));
+    const two = writableOf(
       bodyOf(
         docWith({
           sites: [
@@ -269,7 +309,6 @@ describe('ReadWritePaths= is readWritePaths(layout)', () => {
           ],
         }),
       ),
-      'ReadWritePaths',
     );
     expect(two.length).toBe(one.length + 1);
     expect(two).toContain('/home/www/two.example.org');
@@ -460,7 +499,7 @@ describe('the unit confines and supervises the daemon', () => {
     const body = bodyOf(baseDoc());
     expect(valueOf(body, 'NoNewPrivileges')).toBe('yes');
     expect(valueOf(body, 'ProtectSystem')).toBe('strict');
-    expect(valueOf(body, 'ProtectHome')).toBe('yes');
+    expect(['yes', 'tmpfs']).toContain(valueOf(body, 'ProtectHome'));
     expect(valueOf(body, 'PrivateTmp')).toBe('yes');
   });
 

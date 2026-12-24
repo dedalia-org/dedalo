@@ -22,13 +22,13 @@
  *   - A PATH AF_UNIX SOCKET IGNORES NETWORK NAMESPACES. Only mount visibility decides it:
  *     `TemporaryFileSystem=`, `PrivateTmp=`, `ProtectHome=` and `InaccessiblePaths=` mask;
  *     `BindPaths=src:dst` re-exposes `src` at `dst`, over any mask.
- *   - A `ReadWritePaths=`/`ReadOnlyPaths=` entry NESTED inside an inaccessible path re-exposes
- *     that subtree (systemd.exec(5): "Nest ReadWritePaths= inside of InaccessiblePaths= in
- *     order to provide writable subdirectories within otherwise inaccessible directories").
- *     `ProtectHome=yes` IS `InaccessiblePaths=/home /root /run/user`, so a unit whose
- *     workspace or HOME lies under `/home` sees THAT directory — and only it — inside the mask.
- *     A tmpfs mask (`TemporaryFileSystem=`, `PrivateTmp=`, `ProtectHome=tmpfs`) is not lifted:
- *     what was under it is not there to re-expose.
+ *   - NOTHING NESTED IN AN INACCESSIBLE PATH COMES BACK. systemd.exec(5), InaccessiblePaths=: no
+ *     ReadWritePaths=, ReadOnlyPaths=, BindPaths= or BindReadOnlyPaths= can be nested inside one
+ *     (namespace.c, drop_inaccessible(), discards every entry below it). `ProtectHome=yes` IS
+ *     `InaccessiblePaths=/home /root /run/user` (RDA-933: this model once said the opposite, and
+ *     the daemon's unit hid its own webspaces with every gate green). A tmpfs mask
+ *     (`TemporaryFileSystem=`, `PrivateTmp=`, `ProtectHome=tmpfs`) admits a `BindPaths=` inside
+ *     it, and is not lifted by a `ReadWritePaths=`: what was under it is not there to re-expose.
  *   - `PrivateDevices=yes` builds a PRIVATE /dev (a tmpfs with only the API pseudo-devices),
  *     but binds the HOST's `/dev/shm`, `/dev/mqueue` and `/dev/hugepages` back into it
  *     (systemd namespace.c, mount_private_dev). So the host's `/dev/shm` — tmpfs, mode 1777,
@@ -241,10 +241,10 @@ function under(path: string, prefix: string): boolean {
   return p === q || p.startsWith(q === '/' ? '/' : `${q}/`);
 }
 
-/** A host prefix the unit's mount namespace hides; `liftable` = a nested RW/RO path re-exposes. */
+/** A host prefix the unit's mount namespace hides; `sealed` = inaccessible, so not even a bind shows inside it. */
 interface Mask {
   readonly prefix: string;
-  readonly liftable: boolean;
+  readonly sealed: boolean;
   /** Host subtrees the mask re-exposes itself (PrivateDevices='s bound-back host dirs). */
   readonly holes?: readonly string[];
 }
@@ -256,27 +256,16 @@ const PRIVATE_DEV_HOST_BINDS = Object.freeze(['/dev/shm', '/dev/mqueue', '/dev/h
 function masks(map: Map<string, string[]>): Mask[] {
   const out: Mask[] = [];
   for (const value of map.get('TemporaryFileSystem') ?? []) {
-    for (const entry of value.split(/\s+/).filter(Boolean)) out.push({ prefix: entry.split(':')[0] as string, liftable: false });
+    for (const entry of value.split(/\s+/).filter(Boolean)) out.push({ prefix: entry.split(':')[0] as string, sealed: false });
   }
-  if (yes(last(map, 'PrivateTmp'))) out.push({ prefix: '/tmp', liftable: false }, { prefix: '/var/tmp', liftable: false });
+  if (yes(last(map, 'PrivateTmp'))) out.push({ prefix: '/tmp', sealed: false }, { prefix: '/var/tmp', sealed: false });
   const home = last(map, 'ProtectHome');
   if (home !== undefined && (yes(home) || home === 'tmpfs')) {
-    for (const prefix of ['/home', '/root', '/run/user']) out.push({ prefix, liftable: home !== 'tmpfs' });
+    for (const prefix of ['/home', '/root', '/run/user']) out.push({ prefix, sealed: home !== 'tmpfs' });
   }
-  if (yes(last(map, 'PrivateDevices'))) out.push({ prefix: '/dev', liftable: false, holes: PRIVATE_DEV_HOST_BINDS });
+  if (yes(last(map, 'PrivateDevices'))) out.push({ prefix: '/dev', sealed: false, holes: PRIVATE_DEV_HOST_BINDS });
   for (const value of map.get('InaccessiblePaths') ?? []) {
-    for (const entry of value.split(/\s+/).filter(Boolean)) out.push({ prefix: entry.replace(/^[-+]/, ''), liftable: true });
-  }
-  return out;
-}
-
-/** `ReadWritePaths=` / `ReadOnlyPaths=` entries — the paths that can lift an inaccessible mask. */
-function listedPaths(map: Map<string, string[]>): string[] {
-  const out: string[] = [];
-  for (const key of ['ReadWritePaths', 'ReadOnlyPaths']) {
-    for (const value of map.get(key) ?? []) {
-      for (const entry of value.split(/\s+/).filter(Boolean)) out.push(entry.replace(/^[-+]/, ''));
-    }
+    for (const entry of value.split(/\s+/).filter(Boolean)) out.push({ prefix: entry.replace(/^[-+]/, ''), sealed: true });
   }
   return out;
 }
@@ -297,17 +286,10 @@ function binds(map: Map<string, string[]>): Array<[string, string]> {
 
 /** Is there ANY unit-side path that resolves to this host path? */
 function hostPathVisible(map: Map<string, string[]>, hostPath: string): boolean {
-  if (binds(map).some(([src]) => under(hostPath, src))) return true;
-  const listed = listedPaths(map);
-  return !masks(map).some(mask => {
-    if (!under(hostPath, mask.prefix)) return false;
-    if (mask.holes?.some(hole => under(hostPath, hole))) return false;
-    // Lifted only by a listed path STRICTLY inside the mask that also holds this path.
-    const lifted =
-      mask.liftable &&
-      listed.some(path => under(path, mask.prefix) && normalize(path) !== normalize(mask.prefix) && under(hostPath, path));
-    return !lifted;
-  });
+  const hidden = masks(map);
+  const bound = binds(map).filter(([, dst]) => !hidden.some(mask => mask.sealed && under(dst, mask.prefix)));
+  if (bound.some(([src]) => under(hostPath, src))) return true;
+  return !hidden.some(mask => under(hostPath, mask.prefix) && !mask.holes?.some(hole => under(hostPath, hole)));
 }
 
 /* ── the verdict ───────────────────────────────────────────────────────────────────── */

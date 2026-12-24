@@ -234,6 +234,9 @@ What is worth knowing about the fields:
   adds the `X-API-Key` header itself; without one, the sites get no data.
 - **`sites[]`** may be empty. A museum can be provisioned before it has its first site.
 - **Every path is absolute**, and paths that would nest inside each other are refused.
+- **The checkout, the pinned `bun`, `roots.workspaces`, `paths.state_base` and `paths.config_base`
+  stay outside `/home`, `/root` and `/run/user`**: the services hide those trees, so `check`
+  refuses them there. A webspace may be under `/home`, where the default ones are.
 - **Anything left out is derived.** The roots, the webspace base, the preview host prefix,
   the vhost directory, the *enabled*-vhost directory and the unit directory all have
   defaults; state one only to override it. On a host whose web server reads its vhost
@@ -342,12 +345,14 @@ The provisioner renders the lines the engine needs into
 your move — it is the step that crosses the isolation boundary, and the daemon must not be
 able to read, let alone write, the engine's private directory.
 
-From the **engine's** checkout:
+Run the script **as the engine's service user, never as root**: that user can rewrite the
+engine checkout, and root would run what it wrote. Root only reads the credential and pipes it in.
+Use the service user, the `bun_bin` and the `checkout_dir` of your declaration:
 
 ```bash
-bun run scripts/site_builder_pair.ts \
-  /etc/dedalo_sites/instances/museum-d/engine.env.fragment \
-  --token-file /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN
+sudo cat /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN \
+  | sudo -u dedalo-museum-d /srv/dedalo/museum-d/.bun/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
+    scripts/site_builder_pair.ts /etc/dedalo_sites/instances/museum-d/engine.env.fragment --token-stdin
 ```
 
 The script appends `DEDALO_SITE_BUILDER_INSTANCE`, `DEDALO_SITE_BUILDER_SOCKET` and
@@ -355,7 +360,7 @@ The script appends `DEDALO_SITE_BUILDER_INSTANCE`, `DEDALO_SITE_BUILDER_SOCKET` 
 against the configuration catalog first (the file is append-only and takes documented keys
 only), skips a key already present with the same value, **refuses** a key already present
 with a different value rather than silently re-pointing the install, refuses to write the
-token placeholder, and never prints a secret. Add `--dry-run` to see what it would append.
+token placeholder, refuses to run as root, and never prints a secret. Add `--dry-run` to see what it would append.
 
 All three keys are in the [settings reference](configuration/config.md#sitebuilder). With none
 of them set the feature stays completely hidden.

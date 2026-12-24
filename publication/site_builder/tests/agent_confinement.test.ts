@@ -675,10 +675,9 @@ describe('no secret outlives the turn', () => {
     expect(events.some(event => event.type === 'result')).toBe(false);
   });
 
-  test("the claude_code driver deletes its MCP config, whatever the turn did", async () => {
-    // The file carries the museum's Publication API key into a directory an agent writes to.
-    // Written 0640, deleted when the turn ends — including the turn that FAILED, which is the
-    // path a cleanup written after the read loop would never reach.
+  test("the supervisor runs the plan's cleanup after a turn that FAILED", async () => {
+    // The path a cleanup written after the read loop would never reach. What the claude_code
+    // driver's own cleanup removes (its MCP config) is claude_turn_plant.test.ts's.
     mkdirSync(roots.sitesRoot, { recursive: true });
     const workspace = mkdtempSync(join(roots.sitesRoot, 'dedalo-confinement-ws-'));
     scratch.push(workspace);
@@ -1924,27 +1923,28 @@ describe('THE EGRESS — a rendered unit reaches nothing on the host, the LAN or
     }
   });
 
-  test('a workspace under /home re-exposes THAT directory inside ProtectHome=, and nothing beside it', async () => {
-    // systemd.exec(5): ReadWritePaths= nested inside InaccessiblePaths= (which ProtectHome=yes
-    // is) is re-exposed. An install whose workspaces live under /home/<svc> therefore gives
-    // each unit ITS workspace — and the engine socket beside it, another site's workspace and
-    // another user's home stay masked.
+  test('ProtectHome=yes gives nothing back; a workspaces root it would hide is refused, and every rendered workspace is visible', async () => {
+    const at = (props: string[], path: string) => reach(props, { kind: 'unix', path }, { netnsHonoured: true });
+    // systemd.exec(5): nothing nests inside an inaccessible path, which ProtectHome=yes makes of /home (RDA-933).
+    for (const lift of ['ReadWritePaths=/home/x', 'BindPaths=/home/x', 'BindReadOnlyPaths=/home/x']) {
+      expect({ lift, seen: at(['ProtectHome=yes', lift], '/home/x/s') }).toEqual({ lift, seen: false });
+      expect({ lift, seen: at(['InaccessiblePaths=/home', lift], '/home/x/s') }).toEqual({ lift, seen: false });
+      // A tmpfs mask takes a bind, and nothing else (there is nothing under it to re-expose).
+      expect({ lift, seen: at(['ProtectHome=tmpfs', lift], '/home/x/s') }).toEqual({ lift, seen: lift.startsWith('Bind') });
+    }
+    expect(at(['ProtectHome=tmpfs', 'BindPaths=/home/x'], '/home/other/s')).toBe(false);
+    expect(at(['PrivateTmp=yes', 'ReadWritePaths=/tmp/x'], '/tmp/x/s')).toBe(false);
+
     const doc = gateManifestDoc('museo', ['collection', 'archive']);
-    const gate = gateInstance('museo', ['collection', 'archive'], { ...doc, roots: { workspaces: '/home/dedalo/sites' } });
+    for (const workspaces of ['/home/dedalo/sites', '/root/sites', '/run/user/990/sites']) {
+      expect(() => gateInstance('museo', ['collection', 'archive'], { ...doc, roots: { workspaces } })).toThrow(/the workspaces root .*ProtectHome=/);
+    }
+    const gate = gateInstance('museo', ['collection', 'archive']);
     const files = await renderAgentUnits(gate, 255);
-    const props = templateProps(files, gate.layout.agentUnitPrefix, 1, 'git');
-    const at = (path: string) => reach(props, { kind: 'unix', path }, { netnsHonoured: true });
-    // Positive control: the lift is modelled, so a "blocked" below is not the model's blindness.
-    expect(at('/home/dedalo/sites/collection/x.sock')).toBe(true);
-    expect({
-      sibling: at('/home/dedalo/.dedalo.sock'),
-      otherSite: at('/home/dedalo/sites/archive/x.sock'),
-      otherUser: at('/home/other/x.sock'),
-      root: at('/root/x.sock'),
-    }).toEqual({ sibling: false, otherSite: false, otherUser: false, root: false });
-    // A tmpfs mask is NOT lifted by a nested path (there is nothing under it to re-expose).
-    expect(reach(['ProtectHome=tmpfs', 'ReadWritePaths=/home/dedalo/agent'], { kind: 'unix', path: '/home/dedalo/agent/x' }, { netnsHonoured: true })).toBe(false);
-    expect(reach(['PrivateTmp=yes', 'ReadWritePaths=/tmp/x'], { kind: 'unix', path: '/tmp/x/s' }, { netnsHonoured: true })).toBe(false);
+    for (const door of ['turn', 'build', 'git']) {
+      const props = templateProps(files, gate.layout.agentUnitPrefix, 1, door);
+      expect({ door, seen: at(props, join(gate.layout.roots.workspaces, 'collection', 'x.sock')) }).toEqual({ door, seen: true });
+    }
   });
 });
 

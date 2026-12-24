@@ -566,6 +566,16 @@ export const DEFAULT_PATHS = Object.freeze({
   tmpfilesDir: '/etc/tmpfiles.d',
 });
 
+/**
+ * Is `path` in a tree systemd's `ProtectHome=` hides? `ProtectHome=yes` makes these trees
+ * inaccessible, and NOTHING nested in one can be given back: systemd drops every `ReadWritePaths=`
+ * or `BindPaths=` entry below an inaccessible path (systemd.exec(5), InaccessiblePaths=). Only
+ * `ProtectHome=tmpfs` admits a `BindPaths=` inside (RDA-933).
+ */
+export function underHomeTree(path: string): boolean {
+  return /^\/(home|root|run\/user)(\/|$)/.test(path);
+}
+
 /** The vhost directory follows the web server, so it is a function and not a constant. */
 export function defaultVhostDir(webServer: WebServer): string {
   return webServer === 'apache' ? '/etc/apache2/sites-available' : '/etc/nginx/sites-available';
@@ -1643,6 +1653,8 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     }
   }
 
+  assertSeenByUnits({ ...daemon, workspaces: roots.workspaces, agentStateRoot, configDir });
+
   // An adopted layout may pin the htpasswd where it already lives; otherwise it is one
   // file per instance, beside the declaration. Per INSTANCE and never per host: one
   // shared password file is every museum's unpublished work behind one credential.
@@ -2176,13 +2188,46 @@ function assertWritableSetIsSane(
   }
 }
 
+/**
+ * WHAT A UNIT READS IN PLACE MUST NOT BE IN A HOME TREE. The daemon's unit and every agent unit hide
+ * those trees (`underHomeTree`). The daemon's unit gives a webspace or the audit back with a bind;
+ * nothing gives these back: the code and Bun are also every agent unit's ExecStart, the config
+ * directory holds the site table the daemon reads, and an agent unit's `ProtectHome=yes` drops the
+ * bind of its door's HOME (agent state root) and of a workspace alike. An agent unit binds no
+ * workspace — PID 1 resolves a bind's source as root and the workspaces root is the daemon's to
+ * write, so a bind there would mount whatever the daemon put in its place (SITE_BUILDER_INSTANCES.md,
+ * accepted residual 7).
+ */
+function assertSeenByUnits(paths: {
+  readonly checkoutDir: string;
+  readonly bun: string;
+  readonly workspaces: string;
+  readonly agentStateRoot: string;
+  readonly configDir: string;
+}): void {
+  for (const [label, path] of [
+    ['engine.checkout_dir', paths.checkoutDir],
+    ['engine.bun_bin', paths.bun],
+    ['the workspaces root', paths.workspaces],
+    ['the agent state root (under paths.state_base)', paths.agentStateRoot],
+    ['the instance config directory (under paths.config_base)', paths.configDir],
+  ] as const) {
+    if (!underHomeTree(path)) continue;
+    throw new Error(
+      `layout: ${label} ('${path}') is under /home, /root or /run/user, which the systemd units hide ` +
+        `(ProtectHome=): the daemon or its agent runs could not see it. Place it outside them, for example ` +
+        `under /srv, /opt or /var/lib. Nothing was derived.`,
+    );
+  }
+}
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * readWritePaths()
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
 /**
- * THE EXACT SET the generated unit's ReadWritePaths= must name, under
- * ProtectSystem=strict.
+ * THE EXACT SET the generated unit must make writable under ProtectSystem=strict: one
+ * ReadWritePaths= per entry, or a BindPaths= for one in a home tree (render/unit.ts).
  *
  * This function exists because the artifact it replaces named two literal roots that did
  * not follow the installer's root overrides. Under ProtectSystem=strict everything not
