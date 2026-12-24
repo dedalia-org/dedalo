@@ -110,5 +110,8 @@ Item 7 above is history. A1/A2 were ruled on 2026-11-13 and implemented (53218e4
 ## Addendum 2026-12-24 (RDA-1776) — a range with only its end is 1 day
 
 `range_to_days` read a missing start as 0, so a range holding only its end (1 March 2020) counted the days since
-1970: 18322 (PHP had the same formula). It now answers 1, as a range with only its start always did.
+1970: 18322 (PHP had the same formula). It now answers 1, as a range with only its start always did. A start or an
+end without a year (`{month, day}`) names no instant and counts as missing. When the date holds several ranges, the
+ones missing an end are left out as long as one is complete: a complete 60-day range beside a start alone is 60
+(it was 1). With none complete, the answer is 1.
 Gate: C3 of `test/unit/calculation_widget_native.test.ts`.

@@ -12,7 +12,9 @@
  *             start) of each item; `format:'dd_date'` → the first item's
  *             sub-object tagged `format` date|period; else Σ unix seconds
  *             (UTC midnight — PHP kept the server's current time of day).
- *             An item without `select` → false; no data → 0.
+ *             An item without `select`, or whose part has no year → false;
+ *             no data → 0. Beside complete
+ *             ranges (start and end) an incomplete one is not counted.
  *   info      the LIVE compute's `select` values (default value) — v6
  *             semantics (frozen v7 also prepended the whole widget items);
  *             an info value is never stored (WC-2026-09-03), so it is always
@@ -124,9 +126,9 @@ function dateFields(part: Record<string, unknown>): DdDate {
 	return date;
 }
 
-/** Unix seconds of a stored date part; a part without a year has no instant (PHP crashed in setDate) → 0. */
-function datePartSeconds(part: unknown): number {
-	if (!isJsonObject(part) || typeof part.year !== 'number') return 0;
+/** Unix seconds of a stored date part; null when it names no instant: absent, or without a year. */
+function datePartSeconds(part: unknown): number | null {
+	if (!isJsonObject(part) || typeof part.year !== 'number') return null;
 	return ddDateToUnixSeconds(dateFields(part));
 }
 
@@ -138,18 +140,37 @@ function taggedDatePart(part: unknown, select: string): CalculationDdDate {
 	};
 }
 
+/**
+ * The items a date input counts. A range missing one end (or its year) measures nothing, so
+ * beside complete ranges only those count (RDA-1776); with none complete, every item does.
+ */
+function countedRanges(items: readonly unknown[], format: string): readonly unknown[] {
+	if (format === 'dd_date') return items;
+	const complete = items.filter(
+		(item) =>
+			isJsonObject(item) &&
+			datePartSeconds(item.start) !== null &&
+			datePartSeconds(item.end) !== null,
+	);
+	return complete.length > 0 ? complete : items;
+}
+
 const dateData: CalculationDataFn = async ({ tipo, sectionTipo, sectionId, options }) => {
 	const select = stringOption(options, 'select', 'start');
 	const format = stringOption(options, 'format', 'unix_timestamp');
 	const items = await readWidgetComponentData(sectionTipo, sectionId, tipo);
-	const parts = items.map((item) => (isJsonObject(item) ? item[select] : undefined));
+	const parts = countedRanges(items, format).map((item) =>
+		isJsonObject(item) ? item[select] : undefined,
+	);
 	// PHP: format dd_date answers the FIRST item's part (only one expected).
 	if (format === 'dd_date' && parts.length > 0) {
 		return NOT_SET.has(parts[0]) ? false : taggedDatePart(parts[0], select);
 	}
-	// PHP isset(): an item without the selected part answers false.
-	if (parts.some((part) => NOT_SET.has(part))) return false;
-	return parts.reduce<number>((total, part) => total + datePartSeconds(part), 0);
+	// PHP isset(): an item without the selected part answers false. A yearless part is one too:
+	// as 0 it was 1970, and the range counted from there (RDA-1776).
+	const seconds = parts.map(datePartSeconds);
+	if (seconds.includes(null)) return false;
+	return seconds.reduce<number>((total, value) => total + (value ?? 0), 0);
 };
 
 /** The stack one level down, refusing a cycle or a runaway depth. */

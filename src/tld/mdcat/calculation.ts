@@ -16,7 +16,7 @@
  *                       read, a float 0.0 slipped past `===` and served the
  *                       formula minimum — an accident, not a contract.
  *  - to_euros           pesetas → euros (166.386).
- *  - range_to_days      date range → days (minimum 1; 1 for a range missing either end).
+ *  - range_to_days      date range → days (minimum 1; 1 when no range has both ends).
  *  - days_correction_manually  the manual day count wins when set.
  *  - subtract           total − total_period.
  *  - final_total        manual / major / minor amount − paid. A1 (ruling

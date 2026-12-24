@@ -310,7 +310,7 @@ describe('rewire — the inline pipeline is GONE from the widget', () => {
 	test('computeUserActivity delegates; no inline tier code survives', async () => {
 		const source = await Bun.file(WIDGET_SOURCE_PATH).text();
 		// the extracted call sites are the ONLY copies
-		expect(source).toContain('activityWindow(dbTimestamp().slice(0, 10))');
+		expect(source).toContain('activityWindow(await activityToday())');
 		expect(source).toContain('await resolveActivityTotals(window, userId, lang, deps)');
 		// inline tier tokens must not appear inside computeUserActivity: each of
 		// these now exists exactly once, inside the extraction.

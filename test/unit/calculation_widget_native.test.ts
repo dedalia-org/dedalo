@@ -492,6 +492,9 @@ const ids = {
 	daysManual: 0,
 	daysStartOnly: 0,
 	daysEndOnly: 0,
+	daysMixed: 0,
+	daysYearlessStart: 0,
+	daysMixedYearless: 0,
 	heirA: 0,
 	heirB: 0,
 	grant: 0,
@@ -551,7 +554,23 @@ beforeAll(async () => {
 	ids.daysStartOnly = await record(DAYS, {
 		date: { [DAYS_RANGE]: [{ id: 1, start: { year: 2020, month: 1, day: 1 } }] },
 	});
-
+	ids.daysMixed = await record(DAYS, {
+		date: { [DAYS_RANGE]: [...range, { id: 2, start: { year: 2021, month: 1, day: 1 } }] },
+	});
+	// a part without a year (a legal stored date) is no instant: the same as a missing end
+	ids.daysYearlessStart = await record(DAYS, {
+		date: {
+			[DAYS_RANGE]: [{ id: 1, start: { month: 1, day: 1 }, end: { year: 2020, month: 3, day: 1 } }],
+		},
+	});
+	ids.daysMixedYearless = await record(DAYS, {
+		date: {
+			[DAYS_RANGE]: [
+				...range,
+				{ id: 2, start: { year: 2021, month: 1, day: 1 }, end: { month: 3 } },
+			],
+		},
+	});
 	ids.daysEndOnly = await record(DAYS, {
 		date: { [DAYS_RANGE]: [{ id: 1, end: { year: 2020, month: 3, day: 1 } }] },
 	});
@@ -682,6 +701,15 @@ describe('C3 range_to_days / C4 days_correction_manually', () => {
 		expect(await totalOf(DAYS, ids.days, DAYS_COUNT)).toBe(60);
 		expect(await totalOf(DAYS, ids.daysStartOnly, DAYS_COUNT)).toBe(1);
 		expect(await totalOf(DAYS, ids.daysEndOnly, DAYS_COUNT)).toBe(1);
+	});
+
+	test('beside a complete range, a range without its end is not counted (RDA-1776)', async () => {
+		expect(await totalOf(DAYS, ids.daysMixed, DAYS_COUNT)).toBe(60);
+	});
+
+	test('a start or an end without a year is a missing one, alone and beside a complete range', async () => {
+		expect(await totalOf(DAYS, ids.daysYearlessStart, DAYS_COUNT)).toBe(1);
+		expect(await totalOf(DAYS, ids.daysMixedYearless, DAYS_COUNT)).toBe(60);
 	});
 
 	test('the manual day count wins when set', async () => {

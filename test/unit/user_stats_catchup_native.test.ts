@@ -20,6 +20,8 @@
  *     while one is live; its worker is the pass (stopped between users).
  *  4. THE SCHEDULE: the boot pass and the NIGHTLY pass submit through the timers;
  *     the server arms it under DEDALO_USER_STATS_SCHEDULER_ENABLED and disarms it.
+ *  1b. THE LOG'S PRUNE WAITS (RDA-1259): retention removes no activity day whose
+ *     statistics are not saved.
  *  5. ONE CLOCK (RDA-1789): a row logged through the ENGINE (logActivity, the column's own
  *     DEFAULT now()) belongs to the fill's "today", whatever zone the database session is in.
  */
@@ -43,12 +45,15 @@ import {
 	submitUserStatsCatchUp,
 	USER_STATS_CATCHUP_JOB_KIND,
 } from '../../src/core/area_maintenance/user_stats_scheduler.ts';
+import { user_activity } from '../../src/core/components/component_info/widgets/dd/user_activity.ts';
+import { widgetComputeData } from '../../src/core/components/component_info/widgets/registry.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import type { JobRecord, JobWorker } from '../../src/core/media/jobs.ts';
 import { CREATED_BY_USER } from '../../src/core/section/record/create_record.ts';
 import { SUPERUSER_ID } from '../../src/core/security/superuser.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -194,9 +199,40 @@ afterAll(async () => {
 	await sweep();
 });
 
+const retention = childDriver('dedalo-user-stats-retention');
+afterAll(() => retention.dispose());
+
+/** The matrix_activity prune (dry) with a window set, its clock at 2019-03-20: one child, the key in its environment. */
+async function dryPrune(): Promise<{ candidates: number; detail: Record<string, unknown> }> {
+	const { stdout, stderr } = await retention.run(
+		'retention_hold.ts',
+		`import { runRetention } from ${repoModule('src/core/retention/registry.ts')};
+import ${repoModule('src/core/retention/prune.ts')};
+const report = await runRetention('matrix_activity', { apply: false, now: new Date(Date.UTC(2019, 2, 20)) });
+console.log('RESULT ' + JSON.stringify(report));
+process.exit(0);`,
+		{ DEDALO_ACTIVITY_RETENTION_DAYS: '1' },
+	);
+	return driverResult(stdout, stderr);
+}
+
 /** A pass's population restricted to these scratch users — never the ambient database's. */
 function only(...users: number[]): () => Promise<readonly number[]> {
 	return async () => users;
+}
+
+/** Remove what a pass saved for one scratch user (the rows insertSavedDay did not plant). */
+async function unsaveCaughtUpDays(userId: number): Promise<void> {
+	await sql.unsafe(
+		`DELETE FROM matrix_stats WHERE section_tipo = 'dd1521'
+		   AND (relation @> $1::text::jsonb OR relation @> $2::text::jsonb)
+		   AND section_id <> ALL(string_to_array($3, ',')::int[])`,
+		[
+			JSON.stringify({ dd1522: [{ section_tipo: 'dd128', section_id: userId }] }),
+			JSON.stringify({ dd1522: [{ section_tipo: 'dd128', section_id: String(userId) }] }),
+			statsIds.join(','),
+		],
+	);
 }
 
 function scratchUsersSorted(): number[] {
@@ -231,6 +267,20 @@ describe('1. the population: users with activity after their last saved day, bef
 		// Pago Pago: it is still 2019-03-09 — caught-up's 03-09 is today, never picked
 		expect(await pickedIn('Pacific/Pago_Pago')).toEqual([BEHIND, NEVER]);
 	});
+});
+
+describe('1b. the activity prune waits for the statistics (RDA-1259)', () => {
+	test('it stops at the first unsaved day, and goes on once that day is saved', async () => {
+		const before = await dryPrune();
+		expect(before.detail.held_from).toBe('2019-03-02');
+		// BEHIND, NEVER: saved now. ONLY_TODAY still has 2019-03-10 unsaved.
+		await runUserStatsCatchUp({ population: only(BEHIND, NEVER) });
+		const after = await dryPrune();
+		expect(after.detail.held_from).toBe('2019-03-10');
+		// 03-02, 03-04, 03-05 and 03-09 are saved and past the window: now prunable
+		expect(after.candidates - before.candidates).toBe(4);
+		for (const userId of [BEHIND, NEVER]) await unsaveCaughtUpDays(userId);
+	}, 60_000);
 });
 
 describe('2. the pass saves the missing days, authored by the system; a second pass saves none', () => {
@@ -426,10 +476,11 @@ class RollBack extends Error {}
 describe('5. the clock that stamps a row is the clock that closes its day (RDA-1789)', () => {
 	// The two zones are 25 hours apart: at ANY instant their calendar days differ, so a "today"
 	// taken from one fixed clock (this host's, DEDALO_TIMEZONE's) reds one of the two.
-	test.each(['Pacific/Kiritimati', 'Pacific/Pago_Pago'])(
-		'database session in %s: an action logged now is of today, and today is not saved',
+	// The third is two days ahead of UTC: ahead of every host clock at every hour.
+	test.each(['Pacific/Kiritimati', 'Pacific/Pago_Pago', '<AHEAD>-48'])(
+		'database session in %s: an action logged now is of today, today is not saved, and the widget shows it',
 		async (zone) => {
-			const seen = { stamped: 'no row was logged', today: '', answer: '' };
+			const seen = { stamped: 'no row was logged', today: '', answer: '', shown: false };
 			const run = withTransaction(async () => {
 				await sql.unsafe(`SET LOCAL TimeZone = '${zone}'`, []);
 				await logActivity({
@@ -447,12 +498,20 @@ describe('5. the clock that stamps a row is the clock that closes its day (RDA-1
 				const outcome = await updateUserActivityStats(SILENT);
 				if (rows[0] !== undefined) seen.stamped = rows[0].stamped;
 				seen.today = await activityToday();
+				const [item] = await widgetComputeData(user_activity)([{}], {
+					sectionTipo: 'dd128',
+					sectionId: SILENT,
+					mode: 'edit',
+					lang: 'lg-eng',
+				});
+				seen.shown = item?.value != null;
 				seen.answer = outcome.msg;
 				throw new RollBack();
 			});
 			await expect(run).rejects.toBeInstanceOf(RollBack);
 			expect(seen.stamped).toBe(seen.today);
 			expect(seen.answer, "today's rows are not a finished day").toBe('No activity records found');
+			expect(seen.shown, 'the widget reads up to the same today').toBe(true);
 		},
 	);
 });
