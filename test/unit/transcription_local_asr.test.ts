@@ -377,6 +377,29 @@ describe('a transcriber named by HOST NAME (RDA-249, RDA-307)', () => {
 		expect(polled).toEqual({ ok: false, msg: submitted.msg });
 	});
 
+	test('a name that resolves to an IPv6 carrying an IPv4 is judged as that IPv4 (RDA-1075)', async () => {
+		const refusalFor = async (address: string) =>
+			(await localAsrProvider(request('http://asr.zz-museum.test:9', [address]))).msg;
+		// the policy's own refusal, whatever the exemption says
+		setExemption('true');
+		const forbidden = await refusalFor('169.254.169.254');
+		const reached = await refusalFor('127.0.0.1');
+		expect(forbidden).not.toBe(reached);
+		for (const address of [
+			'::ffff:169.254.169.254',
+			'::FFFF:a9fe:a9fe',
+			'64:ff9b::a9fe:a9fe',
+			'64:ff9b::169.254.170.2',
+			'::ffff:100.100.100.200',
+		]) {
+			expect({ address, msg: await refusalFor(address) }).toEqual({ address, msg: forbidden });
+		}
+		// the exemption still opens a private carrier: refused by the closed port, not by the policy
+		expect(await refusalFor('::ffff:127.0.0.1')).toBe(reached);
+		setExemption('false');
+		expect(await refusalFor('::ffff:192.168.1.20')).toBe(await refusalFor('192.168.1.20'));
+	});
+
 	test('a name that resolves to nothing right now is a hiccup on a poll, not a refusal', async () => {
 		expect(
 			await localAsrStatusProvider({
