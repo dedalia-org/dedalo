@@ -163,6 +163,28 @@ describe('config docs: the catalog is the single source of truth', () => {
 		expect(onDisk).toBe(renderSampleEnv());
 	});
 
+	test('install/sample.env: every line is blank, a comment or a KEY= line; no explanation is cut (RDA-1026)', () => {
+		const lines = renderSampleEnv().split('\n');
+		expect(lines.filter((line) => !/^$|^#|^[A-Z][A-Z0-9_]*=/.test(line))).toEqual([]);
+		// Every wrapped bullet under a "…:" opening paragraph is there to its last word.
+		const text = lines.map((line) => line.replace(/^#\s*/, '')).join(' ');
+		const wrapped = entries().flatMap(([key, entry]) => {
+			const paras = entry.doc.split('\n\n');
+			const list = paras[1] ?? '';
+			if (!(paras[0] ?? '').trim().endsWith(':') || !/^[-*] /.test(list.trim())) return [];
+			return list
+				.trim()
+				.split(/\n(?=\s*[-*] )/)
+				.filter((bullet) => bullet.includes('\n'))
+				.map((bullet) => ({
+					key,
+					end: bullet.replace(/[`*]/g, '').split(/\s+/).slice(-3).join(' '),
+				}));
+		});
+		expect(wrapped.length, 'the catalog has wrapped bullets').toBeGreaterThan(0);
+		expect(wrapped.filter(({ end }) => !text.includes(end))).toEqual([]);
+	});
+
 	for (const page of ['config', 'config_db'] as const) {
 		test(`docs/administration/configuration/${page}.md is exactly what the catalog renders`, () => {
 			const path = join(REPO_ROOT, 'docs/administration/configuration', `${page}.md`);
