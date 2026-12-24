@@ -46,6 +46,8 @@ import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 
+const RAG_DOORS_GATE = 'test/unit/rag_seed_visibility_native.test.ts';
+
 /** Every `scoped` door → the gate(s) that measure it as a non-admin. */
 const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 	'dd_core_api:read': ['test/unit/read_door_acl_native.test.ts'],
@@ -64,14 +66,16 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 	'dd_utils_api:get_record_info': ['test/unit/record_info_native.test.ts'],
 	'dd_utils_api:get_record_jobs': ['test/unit/scope_records_native.test.ts'],
 	'dd_utils_api:get_lock_status': ['test/unit/scope_records_native.test.ts'],
-	'dd_rag_api:semantic_search': ['test/unit/rag_api.test.ts'],
-	'dd_rag_api:retrieve': ['test/unit/rag_api.test.ts'],
-	'dd_rag_api:get_agent_context': ['test/unit/rag_api.test.ts'],
-	'dd_rag_api:similar_to': ['test/unit/rag_api.test.ts'],
-	'dd_rag_api:ask': ['test/unit/rag_ask.test.ts'],
-	'dd_rag_api:similar_objects': ['test/unit/rag_image_context_acl_native.test.ts'],
-	'dd_rag_api:search_by_text_image': ['test/unit/rag_image_context_acl_native.test.ts'],
-	'dd_rag_api:characterize_object': ['test/unit/rag_multimodal.test.ts'],
+	// rag_seed_visibility_native calls EVERY RAG door itself with an out-of-project
+	// neighbour, as a scoped non-admin and as root (RDA-1539, RDA-1595).
+	'dd_rag_api:semantic_search': [RAG_DOORS_GATE, 'test/unit/rag_api.test.ts'],
+	'dd_rag_api:retrieve': [RAG_DOORS_GATE, 'test/unit/rag_api.test.ts'],
+	'dd_rag_api:get_agent_context': [RAG_DOORS_GATE],
+	'dd_rag_api:similar_to': [RAG_DOORS_GATE, 'test/unit/rag_api.test.ts'],
+	'dd_rag_api:ask': [RAG_DOORS_GATE],
+	'dd_rag_api:similar_objects': [RAG_DOORS_GATE],
+	'dd_rag_api:search_by_text_image': [RAG_DOORS_GATE],
+	'dd_rag_api:characterize_object': [RAG_DOORS_GATE],
 	// identify_scope_native drives the PRODUCTION scope defaults with an
 	// out-of-project candidate + a root control (RCY-428; resolve_type_link and the
 	// get_proposals multi-hop target since RCZ-290). identify_api.test.ts only NAMED
@@ -117,8 +121,11 @@ function drivesNonAdmin(source: string): boolean {
  * Does a gate REACH the door's action in its CODE (comments stripped) — not merely name
  * it (RCZ-290: a registration list and a header comment counted as MEASURED)? One of:
  *   - a call of its handler or builder: an identifier ending in the action's PascalCase
- *     form, or its camelCase form, called (`buildResolveTypeLink(`, `readRaw(`,
- *     `findSimilarObjects(`), or the action table's member called (`ragApiActions.retrieve(`);
+ *     form, or its camelCase form (`buildResolveTypeLink(`, `readRaw(`), IMPORTED from a
+ *     handler module — a method of the layer below (`engine.findSimilarObjects(`) is the
+ *     engine, not the door, and says nothing of the principal the door hands it (RDA-1595);
+ *   - the action table's member called (`ragApiActions.retrieve(`), never another object's
+ *     method of the same name (`engine.retrieve(`);
  *   - an RQO naming it: `action: '<action>'`;
  *   - a door constant it dispatches: `= '<action>'`;
  *   - an action TABLE indexed by a variable (`componentAvApiActions[action]`) in a file
@@ -128,20 +135,40 @@ function drivesNonAdmin(source: string): boolean {
  */
 function reachesDoor(source: string, action: string): boolean {
 	const code = stripComments(source);
-	const pascal = action
-		.split('_')
-		.map((word) => (word[0] ?? '').toUpperCase() + word.slice(1))
-		.join('');
-	const camel = (pascal[0] ?? '').toLowerCase() + pascal.slice(1);
+	if (callsHandler(code, action)) return true;
 	const quoted = `['"\`]${action}['"\`]`;
 	return [
-		new RegExp(`(?:\\w${pascal}|\\b${pascal}|\\b${camel})\\s*\\(`),
-		new RegExp(`\\.${action}\\s*\\(`),
+		new RegExp(`\\w(?:Actions|Handlers)\\.${action}\\s*\\(`),
 		new RegExp(`\\baction\\s*:\\s*${quoted}`),
 		new RegExp(`=\\s*${quoted}`),
 	].some((pattern) => pattern.test(code))
 		? true
 		: new RegExp(quoted).test(code) && /\w(?:Actions|Handlers)\[[a-z_]\w*\]/.test(code);
+}
+
+/** The modules the doors live in: the handlers, and the RAG peer's action table. */
+const HANDLER_MODULE = /\/core\/api\/handlers\/|\/ai\/rag\/api\.ts$/;
+
+/** The names a source imports from the handler modules (as it calls them). */
+function handlerImports(code: string): string[] {
+	return [...code.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g)]
+		.filter(([, , from]) => HANDLER_MODULE.test(from as string))
+		.flatMap(([, names]) => (names as string).split(','))
+		.map((name) => name.trim().replace(/^type\s+/, ''))
+		.map((name) => name.split(/\s+as\s+/).at(-1) as string)
+		.filter((name) => name !== '');
+}
+
+/** Whether `code` calls the action's handler or builder, imported from a handler module. */
+function callsHandler(code: string, action: string): boolean {
+	const pascal = action
+		.split('_')
+		.map((word) => (word[0] ?? '').toUpperCase() + word.slice(1))
+		.join('');
+	const camel = (pascal[0] ?? '').toLowerCase() + pascal.slice(1);
+	return handlerImports(code)
+		.filter((name) => name === camel || name.endsWith(pascal))
+		.some((name) => new RegExp(`(?<![\\w.])${name}\\s*\\(`).test(code));
 }
 
 const registered = listRegisteredActions().map(({ apiClass, action }) => `${apiClass}:${action}`);
@@ -210,8 +237,18 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 		expect(reach('// resolve_type_link is gated elsewhere\nconst x = 1;')).toBe(false);
 		expect(reach("test('resolve_type_link refuses', () => {});")).toBe(false);
 		// reached
-		expect(reach('await buildResolveTypeLink(deps)(rqo, ctx);')).toBe(true);
-		expect(reach('await resolveTypeLink(input);')).toBe(true);
+		const handlers = "from '../../src/core/api/handlers/dd_identify_api.ts';\n";
+		for (const name of ['buildResolveTypeLink', 'resolveTypeLink']) {
+			expect(reach(`import { ${name} } ${handlers}await ${name}(input);`)).toBe(true);
+			// imported and never called; called, but another module's; a method of the engine below
+			expect(reach(`import { ${name} } ${handlers}`)).toBe(false);
+			expect(reach(`import { ${name} } from '../../src/core/identify/x.ts';\n${name}(a);`)).toBe(
+				false,
+			);
+			expect(reach(`import { ${name} } ${handlers}await engine.${name}(input);`)).toBe(false);
+		}
+		// the action table's member (below); the same name on any other object is not the door
+		expect(reach('await engine.resolve_type_link(input);')).toBe(false);
 		expect(
 			reach("await dispatch({ dd_api: 'dd_identify_api', action: 'resolve_type_link' });"),
 		).toBe(true);

@@ -116,7 +116,8 @@ describe('RAG image thumb: identity stored, URL derived at read (T2-D03-c)', () 
 					{ ...candidate(LEGACY_META), sectionId: 2 },
 				],
 			},
-			roleReader: async () => ({ kind: 'categorical', value: 'denarius' }),
+			// a date: its evidence needs no record behind these fake neighbours
+			roleReader: async () => ({ kind: 'date', from: 1, to: 1, label: '1 AD' }),
 		});
 		const result = await characterizer.characterize(superuser, {
 			sectionTipo: 'test2',

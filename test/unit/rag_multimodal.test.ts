@@ -9,6 +9,7 @@ import { ragApiActions } from '../../src/ai/rag/api.ts';
 import {
 	aggregateCategorical,
 	RagCharacterizer,
+	type RoleReader,
 	summarizeDates,
 } from '../../src/ai/rag/characterizer.ts';
 import { cosineDistance } from '../../src/ai/rag/chunker.ts';
@@ -56,7 +57,7 @@ import {
 } from '../helpers/ai_spend_ledger.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
-import { cleanScratchRecord } from '../helpers/test_data.ts';
+import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 const { ragPool } = vectorStoreTest;
 
@@ -378,12 +379,26 @@ describe('characterizer aggregators (pure)', () => {
 	});
 });
 
-describe('RagCharacterizer (injected fakes, no DB)', () => {
+describe('RagCharacterizer (injected neighbours and values)', () => {
+	/** A reader that answers one value of the neighbour's own role component. */
+	const denariusReader: RoleReader = async (_role, componentTipo, neighbour) => ({
+		kind: 'categorical',
+		value: 'denarius',
+		contributor: {
+			componentTipo,
+			sectionTipos: [neighbour.sectionTipo],
+			gated: [],
+			targetRecords: [],
+		},
+	});
+
+	const NEIGHBOUR = 906431;
+
 	test('aggregates neighbours via their own context metadata', async () => {
 		const neighbours: Candidate[] = [
 			{
 				sectionTipo: SECTION_TIPO,
-				sectionId: 2,
+				sectionId: NEIGHBOUR,
 				componentTipo: IMAGE_TIPO,
 				lang: NOLAN,
 				chunkIndex: 0,
@@ -402,12 +417,13 @@ describe('RagCharacterizer (injected fakes, no DB)', () => {
 				getContextMetadata: async () => ({ typology: 'test26' }),
 			},
 			objectRetrieval: { findSimilarObjects: async () => neighbours },
-			roleReader: async () => ({ kind: 'categorical', value: 'denarius' }),
+			roleReader: denariusReader,
 		});
-		const result = await characterizer.characterize(SUPERUSER, {
-			sectionTipo: SECTION_TIPO,
-			sectionId: 1,
-		} as RecordLocator);
+		// The value is judged on the records that fed it, so the neighbour is a real one.
+		await createScratchRecord(SECTION_TIPO, NEIGHBOUR);
+		const result = await characterizer
+			.characterize(SUPERUSER, { sectionTipo: SECTION_TIPO, sectionId: 1 })
+			.finally(() => cleanScratchRecord(SECTION_TIPO, NEIGHBOUR));
 		expect(result.neighboursConsidered).toBe(1);
 		const typology = result.proposals.typology;
 		expect(typology?.kind).toBe('categorical');
@@ -440,7 +456,7 @@ describe('RagCharacterizer (injected fakes, no DB)', () => {
 			// the fake returns it regardless so we isolate the role-component gate.
 			objectRetrieval: { findSimilarObjects: async () => neighbours },
 			// The reader would happily return a value — the gate must stop us BEFORE it.
-			roleReader: async () => ({ kind: 'categorical', value: 'denarius' }),
+			roleReader: denariusReader,
 		});
 		// NO_ACCESS (no profile) has level 0 on test26 in the non-public test section.
 		const result = await characterizer.characterize(NO_ACCESS, {

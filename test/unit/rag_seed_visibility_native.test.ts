@@ -29,17 +29,29 @@
  * test2.test99=1, scoped to project 937021) and the superuser (the proof that
  * the hidden seed IS indexed and HAS neighbours — without it "empty" could be a
  * broken fixture).
+ *
+ * THE DOORS (RDA-1539 / RDA-1595), last describe: every dd_rag_api action that emits
+ * records, called AS THE DOOR IS (`ragApiActions.<action>`) by a scoped non-admin and by
+ * the superuser over the same corpus. SEED_HIDDEN is then the out-of-project
+ * NEIGHBOUR, present for the superuser and absent for the reader. The reader is this
+ * file's own identity (its project is on every in-scope record too), for `ask` needs a
+ * tool grant. Two more records hold a role as a LINK:
+ *     946716 LINKED        project                — test80 → the hidden term
+ *     946712 NEAR                                 — test80 → the shown term
+ *     test3/946717, test3/946718                  — the terms (in / out of project)
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import { RagCharacterizer } from '../../src/ai/rag/characterizer.ts';
+import { RagConfig } from '../../src/ai/rag/config.ts';
 import { DeterministicHashProvider } from '../../src/ai/rag/embedding_provider.ts';
 import { DeterministicMultimodalProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
 import { similarTo } from '../../src/ai/rag/retrieval.ts';
 import type { EmbeddingRow } from '../../src/ai/rag/types.ts';
 import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import { config } from '../../src/config/config.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import {
 	getPermissions,
@@ -47,6 +59,14 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	type AiSpendLimitSnapshot,
+	AMPLE_AI_SPEND_LIMITS,
+	restoreAiSpendLimits,
+	setAiSpendLimits,
+	sweepAiSpendLedger,
+} from '../helpers/ai_spend_ledger.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 import {
 	DOOR_CONTROL_USER_ID,
@@ -79,8 +99,45 @@ const NEAR = 946712;
 const SEED_SHOWN = 946713;
 const SEED_DENIED = 946714;
 const UNINDEXED = 946715;
-const ALL_IDS = [SEED_HIDDEN, NEAR, SEED_SHOWN, SEED_DENIED, UNINDEXED];
-const IN_SCOPE = new Set([NEAR, SEED_SHOWN, SEED_DENIED]);
+const LINKED = 946716;
+const ALL_IDS = [SEED_HIDDEN, NEAR, SEED_SHOWN, SEED_DENIED, UNINDEXED, LINKED];
+const IN_SCOPE = new Set([NEAR, SEED_SHOWN, SEED_DENIED, LINKED]);
+
+/** The linked role: test80 (a portal) shows test52 of the test3 record it points at. */
+const TERM_SECTION = 'test3';
+const TERM_FILTER = 'test101';
+const LINK_ROLE = 'test80';
+const TERM_SHOWN = 946717;
+const TERM_HIDDEN = 946718;
+/** The language the door reads a role in. */
+const ROLE_LANG = config.menu.projectsDefaultLangs[0] as string;
+const TERMS = new Map([
+	[TERM_SHOWN, 'rcd07 shown term'],
+	[TERM_HIDDEN, 'rcd07 hidden term'],
+]);
+const LINKS = new Map([
+	[NEAR, TERM_SHOWN],
+	[LINKED, TERM_HIDDEN],
+]);
+
+const READER_PROJECT = 946781;
+const doorIdentity = profileIdentities('zzseedvis', {
+	reader: {
+		userId: 946761,
+		project: READER_PROJECT,
+		grants: [
+			[SECTION, SECTION, 1],
+			[SECTION, TEXT_COMPONENT, 1],
+			[SECTION, IMAGE_COMPONENT, 1],
+			[SECTION, LINK_ROLE, 1],
+			[TERM_SECTION, TERM_SECTION, 1],
+			[TERM_SECTION, TEXT_COMPONENT, 1],
+		],
+		tools: ['tool_rag'],
+	},
+});
+let reader: Principal;
+let limits: AiSpendLimitSnapshot[] = [];
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 let control: Principal;
@@ -121,11 +178,48 @@ function row(
 	};
 }
 
+const ownContributor = (componentTipo: string) => ({
+	componentTipo,
+	sectionTipos: [SECTION],
+	gated: [],
+	targetRecords: [],
+});
+
 async function sweep(): Promise<void> {
 	for (const id of ALL_IDS) {
 		await deleteRecordChunks(SECTION, id);
 		await cleanScratchRecord(SECTION, id);
 	}
+	for (const id of TERMS.keys()) await cleanScratchRecord(TERM_SECTION, id);
+}
+
+/** The filter value of a record both non-admin personas hold the project of. */
+const bothProjects = (filter: string) =>
+	[doorProjectLocator(), doorProjectLocator(READER_PROJECT)].map((locator, index) => ({
+		...locator,
+		id: index + 1,
+		from_component_tipo: filter,
+	}));
+
+/** The relation column of one test2 record: its projects and its linked role. */
+function relationsOf(id: number): Record<string, unknown[]> {
+	const target = LINKS.get(id);
+	return {
+		...(IN_SCOPE.has(id) ? { [FILTER]: bothProjects(FILTER) } : {}),
+		...(target === undefined
+			? {}
+			: {
+					[LINK_ROLE]: [
+						{
+							id: 1,
+							type: 'dd151',
+							section_tipo: TERM_SECTION,
+							section_id: target,
+							from_component_tipo: LINK_ROLE,
+						},
+					],
+				}),
+	};
 }
 
 beforeAll(async () => {
@@ -133,23 +227,26 @@ beforeAll(async () => {
 	await installReadDoorIdentityFixture();
 	await sweep();
 	for (const id of ALL_IDS) {
-		const relation = IN_SCOPE.has(id)
-			? { [FILTER]: [{ ...doorProjectLocator(), from_component_tipo: FILTER }] }
-			: {};
 		await createScratchRecord(SECTION, id, {
 			string: { [TEXT_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: 'rcd07 scratch' }] },
-			relation,
+			relation: relationsOf(id),
+		});
+	}
+	for (const [id, term] of TERMS) {
+		await createScratchRecord(TERM_SECTION, id, {
+			string: { [TEXT_COMPONENT]: [{ id: 1, lang: ROLE_LANG, value: term }] },
+			relation: id === TERM_SHOWN ? { [TERM_FILTER]: bothProjects(TERM_FILTER) } : {},
 		});
 	}
 	const [textVector] = await textProvider.embed(['bronze coin rider']);
 	const [imageVector] = await imageProvider.embedTextForImageSearch(['bronze coin rider']);
 	if (!textVector || !imageVector) throw new Error('rcd07 fixture: provider returned no vector');
 	const rows: EmbeddingRow[] = [];
-	for (const id of [SEED_HIDDEN, NEAR, SEED_SHOWN, SEED_DENIED]) {
+	for (const id of [SEED_HIDDEN, NEAR, SEED_SHOWN, SEED_DENIED, LINKED]) {
 		const textContributor = id === SEED_DENIED ? DENIED_TEXT_COMPONENT : TEXT_COMPONENT;
 		rows.push(
 			row(id, 'text', textVector, GROUP_TIPO, {
-				contributors: [{ componentTipo: textContributor, sectionTipos: [SECTION], gated: [] }],
+				contributors: [ownContributor(textContributor)],
 			}),
 			row(id, 'image', imageVector, id === SEED_DENIED ? DENIED_IMAGE_COMPONENT : IMAGE_COMPONENT, {
 				view: 'obverse',
@@ -158,12 +255,20 @@ beforeAll(async () => {
 	}
 	await upsertEmbeddingRows(rows);
 	control = await resolvePrincipal(DOOR_CONTROL_USER_ID);
+	({ reader } = await doorIdentity.install());
+	for (const { userId } of [SUPERUSER, reader]) {
+		limits.push(await setAiSpendLimits({ userId }, AMPLE_AI_SPEND_LIMITS));
+	}
 });
 
 afterAll(async () => {
 	await sweep();
 	await dropScratchModelPartition(IMAGE_MODEL);
 	await removeReadDoorIdentityFixture();
+	await restoreAiSpendLimits(limits);
+	limits = [];
+	await sweepAiSpendLedger([SUPERUSER.userId, 946761]);
+	await doorIdentity.sweep();
 	delete process.env.DEDALO_RAG_ENABLED;
 	if (PRIOR_EMBEDDING_PROVIDER === undefined) delete process.env.DEDALO_RAG_EMBEDDING_PROVIDER;
 	else process.env.DEDALO_RAG_EMBEDDING_PROVIDER = PRIOR_EMBEDDING_PROVIDER;
@@ -183,7 +288,7 @@ const imageNeighbours = async (principal: Principal, seed: number, mode: 'visual
 
 describe('RCD-07 — the seed of a similarity search is ACL-gated', () => {
 	test('the contrast is live: CONTROL reads test2 + its media/text, not test91/test100', async () => {
-		expect(control.isGlobalAdmin).toBe(false);
+		expect(control).toMatchObject({ isGlobalAdmin: false });
 		expect(await getPermissions(control, SECTION, SECTION)).toBe(1);
 		expect(await getPermissions(control, SECTION, TEXT_COMPONENT)).toBe(1);
 		expect(await getPermissions(control, SECTION, IMAGE_COMPONENT)).toBe(1);
@@ -221,7 +326,11 @@ describe('RCD-07 — the seed of a similarity search is ACL-gated', () => {
 				getContextMetadata: async () => ({ typology: TEXT_COMPONENT }),
 			},
 			objectRetrieval,
-			roleReader: async () => ({ kind: 'categorical', value: 'denarius' }),
+			roleReader: async (_role, componentTipo) => ({
+				kind: 'categorical',
+				value: 'denarius',
+				contributor: ownContributor(componentTipo),
+			}),
 		});
 		const shown = await characterizer.characterize(control, {
 			sectionTipo: SECTION,
@@ -252,5 +361,106 @@ describe('RCD-07 — the seed of a similarity search is ACL-gated', () => {
 		expect(JSON.stringify({ ...hidden, request_id: null })).toBe(
 			JSON.stringify({ ...unindexed, request_id: null }),
 		);
+	});
+});
+
+/**
+ * The image doors' environment: this fixture's model as the configured one, its sidecar
+ * answered in the process with the one shared vector. Nothing reaches a socket.
+ */
+async function withImageLayer<T>(run: () => Promise<T>): Promise<T> {
+	const wanted: Record<string, string> = {
+		DEDALO_RAG_MEDIA_ENABLED: 'true',
+		DEDALO_RAG_MULTIMODAL_MODEL: IMAGE_MODEL,
+		DEDALO_RAG_MULTIMODAL_ENDPOINT: 'http://127.0.0.1:9/zzseedvis',
+	};
+	const prior = Object.keys(wanted).map((key) => [key, process.env[key]] as const);
+	const embeddings = await imageProvider.embedTextForImageSearch(['bronze coin rider']);
+	const sidecar = spyOn(globalThis, 'fetch').mockImplementation((async () =>
+		Response.json({ embeddings })) as unknown as typeof fetch);
+	const roles = spyOn(RagConfig.prototype, 'getContextMetadata').mockImplementation(async () => ({
+		typology: LINK_ROLE,
+	}));
+	Object.assign(process.env, wanted);
+	try {
+		return await run();
+	} finally {
+		sidecar.mockRestore();
+		roles.mockRestore();
+		for (const [key, value] of prior) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
+
+describe('every record door answers a scoped non-admin within the project (RDA-1595)', () => {
+	const QUERY = 'bronze coin rider';
+	const query = { query: QUERY, section_tipo: [SECTION], limit: 50 };
+	const seed = {
+		section_tipo: SECTION,
+		section_id: SEED_SHOWN,
+		compare_scope: [SECTION],
+		limit: 50,
+	};
+	type Answer = { body: Record<string, unknown> };
+	type Row = { section_id: number };
+	const rows = ({ body }: Answer): number[] => (body.data as Row[]).map((row) => row.section_id);
+
+	/** door → the ids it answers `principal` with. */
+	const doors: Record<string, (principal: Principal) => Promise<number[]>> = {
+		semantic_search: async (principal) =>
+			rows(await ragApiActions.semantic_search(rqo({ ...query, group: GROUP }), ctx(principal))),
+		retrieve: async (principal) =>
+			rows(await ragApiActions.retrieve(rqo({ ...query, group: GROUP }), ctx(principal))),
+		get_agent_context: async (principal) =>
+			rows(await ragApiActions.get_agent_context(rqo({ ...query, group: GROUP }), ctx(principal))),
+		similar_to: async (principal) =>
+			rows(await ragApiActions.similar_to(rqo({ ...seed, group: GROUP }), ctx(principal))),
+		ask: async (principal) => {
+			const { body } = await ragApiActions.ask(rqo(query), ctx(principal));
+			const { citations, provenance } = body.data as { citations: Row[]; provenance: Row[] };
+			expect(citations.length).toBeGreaterThan(0);
+			return [...citations, ...provenance].map((row) => Number(row.section_id));
+		},
+		similar_objects: async (principal) =>
+			rows(await ragApiActions.similar_objects(rqo(seed), ctx(principal))),
+		search_by_text_image: async (principal) =>
+			rows(await ragApiActions.search_by_text_image(rqo(query), ctx(principal))),
+	};
+
+	for (const [door, answer] of Object.entries(doors)) {
+		test(`${door}: the out-of-project record reaches the superuser and not the reader`, async () => {
+			expect(reader).toMatchObject({ isGlobalAdmin: false });
+			const seen = await withImageLayer(async () => ({
+				root: await answer(SUPERUSER),
+				reader: await answer(reader),
+			}));
+			expect(seen.root).toContain(SEED_HIDDEN);
+			expect(seen.reader).toContain(NEAR);
+			expect(seen.reader).not.toContain(SEED_HIDDEN);
+		});
+	}
+
+	test('characterize_object: neither an out-of-project neighbour nor a term linked from one (RDA-1539)', async () => {
+		const characterize = async (principal: Principal) => {
+			const { body } = await ragApiActions.characterize_object(rqo(seed), ctx(principal));
+			const { neighboursConsidered, proposals } = body.data as {
+				neighboursConsidered: number;
+				proposals: { typology?: { distribution: { value: string }[] } };
+			};
+			const terms = proposals.typology?.distribution.map((share) => share.value) ?? [];
+			return { neighboursConsidered, terms: terms.sort() };
+		};
+		const seen = await withImageLayer(async () => ({
+			root: await characterize(SUPERUSER),
+			reader: await characterize(reader),
+		}));
+		// root: NEAR, LINKED, SEED_HIDDEN and SEED_DENIED; the reader reads the first two
+		expect(seen.root).toEqual({ neighboursConsidered: 4, terms: [...TERMS.values()].sort() });
+		expect(seen.reader).toEqual({
+			neighboursConsidered: 2,
+			terms: [TERMS.get(TERM_SHOWN) as string],
+		});
 	});
 });

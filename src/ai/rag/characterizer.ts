@@ -33,10 +33,10 @@ export interface CategoricalRead {
 	value: string;
 	/**
 	 * What fed the value: a role held as a LINK reads another record's term under the
-	 * system principal, so the caller's grant on that record is judged from it. Absent =
-	 * the neighbour's own component only (already gated).
+	 * system principal, so the caller's grant on that record is judged from it. Required:
+	 * a reader that cannot say what fed its value has none to give (RDA-1539).
 	 */
-	contributor?: EmbedContributor;
+	contributor: EmbedContributor;
 }
 
 /** A date read for a role: ordinal-seconds range + display label. */
@@ -201,14 +201,13 @@ export class RagCharacterizer {
 	}
 }
 
-/** Whether the caller may read every record a linked role value came from. */
+/** Whether the caller may read every record the role value came from. */
 async function valueReadable(
 	principal: Principal,
 	neighbour: Candidate,
 	read: CategoricalRead,
 ): Promise<boolean> {
 	if (read.value === '') return false;
-	if (read.contributor === undefined) return true;
 	const asCandidate: Candidate = {
 		...neighbour,
 		componentTipo: read.contributor.componentTipo,
