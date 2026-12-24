@@ -84,19 +84,6 @@
 	},
 	"overrides": [
 		{
-			// DÉDALO'S OWN BROWSER WORKERS, LINTED but not formatted yet (RDA-1324). Until
-			// 2026-12-24 they were excluded as third-party code, so nothing read them. Every
-			// lint rule rules them now; the layout and the import order stay as written until
-			// one commit reformats them (about 2100 lines), and this entry goes with it.
-			"includes": [
-				"**/tools/tool_lang/translators/browser_transformer/**",
-				"**/tools/tool_transcription/transcribers/browser_whisper/**",
-				"**/tools/tool_transcription/transcribers/lib/**"
-			],
-			"formatter": { "enabled": false },
-			"assist": { "enabled": false }
-		},
-		{
 			// THE BUDGETED TREES keep the preset's WARNING for the two dead-code rules
 			// declared errors above (Q6.2, 2026-12-20). Both kinds are outside `bun run lint`
 			// and measured under a SHRINK-ONLY error ceiling that may never rise:

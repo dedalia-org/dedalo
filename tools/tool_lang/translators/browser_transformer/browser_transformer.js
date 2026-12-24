@@ -1,6 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
 
-
 /**
  * Browser Translation Worker (Web Worker)
  *
@@ -42,11 +41,17 @@
 // copies of the runtime. (Until P2-5-residue / CLI-12 this imported a committed
 // copy under ./lib/, byte-identical to the 4.2.0 dist but outside every
 // integrity mechanism; before RC-01 it imported straight from a CDN.)
-import { pipeline, env } from '/dedalo/lib/transformers/dist/transformers.js';
+import { env, pipeline } from '/dedalo/lib/transformers/dist/transformers.js';
+import {
+	needs_webgpu_message,
+	run_blocks,
+	run_precondition,
+	stopped_at_token_limit,
+	too_large_message,
+} from '../../js/block_runner.js';
 // The block loop + marker repair + the pre-load refusals (testable without the model):
 // ../../js/block_runner.js.
 import { supports_langs } from '../../js/browser_models.js';
-import { needs_webgpu_message, run_blocks, run_precondition, stopped_at_token_limit, too_large_message } from '../../js/block_runner.js';
 
 // RC-01 (2026-07-28 audit): PIN the onnxruntime-web runtime to THIS install.
 // Without wasmPaths, transformers.js loads its WASM glue (.mjs + .wasm) from
@@ -57,10 +62,13 @@ import { needs_webgpu_message, run_blocks, run_precondition, stopped_at_token_li
 // (script-src/connect-src 'self') also blocks the CDN fetch, so an un-pinned
 // build now fails loudly instead of silently phoning home.
 if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
-	env.backends.onnx.wasm.wasmPaths = new URL('/dedalo/lib/onnxruntime/dist/', self.location.origin).href;
+	env.backends.onnx.wasm.wasmPaths = new URL(
+		'/dedalo/lib/onnxruntime/dist/',
+		self.location.origin,
+	).href;
 }
-env.allowLocalModels	= false;
-env.allowRemoteModels	= true;	// "remote" here means our OWN origin (below)
+env.allowLocalModels = false;
+env.allowRemoteModels = true; // "remote" here means our OWN origin (below)
 // Model weights from THIS INSTALL'S MODEL STORE only (/dedalo/ai_models/ —
 // src/core/model_store/model_store.ts: session-gated, digest-checked against
 // model_pins.json, seeded by the operator with scripts/fetch_ai_models.ts or
@@ -69,9 +77,9 @@ env.allowRemoteModels	= true;	// "remote" here means our OWN origin (below)
 // a model that is not in the store answers 404 — reported as 'unsupported_pair' ("not
 // installed").
 // Model files never live in the code tree.
-env.remoteHost			= new URL('/dedalo/ai_models/', self.location.origin).href;
-env.remotePathTemplate	= '{model}/';
-env.useBrowserCache		= true;	// a second translation must not re-download
+env.remoteHost = new URL('/dedalo/ai_models/', self.location.origin).href;
+env.remotePathTemplate = '{model}/';
+env.useBrowserCache = true; // a second translation must not re-download
 
 /**
  * NLLB / FLORES-200 language codes, keyed by the ISO 639-1 code dedalo_to_locale emits.
@@ -79,27 +87,108 @@ env.useBrowserCache		= true;	// a second translation must not re-download
  * @type {Object<string,string>}
  */
 const NLLB_LANGS = {
-	af : 'afr_Latn', ak : 'aka_Latn', am : 'amh_Ethi', ar : 'arb_Arab', as : 'asm_Beng',
-	az : 'azj_Latn', ba : 'bak_Cyrl', be : 'bel_Cyrl', bg : 'bul_Cyrl', bm : 'bam_Latn',
-	bn : 'ben_Beng', bs : 'bos_Latn', ca : 'cat_Latn', cs : 'ces_Latn', cy : 'cym_Latn',
-	da : 'dan_Latn', de : 'deu_Latn', dz : 'dzo_Tibt', el : 'ell_Grek', en : 'eng_Latn',
-	eo : 'epo_Latn', es : 'spa_Latn', et : 'est_Latn', eu : 'eus_Latn', fa : 'pes_Arab',
-	fi : 'fin_Latn', fo : 'fao_Latn', fr : 'fra_Latn', ga : 'gle_Latn', gd : 'gla_Latn',
-	gl : 'glg_Latn', gu : 'guj_Gujr', ha : 'hau_Latn', he : 'heb_Hebr', hi : 'hin_Deva',
-	hr : 'hrv_Latn', ht : 'hat_Latn', hu : 'hun_Latn', hy : 'hye_Armn', id : 'ind_Latn',
-	is : 'isl_Latn', it : 'ita_Latn', ja : 'jpn_Jpan', jv : 'jav_Latn', ka : 'kat_Geor',
-	kk : 'kaz_Cyrl', km : 'khm_Khmr', kn : 'kan_Knda', ko : 'kor_Hang', ku : 'kmr_Latn',
-	ky : 'kir_Cyrl', lb : 'ltz_Latn', li : 'lim_Latn', lo : 'lao_Laoo', lt : 'lit_Latn',
-	lv : 'lvs_Latn', mk : 'mkd_Cyrl', ml : 'mal_Mlym', mn : 'khk_Cyrl', mr : 'mar_Deva',
-	mt : 'mlt_Latn', my : 'mya_Mymr', nb : 'nob_Latn', ne : 'npi_Deva', nl : 'nld_Latn',
-	nn : 'nno_Latn', oc : 'oci_Latn', om : 'gaz_Latn', or : 'ory_Orya', pa : 'pan_Guru',
-	pl : 'pol_Latn', ps : 'pbt_Arab', pt : 'por_Latn', ro : 'ron_Latn', ru : 'rus_Cyrl',
-	sa : 'san_Deva', sc : 'srd_Latn', sd : 'snd_Arab', si : 'sin_Sinh', sk : 'slk_Latn',
-	sl : 'slv_Latn', so : 'som_Latn', sq : 'als_Latn', sr : 'srp_Cyrl', su : 'sun_Latn',
-	sv : 'swe_Latn', ta : 'tam_Taml', te : 'tel_Telu', tg : 'tgk_Cyrl', th : 'tha_Thai',
-	ti : 'tir_Ethi', tk : 'tuk_Latn', tl : 'tgl_Latn', tr : 'tur_Latn', tt : 'tat_Cyrl',
-	ug : 'uig_Arab', uk : 'ukr_Cyrl', ur : 'urd_Arab', uz : 'uzn_Latn', vi : 'vie_Latn',
-	yi : 'ydd_Hebr', zh : 'zho_Hans'
+	af: 'afr_Latn',
+	ak: 'aka_Latn',
+	am: 'amh_Ethi',
+	ar: 'arb_Arab',
+	as: 'asm_Beng',
+	az: 'azj_Latn',
+	ba: 'bak_Cyrl',
+	be: 'bel_Cyrl',
+	bg: 'bul_Cyrl',
+	bm: 'bam_Latn',
+	bn: 'ben_Beng',
+	bs: 'bos_Latn',
+	ca: 'cat_Latn',
+	cs: 'ces_Latn',
+	cy: 'cym_Latn',
+	da: 'dan_Latn',
+	de: 'deu_Latn',
+	dz: 'dzo_Tibt',
+	el: 'ell_Grek',
+	en: 'eng_Latn',
+	eo: 'epo_Latn',
+	es: 'spa_Latn',
+	et: 'est_Latn',
+	eu: 'eus_Latn',
+	fa: 'pes_Arab',
+	fi: 'fin_Latn',
+	fo: 'fao_Latn',
+	fr: 'fra_Latn',
+	ga: 'gle_Latn',
+	gd: 'gla_Latn',
+	gl: 'glg_Latn',
+	gu: 'guj_Gujr',
+	ha: 'hau_Latn',
+	he: 'heb_Hebr',
+	hi: 'hin_Deva',
+	hr: 'hrv_Latn',
+	ht: 'hat_Latn',
+	hu: 'hun_Latn',
+	hy: 'hye_Armn',
+	id: 'ind_Latn',
+	is: 'isl_Latn',
+	it: 'ita_Latn',
+	ja: 'jpn_Jpan',
+	jv: 'jav_Latn',
+	ka: 'kat_Geor',
+	kk: 'kaz_Cyrl',
+	km: 'khm_Khmr',
+	kn: 'kan_Knda',
+	ko: 'kor_Hang',
+	ku: 'kmr_Latn',
+	ky: 'kir_Cyrl',
+	lb: 'ltz_Latn',
+	li: 'lim_Latn',
+	lo: 'lao_Laoo',
+	lt: 'lit_Latn',
+	lv: 'lvs_Latn',
+	mk: 'mkd_Cyrl',
+	ml: 'mal_Mlym',
+	mn: 'khk_Cyrl',
+	mr: 'mar_Deva',
+	mt: 'mlt_Latn',
+	my: 'mya_Mymr',
+	nb: 'nob_Latn',
+	ne: 'npi_Deva',
+	nl: 'nld_Latn',
+	nn: 'nno_Latn',
+	oc: 'oci_Latn',
+	om: 'gaz_Latn',
+	or: 'ory_Orya',
+	pa: 'pan_Guru',
+	pl: 'pol_Latn',
+	ps: 'pbt_Arab',
+	pt: 'por_Latn',
+	ro: 'ron_Latn',
+	ru: 'rus_Cyrl',
+	sa: 'san_Deva',
+	sc: 'srd_Latn',
+	sd: 'snd_Arab',
+	si: 'sin_Sinh',
+	sk: 'slk_Latn',
+	sl: 'slv_Latn',
+	so: 'som_Latn',
+	sq: 'als_Latn',
+	sr: 'srp_Cyrl',
+	su: 'sun_Latn',
+	sv: 'swe_Latn',
+	ta: 'tam_Taml',
+	te: 'tel_Telu',
+	tg: 'tgk_Cyrl',
+	th: 'tha_Thai',
+	ti: 'tir_Ethi',
+	tk: 'tuk_Latn',
+	tl: 'tgl_Latn',
+	tr: 'tur_Latn',
+	tt: 'tat_Cyrl',
+	ug: 'uig_Arab',
+	uk: 'ukr_Cyrl',
+	ur: 'urd_Arab',
+	uz: 'uzn_Latn',
+	vi: 'vie_Latn',
+	yi: 'ydd_Hebr',
+	zh: 'zho_Hans',
 };
 
 /**
@@ -108,7 +197,7 @@ const NLLB_LANGS = {
  * @param {string} code - ISO 639-1
  * @returns {string}
  */
-const lang_name = (code) => new Intl.DisplayNames(['en'], { type : 'language' }).of(code) || code;
+const lang_name = (code) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code;
 
 /**
  * MADLAD target-language codes (it encodes only the TARGET, as a <2xx> prefix; the source is
@@ -116,7 +205,7 @@ const lang_name = (code) => new Intl.DisplayNames(['en'], { type : 'language' })
  * @param {string} code - ISO 639-1, one of the madlad model's `langs`
  * @returns {string}
  */
-const madlad_target = (code) => `<2${{ nb : 'no', tl : 'fil' }[code] || code}>`;
+const madlad_target = (code) => `<2${{ nb: 'no', tl: 'fil' }[code] || code}>`;
 
 /**
  * QWEN_SYSTEM_PROMPT
@@ -128,8 +217,7 @@ const madlad_target = (code) => `<2${{ nb : 'no', tl : 'fil' }[code] || code}>`;
  * @param {string} tgt - target ISO code
  * @returns {string}
  */
-const qwen_system_prompt = function(src, tgt) {
-
+const qwen_system_prompt = function (src, tgt) {
 	const source = lang_name(src);
 	const target = lang_name(tgt);
 
@@ -138,7 +226,7 @@ const qwen_system_prompt = function(src, tgt) {
 		'Output only the translation — no preamble, no notes, no explanation, no quotation marks.',
 		'Preserve the meaning, tone and register; this is transcribed speech and archival text, not to be summarised.',
 		'Some text contains placeholders written as triple square brackets around a number, for example three open brackets, a number, three close brackets. Keep every placeholder exactly as written and in place: never translate, renumber, add or remove one.',
-		'Keep Markdown emphasis (*, **, __) exactly as in the source; do not add any that is not there.'
+		'Keep Markdown emphasis (*, **, __) exactly as in the source; do not add any that is not there.',
 	].join('\n');
 };
 
@@ -158,43 +246,48 @@ const qwen_system_prompt = function(src, tgt) {
  * Signature: (translator, text, src, tgt, generation) => Promise<string>
  */
 const SHAPE_HANDLERS = {
-
-	chat : async function(translator, text, src, tgt, generation) {
+	chat: async function (translator, text, src, tgt, generation) {
 		const messages = [
-			{ role : 'system', content : qwen_system_prompt(src, tgt) },
-			{ role : 'user',   content : text }
+			{ role: 'system', content: qwen_system_prompt(src, tgt) },
+			{ role: 'user', content: text },
 		];
 		const output = await translator(messages, generation);
 		const generated_text = output[0].generated_text;
 		return generated_text[generated_text.length - 1].content;
 	},
 
-	chat_gemma : async function(translator, text, src, tgt, generation) {
+	chat_gemma: async function (translator, text, src, tgt, generation) {
 		// the text field is the SOURCE TEXT, not a prompt — see translate_text
-		const messages = [{
-			role    : 'user',
-			content : [{ type : 'text', source_lang_code : src, target_lang_code : tgt, text : text }]
-		}];
+		const messages = [
+			{
+				role: 'user',
+				content: [{ type: 'text', source_lang_code: src, target_lang_code: tgt, text: text }],
+			},
+		];
 		const output = await translator(messages, generation);
 		const generated_text = output[0].generated_text;
 		return generated_text[generated_text.length - 1].content;
 	},
 
-	seq2seq_lang : async function(translator, text, src, tgt, generation) {
-		const output = await translator(text, { ...generation, src_lang : NLLB_LANGS[src], tgt_lang : NLLB_LANGS[tgt] });
+	seq2seq_lang: async function (translator, text, src, tgt, generation) {
+		const output = await translator(text, {
+			...generation,
+			src_lang: NLLB_LANGS[src],
+			tgt_lang: NLLB_LANGS[tgt],
+		});
 		return output[0].translation_text;
 	},
 
-	seq2seq_prefix : async function(translator, text, src, tgt, generation) {
+	seq2seq_prefix: async function (translator, text, src, tgt, generation) {
 		const output = await translator(`${madlad_target(tgt)} ${text}`, generation);
 		return output[0].generated_text;
 	},
 
-	seq2seq_pair : async function(translator, text, src, tgt, generation) {
+	seq2seq_pair: async function (translator, text, src, tgt, generation) {
 		// the model IS the pair — no lang arguments
 		const output = await translator(text, generation);
 		return output[0].translation_text;
-	}
+	},
 };
 
 /**
@@ -205,7 +298,7 @@ const SHAPE_HANDLERS = {
  * @param {string} tgt
  * @returns {string}
  */
-const resolve_model_id = function(template, src, tgt) {
+const resolve_model_id = function (template, src, tgt) {
 	return String(template).replace('{src}', src).replace('{tgt}', tgt);
 };
 
@@ -216,15 +309,16 @@ const resolve_model_id = function(template, src, tgt) {
  * @param {Error} error
  * @returns {boolean}
  */
-const is_model_not_found = function(error) {
-
+const is_model_not_found = function (error) {
 	const message = String(error?.message || error).toLowerCase();
 
-	return message.includes('could not locate')
-		|| message.includes('not found')
-		|| message.includes('404')
-		|| message.includes('unauthorized')
-		|| message.includes('failed to fetch');
+	return (
+		message.includes('could not locate') ||
+		message.includes('not found') ||
+		message.includes('404') ||
+		message.includes('unauthorized') ||
+		message.includes('failed to fetch')
+	);
 };
 
 /**
@@ -234,16 +328,17 @@ const is_model_not_found = function(error) {
  * @param {Error} error
  * @returns {boolean}
  */
-const is_allocation_failure = function(error) {
-
+const is_allocation_failure = function (error) {
 	const message = String(error?.message || error).toLowerCase();
 
-	return message.includes('failed to allocate')
-		|| message.includes("can't create a session")
-		|| message.includes('cannot create a session')
-		|| message.includes('out of memory')
-		|| message.includes('buffer of size')
-		|| message.includes('oom');
+	return (
+		message.includes('failed to allocate') ||
+		message.includes("can't create a session") ||
+		message.includes('cannot create a session') ||
+		message.includes('out of memory') ||
+		message.includes('buffer of size') ||
+		message.includes('oom')
+	);
 };
 
 /**
@@ -257,8 +352,8 @@ const MAX_NEW_TOKENS = 2048;
  * tokens: a compact Latin source under-counts what a Devanagari or Arabic target needs, and
  * budgeting from tokens truncated those translations mid-sentence. (v6)
  */
-const OUTPUT_TOKENS_PER_SOURCE_CHAR	= 4.0;
-const NEW_TOKENS_MARGIN				= 64;
+const OUTPUT_TOKENS_PER_SOURCE_CHAR = 4.0;
+const NEW_TOKENS_MARGIN = 64;
 
 /**
  * Per-block timeout in milliseconds; a block exceeding it is a failure.
@@ -268,8 +363,8 @@ const BLOCK_TIMEOUT_MS = 120_000;
 /**
  * Sampling settings when an escalation asks for sampling without giving them (v6).
  */
-const RETRY_TEMPERATURE	= 0.3;
-const RETRY_TOP_P		= 0.9;
+const RETRY_TEMPERATURE = 0.3;
+const RETRY_TOP_P = 0.9;
 
 /**
  * Cached pipeline instance — reused across translation requests.
@@ -296,7 +391,6 @@ const cancelled_runs = new Set();
  */
 let run_queue = Promise.resolve();
 
-
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 /**
@@ -322,7 +416,10 @@ function with_timeout(promise, ms, label) {
  * @returns {number}
  */
 function max_new_tokens_for(text) {
-	return Math.min(Math.ceil(text.length * OUTPUT_TOKENS_PER_SOURCE_CHAR) + NEW_TOKENS_MARGIN, MAX_NEW_TOKENS);
+	return Math.min(
+		Math.ceil(text.length * OUTPUT_TOKENS_PER_SOURCE_CHAR) + NEW_TOKENS_MARGIN,
+		MAX_NEW_TOKENS,
+	);
 }
 
 /**
@@ -334,7 +431,7 @@ function max_new_tokens_for(text) {
  * @returns {void}
  */
 function soft_error(post, code, message) {
-	post({ status : 'error', data : { message, code } });
+	post({ status: 'error', data: { message, code } });
 }
 
 /**
@@ -348,18 +445,17 @@ function soft_error(post, code, message) {
  */
 function load_pipeline(post, model, model_id, device, dtype) {
 	return pipeline(model.task, model_id, {
-		device : device,
-		dtype  : dtype,
+		device: device,
+		dtype: dtype,
 		progress_callback: ({ progress, status, file }) => {
 			// Relay download/compile progress to the UI thread
 			post({
-				status : 'init',
-				data   : { progress, status, device, file, engine : model.name }
+				status: 'init',
+				data: { progress, status, device, file, engine: model.name },
 			});
-		}
+		},
 	});
 }
-
 
 // ── Message handler ────────────────────────────────────────────────────────
 
@@ -386,24 +482,23 @@ self.onmessage = (e) => {
  * @returns {Promise<void>}
  */
 async function translate_run(data) {
-
-	const run_id       = data.run_id;
-	const post         = (message) => self.postMessage({ ...message, run_id });
+	const run_id = data.run_id;
+	const post = (message) => self.postMessage({ ...message, run_id });
 	const is_cancelled = () => cancelled_runs.has(run_id);
 
 	// ── Validate input ──────────────────────────────────────────────────
 	const options = data?.options;
 	if (!options || !Array.isArray(options.blocks) || options.blocks.length === 0) {
 		post({
-			status : 'error',
-			data   : { message: 'Invalid or missing options.blocks' }
+			status: 'error',
+			data: { message: 'Invalid or missing options.blocks' },
 		});
 		return;
 	}
 	if (typeof options.blocks[0]?.text !== 'string') {
 		post({
-			status : 'error',
-			data   : { message: 'options.blocks must be objects: { text, placeholders, restore_map }' }
+			status: 'error',
+			data: { message: 'options.blocks must be objects: { text, placeholders, restore_map }' },
 		});
 		return;
 	}
@@ -418,35 +513,45 @@ async function translate_run(data) {
 
 	const source_lang_code = options.sourceLangCode;
 	const target_lang_code = options.targetLangCode;
-	const device           = options.device || 'webgpu';
+	const device = options.device || 'webgpu';
 
 	// The model DEFINITION comes from the tool config via the main thread: the one the
 	// operator chose among the models the installation OFFERS.
-	const model       = options.model;
+	const model = options.model;
 	const engine_name = model.name;
 
 	const handler = SHAPE_HANDLERS[model.shape];
 	if (!handler) {
 		post({
-			status : 'error',
-			data   : { message: `Model '${engine_name}' has an unknown shape '${model.shape}'. Known: ${Object.keys(SHAPE_HANDLERS).join(', ')}` }
+			status: 'error',
+			data: {
+				message: `Model '${engine_name}' has an unknown shape '${model.shape}'. Known: ${Object.keys(SHAPE_HANDLERS).join(', ')}`,
+			},
 		});
 		return;
 	}
 
 	// refuse a pair the model KNOWS it cannot do, before touching the network
 	if (!supports_langs(model, source_lang_code, target_lang_code)) {
-		soft_error(post, 'unsupported_pair', `The '${engine_name}' model does not support ${source_lang_code} → ${target_lang_code}.`);
+		soft_error(
+			post,
+			'unsupported_pair',
+			`The '${engine_name}' model does not support ${source_lang_code} → ${target_lang_code}.`,
+		);
 		return;
 	}
 
 	// a multi-gigabyte model cannot run on the WASM (CPU) backend: wasm32 caps the address
 	// space at 4 GB and a 4B model plus its KV cache overruns it. Refuse before loading. (v6)
 	if (model.requires_webgpu) {
-		const webgpu_available = (typeof navigator!=='undefined') && !!navigator.gpu;
-		if (device!=='webgpu' || !webgpu_available) {
+		const webgpu_available = typeof navigator !== 'undefined' && !!navigator.gpu;
+		if (device !== 'webgpu' || !webgpu_available) {
 			// the advice names the OFFERED catalogue (options.alternatives), never a fixed list
-			soft_error(post, 'needs_webgpu', needs_webgpu_message(engine_name, webgpu_available, options.alternatives));
+			soft_error(
+				post,
+				'needs_webgpu',
+				needs_webgpu_message(engine_name, webgpu_available, options.alternatives),
+			);
 			return;
 		}
 	}
@@ -454,32 +559,34 @@ async function translate_run(data) {
 	// stopped while it waited its turn: the model is not loaded for it
 	if (is_cancelled()) {
 		cancelled_runs.delete(run_id);
-		post({ status : 'cancelled', data : {} });
+		post({ status: 'cancelled', data: {} });
 		return;
 	}
 
-	const dtype    = options.dtype || model.dtype;
+	const dtype = options.dtype || model.dtype;
 	const model_id = resolve_model_id(model.model_id, source_lang_code, target_lang_code);
 
 	try {
-
 		// ── 1. Load / reuse the model pipeline ───────────────────────────
 		const signature = `${engine_name}:${model_id}:${device}:${dtype}`;
-		if (cached_translator && cached_signature!==signature) {
+		if (cached_translator && cached_signature !== signature) {
 			cached_translator = null;
-			cached_signature  = null;
+			cached_signature = null;
 		}
 
 		if (!cached_translator) {
 			try {
 				cached_translator = await load_pipeline(post, model, model_id, device, dtype);
-				cached_signature  = signature;
+				cached_signature = signature;
 			} catch (load_error) {
-
 				// a model that is not in this install's store: this engine has no model for
 				// the pair (the common case for opus). Soft, and the worker stays usable. (v6)
 				if (is_model_not_found(load_error)) {
-					soft_error(post, 'unsupported_pair', `The '${engine_name}' model for ${source_lang_code} → ${target_lang_code} is not installed in this installation's model store.`);
+					soft_error(
+						post,
+						'unsupported_pair',
+						`The '${engine_name}' model for ${source_lang_code} → ${target_lang_code} is not installed in this installation's model store.`,
+					);
 					return;
 				}
 
@@ -494,20 +601,27 @@ async function translate_run(data) {
 				// gpu_unavailable). Kept from the TS worker; v6 made it a fatal error. A
 				// WebGPU-only model never gets here with anything but a fatal error: it cannot
 				// run on WASM at all (see requires_webgpu above).
-				const is_gpu_error = device==='webgpu' && !model.requires_webgpu && (
+				const is_gpu_error =
+					device === 'webgpu' &&
+					!model.requires_webgpu &&
 					/init|webgpu|gpu|buffer|mapping|allocation|out of memory/i.test(
-						load_error?.message || load_error?.name || ''
-					)
-				);
+						load_error?.message || load_error?.name || '',
+					);
 				if (!is_gpu_error) {
 					throw load_error;
 				}
 				post({
-					status : 'init',
-					data   : { progress : 0, status : 'fallback_to_wasm', device : 'wasm', file : null, engine : engine_name }
+					status: 'init',
+					data: {
+						progress: 0,
+						status: 'fallback_to_wasm',
+						device: 'wasm',
+						file: null,
+						engine: engine_name,
+					},
 				});
 				cached_translator = await load_pipeline(post, model, model_id, 'wasm', dtype);
-				cached_signature  = `${engine_name}:${model_id}:wasm:${dtype}`;
+				cached_signature = `${engine_name}:${model_id}:wasm:${dtype}`;
 			}
 		}
 
@@ -516,33 +630,38 @@ async function translate_run(data) {
 		// every progress message live in block_runner.js; this worker only supplies the
 		// model call, under the per-block timeout.
 		await run_blocks({
-			blocks       : options.blocks,
+			blocks: options.blocks,
 			mark_patterns: options.mark_patterns,
-			post         : post,
-			is_cancelled : is_cancelled,
-			translate    : (text, overrides, label) => with_timeout(
-				translate_text(handler, cached_translator, text, source_lang_code, target_lang_code, overrides),
-				BLOCK_TIMEOUT_MS,
-				label
-			)
+			post: post,
+			is_cancelled: is_cancelled,
+			translate: (text, overrides, label) =>
+				with_timeout(
+					translate_text(
+						handler,
+						cached_translator,
+						text,
+						source_lang_code,
+						target_lang_code,
+						overrides,
+					),
+					BLOCK_TIMEOUT_MS,
+					label,
+				),
 		});
-
 	} catch (error) {
-
 		// Fatal error (pipeline load failed, GPU out of memory, etc.)
 		post({
-			status : 'error',
-			data   : {
-				message : error?.message || '',
-				name    : error?.name || error?.constructor?.name || '',
-				stack   : error?.stack || ''
-			}
+			status: 'error',
+			data: {
+				message: error?.message || '',
+				name: error?.name || error?.constructor?.name || '',
+				stack: error?.stack || '',
+			},
 		});
 	} finally {
 		cancelled_runs.delete(run_id);
 	}
 }
-
 
 /**
  * Translate a single segment with the loaded model.
@@ -576,29 +695,39 @@ async function translate_run(data) {
  * @param {Object}   overrides      - { repetition_penalty, do_sample?, temperature?, top_p? }
  * @returns {Promise<{text:string, stopped_at_limit:boolean}>}
  */
-async function translate_text(handler, translator, text, sourceLangCode, targetLangCode, overrides={}) {
-
+async function translate_text(
+	handler,
+	translator,
+	text,
+	sourceLangCode,
+	targetLangCode,
+	overrides = {},
+) {
 	const counter = token_counter();
 
 	// generation settings are shared across shapes; only the input differs (the handler)
 	const generation = {
-		max_new_tokens     : max_new_tokens_for(text),
-		do_sample          : overrides.do_sample===true,
-		repetition_penalty : overrides.repetition_penalty,
-		streamer           : counter
+		max_new_tokens: max_new_tokens_for(text),
+		do_sample: overrides.do_sample === true,
+		repetition_penalty: overrides.repetition_penalty,
+		streamer: counter,
 	};
 
 	// temperature/top_p only mean something when sampling
 	if (generation.do_sample) {
 		generation.temperature = overrides.temperature ?? RETRY_TEMPERATURE;
-		generation.top_p       = overrides.top_p ?? RETRY_TOP_P;
+		generation.top_p = overrides.top_p ?? RETRY_TOP_P;
 	}
 
 	const answer = await handler(translator, text, sourceLangCode, targetLangCode, generation);
 
 	return {
-		text             : answer,
-		stopped_at_limit : stopped_at_token_limit(counter, generation.max_new_tokens, end_token_ids(translator))
+		text: answer,
+		stopped_at_limit: stopped_at_token_limit(
+			counter,
+			generation.max_new_tokens,
+			end_token_ids(translator),
+		),
 	};
 }
 
@@ -611,8 +740,8 @@ async function translate_text(handler, translator, text, sourceLangCode, targetL
 function token_counter() {
 	let prompt_seen = false;
 	return {
-		steps      : 0,
-		last_token : null,
+		steps: 0,
+		last_token: null,
 		put(ids) {
 			if (!prompt_seen) {
 				prompt_seen = true;
@@ -620,9 +749,9 @@ function token_counter() {
 			}
 			this.steps++;
 			const id = ids?.[0]?.[0];
-			this.last_token = id===undefined ? null : Number(id);
+			this.last_token = id === undefined ? null : Number(id);
 		},
-		end() {}
+		end() {},
 	};
 }
 
@@ -634,9 +763,11 @@ function token_counter() {
  * @returns {number[]}
  */
 function end_token_ids(translator) {
-	const ids = translator?.model?.generation_config?.eos_token_id ?? translator?.tokenizer?.eos_token_id;
-	return (Array.isArray(ids) ? ids : [ids]).filter((id) => id!==undefined && id!==null).map(Number);
+	const ids =
+		translator?.model?.generation_config?.eos_token_id ?? translator?.tokenizer?.eos_token_id;
+	return (Array.isArray(ids) ? ids : [ids])
+		.filter((id) => id !== undefined && id !== null)
+		.map(Number);
 }
-
 
 // @license-end
