@@ -82,8 +82,9 @@ export type StateTreeOwner = 'root' | 'agent';
  * root-run provisioner touches at most ONE agent-writable level below a root-owned,
  * non-writable directory (src/provision/apply.ts relies on it), and makes the audit trail
  * append-only by directory permissions (the agent can append to its file, not unlink or
- * rename it). The unprivileged suite owns its whole tree: a 'root' entry is accepted when
- * owned by root OR by the running uid; an 'agent' entry must be the running uid's.
+ * rename it). On a host ('enforce') a 'root' entry must be ROOT's: owned by the agent it is
+ * refused (RDA-1769). Only the unprivileged suite ('suite'), which owns its whole tree, also
+ * accepts the running uid there; an 'agent' entry must always be the running uid's.
  */
 export const STATE_TREE_OWNERSHIP = Object.freeze({
   stateRoot: 'root',
@@ -115,6 +116,11 @@ export interface PreflightOptions {
    * gate reaches those branches; production never passes it.
    */
   readonly rootUid?: number;
+  /**
+   * Who owns a path (default: lstat). Injectable ONLY so an unprivileged gate can give one entry
+   * of the tree another owner.
+   */
+  readonly ownerOf?: (path: string) => number;
   /** Default: 'suite' under NODE_ENV=test, 'enforce' otherwise. 'suite' is refused outside test. */
   readonly auditProtection?: AuditProtection;
   /**
@@ -141,15 +147,15 @@ const AUDIT_CLOSED_WAIT: AuditClosedWait = { ms: AUDIT_CLOSED_WAIT_MS, sleep: (m
  * THE PREFLIGHT, in order:
  *   1. not root; an audit protection this NODE_ENV allows;
  *   2. STATE_ROOT absolute, a real directory (not a symlink), marked for THIS instance;
- *   3. STATE_ROOT and all three children real directories, neither group- nor
- *      world-writable, owned per STATE_TREE_OWNERSHIP ('root' = root or the running uid,
- *      'agent' = the running uid);
- *   4. rules/ takes a create+unlink probe (EROFS under ProtectSystem=strict surfaces here,
- *      not at the first rules.apply); publication_api/ is root-owned on a provisioned host,
- *      so it takes none (the agent writes only in its per-API children). With a media
- *      backend (config.ts RULES_DIR — the include the work instance's backend loads), that
- *      directory too: real, the agent's own, never group- or world-writable (it is group-
- *      READABLE: the backend reads it), and the same probe;
+ *   3. STATE_ROOT and all four children real directories, neither group- nor
+ *      world-writable, owned per STATE_TREE_OWNERSHIP ('root' = root, and in 'suite' also the
+ *      running uid; 'agent' = the running uid);
+ *   4. rules_staging/ takes a create+unlink probe (EROFS under ProtectSystem=strict surfaces
+ *      here, not at the first rules.apply); publication_api/ and rules/ are root-owned, so they
+ *      take none (the agent writes only in the per-API children, and root's oneshot writes the
+ *      include). With a media backend (config.ts RULES_DIR — the include the work instance's
+ *      backend loads), that directory too: real, root's like rules/, never group- or world-
+ *      writable (it is group-READABLE: the backend reads it);
  *   5. audit/: 'enforce' — root-owned directory (CLOSED by a rotation — root 0700 — is waited
  *      for within AUDIT_CLOSED_WAIT_MS, then refused as exactly that), an existing agent-owned regular file that
  *      is append-only, an O_APPEND probe (no create), then the ANCESTRY (auditAncestryProblem:
@@ -204,30 +210,31 @@ export function bootPreflight(
     );
   }
 
-  assertOwnerAndMode('STATE_ROOT', root, uid, rootUid, STATE_TREE_OWNERSHIP.stateRoot);
+  const owners: Owners = { uid, rootUid, allowOwn: protection === 'suite', ownerOf: options.ownerOf ?? ownerOnDisk };
+  assertOwnerAndMode('STATE_ROOT', root, owners, STATE_TREE_OWNERSHIP.stateRoot);
 
   const api = join(root, PUBLICATION_API_DIR);
   assertRealDirectory(`STATE_ROOT/${PUBLICATION_API_DIR}`, api);
-  assertOwnerAndMode(`STATE_ROOT/${PUBLICATION_API_DIR}`, api, uid, rootUid, STATE_TREE_OWNERSHIP.publicationApi);
+  assertOwnerAndMode(`STATE_ROOT/${PUBLICATION_API_DIR}`, api, owners, STATE_TREE_OWNERSHIP.publicationApi);
 
   const rules = join(root, RULES_DIR);
   assertRealDirectory(`STATE_ROOT/${RULES_DIR}`, rules);
-  assertOwnerAndMode(`STATE_ROOT/${RULES_DIR}`, rules, uid, rootUid, STATE_TREE_OWNERSHIP.rules);
+  assertOwnerAndMode(`STATE_ROOT/${RULES_DIR}`, rules, owners, STATE_TREE_OWNERSHIP.rules);
 
   const rulesStaging = join(root, RULES_STAGING_DIR);
   assertRealDirectory(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging);
-  assertOwnerAndMode(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging, uid, rootUid, STATE_TREE_OWNERSHIP.rulesStaging);
+  assertOwnerAndMode(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging, owners, STATE_TREE_OWNERSHIP.rulesStaging);
   probeCreate(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging);
   if (cfg.RULES_DIR !== undefined) {
     assertRealDirectory('RULES_DIR', cfg.RULES_DIR);
-    assertOwnerAndMode('RULES_DIR', cfg.RULES_DIR, uid, rootUid, STATE_TREE_OWNERSHIP.rules);
+    assertOwnerAndMode('RULES_DIR', cfg.RULES_DIR, owners, STATE_TREE_OWNERSHIP.rules);
   }
 
   const auditDir = join(root, AUDIT_DIR);
   assertRealDirectory(`STATE_ROOT/${AUDIT_DIR}`, auditDir);
-  assertOwnerAndMode(`STATE_ROOT/${AUDIT_DIR}`, auditDir, uid, rootUid, STATE_TREE_OWNERSHIP.audit);
+  assertOwnerAndMode(`STATE_ROOT/${AUDIT_DIR}`, auditDir, { ...owners, allowOwn: true }, STATE_TREE_OWNERSHIP.audit);
   if (protection === 'enforce') {
-    // Stricter than the shared rule: in enforce mode audit/ must be ROOT's, never the agent's.
+    // audit/ must be ROOT's here too; the check below refuses with why an agent's own audit/ is unsafe.
     awaitAuditDirOpen(auditDir, rootUid, options.auditClosedWait ?? AUDIT_CLOSED_WAIT);
     assertAuditEnforced(auditDir, uid, rootUid, options.appendOnlyProbe ?? probeAppendOnly);
   } else {
@@ -447,11 +454,20 @@ function assertRealDirectory(label: string, path: string): void {
   }
 }
 
+/** Who may own an entry: the running uid, root's, and whether a 'root' entry may be the running uid's ('suite'). */
+interface Owners {
+  readonly uid: number | null;
+  readonly rootUid: number;
+  readonly allowOwn: boolean;
+  readonly ownerOf: (path: string) => number;
+}
+
+const ownerOnDisk = (path: string): number => lstatSync(path).uid;
+
 function assertOwnerAndMode(
   label: string,
   path: string,
-  uid: number | null,
-  rootUid: number,
+  { uid, rootUid, allowOwn, ownerOf }: Owners,
   owner: StateTreeOwner,
 ): void {
   const st = lstatSync(path);
@@ -463,15 +479,18 @@ function assertOwnerAndMode(
     );
   }
   if (uid === null) return;
-  const allowed = owner === 'agent' ? [uid] : [rootUid, uid];
-  if (!allowed.includes(st.uid)) {
-    throw new PreflightRefused(
-      'assertOwnerAndMode',
-      `${label} ('${path}') is owned by uid ${st.uid}; it must be owned by ` +
-        `${owner === 'agent' ? `this process (uid ${uid})` : `root or this process (uid ${uid})`}. The ` +
-        `agent is running as the wrong user or is pointed at another instance's tree.`,
-    );
-  }
+  const found = ownerOf(path);
+  const accepted = [...(owner === 'root' ? [rootUid] : []), ...(owner === 'agent' || allowOwn ? [uid] : [])];
+  if (accepted.includes(found)) return;
+  throw new PreflightRefused('assertOwnerAndMode', `${label} ('${path}') is owned by uid ${found}; ${ownerRule(owner, uid, allowOwn, found)}`);
+}
+
+/** The rule assertOwnerAndMode applied, as its refusal states it, and what to do. */
+function ownerRule(owner: StateTreeOwner, uid: number, allowOwn: boolean, found: number): string {
+  if (owner === 'root' && found === uid)
+    return "it must be owned by root, never by the agent. Run 'provision apply' for this instance: it gives the directory back to root.";
+  const who = owner === 'agent' ? `this process (uid ${uid})` : allowOwn ? `root or this process (uid ${uid})` : 'root';
+  return `it must be owned by ${who}. The agent is running as the wrong user or is pointed at another instance's tree.`;
 }
 
 function probeCreate(label: string, dir: string): void {
