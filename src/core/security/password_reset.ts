@@ -22,6 +22,8 @@
  *   shape, and every no-op path spends one decoy Argon2id verify
  *   (auth.ts normalizeTiming, AUTHZ-03) — a DELIBERATE divergence from PHP's
  *   sleep(2), matching the posture login already uses.
+ *   The CONFIRM step keeps the same silence: an id no code was issued for answers, counts and
+ *   costs like a live one (verifyReservedCode, RDA-927).
  * - Brute-force resistance against the 1e8 code space: short TTL
  *   (DEDALO_PWRESET_CODE_TTL), a low per-code attempt cap
  *   (DEDALO_PWRESET_MAX_ATTEMPTS; the entry is deleted once reached), plus a
@@ -77,9 +79,9 @@ import {
 	consumePasswordReset,
 	currentRevocationEpoch,
 	deletePasswordReset,
+	isThrottled,
 	LOGIN_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
-	loadPasswordReset,
 	type PasswordResetEntry,
 	releaseAttempt,
 	reserveAttempts,
@@ -537,11 +539,9 @@ function isThrottleRefusal(error: unknown): boolean {
 }
 
 /**
- * Everything a confirm checks BEFORE it spends an attempt: the id's shape, the
- * new password against the engine's ONE policy (password_policy.ts) — checked
- * BEFORE loadPasswordReset so an invalid/expired resetId cannot be distinguished
- * from a live one via `weak_password` (SEC7-018) — and then a live entry (an
- * expired one is cleaned up).
+ * What a confirm checks BEFORE it spends an attempt: the id's shape and the new password
+ * against the engine's ONE policy (password_policy.ts). Neither reads the store, so
+ * `weak_password` says nothing about the id (SEC7-018).
  */
 function assertConfirmable(resetId: string, newPassword: string): void {
 	if (!isValidResetId(resetId)) invalidOrExpired();
@@ -551,40 +551,44 @@ function assertConfirmable(resetId: string, newPassword: string): void {
 			coordinates: { rule: brokenRule },
 		});
 	}
-	const pending = loadPasswordReset(resetId);
-	if (pending === null || pending.expires < Math.floor(Date.now() / 1000)) {
-		deletePasswordReset(resetId);
-		invalidOrExpired();
-	}
 }
 
 /**
- * RESERVE, THEN VERIFY (RC deep RCX-132). Every counter is taken in synchronous
- * steps before the Argon2 await: the source-global bucket (RCX-137 — a source
- * rotating reset ids), the (reset_id, source) bucket, and the code's own attempt
- * cap. A burst therefore gets at most DEDALO_PWRESET_MAX_ATTEMPTS verifies per
- * issued code. A refusal keeps every slot it took (it was an attempt); a wrong
- * code that spent the last attempt burns the entry.
+ * RESERVE, THEN VERIFY (RC deep RCX-132): every counter is taken in synchronous steps
+ * before the Argon2 await, so a burst gets at most DEDALO_PWRESET_MAX_ATTEMPTS verifies
+ * per issued code. A wrong code that spent the last attempt burns the entry.
+ *
+ * AN ID NOBODY WAS SENT A CODE FOR ANSWERS LIKE A LIVE ONE (RDA-927): step 1 hands every
+ * caller a reset id, so any difference here says whether the identifier has an account.
+ * The attempts are therefore counted per id in a bucket of their own, row or no row, and
+ * that bucket ALONE picks the answer; the row's counter only burns the code. With no row
+ * the decoy verify is spent instead of the real one.
  */
-async function verifyReservedCode(
-	resetId: string,
-	code: string,
-	throttleKey: string,
-	sourceKey: string | null,
-): Promise<{ entry: PasswordResetEntry; throttleKey: string; sourceKey: string | null }> {
+async function verifyReservedCode(resetId: string, code: string): Promise<PasswordResetEntry> {
 	const maxAttempts = readNumber('DEDALO_PWRESET_MAX_ATTEMPTS');
+	const idKey = attemptsKey(resetId);
+	if (!reserveAttempts([{ key: idKey, max: maxAttempts }])) {
+		deletePasswordReset(resetId);
+		tooManyAttempts('code_burnt');
+	}
 	const entry = reservePasswordResetAttempt(resetId, maxAttempts);
-	if (entry === null) {
-		// The cap is spent (or the entry went meanwhile): the code is burnt.
-		deletePasswordReset(resetId);
-		tooManyAttempts('code_burnt');
-	}
-	if (await codeMatches(code, entry.codeHash)) return { entry, throttleKey, sourceKey };
-	if (entry.attempts >= maxAttempts) {
-		deletePasswordReset(resetId);
-		tooManyAttempts('code_burnt');
-	}
+	if (await matchesEntry(code, entry)) return entry as PasswordResetEntry;
+	// a spent cap or an expired entry leaves nothing to verify
+	if ((entry?.attempts ?? maxAttempts) >= maxAttempts) deletePasswordReset(resetId);
+	if (isThrottled(idKey, maxAttempts)) tooManyAttempts('code_burnt');
 	invalidOrExpired();
+}
+
+/** The attempts of ONE reset id, from every source, whether or not it names a stored code. */
+function attemptsKey(resetId: string): string {
+	return buildThrottleKey('pwreset_code', resetId, 'all');
+}
+
+/** One Argon2id verify either way: the stored digest, or the decoy when there is no entry. */
+async function matchesEntry(code: string, entry: PasswordResetEntry | null): Promise<boolean> {
+	if (entry !== null) return await codeMatches(code, entry.codeHash);
+	await normalizeTiming(code);
+	return false;
 }
 
 /** The code against its stored Argon2id digest (an empty digest never matches). */
@@ -649,12 +653,12 @@ async function resetPasswordWithCode(
 	clientIp: string,
 ): Promise<number> {
 	// SEC7-018: throttle BEFORE assertConfirmable so confirm probes cannot bypass
-	// source/id rate limits, and check password policy before loading resetId.
-	const preThrottleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
-	const preSourceKey = sourceThrottleKey('pwreset_verify', clientIp);
+	// source/id rate limits.
+	const throttleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
+	const sourceKey = sourceThrottleKey('pwreset_verify', clientIp);
 	const buckets = [
-		{ name: 'source', key: preSourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
-		{ name: 'code_and_source', key: preThrottleKey, max: LOGIN_MAX_ATTEMPTS },
+		{ name: 'source', key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+		{ name: 'code_and_source', key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
 	] as const;
 	if (!reserveAttempts(buckets)) {
 		const locked = claimLockNotices(buckets);
@@ -667,12 +671,7 @@ async function resetPasswordWithCode(
 		tooManyAttempts('throttled');
 	}
 	assertConfirmable(resetId, newPassword);
-	const { entry, throttleKey, sourceKey } = await verifyReservedCode(
-		resetId,
-		code,
-		preThrottleKey,
-		preSourceKey,
-	);
+	const entry = await verifyReservedCode(resetId, code);
 	// The ONE request that consumes the row writes; a match whose entry another
 	// request burnt meanwhile (the cap, a revocation) writes nothing.
 	if (!consumePasswordReset(resetId)) invalidOrExpired();
@@ -693,6 +692,7 @@ async function resetPasswordWithCode(
 	// Correct code: write the new password and burn the code.
 	const saved = await resetUserPassword(entry.userId, newPassword);
 	clearAttempts(throttleKey);
+	clearAttempts(attemptsKey(resetId));
 	releaseAttempt(sourceKey);
 
 	if (!saved) {

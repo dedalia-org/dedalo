@@ -1238,7 +1238,8 @@ export function storePasswordReset(
 	return stored.changes === 1;
 }
 
-export function loadPasswordReset(resetId: string): PasswordResetEntry | null {
+/** A pending reset as stored, without counting an attempt: for the gates only (`__test`). */
+function loadPasswordReset(resetId: string): PasswordResetEntry | null {
 	const row = database
 		.query('SELECT user_id, code_hash, expires, attempts FROM password_resets WHERE reset_key = ?')
 		.get(sha256Hex(resetId)) as {
@@ -1414,3 +1415,6 @@ export function pruneExpiredSessionsDetail(): { pruned: number; mediaKeys: strin
 	const { removed, mediaKeys } = endSessionRows(rows);
 	return { pruned: removed, mediaKeys };
 }
+
+/** For the gates only. */
+export const __test = { loadPasswordReset };

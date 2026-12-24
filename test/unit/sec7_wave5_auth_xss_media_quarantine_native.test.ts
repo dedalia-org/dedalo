@@ -3,8 +3,7 @@
  *   - SEC7-006 / SEC7-032: nginx MEDIA-03 maps use `~*` across protection.ts, host_map.ts,
  *     and deploy templates; Bun fallback quarantines .xml/.xsl/.xslt as well as .svg;
  *     dispatch.ts reflects csrf_token only on ok:true or auth.csrf_failed.
- *   - SEC7-018: confirmPasswordReset throttles before assertConfirmable and validates
- *     password policy before looking up resetId.
+ *   - SEC7-018: measured in password_reset_native (a confirm answers a dead id like a live one).
  *   - SEC7-019: log sink sanitizes text-mode error strings (escapes CRLF/ANSI/controls).
  *   - SEC7-021: get_coins_by_period scopes thesaurus sections and coin locators by principal.
  *   - SEC7-040: truncateHtml tagTextPairs and word-boundary cut are quote-aware.
@@ -60,18 +59,6 @@ describe('SEC7 Wave 5 — Auth, Edge, Logging, XSS & Media Quarantine', () => {
 	test('SEC7-006: dispatch.ts reflects csrf_token only on ok:true or auth.csrf_failed', () => {
 		const dispatch = read('src/core/api/dispatch.ts');
 		expect(dispatch).toContain("result.body.ok === true || errCode === 'auth.csrf_failed'");
-	});
-
-	test('SEC7-018: password_reset throttles before assertConfirmable and checks policy before loadPasswordReset', () => {
-		const src = read('src/core/security/password_reset.ts');
-		const policyIdx = src.indexOf('const brokenRule = passwordPolicyFailure(newPassword);');
-		const loadIdx = src.indexOf('const pending = loadPasswordReset(resetId);');
-		expect(policyIdx).toBeGreaterThan(0);
-		expect(loadIdx).toBeGreaterThan(policyIdx);
-		const throttleIdx = src.indexOf("buildThrottleKey('pwreset_verify', resetId, clientIp)");
-		const assertIdx = src.indexOf('assertConfirmable(resetId, newPassword);');
-		expect(throttleIdx).toBeGreaterThan(0);
-		expect(assertIdx).toBeGreaterThan(throttleIdx);
 	});
 
 	test('SEC7-019: writeToConsole escapes CRLF and ANSI sequences in text-mode errors', () => {

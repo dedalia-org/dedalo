@@ -99,7 +99,9 @@ most of the surprising behavior below is an intentional security property.
 The request step **always** answers with the same generic confirmation — for a
 matching account, an unknown identifier, an inactive account, an account
 without an email, an ambiguous match, and even when the mail relay fails. The
-response time is normalized too. This prevents an attacker from using the login
+response time is normalized too. The second step keeps the same silence: a code
+typed for a request that matched no account is refused with the same messages,
+after the same number of tries, as a wrong code for a real one. This prevents an attacker from using the login
 screen to discover which usernames or email addresses exist. The flip side:
 when recovery silently "does nothing", the reason is only visible in the
 **server log**, never in the browser.

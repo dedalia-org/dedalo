@@ -28,6 +28,13 @@
     peer verification is never disableable (WC-023 D1 tripwire; pin a private
     CA via `NODE_EXTRA_CA_CERTS`). Config keys: catalog domain `mailer`
     (`DEDALO_SMTP_*`, `DEDALO_PWRESET_*`).
+- **Confirm says nothing about the id (2026-12-24, RDA-927):** request hands every caller
+  a `reset_id`, so a confirm on an id no code was issued for answers exactly like one on a
+  live id: `password_reset.invalid_or_expired` until the per-code cap
+  (`DEDALO_PWRESET_MAX_ATTEMPTS`), then `password_reset.too_many_attempts`, at the same
+  cost (one Argon2id verify). Before, only a live id reached `too_many_attempts` at the
+  cap, which told an anonymous caller that the account exists. A burnt id now keeps
+  answering `too_many_attempts` (it fell back to `invalid_or_expired`).
 - **Gate reconciliation:** no fixture touches and no re-harvest — the frozen
   store never recorded these actions (the PHP engine froze with them
   unexercised by the harvest). The TS-native contract gate is

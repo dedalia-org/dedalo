@@ -112,13 +112,13 @@ import {
 } from '../../src/core/security/session_media.ts';
 import * as sessionStore from '../../src/core/security/session_store.ts';
 import {
+	__test,
 	ageSessionForTests,
 	createSession,
 	destroySession,
 	destroyUserSessionsDetail,
 	foreignMarkerMinAgeMs,
 	getSession,
-	loadPasswordReset,
 	pruneExpiredSessionsDetail,
 	resetSessionStoreForTests,
 	SESSION_COOKIE,
@@ -460,12 +460,12 @@ describe('transitions × survivals', () => {
 			// Positive control: everything is live BEFORE the transition, or the
 			// assertions below would prove nothing.
 			expect(liveCredentials(session)).toEqual({ session: true, marker: true });
-			expect(loadPasswordReset(resetId)).not.toBeNull();
+			expect(__test.loadPasswordReset(resetId)).not.toBeNull();
 
 			await row.apply(userId);
 
 			expect(liveCredentials(session)).toEqual({ session: false, marker: false });
-			expect(loadPasswordReset(resetId)).toBeNull();
+			expect(__test.loadPasswordReset(resetId)).toBeNull();
 
 			const after = await login(username, PASSPHRASE, '127.0.0.1');
 			expect(after.ok).toBe(row.loginAfter === 'allowed');
@@ -634,11 +634,11 @@ describe('a pending recovery code does not survive a deactivation (SEC-15)', () 
 		const userId = await insertUser({ username });
 		const resetId = 'b'.repeat(32);
 		storePasswordReset(resetId, userId, await Bun.password.hash('87654321', ARGON2_OPTIONS), 600);
-		expect(loadPasswordReset(resetId)).not.toBeNull();
+		expect(__test.loadPasswordReset(resetId)).not.toBeNull();
 
 		await saveAsAdmin(userId, ACTIVE_ACCOUNT, [flagLocator(ACTIVE_ACCOUNT, NO)]);
 
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 		const { confirmPasswordReset } = await import('../../src/core/security/password_reset.ts');
 		await expect(
 			confirmPasswordReset(resetId, '87654321', 'A_brand_new_Secret_11', '127.0.0.1'),
@@ -660,7 +660,7 @@ describe('a pending recovery code does not survive a deactivation (SEC-15)', () 
 			confirmPasswordReset(resetId, code, 'A_brand_new_Secret_12', '127.0.0.1'),
 		).rejects.toThrow();
 		// And the row is burned, so a retry cannot grind it.
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 	});
 });
 
@@ -873,7 +873,7 @@ describe('the revocation rides the COMMIT-ONLY lane', () => {
 		// because nothing was written rather than because the lane is right.
 		expect(await storedPasswordHash(username)).toBe(before);
 		expect(liveCredentials(session)).toEqual({ session: true, marker: true });
-		expect(loadPasswordReset(resetId)).not.toBeNull();
+		expect(__test.loadPasswordReset(resetId)).not.toBeNull();
 		// And the old password still works, which is what "revoked nothing" has to mean.
 		expect((await login(username, PASSPHRASE, '127.0.0.1')).ok).toBe(true);
 	});
@@ -1002,7 +1002,7 @@ describe('the seam is reached from the record-write chokepoint', () => {
 		);
 
 		expect(liveCredentials(session)).toEqual({ session: false, marker: false });
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 	});
 
 	test('persistRecordKeys on a NON-transition dd128 component revokes nothing', async () => {
@@ -1237,7 +1237,7 @@ describe('a deleted account is revoked on ITS record commit, whatever happens af
 		const resetId = `${'b'.repeat(24)}${String(id).padStart(8, '0')}`.slice(0, 32);
 		storePasswordReset(resetId, id, await Bun.password.hash('12345678', ARGON2_OPTIONS), 600);
 		expect(liveCredentials(session)).toEqual({ session: true, marker: true });
-		expect(loadPasswordReset(resetId)).not.toBeNull();
+		expect(__test.loadPasswordReset(resetId)).not.toBeNull();
 		return { id, session, resetId };
 	}
 
@@ -1281,7 +1281,7 @@ describe('a deleted account is revoked on ITS record commit, whatever happens af
 		// target 1: committed-deleted AND revoked
 		expect(await userRowExists(first.id)).toBe(false);
 		expect(liveCredentials(first.session)).toEqual({ session: false, marker: false });
-		expect(loadPasswordReset(first.resetId)).toBeNull();
+		expect(__test.loadPasswordReset(first.resetId)).toBeNull();
 		// targets 2 and 3: not deleted, nothing revoked (positive control)
 		expect(await userRowExists(second.id)).toBe(true);
 		expect(await userRowExists(third.id)).toBe(true);
@@ -1296,11 +1296,11 @@ describe('a deleted account is revoked on ITS record commit, whatever happens af
 		const deleted = await liveUser();
 		await deleteSectionRecord(USERS, deleted.id, -1);
 		expect(liveCredentials(deleted.session)).toEqual({ session: false, marker: false });
-		expect(loadPasswordReset(deleted.resetId)).toBeNull();
+		expect(__test.loadPasswordReset(deleted.resetId)).toBeNull();
 		const wiped = await liveUser();
 		await deleteSectionData(USERS, wiped.id, -1);
 		expect(liveCredentials(wiped.session)).toEqual({ session: false, marker: false });
-		expect(loadPasswordReset(wiped.resetId)).toBeNull();
+		expect(__test.loadPasswordReset(wiped.resetId)).toBeNull();
 	});
 
 	test('a delete that ROLLS BACK revokes nothing (the commit lane, not the replay lane)', async () => {
@@ -1317,7 +1317,7 @@ describe('a deleted account is revoked on ITS record commit, whatever happens af
 		expect(thrown).toBe(ROLLBACK);
 		expect(await userRowExists(user.id)).toBe(true);
 		expect(liveCredentials(user.session)).toEqual({ session: true, marker: true });
-		expect(loadPasswordReset(user.resetId)).not.toBeNull();
+		expect(__test.loadPasswordReset(user.resetId)).not.toBeNull();
 	});
 });
 
