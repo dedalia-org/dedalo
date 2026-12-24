@@ -96,6 +96,7 @@ describe('createSite', () => {
   test('an env written before the public address existed never puts the internal one in a site', () => {
     const before = { PUBLICATION_API_URL: 'http://127.0.0.1:3100/v2', PUBLICATION_API_PUBLIC_URL: '', PROD_URL_SCHEME: 'https' } as const;
     expect(() => sitesPublicApiUrl(before)).toThrow(/publication_api\.public_url is not declared/);
+    expect(() => sitesPublicApiUrl(before)).toThrow(/run by hand, with no declaration, sets PUBLICATION_API_PUBLIC_URL/);
     expect(sitesPublicApiUrl({ ...before, PUBLICATION_API_URL: 'https://data.example.org/v2/' })).toBe('https://data.example.org/v2');
   });
 

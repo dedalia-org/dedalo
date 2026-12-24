@@ -174,7 +174,10 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    goes through `publication/host_agent/src/exec.ts`, whose public API is a closed set of
    named commands with no free argv. A package test fails if any other module spawns.
 5. **Least privilege, no root at runtime.** The agent runs as its own user and writes
-   only under its state root (`publication_api/`, `rules_staging/`, `audit/`). It holds NO
+   only under its state root (`publication_api/`, `rules_staging/`, `audit/`) and its API v2 tree
+   (`<host_base>/api_v2/<instance>`: `releases/`, `staging/`, `links/`), plus the media root in
+   `copy` mode and, on nginx `conf_d`, its own host map contribution: the unit's
+   `ReadWritePaths=` (`render/unit_agent.ts`), nothing else. It holds NO
    sudo grant and runs with `NoNewPrivileges=yes` (SEC7-042/044). Its one grant, rendered and
    hash-stamped by the provisioner, is a **polkit** rule allowing `start` — nothing else — of
    `dedalo-pubhost-rules-<instance>.service`: root's oneshot, running root's own copy of
@@ -319,7 +322,9 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    agent's boot preflight waits a root `0700` `audit/` out within 10 s, then refuses naming the
    closed window — never "does not exist" (EACCES is said as EACCES). The
    file starts with a `start` line, which readers skip (`audit.ts`) and init reads as
-   "rotated: not known" (`init/pair.ts`). Retention keeps all; only the declaration's
+   "rotated: not known" (`init/pair.ts`). With a `chain.head`, a live file that is missing, or whose
+   first line is no `start` continuing the head, is BROKEN; sealing it keeps the entries and records
+   the gap in the seal header (`start_problem`), so the break stays (RDA-1764). Retention keeps all; only the declaration's
    `audit_retention_months` deletes, leaving a tombstone the chain verifies. Gate:
    `publication/host_agent/tests/audit_chain.test.ts` (real rotate drill, a concurrent
    appender, an append held mid-lock across the swap and one opened before it — seams, not
@@ -454,7 +459,7 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    agent_dir is the TRUST walk's, and over `AGENT_TREE_WALK_CAP` or an unlistable dir it
    refuses, never skips); r+x on `php_bin` (agent); x above the state root (all three). Mode bits only, so an ACL grant is refused: the check errs toward refusal, never
    toward a unit that dies with `EACCES`. On a unix listener `engineGroupRefusal` refuses an
-   `engine_group` that is a primary group of `agent_user`/`v1.user`/`v2.user` or is
+   `engine_group` that `agent_user`/`v1.user`/`v2.user` holds, primary or supplementary, or that is
    `v2.group` (by name). Membership of the work system's account is unknown to the
    declaration and NOT checked: the operator's socket request as that account is the proof.
    **Several instances on one host** (`siblings.ts`, judged on every `check`/`apply` against
@@ -2118,16 +2123,16 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   its first exec (`init/bun_admit.ts`, S4 F1: fapolicyd's 90-deny-execute denied the extracted Bun
   and the installed one, exit 127, blamed on glibc): the extract directory joins the closed
   runtimes, `dirname(bun_bin)` is EXECUTE-ONLY (`FapolicydRules.executeOnly`: root's alone up to
-  `/`, holding only Bun — the instance file's two laws), and fapolicyd is RESTARTED (a load only
-  signals it); a 126/127 under it names fapolicyd and the file. From there NOTHING is trusted file by file (C7
+  `/`, holding only Bun — the instance file's two laws), and fapolicyd RELOADS the rules, the outcome
+  probed (`try-restart` only as the fallback, when the load fails or its effect never shows); a 126/127 under it names fapolicyd and the file. From there NOTHING is trusted file by file (C7
   campaign 2026-11-30, S4). Where fapolicyd is INSTALLED (`FAPOLICYD_CLI` a real file — `derive()`'s
   `DeriveHost.fapolicyd`, passed by `cli.ts` and init's draft; running or not) the layout carries
   `fapolicyd`: ONE RULE FILE, `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and the
   env key `FAPOLICYD_RULES_FILE`. **The set is derived, never named**
   (`src/provision/fapolicyd_instance.ts`, rendered by the one renderer `fapolicyd_rules.ts`):
   `allow perm=execute all : dir=<dirname(bun_bin)>/`; `allow perm=open dir=<that>/ : dir=<tree>/`
-  for EVERY tree of Dédalo's that Bun reads (`instanceTrees`: `<agent_dir>`, `<state_root>` — the
-  v2 releases are in it —, `<config_base>/<instance>`, `<INIT_BASE>/<instance>`, `<host_base>`)
+  for EVERY tree of Dédalo's that Bun reads (`instanceTrees`: `<agent_dir>`, `<state_root>`,
+  `<config_base>/<instance>`, `<INIT_BASE>/<instance>`, `<host_base>` — the v2 releases are in it)
   and `: path=<config_base>/<instance>.json` (the declaration alone: its directory holds every
   instance's); an execute line for root's audit-rotator copy `<host_base>/audit_rotator/<instance>/`
   (RCY-100: the root rotation runs that directory's own Bun) and the same open lines; on nginx
@@ -2363,8 +2368,8 @@ hostagent:pack`, `dedalo:pair-publication-host`) stay (D5).
 restricted to what the panel asks: `instance`, `layout` (`home` = `/home/<domain>`, the default;
 `system` = `/opt` + `/srv`), `apis` (`v2_only`, the default, or `v1_and_v2` with `v1.user`),
 `listen` (one machine = `unix` + `engine_group`, the DEFAULT; two machines = `tls` at a private
-IPv4 or a ULA IPv6 (§2 grammar) and a port), `agent_user`, `web.server`, `site.domain`, `media` (mode + root) and `v2` (unit, user,
-port). Everything discovery fills (the web unit, the PHP-FPM install, the OS family, the vhost,
+IPv4 or a ULA IPv6 (§2 grammar) and a port), `agent_user`, `web.server`, `site.domain`, `media` (mode + root) and `v2` (unit,
+user). Everything discovery fills (the web unit, the PHP-FPM install, the OS family, the vhost,
 nginx's map mode) is left to init. `propose_draft` starts the form from the domain: the
 instance by the convention (`.` and `-` → `_`), init's own account and unit proposals
 (`init/draft.ts` `DEFAULTS`; no v2 port since RCZ-049), the next free TLS port on that address (from 8471) among the drafts and paired hosts

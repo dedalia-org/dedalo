@@ -55,15 +55,19 @@ already running does not get a new group until it is started again). No other ac
 other group changes; the web server's account stays where it is.
 
 `check` (step 4) refuses an `engine_group` that is certainly wrong: the agent's own group,
-`museum_org_v1`'s or `museum_org_api`'s primary group, or the v2 group itself. It cannot prove
+`museum_org_v1`'s or `museum_org_api`'s primary group, the v2 group itself, or a group one of
+those three accounts is a member of. It cannot prove
 the right one, because the declaration never names the work system's account: step 7's
 request through the socket, made as `dedalo`, is that proof.
 
 **The directories.** The agent runs as `museum_org_agent`, never as root, so it must be able
-to traverse `/home/museum.org` and read `host_agent/` and `.bun/`. It owns none of them,
-because code it could rewrite would run as root at the next `apply`. `museum_org_api` runs
-the same Bun, and all three service accounts must traverse every directory above the state
-root. `check` (step 4) tests each of these with the groups each service actually runs with,
+to traverse `/home/museum.org`, down to its state root. `host_agent/` and `.bun/` are only the
+**sources**: root reads them, and `apply` copies them into a directory of root's outside the
+home. The agent and `museum_org_api` run that copy, never the sources, so a `host_agent/` that
+only root can read is fine, and a new Bun or new agent code runs only after the next `apply`.
+All three service accounts must traverse every directory above the state root, the agent and
+`museum_org_api` also every directory above root's copy, and the agent must read and execute
+PHP **(v1 only)**. `check` (step 4) tests each of these with the groups each service actually runs with,
 and refuses the plan when one is missing, naming the account, the path and the `chmod` that
 fixes it, instead of letting a service fail later with *Permission denied*.
 
@@ -76,8 +80,9 @@ fixes it, instead of letting a service fail later with *Permission denied*.
 | `/etc/dedalo_publication_host/museum_org/engine_bundle/` | `root:root 0700` | `apply` | two machines: the work system's client certificate and key |
 | `/home/museum.org` | `root:root 0755` (`0751` at least) | you (step 0) | the agent must traverse it; Ubuntu creates homes `0750` |
 | `/home/museum.org/httpdocs` | `museum_site:www-data 0750` | you (step 0) | the website, as before |
-| `/home/museum.org/.bun/bin/bun` | `root:root 0755` | you (step 1) | the site's own Bun: it runs the agent |
-| `/home/museum.org/host_agent/` | `root:root`, `u=rwX,go=rX` | you (step 1) | the agent's code: root runs `provision` from it |
+| `/home/museum.org/.bun/bin/bun` | `root:root 0755` | you (step 1) | the site's own Bun: `provision` runs with it, and `apply` copies it for the agent and the v2 API |
+| `/home/museum.org/host_agent/` | `root:root`, `u=rwX,go=rX` | you (step 1) | the agent's code: root runs `provision` from it, and `apply` copies it for the agent |
+| `/var/lib/dedalo_publication_host/_host/runtime/museum_org/` | `root:root 0755` | `apply` | root's copy of that code and that Bun, and what the agent and the v2 API really run |
 | `/home/museum.org/dedalo/` (the state root) | `root:root 0755` | `apply` | the API v1 releases, the media rules and the audit log |
 | `…/dedalo/publication_api/v1/shared/` **(v1 only)** | `root:root 0711` | `apply` | `museum_org_v1` reaches its file by name but cannot list or change the directory |
 | `/var/lib/dedalo_publication_host/museum_org/v1/` **(v1 only)** | `root:root 0711`; its `tmp/` and `log/` `museum_org_v1 0700` | `apply` | the v1 pool's temporary files and error log, outside the state root |

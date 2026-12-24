@@ -314,7 +314,7 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Engine checkout | `layout.daemon.checkoutDir` | the declared `engine.checkout_dir` |
 | Daemon `WorkingDirectory=` | `layout.daemon.workingDirectory` | `…/master_dedalo/publication/site_builder` |
 | Pinned bun (`ExecStart=`) | `layout.daemon.bun` | the declared `engine.bun_bin` |
-| The unit's `ReadWritePaths=` | `readWritePaths(layout)` | the workspaces and audit roots + the runtime dir + EVERY site webspace |
+| The unit's writable set (`ReadWritePaths=`; `BindPaths=` + `ProtectHome=tmpfs` for a path under `/home`, `/root` or `/run/user`) | `readWritePaths(layout)` | the workspaces and audit roots + the runtime dir + EVERY site webspace + the sites' egress base |
 
 **One agent identity per declared SITE, and the units root renders for it (LEAD-1b).**
 Every declared site k runs its agent work — a turn, a build step, a git command — as its own
@@ -592,7 +592,8 @@ Read the design out of five of those rows:
   whose env already binds every site, with the legacy agent retired, is not a migration —
   it stops nothing, re-owns nothing and leaves the resume epoch alone; it retries the
   archive.
-- **`audit/` is root-owned 0750, and the FILE is the daemon's 0640.** Append-only is
+- **`audit/` is root-owned 0750, and the FILE is the daemon's 0600.** Not 0640: every site's
+  agent identity shares the instance group, and a turn could then read the whole trail. Append-only is
   otherwise a convention (`src/audit.ts` says so honestly: "enforced by convention here,
   not by the filesystem"). Unlink and rename are permissions on the DIRECTORY, so a
   root-owned directory holding a service-user-owned file means the daemon can append to
@@ -701,7 +702,7 @@ these WAS in the tree, and the line numbers are the retired files' own:
    `/var/lib/dedalo_sites /var/www/dedalo_sites` under `ProtectSystem=strict` while
    `install.sh` accepted `SITES_ROOT`/`PREPROD_ROOT`/`PROD_ROOT` overrides. Override a root
    and the install SUCCEEDED; the daemon died later, at publish time, on a read-only
-   filesystem. Now: the directive is `readWritePaths(layout)`, one line per entry, and a
+   filesystem. Now: the writable set is `readWritePaths(layout)`, one line per entry, and a
    hand-written list is refused by that renderer's gate.
 3. **`useradd --system --create-home` with no `--user-group`** left group creation to
    distro policy while the unit hard-required `Group=dedalo-sites`. The engine's own unit
@@ -978,11 +979,11 @@ they sort lexically and rollback is "point the link at a retained id".
 
 A surface is a PAIR — a release store and a served link — and every function of
 `src/build/promote.ts` takes that pair rather than a root and a slug. The pair is derived
-from the site's webspace, and the webspace from the site's DOMAIN, which lives in the
-daemon-owned `site.json` and is required when a site is created. Both ends call the same
-function (`webspaceFor(webspaceBase, domain)`, `src/provision/layout.ts`), so the directory
-the provisioner CREATES and points two vhosts at is the directory the daemon PUBLISHES
-into. Before that phase the daemon wrote to `<PREPROD_ROOT>/<slug>` and `<PROD_ROOT>/<slug>`
+from the site's webspace, and the webspace is READ from the table the provisioner publishes
+(`sites.json`): `derive()` alone places it (`webspaceFor(webspaceBase, domain)`, or the
+declaration's `sites[].webspace`), so the directory the provisioner CREATES and points two
+vhosts at is the directory the daemon PUBLISHES into. Before that phase the daemon wrote to
+`<PREPROD_ROOT>/<slug>` and `<PROD_ROOT>/<slug>`
 — trees no generated vhost has ever served.
 
 Four properties hold the pairing together, because a path is still only a claim — a
@@ -1004,10 +1005,8 @@ declared one included:
   web server reads. The daemon does not create webspaces: a document root is the
   provisioner's to make.
 
-The one shape the daemon cannot follow is a per-site `sites[].webspace` OVERRIDE: it derives
-`<webspace_base>/<domain>` and nothing else, so an overridden site is refused with a message
-that says so. The override remains for an adopted host's legacy layout, and its cost is
-stated here rather than discovered on one.
+A per-site `sites[].webspace` OVERRIDE (an adopted host's legacy layout) is followed like any
+other placement: it is the site's row in `sites.json`, so a legacy document root need not move.
 
 **HARD RULE: the WORKSPACE root may never live inside a webspace.** `web`, `pre` and
 `.releases` are servable and may; the workspace may not, ever, under any layout.
@@ -1350,9 +1349,13 @@ way out is its site's egress directory (§2.3). What that design does NOT cover,
   a service socket placed anywhere else — an engine `SERVER_UNIX_SOCKET` under `/srv`, say —
   stays visible to a site identity if its mode lets that uid connect (`ProtectSystem=strict`
   makes it read-only, which does not stop `connect(2)`). Its mode is then the boundary. Keep
-  service sockets under `/run`. The unit's own `ReadWritePaths=` (its workspace and agent
-  HOME) are re-exposed inside `ProtectHome=` by systemd when they lie under `/home` — only
-  those directories, never what sits beside them. The daemon's OWN runtime directory (its
+  service sockets under `/run`. `ProtectHome=yes` hides `/home` whole: systemd drops every
+  `ReadWritePaths=` or `BindPaths=` nested in an inaccessible path, so `derive()` REFUSES a
+  workspaces root, a state base (the agents' HOMEs) or a config base (the site table) under `/home`,
+  `/root` or `/run/user`: no agent run, or no daemon, could see it. The
+  DAEMON's own unit does reach a webspace there — the default base is `/home/www` — by a
+  `BindPaths=` into `ProtectHome=tmpfs`, and sees nothing beside it.
+  The daemon's OWN runtime directory (its
   socket) and the agent socket directory (`/run/dedalo-sites-agents/<instance>`: the
   control sockets and every site's `egress/`) are not in this residual: a `LISTEN_SOCKET` or
   an `AGENT_SOCKET_DIR` that does not resolve under `/run` is REFUSED (503, naming the key). Nor is
@@ -1370,7 +1373,8 @@ way out is its site's egress directory (§2.3). What that design does NOT cover,
 - (d) **The site builder and its runtime must live outside `/home`, `/root`, `/run`, `/tmp`
   and `/var/tmp`.** The unit's ExecStart is this daemon's bun and the egress shim, and those
   prefixes are masked inside the unit, so a checkout under them (the
-  `docs/install/migrating_from_v6.md` layout under `/home`) is REFUSED rather than started.
+  `docs/install/migrating_from_v6.md` layout under `/home`) is REFUSED rather than started: by
+  `derive()` under a home tree, by the daemon under any of them.
   The daemon also refuses a shim (or a module it imports) or runtime ANY site identity owns,
   can write (the file or a directory above it — a directory an identity OWNS counts as
   writable whatever its mode,

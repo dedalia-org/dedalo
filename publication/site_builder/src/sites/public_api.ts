@@ -21,7 +21,8 @@ export function sitesPublicApiUrl(settings: ApiSettings = config): string {
   );
   if ('url' in answer) return answer.url.replace(/\/+$/, '');
   throw new ConflictError(
-    `${answer.problem} It goes in the instance's declaration; then run 'provision apply'.`,
+    `${answer.problem} It goes in the instance's declaration; then run 'provision apply'. ` +
+      `A daemon run by hand, with no declaration, sets PUBLICATION_API_PUBLIC_URL in its .env.`,
     'public_api_url_missing',
   );
 }

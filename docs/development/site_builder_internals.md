@@ -583,8 +583,9 @@ The pairing lines are not typed by hand. The daemon's provisioner renders them a
 `<config dir>/engine.env.fragment`, and `bun run scripts/site_builder_pair.ts <fragment>`
 appends them to this install's private environment file: documented keys only, idempotent, a
 refusal (not a duplicate line) when a key is already present with a different value, and a
-refusal to append the token placeholder — pass the daemon's root-owned credential file with
-`--token-file` instead. It never prints a token.
+refusal to append the token placeholder — root reads the daemon's credential file and pipes it in
+with `--token-stdin`. The script runs as the engine's service user and refuses to run as root. It
+never prints a token.
 
 ### apiActions and permissions
 
@@ -674,7 +675,11 @@ the daemon *reads*, not as something anyone writes:
 - Identity and transport: `DEDALO_SITE_INSTANCE`, `LISTEN_KIND`, `LISTEN_SOCKET`,
   `DEPLOYMENT_MODE`, `BASE_PATH`, and `PORT`/`HOST` for the standalone development case.
 - Roots: `SITES_ROOT`, `AUDIT_DIR`, `WEBSPACE_BASE`, `SITE_TABLE_FILE`.
-- Data source: `PUBLICATION_API_URL`, `PUBLICATION_API_KEY_FILE`.
+- Data source: `PUBLICATION_API_URL` (the address the daemon calls), `PUBLICATION_API_KEY_FILE`,
+  and `PUBLICATION_API_PUBLIC_URL` (the address a visitor's browser calls, written into every
+  site). The last may be empty only when `PUBLICATION_API_URL` is itself public, and `https`
+  while `PROD_URL_SCHEME` is `https` (its default). Otherwise creating a site answers 409
+  `public_api_url_missing`: a daemon you run by hand on a loopback API needs the key in its `.env`.
 - URL facts: `PREPROD_HOST_PREFIX`, `PROD_URL_SCHEME` — a site's address is otherwise built
   from its own domain.
 - Agent: `AGENT_DRIVER` and the driver bins `CLAUDE_CODE_BIN` / `OPENCODE_BIN` / `PI_BIN`
@@ -731,7 +736,8 @@ the daemon *reads*, not as something anyone writes:
 ## Security model
 
 The engine authorizes; the daemon executes under a dedicated unix user with systemd
-hardening (`ProtectSystem=strict`, `ReadWritePaths` limited to the three roots,
+hardening (`ProtectSystem=strict`; writable: the workspaces and audit roots, the runtime
+directory, each site's webspace and the egress socket directory, nothing else;
 `ProtectProc=invisible`, `RestrictSUIDSGID`, `LockPersonality`). Agent and build children get
 a constructed environment (never the daemon's secrets); the toolchain is Bun-only, which does
 not run npm lifecycle scripts except `trustedDependencies` — the cheapest real mitigation
