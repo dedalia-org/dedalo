@@ -8,7 +8,8 @@
  * `<audit>/segments/audit.<seq>.jsonl.gz`. Each sealed segment STARTS with a seal header naming the
  * sha256 of the previous sealed file, and `<audit>/chain.head` names the newest — so truncating,
  * editing or deleting any segment (the newest included) breaks the chain, and `verifyChain` says
- * where.
+ * where. After the first seal the live file always begins with root's START line: one that is missing
+ * or begins otherwise is a break too, and stays one once it is sealed (`start_problem`, RDA-1764).
  *
  * NO LINE IS LOST TO A ROTATION — a LOCK, not a timing guess (review of becc9cc4c6 #4). The agent
  * opens the trail by path for every line and writes it under a SHARED flock, after checking its
@@ -179,6 +180,8 @@ interface SealHeader {
 	readonly captured_bytes?: number;
 	/** Their sha256: whether a leftover capture is this segment's is answered by its header alone. */
 	readonly captured_sha256?: string;
+	/** Sealed although its first line was no START continuing `prev` (RDA-1764): entries before it may be lost. */
+	readonly start_problem?: string;
 }
 
 /** What the swap captured of the old live inode, under the exclusive lock, +a still on (RCY-101). */
@@ -656,7 +659,9 @@ function sealPending(dir: string, io: ChainIo): Head {
 		const capture = readCapture(dir);
 		const proved = proveSealing(fd, sealing, capture, io);
 		lines = proved.lines;
-		head = sealAs(dir, fd, sealHeader(readHead(dir), proved, capture, io.now()), proved, io);
+		const prev = readHead(dir);
+		const startProblem = startProblemOf(readFirstLine(sealing), prev);
+		head = sealAs(dir, fd, sealHeader(prev, proved, capture, startProblem, io.now()), proved, io);
 	} finally {
 		closeSync(fd);
 	}
@@ -668,7 +673,19 @@ function sealPending(dir: string, io: ChainIo): Head {
 	return head;
 }
 
-function sealHeader(prev: Head | null, proved: Scan, capture: Capture | null, now: Date): SealHeader {
+/**
+ * Every live file after the first rotation begins with the START line root wrote into it. One that
+ * does not was replaced or re-created (a restore, a hand, an apply over a missing trail): the entries
+ * since the last seal may be gone. It is still sealed (no entry is thrown away for it), and the seal
+ * SAYS it, so the gap stays a break of the chain and never becomes a valid link (RDA-1764).
+ */
+function sealHeader(
+	prev: Head | null,
+	proved: Scan,
+	capture: Capture | null,
+	startProblem: string | null,
+	now: Date,
+): SealHeader {
 	return {
 		audit_chain: 'seal',
 		seq: (prev?.seq ?? 0) + 1,
@@ -677,6 +694,7 @@ function sealHeader(prev: Head | null, proved: Scan, capture: Capture | null, no
 		bytes: proved.bytes,
 		lines: proved.lines,
 		...(capture === null ? {} : { captured_bytes: capture.bytes, captured_sha256: capture.sha256 }),
+		...(startProblem === null ? {} : { start_problem: startProblem }),
 	};
 }
 
@@ -989,7 +1007,8 @@ function linkAt(
 				pruned: false,
 			};
 		}
-		return { link, problem: null, pruned: false };
+		const gap = header.start_problem;
+		return { link, problem: gap === undefined ? null : `${name}: sealed from a trail that ${gap}`, pruned: false };
 	}
 	if (existsSync(stone)) {
 		const record = JSON.parse(readFileSync(stone, 'utf8')) as ChainLink;
@@ -1005,19 +1024,34 @@ export interface ChainVerdict {
 	readonly problems: readonly string[];
 }
 
-/** The live file's START line, when it has one, continues the head. */
+/** The START record a trail file's first line is, or null: any other line, or a cut one. */
+function startOf(first: string): { seq: number; after: string | null } | null {
+	if (!isChainLine(first)) return null;
+	try {
+		return JSON.parse(first) as { seq: number; after: string | null };
+	} catch {
+		return null;
+	}
+}
+
+/** What is wrong with a trail file beginning with `first` after `head`, or null (before any head: nothing to continue). */
+function startProblemOf(first: string, head: Head | null): string | null {
+	if (head === null) return null;
+	const start = startOf(first);
+	const newest = `${CHAIN_HEAD} is seq ${head.seq} (${head.name})`;
+	if (start === null) return `has no START line, ${newest}: entries written since that seal may be missing`;
+	if (start.seq === head.seq + 1 && start.after === head.name) return null;
+	return `has a START line that continues seq ${start.seq - 1} (${start.after}), ${newest}`;
+}
+
+/** The live file is there and begins with the START line that continues the head (RDA-1764). */
 function liveStartProblems(dir: string, head: Head): string[] {
 	const live = join(dir, AUDIT_FILE_NAME);
-	if (!existsSync(live)) return [];
+	if (!existsSync(live))
+		return [`${AUDIT_FILE_NAME}: missing, ${CHAIN_HEAD} is seq ${head.seq} (${head.name}): the entries written since that seal are gone`];
 	// SEC7-171: read only the bounded first line rather than loading the entire live trail.
-	const first = readFirstLine(live);
-	if (!isChainLine(first)) return [];
-	const start = JSON.parse(first) as { seq: number; after: string | null };
-	return start.seq === head.seq + 1 && start.after === head.name
-		? []
-		: [
-				`${AUDIT_FILE_NAME}: its START line continues seq ${start.seq - 1} (${start.after}), ${CHAIN_HEAD} is seq ${head.seq} (${head.name})`,
-			];
+	const problem = startProblemOf(readFirstLine(live), head);
+	return problem === null ? [] : [`${AUDIT_FILE_NAME}: ${problem}`];
 }
 
 /** Walk the chain from segment 1 to chain.head; every link and the head must agree. */

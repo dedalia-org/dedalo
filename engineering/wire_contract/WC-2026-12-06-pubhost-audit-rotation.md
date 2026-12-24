@@ -494,3 +494,20 @@ after it" — the two lines removed (1).
   (`provision_plan.test.ts` "a new version of each root copy on an enforcing host …" — red per copy
   with `created.add(copy.root)` withheld). The NeedDaemonReload parse is gated on the real door
   (`init_exec.test.ts`: `yes` → true; red when parsed as `true` or by exit code).
+
+## Addendum 2026-12-24 — RDA-1764: a live trail that lost its START line is a break of the chain
+
+`verifyChain` answered "intact" when `audit.jsonl` was gone, empty or began with an entry although
+`chain.head` existed, and the next rotation sealed such a file as a valid link: a month of lost
+entries became a permanently intact chain.
+
+- With a head, the live file must exist and begin with the `start` line that continues it. Otherwise
+  verify (and so the hourly unit) prints `BROKEN` and exits 1: `audit.jsonl: missing, …`,
+  `audit.jsonl: has no START line, …` or `audit.jsonl: has a START line that continues seq N, …`.
+- A rotation still seals that file: no entry is thrown away. The seal header records why in
+  `start_problem` (optional; absent on a healthy segment), and verify names that segment on every
+  later run, like a missing one.
+- `provision apply` still creates an absent trail empty. The next hourly run then reports it.
+- Limit: this finds a loss (a restore, a slip), not a forger. Root can write a START line.
+
+Gate: `publication/host_agent/tests/audit_chain.test.ts`, "the LIVE trail deleted, emptied, …".

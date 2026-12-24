@@ -215,6 +215,19 @@ function sealed(dir: string, seq: number): { header: Record<string, unknown>; bo
 	return { header: JSON.parse(text.slice(0, cut)), body: text.slice(cut + 1) };
 }
 
+const line = (ts: string, action: string) => `${JSON.stringify({ ts, action })}\n`;
+
+/** Three sealed segments, m01 to m03, each from a trail that was APPENDED to, as the agent does. */
+function threeMonths(dir: string): { now: Date } {
+	const clock = { now: new Date('2026-01-15T00:00:00Z') };
+	for (const month of ['01', '02', '03']) {
+		appendFileSync(live(dir), line(`2025-${month}-01T00:00:00.000Z`, `m${month}`));
+		clock.now = new Date(`2026-${month}-15T00:00:00Z`);
+		rotateAudit(dir, drillIo(clock));
+	}
+	return clock;
+}
+
 describe('audit rotation — the real drill', () => {
 	test('not due: an empty or young trail is left alone', async () => {
 		const dir = scratch();
@@ -630,15 +643,7 @@ describe('audit rotation — the real drill', () => {
 
 	test('retention: keep everything by default; only the declared months prune, leaving a tombstone the chain accepts', async () => {
 		const dir = scratch();
-		const clock = { now: new Date('2026-01-15T00:00:00Z') };
-		for (const month of ['01', '02', '03']) {
-			writeFileSync(
-				live(dir),
-				`${JSON.stringify({ ts: `2025-${month}-01T00:00:00.000Z`, action: `m${month}` })}\n`,
-			);
-			clock.now = new Date(`2026-${month}-15T00:00:00Z`);
-			rotateAudit(dir, drillIo(clock));
-		}
+		const clock = threeMonths(dir);
 		clock.now = new Date('2030-01-01T00:00:00Z');
 		rotateAudit(dir, drillIo(clock)); // no retention declared: nothing goes
 		expect(readdirSync(join(dir, SEGMENT_DIR)).filter((n) => n.endsWith('.gz')).length).toBe(3);
@@ -659,15 +664,7 @@ describe('audit rotation — the real drill', () => {
 describe('audit chain — every tamper is red', () => {
 	async function chained(): Promise<string> {
 		const dir = scratch();
-		const clock = { now: new Date('2026-01-15T00:00:00Z') };
-		for (const month of ['01', '02', '03']) {
-			writeFileSync(
-				live(dir),
-				`${JSON.stringify({ ts: `2025-${month}-01T00:00:00.000Z`, action: `m${month}` })}\n`,
-			);
-			clock.now = new Date(`2026-${month}-15T00:00:00Z`);
-			rotateAudit(dir, drillIo(clock));
-		}
+		threeMonths(dir);
 		expect(verifyChain(dir).ok).toBe(true);
 		return dir;
 	}
@@ -728,8 +725,39 @@ describe('audit chain — every tamper is red', () => {
 		unlinkSync(join(fresh, SEGMENT_DIR, segmentName(9)));
 		writeFileSync(live(fresh), startLine(3, new Date(), segmentName(2)));
 		expect(verifyChain(fresh).problems).toEqual([
-			expect.stringMatching(/^audit\.jsonl: its START line continues seq 2/),
+			expect.stringMatching(/^audit\.jsonl: has a START line that continues seq 2/),
 		]);
+	});
+
+	test('the LIVE trail deleted, emptied, cut inside its START, or without it: BROKEN, and still BROKEN once it is sealed', async () => {
+		const gone = await chained();
+		unlinkSync(live(gone));
+		expect(verifyChain(gone)).toMatchObject({ ok: false, problems: [expect.stringMatching(/^audit\.jsonl: missing, chain\.head is seq 3/)] });
+		const later = line('2026-03-20T00:00:00.000Z', 'after-the-loss');
+		for (const text of ['', '{"audit_chain":"sta', later]) {
+			const dir = await chained();
+			writeFileSync(live(dir), text);
+			const problems = verifyChain(dir).problems;
+			expect({ text, problems }).toEqual({
+				text,
+				problems: [expect.stringMatching(/^audit\.jsonl: has no START line, chain\.head is seq 3/)],
+			});
+		}
+		const wrongSeq = startLine(3, new Date('2026-02-15T00:00:00Z'), segmentName(2));
+		for (const [text, says] of [
+			[later, /^audit\.000004\.jsonl\.gz: sealed from a trail that has no START line/],
+			[`${wrongSeq}${later}`, /^audit\.000004\.jsonl\.gz: sealed from a trail that has a START line that continues seq 2/],
+		] as const) {
+			const dir = await chained();
+			writeFileSync(live(dir), text);
+			rotateAudit(dir, drillIo({ now: new Date('2026-05-01T00:00:00Z') }));
+			expect(sealed(dir, 4).body).toBe(text); // no entry is thrown away for it
+			expect(verifyChain(dir)).toMatchObject({ ok: false, segments: 4, problems: [expect.stringMatching(says)] });
+			// a healthy month after it: the same one break, no cascade
+			appendFileSync(live(dir), line('2026-05-02T00:00:00.000Z', 'm05'));
+			rotateAudit(dir, drillIo({ now: new Date('2026-06-05T00:00:00Z') }));
+			expect(verifyChain(dir)).toMatchObject({ segments: 5, problems: [expect.stringMatching(says)] });
+		}
 	});
 });
 

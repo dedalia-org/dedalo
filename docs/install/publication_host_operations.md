@@ -147,7 +147,8 @@ rotates it once it is a calendar month old or 64 MiB, whichever comes first:
   an account other than root, and names that directory;
 - the sealed segment starts with the SHA-256 of the segment before it, and
   `audit/chain.head` names the newest one. Editing, truncating or deleting any segment breaks
-  this chain.
+  this chain. So does losing the current trail: after the first rotation `audit.jsonl` always
+  starts with a line root wrote, which names the segment before it.
 
 Check the chain as root:
 
@@ -165,7 +166,15 @@ that an account other than root owns or can write.
 It prints `intact`, or each break by segment and exits `1`. Every rotation runs the same check,
 and a rotation that is refused or fails prints `[audit-rotate] BROKEN` and exits `1`, so a
 broken chain or a refused rotation also fails the timer's unit: `systemctl status
-dedalo-publication-host-<instance>-audit-rotate.service`. To read a segment, use `zcat`. Its
+dedalo-publication-host-<instance>-audit-rotate.service`.
+
+`audit.jsonl: missing` or `audit.jsonl: has no START line` means that the current trail was deleted
+or replaced, for example by a restore that brought back the segments without it. The entries written
+since the last segment may be lost: put the file back from a backup if you have it. If you do not,
+run `provision apply`, which creates a missing trail again, empty. The trail then goes on, but the
+break is recorded in the next segment and every later check names it.
+
+To read a segment, use `zcat`. Its
 first line is the seal record, the entries follow.
 
 Nothing is deleted by default: the trail is the host's audit record. A declaration with
