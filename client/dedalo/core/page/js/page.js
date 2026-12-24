@@ -560,6 +560,46 @@ export const lock_answer_is_current = function(activation, component_instance) {
 
 
 /**
+* SEND_LOCK_HEARTBEAT
+* Refreshes the focus lock of the active component. The answer is judged like the one of the
+* activation that took the lock: `in_use` means the lock went to someone else (it expired
+* during a laptop sleep, or was released by another tab), and the holder who types on must
+* be told — the answer used to be dropped, and both users edited the same value (RDA-879).
+* @param {Object} self - the page instance
+* @returns {Promise<void>|null} null when no component holds a lock
+*/
+export const send_lock_heartbeat = function(self) {
+
+	const component_active	= page_globals.component_active
+	const activation		= self.lock_activation
+	if (!component_active || !takes_lock(component_active)) {
+		return null
+	}
+
+	return data_manager.request({
+		use_worker	: true,
+		body		: {
+			dd_api			: 'dd_utils_api',
+			action			: 'update_lock_components_state',
+			prevent_lock	: true,
+			options			: {
+				component_tipo	: component_active.tipo,
+				section_tipo	: component_active.section_tipo,
+				section_id		: component_active.section_id,
+				action			: 'focus' // a focus re-send refreshes the lock timestamp
+			}
+		}
+	})
+	.then(function(api_response){
+		if (activation) {
+			on_lock_answer(component_active, activation, api_response)
+		}
+	})
+}//end send_lock_heartbeat
+
+
+
+/**
 * ON_LOCK_ANSWER
 * Act on the server's answer to a focus lock request (activate_component). The banner is
 * adopted from any success answer (RCY-295); everything else only for a CURRENT activation
@@ -1389,24 +1429,7 @@ page.prototype.add_events = function() {
 					self.lock_heartbeat_interval = null
 					return
 				}
-				const ca = page_globals.component_active
-				if (!ca || !takes_lock(ca)) {
-					return
-				}
-				data_manager.request({
-					use_worker	: true,
-					body		: {
-						dd_api			: 'dd_utils_api',
-						action			: 'update_lock_components_state',
-						prevent_lock	: true,
-						options			: {
-							component_tipo	: ca.tipo,
-							section_tipo	: ca.section_tipo,
-							section_id		: ca.section_id,
-							action			: 'focus' // a focus re-send refreshes the lock timestamp
-						}
-					}
-				})
+				send_lock_heartbeat(self)
 			},
 			45000 // 45s, comfortably under the server LOCK_TTL_SECONDS (150s)
 		)
