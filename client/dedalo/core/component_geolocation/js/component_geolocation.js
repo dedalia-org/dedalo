@@ -116,8 +116,9 @@
 	import {clone, get_json_langs, is_equal, load_style, load_script} from '../../common/js/utils/index.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
-	import {drain_body, request_failed} from '../../common/js/api_error.js'
+	import {drain_body, request_failed, skip_reason} from '../../common/js/api_error.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {mark_coordinate_field, read_coordinate} from '../../component_geolocation/js/coordinate_field.js'
 	import {render_edit_component_geolocation, render_popup_text, render_color_picker} from '../../component_geolocation/js/render_edit_component_geolocation.js'
 	import {render_list_component_geolocation} from '../../component_geolocation/js/render_list_component_geolocation.js'
 
@@ -1031,13 +1032,14 @@ component_geolocation.prototype.learn_saved_map_definition = function(key) {
 * (!) zoom falls back per field: an entry can carry coordinates but no zoom.
 *
 * @param {number} key - Index into data.entries (always 0 today).
+* @param {Object|null} [entry] - The entry to frame; default the STORED one. get_map gives
+*   the edit buffer when the operator typed before the map existed.
 * @returns {Object} `{lat, lon, zoom}` — always finite numbers.
 */
-component_geolocation.prototype.get_view = function(key) {
+component_geolocation.prototype.get_view = function(key, entry=this.get_stored_entry(key)) {
 
 	const self = this
 
-	const entry = self.get_stored_entry(key)
 	if (!entry) {
 		return self.default_view
 	}
@@ -1103,9 +1105,10 @@ component_geolocation.prototype.get_geometry_bounds = function(key) {
 * written into current_value and the record would save a view nobody set.
 *
 * @param {number} key - Index into data.entries (always 0 today).
+* @param {Object|null} [entry] - The entry to frame; default the STORED one (see get_view).
 * @returns {boolean} True when the map was fitted.
 */
-component_geolocation.prototype.fit_camera_to_geometry = function(key) {
+component_geolocation.prototype.fit_camera_to_geometry = function(key, entry=this.get_stored_entry(key)) {
 
 	const self = this
 
@@ -1113,7 +1116,6 @@ component_geolocation.prototype.fit_camera_to_geometry = function(key) {
 		return false
 	}
 
-	const entry = self.get_stored_entry(key)
 	if (!entry) {
 		return false
 	}
@@ -1121,7 +1123,7 @@ component_geolocation.prototype.fit_camera_to_geometry = function(key) {
 		return false
 	}
 
-	const bounds = self.get_geometry_bounds(key)
+	const bounds = fn_geometry_bounds(entry.lib_data)
 	if (!bounds) {
 		return false
 	}
@@ -1659,8 +1661,8 @@ component_geolocation.prototype.build_source_layers = function(key) {
 *     the record has them, `default_view` otherwise. Resolving a camera stores
 *     nothing by itself; only a user gesture writes the view (camera_is_moving
 *     masks the component's own moves).
-*  3. Clones the STORED entry (when there is one) into `current_value[key]` and
-*     `ar_layer_loaded` so that subsequent edits do not mutate the server-received
+*  3. Clones the STORED entry (when there is one, and unless the operator already typed a
+*     coordinate) into `current_value[key]` and `ar_layer_loaded` so that subsequent edits do not mutate the server-received
 *     data directly. With no stored entry both stay empty: opening a map is not
 *     editing, so an untouched record must have nothing to save.
 *  4. Constructs the Leaflet Map over its one built-in base layer, OpenStreetMap
@@ -1699,26 +1701,28 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 			self.release_map()
 		}
 
-	// stored entry — null when the record has no geolocation value
-		const stored_entry = self.get_stored_entry(key)
-
-	// map_data — the CAMERA. Always finite (get_view guarantees it), so
-	// new L.LatLng() can never receive undefined and throw (Invalid LatLng object).
-		const map_data = self.get_view(key)
-
-	// update the current_value with the data from DDBB
-	// current_value will be update with different changes to create change_data to save
+	// (!) AN EDIT MADE WHILE THE LIBS LOADED IS KEPT. The coordinate inputs are live before
+	// the map exists, so the buffer may already hold typed work: it is seeded from the stored
+	// entry only when nobody touched it since the render (get_content_value lowers
+	// is_data_changed). Seeding over it lost the typed coordinate in silence, because the field
+	// went on showing it (RDA-912).
 	// (!) ONLY when something is stored. Opening a map is not editing: on a record
 	// with no value current_value[key] stays undefined so build_changed_data_item
 	// returns null and the save button sends nothing. Every edit path creates the
 	// entry on first touch (get_entry_buffer).
-		if (stored_entry) {
+		const stored_entry = self.get_stored_entry(key)
+		if (stored_entry && self.is_data_changed!==true) {
 			self.current_value[key] = clone(stored_entry)
 		}
+		const map_entry = self.current_value[key] ?? null
+
+	// map_data — the CAMERA. Always finite (get_view guarantees it), so
+	// new L.LatLng() can never receive undefined and throw (Invalid LatLng object).
+		const map_data = self.get_view(key, map_entry)
 
 	// load all layers — deep-clone so that geometry edits don't mutate data.entries
-		self.ar_layer_loaded = (stored_entry && typeof stored_entry.lib_data!=='undefined')
-			? clone(stored_entry.lib_data)
+		self.ar_layer_loaded = (map_entry && typeof map_entry.lib_data!=='undefined')
+			? clone(map_entry.lib_data)
 			: []
 
 	// the map over its ONE built-in base layer, OpenStreetMap (through the tile proxy, or straight
@@ -1751,7 +1755,7 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 	// opens ON its work, not on the world view. get_view already centred the map;
 	// this fits the zoom to the same extent. Camera only, nothing is stored, and
 	// it runs before the map move listeners exist.
-		self.fit_camera_to_geometry(key)
+		self.fit_camera_to_geometry(key, map_entry)
 
 	// set active layer — when the user checks an overlay in the layer control, track it
 		self.map.on('overlayadd', function(e) {
@@ -1762,9 +1766,9 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 			// the layer's OWN id (number or string, as the record stores it),
 			// never e.name: the overlay name is the escaped DISPLAY string, and
 			// update_draw_data matches ar_layer_loaded by strict equality (RCY-290)
-			self.active_layer_id = (e.layer && e.layer.dedalo_layer_id!==undefined)
+			self.set_active_layer((e.layer && e.layer.dedalo_layer_id!==undefined)
 				? e.layer.dedalo_layer_id
-				: e.name
+				: e.name)
 		})
 		// self.map.pm.setGlobalOptions({ measurements: { measurement: true, displayFormat: 'metric' } })
 
@@ -1909,12 +1913,18 @@ component_geolocation.prototype.update_input_values = function(key, data, map_co
 		if (input_lat) input_lat.value	= fn_node_value(data.lat)
 		if (input_lon) input_lon.value	= fn_node_value(data.lon)
 		if (input_zoom) input_zoom.value = fn_node_value(data.zoom)
+		// what these fields show now is the view itself: a refused text is gone from them
+		mark_coordinate_field(input_lat, true)
+		mark_coordinate_field(input_lon, true)
+		mark_coordinate_field(input_zoom, true)
 
 	// get the value from alt input — altitude is not provided by Leaflet events; read from the DOM
 		if (input_alt) {
-			data.alt = input_alt.value
-				? parseFloat(input_alt.value)
-				: null
+			// (!) a text the field refused is not an altitude: the entry keeps the one it has
+			const alt = read_coordinate(input_alt.value)
+			data.alt = alt.valid
+				? alt.value
+				: (self.get_entry_buffer(key).alt ?? null)
 		}
 
 	// set the current value — keep in-memory buffer in sync for the next save
@@ -2032,6 +2042,55 @@ component_geolocation.prototype.build_changed_data_item = function(key) {
 
 	return changed_data_item
 }//end build_changed_data_item
+
+
+
+/**
+* SAVE_ENTRY
+* The Save button's work: sends the edit buffer of `key`, and lowers `is_data_changed` only
+* for what was STORED. A refused save and a superseded one stored nothing, and an edit made
+* while the save was on the wire is not in it: both leave the button armed, or the next
+* click would be ignored without a word (RDA-1018).
+*
+* (!) TWO gates, both load-bearing. Without them, opening a record and pressing save
+* committed a value nobody entered. They gate ABSENCE, never a gesture: setting the VIEW by
+* panning or zooming creates current_value and marks the component dirty, so a pure view
+* change passes both and saves.
+* 1. no value at all → build_changed_data_item returns null;
+* 2. a value nobody touched → `is_data_changed` is set by every edit path
+*    (handle_coord_change, update_input_values on drag/zoom, update_draw_data).
+*
+* @param {number} key - Index into `current_value` (always 0 today)
+* @returns {Promise<Object|null>} The save outcome (api_error.js); null when nothing was sent
+*/
+component_geolocation.prototype.save_entry = async function(key) {
+
+	const self = this
+
+	const changed_data_item = self.build_changed_data_item(key)
+	if (!changed_data_item || self.is_data_changed!==true) {
+		if (SHOW_DEBUG===true) {
+			console.log('Ignored geolocation save: no value, or no changes since load')
+		}
+		return null
+	}
+
+	// a copy: the live buffer goes on being edited while this save waits for its turn
+	const sent = clone(changed_data_item.value)
+
+	const api_response = await self.change_value({
+		changed_data	: [Object.freeze({...changed_data_item, value : sent})],
+		refresh			: false
+	})
+
+	if (!request_failed(api_response) && skip_reason(api_response)!=='superseded') {
+		// a buffer that is neither what was stored nor what was sent was edited after the click
+		self.is_data_changed = self.update_changed_indicator(key)
+			&& !is_equal(self.current_value[key], sent)
+	}
+
+	return api_response
+}//end save_entry
 
 
 
@@ -2278,8 +2337,6 @@ component_geolocation.prototype.load_layer = function(layer) {
 			// the id travels WITH the group: the overlayadd handler reads it back
 			// (the layer control only knows the escaped display name)
 			self.FeatureGroup[layer_id].dedalo_layer_id = layer_id;
-			self.map.pm.setGlobalOptions({layerGroup: self.FeatureGroup[layer_id]})
-
 
 			// set the FeatureGroup to the map
 			self.FeatureGroup[layer_id].addTo(self.map);
@@ -2298,7 +2355,6 @@ component_geolocation.prototype.load_layer = function(layer) {
 			// add to the layer control with checkbox and the name of the user
 			self.FeatureGroup[layer_id].addTo(self.map);
 			// self.FeatureGroup[layer_id].options.tag_id = layer_id
-			self.map.pm.setGlobalOptions({layerGroup: self.FeatureGroup[layer_id]})
 		}
 
 	// LAYERS : Load GeoJSON features from stored layer_data into the FeatureGroup
@@ -2345,7 +2401,6 @@ component_geolocation.prototype.load_layer = function(layer) {
 			});
 
 			self.FeatureGroup[layer_id].options.tag_id = layer_id
-			self.map.pm.setGlobalOptions({layerGroup: self.FeatureGroup[layer_id]})
 
 			L.geoJson( layer_data, {
 				pointToLayer: (feature, latlng) => {
@@ -2369,7 +2424,7 @@ component_geolocation.prototype.load_layer = function(layer) {
 		}//end if (typeof layer_data!=="undefined" && layer_data!=="undefined" && layer_data!=="")
 
 	// ACTIVE_LAYER_ID : Set the current active layer id will be editable with the actual FeatureGroup
-		self.active_layer_id = layer_id;
+		self.set_active_layer(layer_id)
 
 	// enable Edit Mode
 		// self.FeatureGroup[layer_id].pm.enable();
@@ -2722,10 +2777,10 @@ component_geolocation.prototype.round_coordinate = function(num, len) {
 * - `pm:create` — fires when the user finishes drawing a new shape. Adds the new
 *   Leaflet layer to the active FeatureGroup, serialises geometry, and runs
 *   `init_feature` to attach click/popup handlers.
-* - `pm:cut` — fires when the user cuts (clips) a shape. Removes the original
-*   layer, serialises, and re-binds the popup on the resulting clipped layer.
-* - `pm:remove` — fires when the user deletes a shape. Serialises geometry to
-*   `ar_layer_loaded` without refreshing the popup (layer is gone).
+* - `pm:cut` — fires when the user cuts (clips) a shape. Puts the clipped shape in the
+*   layer the original was in, removes the original, serialises, and re-binds the popup.
+* - `pm:remove` — fires when the user deletes a shape. Takes it out of every layer that
+*   holds it and serialises those layers to `ar_layer_loaded` (no popup: it is gone).
 *
 * @see https://github.com/Leaflet/Leaflet.draw/issues/66 (legacy reference; now
 *   using leaflet-geoman, not leaflet-draw)
@@ -2763,11 +2818,13 @@ component_geolocation.prototype.init_draw_editor = function() {
 
 		// finish the editing feature data — pm:cut produces two layers: originalLayer (old) and layer (new clipped)
 		map.on('pm:cut', (e) => {
-			e.originalLayer.remove()
-			e.originalLayer.removeFrom(map)
-			self.update_draw_data(self.active_layer_id);
+			// the cut shape stays in the layer it was cut from, whatever layer is active
+			const [owner_id=self.active_layer_id] = self.take_out_of_layers(e.originalLayer)
+			const joined = self.take_out_of_layers(e.layer)
+			self.FeatureGroup[owner_id]?.addLayer(e.layer)
+			self.update_layers_data([owner_id, ...joined]);
 			// recalculate the popup
-			const content = self.get_popup_content(e.layer, self.active_layer_id);
+			const content = self.get_popup_content(e.layer, owner_id);
 			if (content) {
 				e.layer.bindPopup(content,{
 					minWidth : 155
@@ -2776,9 +2833,11 @@ component_geolocation.prototype.init_draw_editor = function() {
 		});
 
 		// Listener for delete the draw editor to "deleted mode" for save the current data of the editable_FeatureGroup
-		map.on('pm:remove', () => {
+		// (!) geoman takes the shape off the MAP; only its removal tool also takes it out of a
+		// group, and only out of the active one. Every layer that still holds it is cleaned here.
+		map.on('pm:remove', (e) => {
 			// Update draw_data — serialise the remaining geometry after removal
-			self.update_draw_data(self.active_layer_id);
+			self.update_layers_data([...self.take_out_of_layers(e.layer), self.active_layer_id]);
 		});
 
 	// DRAW_EDITOR_IS_INITATED : Set the a global variable to true (default is false) to avoid duplication
@@ -2787,6 +2846,62 @@ component_geolocation.prototype.init_draw_editor = function() {
 
 	return true
 }//end init_draw_editor
+
+
+
+/**
+* SET_ACTIVE_LAYER
+* The ONE place that says which layer the next drawing goes to. The component and geoman
+* each keep their own word for it (`active_layer_id` and the global option `layerGroup`,
+* which geoman's draw and removal tools use): set apart, a shape was drawn into two layers
+* and one deleted from the map stayed in the record (RDA-908).
+* @param {number|string} layer_id
+* @returns {void}
+*/
+component_geolocation.prototype.set_active_layer = function(layer_id) {
+
+	const self = this
+
+	self.active_layer_id = layer_id
+
+	const group = self.FeatureGroup[layer_id]
+	if (self.map && group) {
+		self.map.pm.setGlobalOptions({layerGroup : group})
+	}
+}//end set_active_layer
+
+
+
+/**
+* TAKE_OUT_OF_LAYERS
+* Takes a Leaflet shape out of every FeatureGroup that holds it.
+* (!) `shape.remove()` is NOT this: it takes the shape off the map and leaves it in its
+* group, from where update_draw_data writes it back into the record.
+* @param {Object} shape - Leaflet layer
+* @returns {Array<number|string>} The ids of the layers that held it
+*/
+component_geolocation.prototype.take_out_of_layers = function(shape) {
+
+	const held_by = Object.values(this.FeatureGroup).filter(group => group.hasLayer(shape))
+	held_by.forEach(group => group.removeLayer(shape))
+
+	return held_by.map(group => group.dedalo_layer_id)
+}//end take_out_of_layers
+
+
+
+/**
+* UPDATE_LAYERS_DATA
+* update_draw_data for several layers, each one once.
+* @param {Array<number|string>} layer_ids
+* @returns {void}
+*/
+component_geolocation.prototype.update_layers_data = function(layer_ids) {
+
+	for (const layer_id of new Set(layer_ids)) {
+		this.update_draw_data(layer_id)
+	}
+}//end update_layers_data
 
 
 
@@ -3414,7 +3529,7 @@ const init_feature = function(options) {
 		// Click. Listener for each layer, when the user click into one layer, activate it and your feature, deactivate rest of the features and layers
 			data_layer.on('click', function() {
 				// ACTIVE_LAYER_ID : Set the current active layer id will be editable with the actual FeatureGroup
-					self.active_layer_id = layer_id;
+					self.set_active_layer(layer_id)
 
 				// change all features and layers for activate or deactivate the edit mode.
 					for (let feature in self.FeatureGroup) {

@@ -268,6 +268,8 @@ The component is built by the shared `ui.component` builders; the view is read f
 
 The map disables scroll-wheel zoom by default and recenters through a single non-animated camera move when the inputs change, so a typed coordinate is not overwritten by an animation settling afterwards.
 
+The four inputs take a decimal point or a decimal comma and show the value as it will be stored. Text that is not one number, a latitude beyond ±90, a longitude beyond ±180 or a negative zoom is marked as an error and does not change the value. A coordinate typed while the map libraries are still loading is kept, and the map opens on it. The **Save** button of the map counts as done only what the server stored: after a refused save, or when the position changed while the save was under way, it saves again.
+
 !!! warning "Search mode under construction"
     `search` mode is wired (`render_search_component_geolocation`) but the search view is not currently exposed in the search list (`UNDER CONSTRUCTION` in the source). Consistent with that, the TS search dispatcher (`src/core/search/conform.ts`) has no `component_geolocation` branch either — a filter against this model would throw `builder for model 'component_geolocation' not implemented yet`. The component is also **not sortable**: its descriptor declares the `sortable: false` opt-out (sortability otherwise defaults to true — `resolveSortable()`, `src/core/resolve/structure_context.ts`), so a list cannot be ordered by it.
 

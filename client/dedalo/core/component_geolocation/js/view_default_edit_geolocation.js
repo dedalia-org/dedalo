@@ -10,6 +10,7 @@
 	import {render_scope_of} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {clone} from '../../common/js/utils/index.js'
+	import {mark_coordinate_field, parse_coordinate, read_coordinate} from './coordinate_field.js'
 
 
 
@@ -185,6 +186,12 @@ export const get_content_data = function(self) {
 */
 export const get_content_value = (i, stored_entry, self) =>{
 
+	// (!) the inputs below show the STORED entry, so a buffer left by an earlier render is not
+	// what this one shows: it is dropped, and is_data_changed says from here on whether THIS
+	// render was edited (get_map keeps such an edit, RDA-912)
+		delete self.current_value[i]
+		self.is_data_changed = false
+
 	// content_value
 		const content_value = ui.create_dom_element({
 			element_type	: 'div',
@@ -202,9 +209,17 @@ export const get_content_value = (i, stored_entry, self) =>{
 		const fn_coord_change = (e) => {
 			const node = e.target
 			const name = node.dataset.name
-			const val  = (node.value.length > 0) ? parseFloat(node.value) : null
+			// a text that is not one legal number is refused where it was typed: nothing is
+			// written, and the field says so
+			const {valid, value} = parse_coordinate(name, node.value)
+			mark_coordinate_field(node, valid)
+			if (!valid) {
+				return
+			}
+			// the field shows what the record will hold ('41,3874' becomes 41.3874)
+			node.value = fn_input_value(value)
 
-			self.handle_coord_change(i, name, val)
+			self.handle_coord_change(i, name, value)
 		}
 
 		// latitude
@@ -326,7 +341,7 @@ export const get_content_value = (i, stored_entry, self) =>{
 						fn_move_camera()
 						delete self.current_value[i]
 						inputs_container.querySelectorAll('input[data-name]').forEach(
-							(input) => { input.value = '' }
+							(input) => { input.value = ''; mark_coordinate_field(input, true) }
 						)
 						self.is_data_changed = false
 						self.update_changed_indicator(i)
@@ -347,6 +362,7 @@ export const get_content_value = (i, stored_entry, self) =>{
 					const alt_node = inputs_container.querySelector("input[data-name='alt']")
 					if (alt_node) {
 						alt_node.value = fn_input_value(entry.alt)
+						mark_coordinate_field(alt_node, true)
 					}
 
 				// Update input values (writes the inputs AND current_value[i]) —
@@ -405,12 +421,13 @@ export const get_content_value = (i, stored_entry, self) =>{
 				const lat_node = inputs_container.querySelector('.lat')
 				const lon_node = inputs_container.querySelector('.lon')
 
-				// (!) both coordinates must be finite: parseFloat('') is NaN and
-				// L.marker then throws "Invalid LatLng object". An empty record has
-				// empty inputs, so this is the normal case, not an edge case.
-					const lat = parseFloat(lat_node.value)
-					const lng = parseFloat(lon_node.value)
-					if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+				// (!) both coordinates must be numbers: L.marker throws "Invalid LatLng object"
+				// otherwise. An empty record has empty inputs, so this is the normal case. No
+				// legal-range check: the inputs track the map, and a map panned around the world
+				// shows a longitude past 180.
+					const lat = read_coordinate(lat_node.value).value
+					const lng = read_coordinate(lon_node.value).value
+					if (lat===null || lng===null) {
 						if (SHOW_DEBUG===true) {
 							console.warn('Ignored add point: lat/lon are not both set', lat_node.value, lon_node.value)
 						}
@@ -563,9 +580,8 @@ export const get_content_value_read = (i, stored_entry, self) =>{
 *   - tools            — standard toolbar via ui.add_tools
 *   - button_fullscreen — enters browser fullscreen on self.node; invalidates Leaflet
 *                         tile sizes afterwards so the map fills the new viewport
-*   - button_save      — calls self.build_changed_data_item(0) then self.change_value,
-*                         resets self.is_data_changed on success. NO-OP when there is
-*                         no value (null item) or when nothing was touched.
+*   - button_save      — calls self.save_entry(0). NO-OP when there is no value or
+*                         when nothing was touched.
 *
 * Buttons are wrapped in a .buttons_fold div (enables sticky positioning on tall
 * components) inside the standard buttons_container built by ui.component.
@@ -617,40 +633,7 @@ const get_buttons = (self) => {
 			function fn_save(e) {
 				e.stopPropagation()
 
-				// (!) TWO gates, both load-bearing. Without them, opening a record and
-				// pressing save committed a value nobody entered.
-					// They gate ABSENCE, never a gesture: setting the VIEW by panning or
-					// zooming creates current_value and marks the component dirty, so a
-					// pure view change passes both and saves.
-				// 1. no value at all → build_changed_data_item returns null
-					const changed_data_item = self.build_changed_data_item(0)
-					if (!changed_data_item) {
-						if (SHOW_DEBUG===true) {
-							console.log('Ignored geolocation save: the record has no value to send')
-						}
-						return
-					}
-				// 2. a value that nobody touched → nothing to commit.
-					// is_data_changed is set by every edit path (handle_coord_change,
-					// update_input_values on drag/zoom, update_draw_data) and cleared by
-					// fn_refresh and by a successful save. It used to be written in four
-					// places and READ NOWHERE — a write-only dirty flag in the save path
-					// is exactly what let the fabricated-value bug exist.
-					if (self.is_data_changed!==true) {
-						if (SHOW_DEBUG===true) {
-							console.log('Ignored geolocation save: no changes since load')
-						}
-						return
-					}
-
-				self.change_value({
-					changed_data	: [changed_data_item],
-					refresh			: false
-				})
-				.then(()=>{
-					// set the data_changed to false to control that the data was changed
-						self.is_data_changed = false
-				})
+				self.save_entry(0)
 			}//end fn_save
 		}
 
