@@ -86,8 +86,10 @@ generation were PHP-owned and died with the cutover.
 9. **Mode `off` writes the hardening-only template — it NEVER unlinks the rule files.** The
    media root is full of user-uploaded files; an `.htaccess`-less media dir is one where
    Apache executes an uploaded `.php`. The SEC-088 script block and the `.publication` deny
-   are emitted in EVERY mode. **Bump `TEMPLATE_VERSION` whenever a template changes**, or
-   existing installs never regenerate (the config-hash guard would otherwise match).
+   are emitted in EVERY mode. The engine compares each rule file WHOLE
+   and rewrites any difference; `# config-hash:` (the rendered text + `TEMPLATE_VERSION`) is
+   what judges ROOT'S COPY current. **Bump `TEMPLATE_VERSION` whenever a template changes**,
+   then `bun run scripts/media_rules_templates.ts` and `scripts/derivation_versions.ts --update`.
 
 10. **Mode precedence**: `ts_state.json media_access_mode` (root-only, from the widget) →
     `.env DEDALO_MEDIA_ACCESS_MODE` → legacy `DEDALO_PROTECT_MEDIA_FILES` → the fail-closed
@@ -150,8 +152,9 @@ generation were PHP-owned and died with the cutover.
 attribute cache lags unpublish across web farms. CDNs must purge on unpublish (especially
 `.vtt`). Users logged in *before* protection is enabled get their cookie on their next authenticated
 request (WC-051 re-issue, the session is re-keyed) — no re-login.
-Existing publications need one `rebuild_media_index` run. The #1 misconfiguration is an
-unset `MEDIA_PATH`: publishes succeed, anonymous access stays 404 — the widget surfaces it.
+Existing publications need one `rebuild_media_index` run. The #1 misconfiguration is a
+web server that serves another directory than `config.media.rootPath` (an unset `MEDIA_PATH`
+derives to `<private dir>/media`): publishes succeed, anonymous access stays 404.
 
 ## Verifying a change (the definition of done)
 

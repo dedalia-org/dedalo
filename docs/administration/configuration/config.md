@@ -150,7 +150,14 @@ DEDALO_TIMEZONE="Europe/Madrid"
 
 DEDALO_ENTITY_ID `int`
 
-This parameter defines the normalized id for the entity. The id of the entity could be used to create a locator to obtain information between Dédalo installations, the id will be added to the locator with the key: "entity_id" when the locator point to external resource.
+The record id of this institution in the **Entities** section (`dd1000`): the number shown as *Id* in the institution's own record.
+
+Two things use it:
+
+* **RDF publication.** The base addresses of the published resources are read from the publication services (`dd1010`) of the entity this key names. With the default `0`, or with an id whose entity has no publication services, a record that needs a base address is not published, and the run report says that there is no base IRI for that entity.
+* **Identification.** The id is sent to the interface and written into the manifests that this installation offers to others as a code or ontology server.
+
+It is not added to locators. An installation that does not publish RDF can leave it at `0`.
 
 ```bash
 DEDALO_ENTITY_ID=0
@@ -297,11 +304,9 @@ DEDALO_DATA_NOLAN `string`
     the old line is kept and configures nothing. Set in the process environment (a systemd
     unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
 
-This parameter defines the tld used by Dédalo to tag data without translation possibility.
+The code that marks data with no language: numbers, dates, codes and everything else that is not translated.
 
-Dédalo is multi language by default, all information could be translated to other languages that the main lang, but some data is not susceptible to be translated, like numbers, dates or personal names. In these cases Dédalo defines this kind of data as "not translatable" with the specific tld define in this parameter.
-
-By default and for global Dédalo definition for non translatable data this tld is: `lg-nolan`
+The code is **fixed**: it is `lg-nolan` in every Dédalo installation, and the stored data carries it. There is nothing to set. Any other value stops the server at start, naming this key.
 
 ```bash
 DEDALO_DATA_NOLAN="lg-nolan"
@@ -401,7 +406,9 @@ DEDALO_DATA_LANG_SELECTOR `bool`
 
 It defines if the menu show or hide the data language selector.
 
-When the selector is showed the user can change the data language independently of the interface language. If the selector is hide the data language is synchronous to the interface language a change in the interface language will be a change in the data language.
+When the selector is shown, users can change the data language from the menu. When it is hidden (`false`) they cannot, and nothing else changes: the data language does **not** follow the interface language by itself. A user would then keep typing into the default data language after changing the interface to another one.
+
+To have one language control for both, hide the selector **and** set [DEDALO_DATA_LANG_SYNC](#defining-data-language-sync) to `true`.
 
 ```bash
 DEDALO_DATA_LANG_SELECTOR=true
@@ -639,24 +646,6 @@ DEDALO_SEARCH_CLIENT_MAX_LIMIT=1000
 ```
 
 *Default: 1000*
-
----
-
-### Defining the users section tipo
-
-DEDALO_SECTION_USERS_TIPO `string`
-
-This parameter defines the section of the ontology that holds the USER records — the login names, the password hashes, the profile and the projects each user may reach.
-
-Dédalo needs to know which section that is, because the section is treated differently everywhere it appears: the root user is never returned by a search, not even to an administrator, and the raw view of a record refuses to open it, so a password hash cannot be read through the interface.
-
-`dd128` is the only value. The accounts are always kept there, so another value would take these protections away from them: it stops the server at start, naming this key. Leave the key unset.
-
-```bash
-DEDALO_SECTION_USERS_TIPO="dd128"
-```
-
-*Default: dd128*
 
 ---
 
@@ -1029,11 +1018,7 @@ DEDALO_BINARY_BASE="/usr/local/bin"
 
 DEDALO_FILE_BIN_PATH `string`
 
-This parameter defines the path to the `file` utility in the server, the program that reports the type of a file from its content.
-
-The path is derived from DEDALO_BINARY_BASE and is resolved together with the rest of the external binaries when the server boots, so on a standard install there is nothing to set. Point it at an explicit location only when the utility is not installed alongside the other binaries.
-
-Note that Dédalo does not depend on it to accept an upload: the upload endpoint validates every file by reading its signature bytes with its own detector and refuses anything whose content does not match the declared extension, so an install without this utility still uploads and processes media normally.
+**This parameter has no effect.** It names the path of the `file` utility, but Dédalo never runs that program: an upload is checked by reading the signature bytes of the file with Dédalo's own detector. There is no need to install the utility or to set this key.
 
 ```bash
 DEDALO_FILE_BIN_PATH="/usr/bin/file"
@@ -2271,6 +2256,8 @@ A file arriving in chunks is written there piece by piece, under a subdirectory 
 
 The default is `upload/service_upload/tmp`, and there is normally no reason to change it. A change is only useful to move the staging tree to a different subdirectory of the media volume — it must stay inside it, because the final move has to be a rename on the same filesystem, not a copy.
 
+Do not run a cleanup job of your own over this directory. Dédalo removes abandoned uploads itself, after 24 hours without a change, and keeps the finished files that users have staged for a later import: your job would delete those.
+
 ```bash
 DEDALO_UPLOAD_TMP_SUBDIR="upload/service_upload/tmp"
 ```
@@ -2305,7 +2292,7 @@ This parameter defines the root media directory in the directory tree.
 
 Unset, it defaults to `media` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree `<install dir>/media` location are not moved: that directory keeps being used, and the server logs a one-line warning naming this key as the fix. The choice between the two places is made ONCE, at the first start with this key unset, and recorded: moving, emptying or filling either directory later does not change it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
 
-The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
+The directory can be set to any path. The server needs read/write access to this directory as its owner. The web server must serve this same directory: if you change this key, change the web server's media path too.
 
 The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (`image`, `av`…), which may be a volume of its own. Mount the volume and repeat the action.
 
@@ -2347,7 +2334,7 @@ MEDIA_TREE_BOOT_BUDGET_MS=5000
 
 PDF_AUTOMATIC_TRANSCRIPTION_ENGINE `string`
 
-This parameter defines the path to the library, usually [xpdf](http://www.xpdfreader.com/download.html) (pdftotext), to be used for process the pdf to extract the information, this library will be used get the text fo the pdf files and store in the component_text_area. The text will be use to search inside the pdf information.
+This parameter defines the path to the library, usually Poppler (`pdftotext`, package `poppler-utils`), to be used for process the pdf to extract the information, this library will be used get the text fo the pdf files and store in the component_text_area. The text will be use to search inside the pdf information.
 
 ```bash
 PDF_AUTOMATIC_TRANSCRIPTION_ENGINE="/usr/bin/pdftotext"
@@ -2646,20 +2633,6 @@ DEDALO_NAT64_PREFIXES=2001:db8:64::/96
 
 ---
 
-### Defining lock components notifications
-
-DEDALO_NOTIFICATIONS `bool`
-
-**Not honoured by the engine.** The key is still parsed and sent to the browser, but nothing reads it: it neither shows nor silences a notice. A user who opens a field that somebody else is editing is told so by the component lock, so that notice depends only on `DEDALO_LOCK_COMPONENTS` (on by default).
-
-```bash
-DEDALO_NOTIFICATIONS=false
-```
-
-*Default: false*
-
----
-
 ### Defining protect media files for external access
 
 DEDALO_PROTECT_MEDIA_FILES `bool` (deprecated)
@@ -2677,28 +2650,6 @@ DEDALO_PROTECT_MEDIA_FILES=false
     mode and where it came from.
 
 *Default: false*
-
----
-
-### Defining the upload session cache expiry
-
-DEDALO_SESSION_CACHE_EXPIRE `int`
-
-A number of minutes (default `180`) that the engine reports with the system information
-and that the upload panel shows as *Session cache expire*. It is **only shown**: no session
-and no uploaded file expires by it.
-
-What the engine really does with the temporary upload directory (`DEDALO_UPLOAD_TMP_SUBDIR`)
-is fixed: an abandoned transfer is collected once nothing has touched it for 24 hours, and a
-finished file waiting for import is never removed (see `DEDALO_UPLOAD_STAGING_QUOTA_BYTES`).
-Do not run a cleanup job of your own over that directory: it would delete files that users
-have staged for a later import.
-
-```bash
-DEDALO_SESSION_CACHE_EXPIRE=180
-```
-
-*Default: 180*
 
 ---
 
@@ -3105,7 +3056,9 @@ re-renders the site, the server drop-in's `DEDALO_PROXY_BODY_LIMITS` and the ins
 together from this `private/.env`, then restart the instance. A `deploy/` file or the Docker
 stack's nginx site carries the default: the Maintenance **Check config** card then reports the
 mismatch (`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value
-plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
+plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB). On the full Docker stack, set
+both limits in `DEDALO_PROXY_BODY_LIMITS` in `.dedalo.env` and run
+`./deploy/dedalo-image-update.sh --site`, which renders the nginx site again and restarts it.
 
 ```bash
 SERVER_MAX_BODY_BYTES=268435456
@@ -3155,7 +3108,9 @@ re-renders the site, the server drop-in's `DEDALO_PROXY_BODY_LIMITS` and the ins
 together from this `private/.env`, then restart the instance. A `deploy/` file or the Docker
 stack's nginx site carries the default: the Maintenance **Check config** card then reports the
 mismatch (`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value
-plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
+plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB). On the full Docker stack, set
+both limits in `DEDALO_PROXY_BODY_LIMITS` in `.dedalo.env` and run
+`./deploy/dedalo-image-update.sh --site`, which renders the nginx site again and restarts it.
 
 ```bash
 SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608
@@ -4485,11 +4440,16 @@ DEDALO_JOB_DEADLINE_MAINTENANCE_S `int`
 
 This parameter defines how long, in seconds, a maintenance job may run before Dédalo cancels it.
 
-Maintenance jobs are the work an administrator starts: a code or data update, a cache rebuild, a
-bulk import, a value propagated across records. Six hours by default, which is generous for a
-full cache rebuild of a large collection and far more than any update needs. A job that passes
-its deadline is asked to stop and its record is marked stopped, so the lane is not held for ever
-by work that will never finish.
+Maintenance jobs are work done over many records or a whole installation: a cache rebuild, a bulk
+import, a value propagated across records. Six hours by default, which is generous for a full
+cache rebuild of a large collection. A job that passes its deadline is asked to stop and its
+record is marked stopped, so the lane is not held for ever by work that will never finish.
+
+Three kinds of maintenance job have **no deadline**, whatever this value is: the data version
+update, a database backup and the transforms that move data (*Move to portal*, *Move to table*
+and the others). Each is one unit of work: stopping it near the end would throw all of it away.
+They end when they finish, when an administrator presses *Stop*, or when the server stops (a
+database dump already being written may still finish).
 
 Set it to `0` to switch the deadline off, on an installation whose imports legitimately run
 longer than the default. Raise it rather than switching it off if you can name the ceiling: a
@@ -4895,7 +4855,8 @@ UPDATE_LOG_FILE="/srv/dedalo/private/update.log"
 DEDALO_ERROR_REPORT_EMAIL `string`
 
 The email address this installation's error reports are sent to (normally the
-Dédalo maintainers' reporting mailbox). Global administrators get a report button on every
+Dédalo maintainers' reporting mailbox). The superuser, and every global administrator whose
+profile grants the *Error report* tool, get a report button on every
 page, from which they can describe a problem and send it — together with the page context,
 any JavaScript errors captured since the page loaded and an optional screenshot. Every
 report is first **stored on this installation** (the *Error reports* panel of the
@@ -5392,18 +5353,15 @@ DEDALO_RAG_BATCH_SIZE=32
 
 DEDALO_RAG_CHUNK_STRATEGY `string`
 
-How Dédalo cuts a long text into the fragments it indexes for semantic search. Two
-strategies exist:
+**This parameter has no effect today.** It names how a long text is cut into the fragments
+indexed for semantic search: `structural` (by the text's own structure) or
+`structural_semantic` (by structure, and also where the meaning shifts). The indexer has only
+the first: every text is cut on its headings, paragraphs, pages and transcription time-codes,
+and packed sentence by sentence up to `DEDALO_RAG_CHUNK_TOKENS`, whatever this key says.
+Re-indexing after changing it produces the same fragments.
 
-* `structural_semantic` (the default) — split on the text's own structure (headings,
-  paragraphs, transcription time-codes), then also where the meaning shifts, so a fragment
-  stays about one thing;
-* `structural` — split on structure only. Cheaper and fully deterministic; a reasonable
-  choice for short, uniform fields.
-
-A component may override the installation-wide choice in the ontology
-(`properties.rag.strategy`). Changing this value only affects fragments produced from then
-on — re-index a section if you want the whole of it recut.
+What does change the fragments is `DEDALO_RAG_CHUNK_TOKENS` and
+`DEDALO_RAG_CHUNK_MIN_TOKENS`, or the `chunk` and `mode` of an embed group.
 
 ```bash
 DEDALO_RAG_CHUNK_STRATEGY="structural_semantic"
@@ -5424,7 +5382,8 @@ precisely but may arrive without the sentence that explains them.
 
 450 suits the descriptive prose typical of catalogue records. Raise it for long-form
 transcriptions where an answer usually needs a whole paragraph; lower it for short, dense
-fields. A component may override it in the ontology (`properties.rag`).
+fields. An embed group of a section may override it (`chunk` in the section map's
+`rag.embed`, see the [RAG cookbook](../ai/rag_cookbook.md)); a single component cannot.
 
 Changing this only affects fragments produced from then on — re-index a section to recut it.
 
@@ -5459,15 +5418,12 @@ DEDALO_RAG_CHUNK_MIN_TOKENS=120
 
 DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD `float`
 
-Under the `structural_semantic` strategy, how different two consecutive passages must be
-before the chunker cuts between them. It is a similarity threshold between 0 and 1: the cut
-is made when similarity falls *below* it.
+**This parameter has no effect today**: the indexer does not cut a text by meaning (see
+`DEDALO_RAG_CHUNK_STRATEGY`).
 
-A HIGHER value cuts more eagerly (more, tighter fragments); a lower value cuts only at a
-pronounced change of subject (fewer, broader fragments). 0.92 is deliberately close to 1 —
-catalogue prose tends to stay on topic, so only a clear shift should split a record.
-
-Has no effect under the `structural` strategy.
+It is the setting of that second cut: a percentile, between 0 and 1, of the distances in meaning
+between consecutive sentences. A text would be cut only where the distance is above that
+percentile, so a HIGHER value means fewer cuts.
 
 ```bash
 DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD=0.92
@@ -5569,6 +5525,25 @@ DEDALO_RAG_DB_SOCKET_CONN="/var/run/postgresql"
 ```
 
 *Default: (empty)*
+
+---
+
+### Defining the semantic index database connection
+
+DEDALO_RAG_DB_SSLMODE `string`
+
+The TLS mode of the connections to the vector database, in the same words as
+`DB_SSLMODE`: `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`.
+Unset (the default), the vector database uses the mode of the main database.
+
+Set it when the two databases live in different places: for example `require` for a vector
+database on another host, while the main database is reached on this machine without TLS.
+
+```bash
+DEDALO_RAG_DB_SSLMODE="require"
+```
+
+*Default: the value of `DB_SSLMODE`*
 
 ---
 
@@ -5684,10 +5659,13 @@ and the search and question-answering actions built on them. With the default `f
 subsystem costs nothing — no indexing work is queued when a record is saved, and every
 semantic-search request is declined.
 
-Turning it on is only the first half of the decision: nothing is indexed until you also opt
-each section and component in through the ontology (`properties.rag`), so enabling the switch
-never sweeps the whole repository into an index by surprise. It needs the vector database to
-exist (see `DEDALO_RAG_DB_NAME`).
+Turning it on is only the first half of the decision: no text is indexed until the section says
+so in the ontology. The section map of the section names one or more **embed groups**
+(`rag.embed`), each with the components whose text it joins; a `rag` setting on a component
+itself is not read. The steps are in the
+[RAG cookbook](../ai/rag_cookbook.md#enable-the-two-checklists). So enabling the switch never
+sweeps the whole repository into an index by surprise. It needs the vector database to exist
+(see `DEDALO_RAG_DB_NAME`).
 
 ```bash
 DEDALO_RAG_ENABLED=true
@@ -5719,8 +5697,10 @@ A question a user types is the user's own words and always reaches the configure
 to `true` to let outside models receive record text, minus whatever you list in
 `DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`.
 
-After changing this value, re-index (`rag_drain --reindex`): records withheld earlier are not
-queued again by themselves.
+After allowing an outside model, re-index: records withheld earlier are not queued again by
+themselves. The command takes one section, so run it once for each section that declares embed
+groups: `bun run src/ai/rag/cli/rag_drain.ts --reindex <section_tipo>` (see *Backfill* in
+[Semantic search](../ai/rag.md)).
 
 ```bash
 DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT=false
@@ -5809,16 +5789,14 @@ DEDALO_RAG_MEDIA_ENABLED=true
 
 DEDALO_RAG_MULTIMODAL_PROVIDER `string`
 
-Which service turns an image into a vector — and, the load-bearing part, whether that
-service runs on your own machine. `local` (the default) declares an on-premise image
-embedder; **any other value declares an external one**, whose every call carries the image
-itself off your server.
+The name of the service that turns an image into a vector. `local` (the default) says
+that you run it yourself; **any other value declares it external**, whatever its address is.
 
-That declaration is what `DEDALO_RAG_IMAGE_EGRESS_POLICY` acts on: while the policy is at
-its default, naming an external provider here is refused as a configuration error rather
-than quietly honoured. So name the service you actually run — `local` for a container of
-your own, the vendor's name for a hosted one. Calling a hosted service `local` does not
-make it one; it only disables the check.
+The name can only make the service external, never local. Whether images would leave your
+premises is decided by the **address** in `DEDALO_RAG_MULTIMODAL_ENDPOINT`: this machine or
+an address literal on your private network is local; a public address and any DNS name are
+external, even under the name `local`. What an external service may receive is decided by
+`DEDALO_RAG_IMAGE_EGRESS_POLICY`.
 
 ```bash
 DEDALO_RAG_MULTIMODAL_PROVIDER="local"
@@ -5865,6 +5843,10 @@ a built-in, network-free stand-in, so the whole pipeline stays exercisable offli
 reproducible vectors that are not semantic. Any installation that wants real image search
 sets one.
 
+Name a service on your own network by its **IP address**. A DNS name counts as external, because
+only an address proves where a request goes, and with the default
+`DEDALO_RAG_IMAGE_EGRESS_POLICY` an external service is refused.
+
 ```bash
 DEDALO_RAG_MULTIMODAL_ENDPOINT="http://127.0.0.1:8089"
 ```
@@ -5900,20 +5882,20 @@ DEDALO_RAG_IMAGE_EGRESS_POLICY `string`
 Whether the photographs of your objects may be sent to an embedding service outside your
 server. It is the institution's own decision, stated once:
 
-* `local_only` (the default) — images are embedded only by a provider declared `local`
-  (`DEDALO_RAG_MULTIMODAL_PROVIDER`). Configuring an external one while this policy holds
-  is refused loudly as a configuration error, so no image leaves the building through an
-  oversight in a settings file.
-* `allow_external` — an external provider is permitted, because the institution has
+* `local_only` (the default) — images are embedded only by a service on your premises. The
+  endpoint's **address** decides: this machine, or an address literal on your private network
+  (`DEDALO_RAG_MULTIMODAL_ENDPOINT`). A DNS name, a public address, or a provider name other
+  than `local` is external: image search is then refused as a configuration error and the
+  log says why, so no image leaves the building through an oversight in a settings file.
+* `allow_external` — an external service is permitted, because the institution has
   decided its material may be processed by a third party. Know what that means in
   practice: the image bytes are transmitted to that service on every embedding call.
 
-The policy governs the **provider**, not the record — it is a switch you hold, not a
-hidden restriction on what may be published. Which record *text* may reach an external
-language model is a separate question, answered by
-`DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT` and
-`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`. An unrecognized value is treated as
-`local_only` and logged, so a typo can never open the gate.
+With `allow_external`, the photographs of the sections listed in
+`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS` are still withheld from an external service:
+that list covers a record's images as well as its text. Which record *text* may leave is decided by
+`DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT` and `DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT`.
+An unrecognized value is treated as `local_only` and logged, so a typo can never open the gate.
 
 ```bash
 DEDALO_RAG_IMAGE_EGRESS_POLICY="local_only"
@@ -6077,10 +6059,11 @@ transcription tool, translation for the language tool. The directory is served r
 large and served with a long-lived cache, so an anonymous request is refused with the same
 `404` as a missing model.
 
-This is what makes local inference genuinely local. Without a store, the runtime falls back
-to downloading weights from a public model hub, which an air-gapped institution cannot do at
-all and which tells a third party when a recording is being worked on. Seed the store with
-`bun run scripts/fetch_ai_models.ts`, or copy it in with rsync where there is no network.
+This is what makes local inference genuinely local: the browser reads the models from this
+server, never from a public model hub. Without a store, or while the chosen model is not in it,
+the tool refuses and says so. Seed the store with the download button of the transcription tool
+(global administrators), with `bun run scripts/fetch_ai_models.ts`, or copy it in with rsync
+where there is no network.
 
 Relative values resolve against the private directory. Unset, the store is
 `<private>/ai_models`. Expect roughly 1.5 GB for a large speech model.
@@ -6097,13 +6080,12 @@ DEDALO_AI_MODEL_STORE="/data/dedalo/ai_models"
 
 DEDALO_AI_MODEL_ALLOW_HUB `bool`
 
-Whether the browser may fetch model weights from a public model hub when they are not in
-the local store.
+**Leave it at `false`.** The key was meant to let the browser fetch model weights from a
+public model hub when they are not in the local store. It does not do that: with `true`, the
+transcription in the browser no longer reads the local store, and the security policy of the page
+blocks the public hub, so the transcription fails, also with models that are installed.
 
-The default `false` keeps the promise the local engines are chosen for: nothing about a
-recording — not even the fact that one is being transcribed — reaches a third party, and the
-installation works with no outbound internet. Set it to `true` only where the convenience of
-on-demand downloads outweighs that, and never for collections holding personal data.
+To add a model, download it into the store (see `DEDALO_AI_MODEL_STORE`).
 
 ```bash
 DEDALO_AI_MODEL_ALLOW_HUB=false
@@ -6782,7 +6764,9 @@ IS_AN_ONTOLOGY_SERVER=false
 
 DEDALO_ONTOLOGY_RECOVERY_PATH `string`
 
-This parameter defines where the ontology recovery file is written and read. Before an ontology update, Dédalo dumps the whitelisted slice of the ontology into this gzipped SQL file, so a failed update can be examined and the previous definitions restored.
+This parameter defines where the ontology recovery file is written and read. The file is a gzipped SQL copy of the core ontology definitions, from which a damaged ontology can be repaired offline.
+
+**No update writes it.** The superuser builds it in Maintenance, *Build database version*, with the recovery file button. Build it while the ontology is healthy, and again before every update: a repair can only put back what the last build holds. The three files before the last one are kept beside it, and a build in which a part of the ontology lost more than half of its definitions is refused. The steps are in [Recovery mode](../recovery_mode.md).
 
 Unset, the file lives at `db/dd_ontology_recovery.sql.gz` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and the recovery dump is exactly the file you need AFTER an update went wrong. A recovery file still sitting at the legacy in-tree location (`install/db/dd_ontology_recovery.sql.gz`) keeps being read while no file exists at the new location, with a warning; the next build always writes to this path.
 
@@ -6948,7 +6932,7 @@ DEDALO_GEOIP_DIR="/srv/dedalo/geoip"
 
 DEDALO_GEOIP_AUTO_UPDATE `bool`
 
-When enabled, the server downloads the IP to Country database on first use and refreshes it monthly. Disable it to use only a database file placed manually in `DEDALO_GEOIP_DIR` (e.g. air-gapped installs).
+When enabled, the server downloads the IP to Country database when it starts without one, and replaces it when the copy is more than 30 days old. It checks at start-up and then once a day, so a download that failed is tried again the next day. Disable it to use only a database file you place there yourself (e.g. air-gapped installs). It must be named exactly `dbip-country-lite.mmdb`; when it replaces an earlier copy, delete `dbip-country-lite.mmdb.sha256` beside it.
 
 ```bash
 DEDALO_GEOIP_AUTO_UPDATE=true

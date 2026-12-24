@@ -83,8 +83,8 @@ answer: the request fails with the error
 slower: it only bounds how long it is willing to be stuck. Every way of taking a
 connection counts against the pool — a query, a transaction, a connection reserved for
 one caller — so nothing can exhaust the pool behind this bound's back. The maintenance
-pool (`DB_MAINTENANCE_POOL_MAX`) has its own connections and applies the same bound to
-them.
+pool (`DB_MAINTENANCE_POOL_MAX`) and the semantic-search index have their own connections
+and apply the same bound to them.
 
 ```bash
 DB_POOL_ACQUIRE_TIMEOUT_MS=30000
@@ -110,6 +110,11 @@ All of them together must stay below the PostgreSQL server's own `max_connection
 (typically 100). With the defaults — a server and two runners — the installation uses
 at most 54 connections, which leaves ample room. Raise this only when the database server
 has the connections to spare.
+
+That sum does **not** count semantic search. With `DEDALO_RAG_ENABLED=true`, every process
+that reads or writes the semantic index may open up to 4 more connections of its own, by
+default on the same PostgreSQL server, and the index drain (`rag_drain.ts`) is
+one more process to count while it runs.
 
 A publication runner needs at least **3**: at its start it drains the pending-unpublish
 queue, holding one connection for the drain's lock and another for each record's removal
@@ -154,7 +159,9 @@ its own idle ones for 30 seconds; a stop or an update verdict opens up to 2
 short-lived connections of its own; a database update that runs after start-up holds 1
 connection of its own while it runs; and every process keeps 1 connection open for its
 whole life so other processes can tell it is alive. All processes together (the server,
-each diffusion runner) must stay below the PostgreSQL server's `max_connections`.
+each diffusion runner, and the semantic index drain while it runs) must stay below the
+PostgreSQL server's `max_connections`. With semantic search on, add up to 4 connections for
+each process that uses its index (see `DB_POOL_MAX`).
 
 ```bash
 DB_MAINTENANCE_POOL_MAX=2
@@ -226,6 +233,11 @@ The default `disable` preserves the behaviour every installation had before Bun 
 A typical install talks to PostgreSQL over a unix socket or localhost, where TLS buys
 nothing. Set `require` (or a verifying mode) when the database lives on another host.
 
+The value governs every connection to the main database: the engine's own, and those of the
+`psql`, `pg_dump` and `pg_restore` programs it starts for backups and maintenance. It also
+governs the semantic-search index, unless `DEDALO_RAG_DB_SSLMODE` gives that database a mode
+of its own.
+
 ```bash
 DB_SSLMODE=disable
 ```
@@ -247,7 +259,8 @@ user. The ceiling is also the only bound on a search that cannot stop early: som
 columns are deliberately left unindexed, and a term that matches nothing there reads
 the whole table — on a large activity log that is minutes, and a user closing the
 browser does NOT cancel it. A statement stopped by this ceiling answers with the error
-`db.statement_timeout` (HTTP 503), never a generic server error.
+`db.statement_timeout` (HTTP 503), never a generic server error. The statements of the
+semantic-search index run under the same ceiling.
 
 Long-running MAINTENANCE does not run under this ceiling, so it does not have to be
 sized around it: the maintenance-area actions (reindex, vacuum, search-store rebuilds,
@@ -399,7 +412,9 @@ DEDALO_SLOW_QUERY_MS `int`
 
 This parameter defines the time limit for query calls: if a statement takes longer than this value (in milliseconds), Dédalo logs a warning line naming it. The default is `5000` (5 seconds); set `0` to disable slow-query logging, the behaviour of earlier versions.
 
-Every statement is measured, whichever connection it runs on: the ordinary pooled ones, the ones inside a transaction (that is, the whole write path — saving a record, importing, publishing) and the ones on a connection reserved for a single caller (maintenance, background locks). The warning line names the lane it came from, so an unexpectedly slow save is as visible as an unexpectedly slow search. It is a log line only: the statement itself is never interrupted (that is the request statement ceiling, `DB_STATEMENT_TIMEOUT_MS`).
+Every statement sent to the main PostgreSQL database is measured, whichever connection it runs on: the ordinary pooled ones, the ones inside a transaction (that is, the whole write path — saving a record, importing, publishing) and the ones on a connection reserved for a single caller (maintenance, background locks). The warning line names the lane it came from, so an unexpectedly slow save is as visible as an unexpectedly slow search. It is a log line only: the statement itself is never interrupted (that is the request statement ceiling, `DB_STATEMENT_TIMEOUT_MS`).
+
+The statements sent to the publication database (MariaDB) are not measured.
 
 ```bash
 DEDALO_SLOW_QUERY_MS=5000
@@ -515,6 +530,6 @@ GRANT ALL PRIVILEGES ON `web_dedalo`.* TO 'username'@'localhost';
 
 See [the diffusion engine → Configuration](../../diffusion/native_engine.md#configuration) for the full key set (resolve levels, output languages, runner concurrency).
 
-> The standalone **publication server** (`publication/server_api/`) is a separate, legacy deployable with its **own** read-only database config — see [server_config_api](../../diffusion/publication_api/server_config_api.md). That is independent of this work install’s database settings.
+> The standalone **publication server** (`publication/server_api/`) is a separate program with its **own** read-only database account, independent of this work install’s database settings. The current API (v2) reads it from its own environment file (`DB_USER`, `DB_PASSWORD`, `DB_NAMES`): see [Deploying the API v2](../../diffusion/publication_api/v2/deployment.md). Only the legacy v1 API uses [server_config_api](../../diffusion/publication_api/server_config_api.md).
 
 <!-- END GENERATED -->

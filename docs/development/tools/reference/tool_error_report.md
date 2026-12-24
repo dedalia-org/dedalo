@@ -9,7 +9,7 @@ Administrators-only tool that collects the current page context and the captured
 Use it to file a bug straight from the UI with the JS-error context already attached. For the operator-facing view of the whole feature — configuring the recipient, browsing stored reports — see [Error reports](../../../administration/error_reports.md); this page documents the **tool**.
 
 !!! info "This is an administrator tool"
-    The report form is shown to global administrators only, and the server refuses `send_report` from anyone else regardless of the UI. Non-admins never see the launcher.
+    The report form is shown to the superuser, and to a global administrator whose profile grants this tool. The server refuses `send_report` from anyone else regardless of the UI, and nobody else sees the launcher.
 
 ## How it works (server + client)
 
@@ -64,7 +64,7 @@ Success payload (envelope v2 `data`): `{ delivered: true, report_id, ref, mailed
 }
 ```
 
-- `affected_models` is empty and both `show_in_*` flags are false: it is **not** element-attached. It is launched globally from the top menu bar (a small circular launcher shown to global administrators on every page), opening as a `modal`.
+- `affected_models` is empty and both `show_in_*` flags are false: it is **not** element-attached. It is launched globally from a tab on the right edge of every page, opening as a `modal`.
 - Configuration is not per-tool ontology config but boot config: `DEDALO_ERROR_REPORT_EMAIL` (and retention keys) in `../private/.env`, read once at boot into `config.errorReport`.
 
 ## Examples

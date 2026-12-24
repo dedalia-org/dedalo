@@ -45,9 +45,10 @@ a public hub.
   `transcriber_quality` (seeded from `register.json` via the tools registry —
   re-import the registry after editing it, or the picker keeps serving the old
   list).
-- **Escape hatch**: `DEDALO_AI_MODEL_ALLOW_HUB=true` lets the browser fall back to
-  a public hub. Off by default, and wrong for any collection holding personal
-  data.
+- **`DEDALO_AI_MODEL_ALLOW_HUB` is not a working escape hatch** (RDA-1490): with
+  `true` the browser worker stops reading the local store and asks the public hub,
+  which the page's CSP blocks, so the transcription fails. Leave it `false`; a model
+  is added by downloading it into the store.
 - The runtime itself is served through the client-lib registry, NOT a CDN: the
   transformers.js bundle is a digest-pinned vendored tree (`vendor/transformers`,
   since 2026-09-04 — the npm package shipped 567 MB of Node-side native code the

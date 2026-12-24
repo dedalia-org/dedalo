@@ -99,7 +99,7 @@ export const DOMAINS: readonly ConfigDomain[] = [
 			'',
 			'See [the diffusion engine → Configuration](../../diffusion/native_engine.md#configuration) for the full key set (resolve levels, output languages, runner concurrency).',
 			'',
-			'> The standalone **publication server** (`publication/server_api/`) is a separate, legacy deployable with its **own** read-only database config — see [server_config_api](../../diffusion/publication_api/server_config_api.md). That is independent of this work install’s database settings.',
+			'> The standalone **publication server** (`publication/server_api/`) is a separate program with its **own** read-only database account, independent of this work install’s database settings. The current API (v2) reads it from its own environment file (`DB_USER`, `DB_PASSWORD`, `DB_NAMES`): see [Deploying the API v2](../../diffusion/publication_api/v2/deployment.md). Only the legacy v1 API uses [server_config_api](../../diffusion/publication_api/server_config_api.md).',
 		].join('\n'),
 	},
 ];

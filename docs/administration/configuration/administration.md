@@ -192,7 +192,7 @@ merges into it and backs the old one up.
 | A JSON value looks broken | It must be **one line**, and valid JSON. Write it bare (`KEY=["a","b"]`) — unless it contains a space followed by `#`: then wrap the whole value in single quotes (`KEY='[{"label":"Model #2"}]'`); one matching pair of quotes is removed when the file is read. |
 | "`.env line N (KEY): a '#' after the value is not a comment here`" | A `#` after whitespace on a value line is refused, because the readers of this file disagree on whether it starts a comment. Move the comment to its own line, or — if the `#` belongs to the value — wrap the value in single quotes. A line with no value and a trailing comment (`KEY= # note`) is refused the same way: delete the comment or the line. |
 | "Config key X must be exactly true or false" | A true/false setting accepts only `true` or `false`, lower-case. `TRUE`, `1`, `yes` or `on` are refused at boot instead of being silently read as false. |
-| Media renders blank | `MEDIA_PATH` is almost certainly wrong or unset. |
+| Media renders blank | The web server and Dédalo almost certainly use two different directories. Compare the web server's media path with `MEDIA_PATH` (unset, it is `<private dir>/media`). |
 | It works under systemd but not by hand (or vice-versa) | The real environment beats `.env` (§3). Something is setting the key in one launch path and not the other. |
 | Which value is actually live? | **maintenance → check config**. |
 

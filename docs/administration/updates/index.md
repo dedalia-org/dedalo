@@ -118,7 +118,7 @@ A run whose process goes away — the planned restart of the code swap, a crash,
 - If a running server loses the update lock (its database connection was cut), the phase in progress is not counted as done. The same server takes the lock back and runs that phase again. If it cannot take it back within about a minute, the panel reports the update as failed and says why; the run stays in flight with maintenance mode on, and the next start of the server resumes it. A run interrupted in its `code` phase always waits for the next start.
 - A `data` phase that is resumed after its change was already committed finds the database at the release's data version and does not run the change again.
 
-A run whose code phase has started owns the new tree's start: the new code starts in maintenance mode with its schema pending, and each release's `schema` phase applies that release's migrations (and any earlier ones still pending), never a later release's. A run whose releases declare no `schema` phase after the code swap — a developer build, or a prerelease to its release — ends with one `schema` phase for the target, so a migration such a build adds is applied.
+A run whose code phase has started owns the new tree's start: the new code starts in maintenance mode with its schema pending, and each release's `schema` phase applies that release's migrations (and any earlier ones still pending), never a later release's. A run whose releases declare no `schema` phase after the code swap — a developer build, or a prerelease to its release — ends with one `schema` phase and one `ancillary` phase for the target, so a migration and an ancillary step that such a build adds are applied.
 
 ### The command line
 

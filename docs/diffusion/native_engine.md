@@ -180,7 +180,7 @@ never writes to `dd_ontology` and needs no migration:
 | `database[_alias]` / `table[_alias]` node **labels** | MariaDB database / table names — every one passes the SQL-identifier chokepoint (`^[a-z][a-z0-9_]{0,63}$` after the oracle-parity sanitize) at compile time; rdf/xml labels are XML identities and are **not** SQL-sanitized |
 | `*_alias` nodes | Resolved in place at compile: alias tipo/label win, properties inherit, the consumed real branch is suppressed (institution redirection keeps working). A field of the alias replaces the inherited field of the same name. Two other fields with one column name (or a field named `section_id` / `lang` in a table) are refused at compile time, naming both |
 | Field node `properties->process->ddo_map` | Compiled to a `ResolveStep` tree with parent linkage (`self` resolution, auto-from-relations fallback, `fn` variants) |
-| `properties->process->parser` chains | Split at compile: **10 rewriter fns** are absorbed into plan structure (`parents`, `get_locator`, `merge_columns`, `map_section_tipo_to_name`, `publication_unix_timestamp`, truncations/filters/slices); **23 runtime fns** run as pure value transforms — see the [parser cookbook & reference](parsers.md) for every fn with in→out examples. All 33 names stay resolvable; an unknown name fails `validate` loudly |
+| `properties->process->parser` chains | Split at compile: **10 rewriter fns** are absorbed into plan structure (`parents`, `get_locator`, `merge_columns`, `map_section_tipo_to_name`, `publication_unix_timestamp`, truncations/filters/slices); **24 runtime fns** run as pure value transforms — see the [parser cookbook & reference](parsers.md) for every fn with in→out examples. All 34 names stay resolvable; an unknown name fails `validate` loudly |
 | `exclude_column`, `varchar/length/index`, `output_format`, `empty_to_string`, `default_value`, `preserve_order` | First-class `FieldPlan` / `FieldPolicy` / `ColumnDef` concepts (including the component-class `output_format` fallback: relation-family fields default to `json`) |
 | Table node `properties->global_table_maps` | Global (aggregate) tables, e.g. `numisdata701` → `numisdata876` (`map_global`): compiled to `SectionPlan.globalTables`. The global `table` node's own fields are its columns; every published row of the section is also written there, one row per language, keyed `<section_tipo>_<section_id>` (a VARCHAR sized by the node's own `section_id` field), with the provenance columns the node declares (`ref_section_id`, `ref_section_tipo`, `ref_table`, `link`) and each `columns_map` item (`source_columns` read from the source table or the automatic `section_id`/`lang`; `format: "string"` joins them with `separator`, default ` \| `). A source cell is read by its column's output format, not by its look: text is copied, listed or joined exactly as published (`[1936.50]` stays `[1936.50]`, a text `12` in a list is `"12"`), a `json` or `int` column is decoded, and a column with no format is decoded only when the cell is a JSON array or object other than numbers in brackets. Rows an earlier version wrote are corrected when the element is published again. Rows are replaced on every publication and withdrawn on unpublish, record delete and the `public_tier` reconcile. A map naming a column that exists on no carrier (the source table, or a `table_alias` of it sharing the map) refuses the element at compile; a source only an alias carries is written as NULL by the real table's rows and filled by the alias's. One global row has one writer per MariaDB database: when two elements whose databases have the same name publish the same section through different source tables mapped into the same global table name, both elements are refused at compile (the last publication would overwrite the other's columns) — give them different databases, or keep the map on one table. The writer is the source `table` NODE (its tipo), never its name: two table nodes that share a name (an alias renamed to its real table's name, two real tables with one name) are still two writers and are refused; only the same node reached by two elements (a `diffusion_element_alias` resolving to its real element's table) is one writer. A SOURCE table has one owner section: its rows are keyed `(section_id, lang)` with no section column, so two sections publishing to one table name in one database (within an element, or across elements whose databases share the name) refuse the element at compile. A table node relating several sections publishes the first one only. On an ontology that still holds such a shared table, a record delete leaves it untouched (terminal debt), the media-index rebuild leaves its markers as they are and reports it, and the `public_tier` reconcile lists it under `shared_tables` without comparing it |
 | `component_publication` + ontology `is_publishable` | The publication gate — evaluated per record, **fail-closed** (any gate error ⇒ unpublish). The table-level `is_publishable` comes from the element's compiled plan and decides before the record's flag; when that plan does not compile nothing is judged by the flag alone: a pending unpublish stays pending, and the `public_tier` reconcile lists the target under `unjudgeable` without comparing it |
@@ -331,7 +331,11 @@ and during the transition both publishers coexist safely on the same MariaDB
    default, so this step is now an explicit opt-out.
 2. Flip: remove that `DEDALO_DIFFUSION_NATIVE=false` (or set it `true`) — the
    byte-identical client lands on the native actions; browser-smoke the tool
-   panel.
+   panel. **Then remove `DEDALO_DIFFUSION_NATIVE_ELEMENTS` too** (or set it to
+   `all`) and restart: while the pilot list is set, every element outside it is
+   refused with `engine.uncovered_scope`. Check that an element that was not on
+   the list publishes *before* you go to step 3, because after it no other service
+   can publish it.
 3. Remove the `/dedalo/diffusion/api/v1` proxy route,
    `DEDALO_DIFFUSION_SOCKET_PATH` and `DEDALO_DIFFUSION_INTERNAL_TOKEN` (RETIRED at the 2026-07-11 cutover — the keys are unread; the native seams are the only transport),
    then decommission the old service.
@@ -404,9 +408,12 @@ Implementing a new fn is one registered function plus tests:
   the linked section that holds the terms; the terms of one linked record are
   joined with `, ` and the records with ` | `, and each term without a
   translation falls back to another language by itself; when that step is
-  missing, is not the only one, or is not a component of the linked section,
-  the field fails with an error that says so, and the record is published
-  with that field empty),
+  missing, is not the only one, or belongs to none of the sections that the
+  record links, the field fails with an error that says so, and the record is
+  published with that field empty. When a record links several sections and the
+  step belongs to only some of them, the field does **not** fail: it publishes the
+  terms of those, the records of the other sections add nothing, and only the
+  server log says so, once a run for each section: `iconography_scene_foreign`),
   `map_target_section_tipo` (a hierarchy's target section → the table name the
   element publishes it under, e.g. `hierarchy83` reading `hierarchy53`) — each
   gated against the values the previous engine published.
@@ -425,17 +432,19 @@ security line); the registries are the single place to touch.
       MariaDB tables (wired into `writers/mariadb_sql.ts` and
       `targets/mariadb/delete_record.ts`). The old marker-store dependency is
       retired (S2-31/DEC-19 cutover).
-    - The `diffusion_server_control` maintenance widget still reports the old
-      engine; its re-home is coordinated with the cutover.
     - rdf publishes each record's RDF graph: subject IRIs from the
-      publication-services base IRIs (dd1010), namespaces from the element's
+      publication-services base IRIs (dd1010) of the entity that
+      `DEDALO_ENTITY_ID` names, namespaces from the element's
       `properties.diffusion.xmlns`. An element whose definition is incomplete
       (no `service_type`, a class without `entity_publication_uri`, an
       undeclared prefix) is refused at compile time with every cause named; a
       record whose base IRI does not resolve is not written, its previous
       file is removed, and the run report names it. A linked record is
-      inlined only when the user who started the publication may read it. A relation_list `config` inside an rdf property is not
-      supported yet (refused at compile time).
+      inlined only when the user who started the publication may read it. In a relation_list step, `config` accepts
+      `section_filter` (the sections of the linking records) and
+      `component_filter` (the components that make the link), each a non-empty
+      list of tipos; any other key, or a `config` on another model, is refused at
+      compile time with its cause.
     - File-run `diffusion_data` lists the merged + zip links (not yet one link
       per record).
     - `tool_export` record resolution now RIDES the shared engine

@@ -177,9 +177,11 @@ immediately, with no restart. The web server follows when root's copy of the rul
 The absolute filesystem media root. Everything in this subsystem hangs off it: the marker
 store, the generated rule files, the file the web server finally serves.
 
-If `MEDIA_PATH` is unset while a mode is configured, **login fails loudly** rather than
-serving media unprotected. If it is unset and no mode is configured, the whole subsystem is a
-no-op.
+Unset, it is `media` inside the private directory (`<private dir>/media`), and protection
+works there like in any other place. What must not happen is that Dédalo and the web server
+use two different directories: Dédalo then writes its markers where the web server does not
+look, and every media file answers 404. After changing this key, change the media path of the
+web server too.
 
 ### `DEDALO_MEDIA_PUBLIC_QUALITIES`
 
@@ -298,14 +300,15 @@ The exact wiring, with the surrounding site configuration, is in
 
 The files are written at **boot**, at **every login**, and whenever the mode is changed from
 the media_control widget — so a fresh deploy or a wiped media directory heals itself without
-anyone noticing. Each file embeds a `# config-hash:` comment covering the mode, the public
-qualities, the addon lines, the media root and the template version, so a login normally
-compares two hashes and writes nothing.
+anyone noticing. The engine compares each file **whole** with what it would write now, and
+rewrites it on any difference: a changed setting, a new release or a hand edit. A login
+normally finds them equal and writes nothing.
 
-!!! note "`TEMPLATE_VERSION`"
-    The hash folds in a `TEMPLATE_VERSION` constant. Bumping it in code is the **only** thing
-    that makes an existing install regenerate rule files whose other inputs are unchanged.
-    Nothing you can set in `.env` does that.
+!!! note "`# config-hash:`"
+    Each file carries a hash of its own text and of the release's template version. The engine
+    does not use it to decide whether to write; it is how the media_control panel and the
+    update tell whether **root's copy** is the current one. A new release can change it with
+    no change in your settings: the copy is then shown as outdated until it is refreshed.
 
 ### Apache
 
@@ -524,7 +527,7 @@ hand-written ones.
 | Editors get 404 on everything after enabling | they logged in before protection was on, so they hold no cookie | log out, log in |
 | Mode changed but nothing happened (nginx or Apache) | the web server still reads root's old copy of the rules; a reload alone changes nothing | refresh the copy: [Changing the media access mode](../../install/production.md#changing-the-media-access-mode) |
 | Mode changed in `.env` but nothing happened (any server) | a runtime override from the widget wins over `.env` | check "mode source" in the widget; select "Use config file value" |
-| Publishes succeed but anonymous access stays 404 | `MEDIA_PATH` is unset, so no markers are maintained | set it, restart, rebuild the index — the widget flags this state |
+| Publishes succeed but anonymous access stays 404 | the web server serves another directory than Dédalo's media directory (`MEDIA_PATH`, or `<private dir>/media` when unset), so it never sees the markers | make both the same directory, then check the widget status |
 | `.publication/` deleted, or the media tree restored from a backup | markers gone | **Rebuild media index**; the auth markers are re-laid at the next login |
 | Unpublished media still reachable | a downstream CDN or proxy holds the copy | purge the record's media paths on unpublish |
 | nginx refuses to start: unknown `$dedalo_auth_key` | the `http{}` map include is missing | add it — never comment the includes out. On a publication host provisioned with `provision init`, the `http{}` map is pushed by **Apply media rules** into the host-wide include and must not be placed by hand; the manual path below still applies to work hosts and hand-provisioned publication hosts. There, run **Apply media rules** in the **Publication hosts** panel; `provision check` on the host shows whether the host-wide map include exists |

@@ -14,7 +14,8 @@ export const ERROR_REPORT_KEYS = {
 		heading: 'Error reports: recipient address',
 		typeLabel: 'string',
 		doc: `The email address this installation's error reports are sent to (normally the
-Dédalo maintainers' reporting mailbox). Global administrators get a report button on every
+Dédalo maintainers' reporting mailbox). The superuser, and every global administrator whose
+profile grants the *Error report* tool, get a report button on every
 page, from which they can describe a problem and send it — together with the page context,
 any JavaScript errors captured since the page loaded and an optional screenshot. Every
 report is first **stored on this installation** (the *Error reports* panel of the

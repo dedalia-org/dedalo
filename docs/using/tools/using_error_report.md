@@ -9,7 +9,7 @@ Report a problem to the Dédalo maintainers the moment it happens: the tool coll
 When something goes wrong in the interface, the most useful bug report is the one filed from the exact page where it broke, with the technical error already attached. This tool does that: from any page it gathers the page context and the browser's captured JavaScript errors, lets you describe what you were doing, and sends the whole thing to the maintainers — so you do not have to reproduce the fault or copy error text by hand.
 
 !!! info "This is an administrator tool"
-    The report button and form are shown to global administrators only. If you are not an administrator you will not see the launcher, and the server refuses reports from anyone else.
+    The report button and form are shown to the superuser, and to a global administrator whose profile grants the *Error report* tool. Other users do not see the launcher, and the server refuses reports from anyone else.
 
 ## When to use it
 
@@ -20,11 +20,11 @@ For the operator-facing side of the feature — configuring where reports are em
 
 ## Where to find it
 
-A small circular launcher sits at the **bottom-right of every page** (shown to global administrators only). It works from anywhere — a record edit, a list, the thesaurus tree, an area dashboard, even a menu-less pop-up window. Clicking it opens the report dialog.
+The launcher is a small tab on the **right edge of every page**. It works from anywhere — a record edit, a list, the thesaurus tree, an area dashboard, even a menu-less pop-up window. Clicking it opens the report dialog.
 
 ## Using it, step by step
 
-1. When you hit the problem, click the **report launcher** at the bottom-right of the page. The dialog opens.
+1. When you hit the problem, click the **report launcher** on the right edge of the page. The dialog opens.
 2. Review the **context summary** it shows: the current section / page, your user, and the count of JavaScript errors captured since the page loaded.
 3. Expand **Captured JavaScript errors** to see the technical details that will be attached.
 4. Write a **description** of what you were doing and what went wrong (required).

@@ -87,4 +87,19 @@ describe('connection budget prose = connection_budget.ts', () => {
 		);
 		expect(total?.[1]).toBe(String(3 * perProcess));
 	});
+
+	test('both entries say what the formula leaves out: the semantic index pool (RDA-1234)', () => {
+		// The pool is not in connection_budget.ts by design; an operator who sizes
+		// max_connections by the formula alone comes up short once semantic search is on.
+		const store = readFileSync(join(ROOT, 'src/ai/rag/vector_store.ts'), 'utf8');
+		const ragPoolMax = store.match(/const RAG_POOL_LIMITS[^{]*\{\s*max: (\d+)/)?.[1];
+		expect(Number(ragPoolMax)).toBeGreaterThan(0);
+		for (const entry of [POOL, MAINTENANCE]) {
+			const text = flat(entry.doc ?? '');
+			const extra = text.match(/up to (\d+) (?:more )?connections (?:of its own|for each process)/);
+			expect(extra?.[1]).toBe(ragPoolMax ?? '');
+			expect(text).toMatch(/semantic[- ](?:search|index)/);
+			expect(text).toMatch(/drain/);
+		}
+	});
 });

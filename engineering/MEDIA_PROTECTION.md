@@ -364,9 +364,11 @@ Note what does **not** need a reload: a new session's cookie value (§5).
   from JS); and `curl -H "Cookie: dedalo_media_auth=<that session's key>" <a real media URL>`
   returns 200. If curl passes and the browser does not, the cookie is missing or stale, not
   the rules.
-- **The #1 misconfiguration** is an unset `MEDIA_PATH`: publishes succeed but anonymous
-  access stays 404. The widget surfaces it. (`MEDIA_PATH` now DERIVES to `<projectRoot>/media`
-  — `config.media.rootPath` — so this bites only when an install overrides it wrongly.)
+- **The #1 misconfiguration** is a web server that serves another directory than the one the
+  engine resolved: publishes succeed but anonymous access stays 404, because the markers are
+  written where the web server does not look. An unset `MEDIA_PATH` is not a fault: it derives
+  to `<private dir>/media` (`config.media.rootPath`). Compare that path with the web server's
+  media root.
 - The **engine media fallback** (Bun serving media itself: session-gated, no per-record ACL,
   bypasses these rules — MEDIA-04) is bound to conditions production cannot meet, so it needs
   no flag and cannot leak into a real deployment: it answers **only** on the TCP dev listener
