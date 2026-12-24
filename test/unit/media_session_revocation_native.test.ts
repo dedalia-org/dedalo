@@ -40,7 +40,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
 	type MarkerOwner,
 	markerOwnerText,
@@ -181,6 +181,14 @@ describe('media credential: revocation', () => {
 	test('a marker path is never built from an unvetted value', () => {
 		// The filename IS the credential, so the hex grammar is the traversal guard.
 		const survivor = loginAs(101);
+		// Files where the hostile values WOULD land: an absent one survives nothing (RDA-1777).
+		const victims = ['../../../etc/passwd', 'ZZZ', 'a'.repeat(127)].map((value) =>
+			resolve(authDir, value),
+		);
+		for (const victim of victims) {
+			mkdirSync(dirname(victim), { recursive: true });
+			writeFileSync(victim, 'victim');
+		}
 		for (const hostile of ['../../../etc/passwd', '', 'ZZZ', 'a'.repeat(127)]) {
 			expect(() => {
 				dropAuthMarker(hostile);
@@ -188,6 +196,10 @@ describe('media credential: revocation', () => {
 			expect(() => {
 				layAuthMarker(hostile);
 			}).not.toThrow();
+		}
+		for (const victim of victims) {
+			expect(readFileSync(victim, 'utf8'), victim).toBe('victim');
+			rmSync(victim);
 		}
 		expect(existsSync(join(authDir, survivor.key))).toBe(true);
 	});

@@ -696,7 +696,6 @@ describe('magick policy: ImageMagick may not fork Ghostscript', () => {
  */
 const NO_PERMIT_SPAWNS: Record<string, string> = {
 	'file_date.ts:pdfDate': 'pdfinfo — a metadata read of the PDF trailer; decodes nothing',
-	'engine/pdf.ts:extractText': 'pdftotext — text extraction, no rasterization',
 	'pdf_ocr.ts:ocrIntoDefaultTier':
 		'ocrmypdf (T0-11) — a minutes-long OCR pass, reached ONLY from the submitPdfOcr media JOB (module-private; the job lane caps how many run). Deliberately outside the converter pool: a permit held for minutes would push every upload thumbnail queued behind it past DEDALO_MEDIA_CONVERT_QUEUE_SECONDS into a 429',
 	'engine/pdf.ts:getPageCount': 'pdfinfo — a metadata read, no rasterization',
@@ -725,6 +724,8 @@ const PERMITTED_DOORS: readonly string[] = [
 	'engine/binaries.ts:runIdentify',
 	'engine/ghostscript.ts:rasterizePdfPage',
 	'engine/svg.ts:rasterizeSvg',
+	// pdftotext rasterizes nothing, but holds up to its whole text ceiling in memory (SEC7-140).
+	'engine/pdf.ts:extractText',
 ];
 
 /**
@@ -813,6 +814,13 @@ describe('magick policy: how MANY conversions may run at once', () => {
 		).toEqual([]);
 		for (const [key, reason] of Object.entries(NO_PERMIT_SPAWNS)) {
 			expect(reason.length, `exemption ${key} carries no reason`).toBeGreaterThan(30);
+			// A row for a gone spawn, or for one that holds a permit, excuses its loss (RDA-1737).
+			const live = admissionSites().filter((s) => s.key === key);
+			expect(live.length, `exemption ${key} names no spawn site any more`).toBeGreaterThan(0);
+			expect(
+				live.some((s) => !s.permitted),
+				`exemption ${key} names a spawn that already holds a permit: remove the row`,
+			).toBe(true);
 		}
 	});
 

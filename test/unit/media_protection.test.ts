@@ -28,7 +28,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import * as protection from '../../src/core/media/protection.ts';
 import {
 	addonRefusal,
@@ -751,9 +751,15 @@ describe('the login hook (issueSessionMediaKey)', () => {
 		// The value is a literal FILENAME, so the hex grammar is the traversal guard.
 		setServerState({ media_access_mode: 'private' });
 		const survivor = issueSessionMediaKey();
+		// A file where the value WOULD land: an absent one proves nothing (RDA-1777).
+		const victim = resolve(mediaRoot, '.publication', 'auth', '../../victim.txt');
+		writeFileSync(victim, 'victim');
 		expect(() => {
+			dropAuthMarker('../../victim.txt');
 			dropAuthMarker('../../../etc/passwd');
 		}).not.toThrow();
+		expect(existsSync(victim)).toBe(true);
+		rmSync(victim);
 		if (survivor === null) return;
 		expect(existsSync(join(mediaRoot, '.publication', 'auth', survivor))).toBe(true);
 	});
