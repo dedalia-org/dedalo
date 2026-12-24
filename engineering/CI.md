@@ -1002,7 +1002,9 @@ as unavailable. Gate: `image_registries_tripwire`.
   `digest_amd64` / `digest_arm64`), and `publish` assembles the multi-arch index ONCE
   there from `<staging>@<digest>` — never from the run tags, which could be moved while
   `publish` waits for its reviewer → digest D. A missing digest refuses before anything
-  is downloaded or pushed.
+  is downloaded or pushed. D is then read back and must list exactly the manifests the
+  two smoked digests hold (each image and its attestations: buildx flattens an index
+  source), with one linux/amd64 and one linux/arm64 image.
 - **The same-digest rule.** For a release, every registry that already holds `:X.Y.Z`
   must hold the same digest X (a disagreement refuses before anything is signed), and X
   must carry a signature of THIS release SOMEWHERE OFFICIAL — at a holder, or at the

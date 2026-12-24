@@ -127,6 +127,21 @@ const BUILT = D(1);
 /** The per-arch digests the build legs smoke-tested (the build job's outputs). */
 const ARCH_AMD64 = D(2);
 const ARCH_ARM64 = D(3);
+/**
+ * What each leg pushed: with provenance and an SBOM its digest is an INDEX of the image
+ * and its attestation (one entry per line, as the stub registry stores an index).
+ */
+const legIndex = (image: string, attestation: string, architecture: string): string =>
+	[
+		{ digest: image, platform: { os: 'linux', architecture } },
+		{ digest: attestation, platform: { os: 'unknown', architecture: 'unknown' } },
+	]
+		.map((entry) => `${JSON.stringify(entry)}\n`)
+		.join('');
+const LEGS: Record<string, string> = {
+	[ARCH_AMD64]: legIndex(D(4), D(5), 'amd64'),
+	[ARCH_ARM64]: legIndex(D(6), D(8), 'arm64'),
+};
 
 /**
  * The recording stub: docker, curl and (once downloaded) cosign. State: one file per
@@ -155,11 +170,14 @@ case "$me" in
           put "$5" "$d"
         else
           put "$5" "$STUB_BUILT"
-          : > "$STUB_STATE.children"
+          # As buildx does: an index source gives its ENTRIES (never itself), a plain manifest itself.
+          index="$STUB_STATE/$(key "index_$STUB_BUILT")"
+          [ -n "\${STUB_FOREIGN_CHILD:-}" ] && printf '%s\\n' "$STUB_FOREIGN_CHILD" > "$index"
           shift 5
           for src in "$@"; do
             sd="$(digest_of "$src")"
-            [ -n "$sd" ] && printf '%s\\n' "$sd" >> "$STUB_STATE.children"
+            if [ -f "$STUB_STATE/$(key "index_$sd")" ]; then cat "$STUB_STATE/$(key "index_$sd")" >> "$index"
+            else printf '{"digest":"%s","platform":{"os":"linux","architecture":"%s"}}\\n' "$sd" "\${STUB_PLAIN_ARCH:-}" >> "$index"; fi
           done
         fi
         exit 0 ;;
@@ -177,14 +195,8 @@ case "$me" in
         if [ -n "\${STUB_INSPECT_ERROR:-}" ] && [ "$4" = "$STUB_INSPECT_ERROR" ]; then echo "unauthorized: denied" >&2; exit 1; fi
         d="$(digest_of "$4")"
         if [ -z "$d" ]; then echo "ERROR: $4: not found" >&2; exit 1; fi
-        if [ "\${6:-}" = "{{ json .Manifest }}" ] && [ -f "$STUB_STATE.children" ]; then
-          ms=""
-          while IFS= read -r cd; do
-            [ -z "$cd" ] && continue
-            [ -n "$ms" ] && ms="$ms,"
-            ms="$ms$(printf '{"digest":"%s"}' "$cd")"
-          done < "$STUB_STATE.children"
-          printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s","manifests":[%s]}\\n' "$d" "$ms"; exit 0
+        if [ -f "$STUB_STATE/$(key "index_$d")" ]; then
+          printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s","manifests":[%s]}\\n' "$d" "$(paste -sd, "$STUB_STATE/$(key "index_$d")")"; exit 0
         fi
         printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s"}\\n' "$d"; exit 0 ;;
       *) exit 0 ;;
@@ -261,6 +273,8 @@ let runCounter = 0;
 function publish(options: {
 	channel?: 'master' | 'prerelease' | 'dev';
 	preset?: Record<string, string>;
+	/** The index each smoked digest names (null = that leg pushed a plain manifest). */
+	legs?: Record<string, string | null>;
 	/** `<repository>@<digest>` references signed by THIS run's release identity. */
 	signed?: string[];
 	/** `<repository>@<digest>` → the identity its signature carries (another tag, master…). */
@@ -279,6 +293,8 @@ function publish(options: {
 	const key = (ref: string) => ref.replaceAll(/[/:@]/g, '_');
 	for (const [ref, digest] of Object.entries(options.preset ?? {}))
 		writeFileSync(join(state, key(ref)), digest);
+	for (const [digest, index] of Object.entries({ ...LEGS, ...options.legs }))
+		if (index !== null) writeFileSync(join(state, key(`index_${digest}`)), index);
 	const channel = options.channel ?? 'master';
 	// A dev run names its nightly after the NEXT release (7.0.0 until v7.0.0 is tagged, VERSIONING_SPEC §5)
 	const version = channel === 'dev' ? '7.0.0' : '7.0.1';
@@ -546,6 +562,56 @@ describe('publish — the order of effects is the safety argument', () => {
 			expect(run.stdout).toContain('publish assembles only what the build legs smoke-tested');
 			expect(run.log).toEqual([]);
 		}
+	});
+
+	test('the assembled index holds exactly the smoke-tested manifests, one image per arch — or nothing is signed or copied', () => {
+		const foreign = JSON.stringify({
+			digest: D(9),
+			platform: { os: 'linux', architecture: 'amd64' },
+		});
+		const refused: [string, Parameters<typeof publish>[0], string][] = [
+			['a foreign child', { env: { STUB_FOREIGN_CHILD: foreign } }, D(9)],
+			[
+				'a leg that built the other arch',
+				{ legs: { [ARCH_ARM64]: legIndex(D(6), D(8), 'amd64') } },
+				'[linux/amd64, linux/amd64]',
+			],
+			[
+				'both legs handed over the same build',
+				{ legs: { [ARCH_ARM64]: LEGS[ARCH_AMD64] as string } },
+				'holds the platforms',
+			],
+			[
+				'an unreadable smoked digest',
+				{ env: { STUB_INSPECT_ERROR: `${STAGING}@${ARCH_ARM64}` } },
+				'cannot read the manifest',
+			],
+			[
+				'an unreadable assembled index',
+				{ env: { STUB_INSPECT_ERROR: `${STAGING}@${BUILT}` } },
+				'cannot read the manifest',
+			],
+			['an entry without a digest', { legs: { [ARCH_ARM64]: '{}\n' } }, 'has no sha256 digest'],
+		];
+		for (const [name, options, reason] of refused) {
+			const run = publish(options);
+			expect(run.code, `${name}: ${run.stdout}`).toBe(1);
+			expect(run.stdout, name).toContain(reason);
+			expect(
+				run.log.filter((line) => /^cosign sign /.test(line)),
+				name,
+			).toEqual([]);
+			expect([run.state(`${GHCR}:7.0.1`), run.state(`${HUB}:7.0.1`)], name).toEqual([null, null]);
+		}
+	});
+
+	test('a leg that pushed a plain manifest is a child itself', () => {
+		const run = publish({
+			legs: { [ARCH_ARM64]: null },
+			env: { STUB_PLAIN_ARCH: 'arm64' },
+		});
+		expect(run.code, run.stdout).toBe(0);
+		expect(run.state(`${GHCR}:7.0.1`)).toBe(BUILT);
 	});
 
 	test('an UNPINNED cosign refuses before any registry command', () => {

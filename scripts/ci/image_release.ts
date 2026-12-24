@@ -896,67 +896,116 @@ export function smokedDigests(env: Env): string[] {
 	});
 }
 
-/** Step 3: the multi-arch index, assembled once in staging from the smoke-tested digests → D. */
-function assembleIndex(ctx: PublishContext): string {
-	const { staging, tag, run_id: runId } = ctx.plan;
-	const index = `${staging}:${tag}-run-${runId}`;
-	const expected = smokedDigests(ctx.env);
-	const sources = expected.map((digest) => `${staging}@${digest}`);
-	// SEC7-213: capture the created index digest from imagetools create output and verify
-	// its child manifest digests exactly match smokedDigests() before signing or copying.
-	const created = must(
-		ctx.run(['docker', 'buildx', 'imagetools', 'create', '-t', index, ...sources]),
-		'assembling the multi-arch index',
-	);
-	const outDigest = created.match(/sha256:[0-9a-f]{64}/g)?.at(-1);
-	const inspected = inspectDigest(ctx.run, outDigest ? `${staging}@${outDigest}` : index);
-	if (inspected.state !== 'present')
-		throw new Refusal(`the assembled index ${index} has no readable digest`);
-	const finalDigest = outDigest ?? inspected.digest;
-	if (outDigest && inspected.digest !== outDigest) {
-		throw new Refusal(
-			`the assembled index digest ${inspected.digest} does not match created digest ${outDigest}`,
-		);
-	}
-	const manifestRes = ctx.run([
+/** One entry of an OCI index, as `imagetools inspect` prints it. */
+interface IndexEntry {
+	digest: string;
+	/** `linux/amd64`; `unknown/unknown` = an attestation (provenance, SBOM); null = unstated. */
+	platform: string | null;
+}
+
+/** The platform an attestation manifest is listed under. */
+const ATTESTATION_PLATFORM = 'unknown/unknown';
+
+function indexEntryOf(ref: string, raw: unknown): IndexEntry {
+	const { digest, platform } = (raw ?? {}) as {
+		digest?: unknown;
+		platform?: { os?: unknown; architecture?: unknown };
+	};
+	if (typeof digest !== 'string' || !DIGEST_RE.test(digest))
+		throw new Refusal(`an entry of the image index ${ref} has no sha256 digest`);
+	return { digest, platform: platform ? `${platform.os}/${platform.architecture}` : null };
+}
+
+/**
+ * The entries of the index at `ref` (a digest reference), null when it is one plain
+ * manifest. Unreadable or malformed = a refusal: what cannot be read is never assumed.
+ */
+function readIndexEntries(run: Runner, ref: string): IndexEntry[] | null {
+	const result = run([
 		'docker',
 		'buildx',
 		'imagetools',
 		'inspect',
-		`${staging}@${finalDigest}`,
+		ref,
 		'--format',
-		'{{ json .Manifest }}',
+		'{{json .Manifest}}',
 	]);
-	// SEC7-213: fail closed on inspect/parse/shape errors — never skip child-manifest digest verification.
-	if (manifestRes.code !== 0 || !manifestRes.stdout.trim()) {
+	if (result.code !== 0)
 		throw new Refusal(
-			`could not inspect assembled index ${staging}@${finalDigest} to verify child manifest digests (exit ${manifestRes.code})`,
+			`cannot read the manifest of ${ref} (exit ${result.code}): ${result.stderr.trim()}`,
 		);
-	}
-	let parsed: { manifests?: { digest?: string }[] };
+	let manifest: { manifests?: unknown } | null;
 	try {
-		parsed = JSON.parse(manifestRes.stdout) as { manifests?: { digest?: string }[] };
-	} catch (error) {
-		throw new Refusal(
-			`assembled index ${staging}@${finalDigest} manifest inspection returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
-		);
+		manifest = JSON.parse(result.stdout) as { manifests?: unknown } | null;
+	} catch {
+		throw new Refusal(`the manifest of ${ref} is not JSON`);
 	}
-	if (!Array.isArray(parsed.manifests)) {
+	const entries = manifest?.manifests;
+	if (entries === undefined || entries === null) return null;
+	if (!Array.isArray(entries)) throw new Refusal(`the manifest list of ${ref} is not a list`);
+	return entries.map((entry) => indexEntryOf(ref, entry));
+}
+
+/**
+ * The manifests the assembled index must hold. A build leg pushes with provenance and an
+ * SBOM, so its digest is an INDEX (the image + its attestation), and `imagetools create`
+ * takes the ENTRIES of an index source, never the source itself: neither smoked digest
+ * is a child of the result. A plain manifest source is its own child.
+ */
+function expectedChildren(run: Runner, sources: readonly string[]): string[] {
+	return sources.flatMap(
+		(source) =>
+			readIndexEntries(run, source)?.map((entry) => entry.digest) ?? [
+				source.slice(source.indexOf('@') + 1),
+			],
+	);
+}
+
+const sortedUnique = (values: readonly string[]): string => [...new Set(values)].sort().join(', ');
+
+/**
+ * SEC7-213: before anything is signed or copied, the assembled index holds exactly the
+ * smoke-tested manifests, and exactly one image per release architecture.
+ */
+function checkAssembledIndex(run: Runner, ref: string, expected: readonly string[]): void {
+	const entries = readIndexEntries(run, ref);
+	if (entries === null) throw new Refusal(`the assembled index ${ref} is not an image index`);
+	const actual = sortedUnique(entries.map((entry) => entry.digest));
+	const want = sortedUnique(expected);
+	if (actual !== want)
 		throw new Refusal(
-			`assembled index ${staging}@${finalDigest} manifest inspection omitted manifests array`,
+			`assembled index child digests [${actual}] do not match the smoke-tested manifests [${want}]`,
 		);
-	}
-	const actual = parsed.manifests
-		.map((m) => m.digest)
-		.filter((d): d is string => typeof d === 'string')
-		.sort();
-	const want = [...expected].sort();
-	if (JSON.stringify(actual) !== JSON.stringify(want)) {
+	const images = entries.filter((entry) => entry.platform !== ATTESTATION_PLATFORM);
+	const platforms = images.map((entry) => entry.platform ?? 'unstated').sort();
+	const release = RELEASE_ARCHES.map((arch) => `linux/${arch}`).sort();
+	if (platforms.join(', ') !== release.join(', '))
 		throw new Refusal(
-			`assembled index child digests [${actual.join(', ')}] do not match smoked digests [${want.join(', ')}]`,
+			`the assembled index holds the platforms [${platforms.join(', ')}], a release holds [${release.join(', ')}]`,
 		);
-	}
-	return finalDigest;
+}
+
+/** Step 3: the multi-arch index, assembled once in staging from the smoke-tested digests → D. */
+function assembleIndex(ctx: PublishContext): string {
+	const { staging, tag, run_id: runId } = ctx.plan;
+	const index = `${staging}:${tag}-run-${runId}`;
+	const sources = smokedDigests(ctx.env).map((digest) => `${staging}@${digest}`);
+	const expected = expectedChildren(ctx.run, sources);
+	const created = must(
+		ctx.run(['docker', 'buildx', 'imagetools', 'create', '-t', index, ...sources]),
+		'assembling the multi-arch index',
+	);
+	// The digest the create itself printed, when it did: the tag can be moved meanwhile.
+	const outDigest = created.match(/sha256:[0-9a-f]{64}/g)?.at(-1);
+	const inspected = inspectDigest(ctx.run, outDigest ? `${staging}@${outDigest}` : index);
+	if (inspected.state !== 'present')
+		throw new Refusal(`the assembled index ${index} has no readable digest`);
+	if (outDigest && inspected.digest !== outDigest)
+		throw new Refusal(
+			`the assembled index digest ${inspected.digest} does not match created digest ${outDigest}`,
+		);
+	checkAssembledIndex(ctx.run, `${staging}@${inspected.digest}`, expected);
+	return inspected.digest;
 }
 
 /** The operator's verify: the list's shared identity regexp (every release tag + master). */
