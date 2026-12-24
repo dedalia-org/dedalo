@@ -821,6 +821,8 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['method'],
 	},
+	// The tools' own permission-target refusal, thrown at the source; the shared gate of
+	// tools/security.ts still answers a PermissionCheck token (LEGACY_TOKEN_MAP → request.invalid).
 	'tool.invalid_target': {
 		category: 'caller',
 		status: 400,
@@ -829,11 +831,6 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
-		reason:
-			'Registered by WC-2026-08-15-tool-response-envelope-v2 for the tools/security.ts ' +
-			'permission-target refusal; that gate still answers a PermissionCheck token that ' +
-			'dispatch.ts maps through LEGACY_TOKEN_MAP (request.invalid). The P3 tools sweep ' +
-			'throws this code at the source.',
 	},
 	'tool.background_not_allowed': {
 		category: 'caller',

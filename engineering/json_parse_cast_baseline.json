@@ -9,7 +9,7 @@
 		"src/ai/rag/vector_store.ts": 1,
 		"src/config/install_state.ts": 1,
 		"src/config/legacy_dir_default.ts": 1,
-		"src/config/readers.ts": 3,
+		"src/config/readers.ts": 1,
 		"src/core/api/dispatch.ts": 1,
 		"src/core/api/handlers/dd_core_api/start.ts": 2,
 		"src/core/api/json_body.ts": 1,
@@ -103,7 +103,7 @@
 	},
 	"summary": {
 		"files": 98,
-		"total": 134
+		"total": 132
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": ["af87924edb16"],
@@ -113,7 +113,7 @@
 		"src/ai/rag/vector_store.ts": ["613a7d083352"],
 		"src/config/install_state.ts": ["fc23ffbe7ecf"],
 		"src/config/legacy_dir_default.ts": ["72ba33913ee2"],
-		"src/config/readers.ts": ["0e560c6887d6", "12ea6228eac4", "474a8177d53c"],
+		"src/config/readers.ts": ["0e560c6887d6"],
 		"src/core/api/dispatch.ts": ["071f56df73fa"],
 		"src/core/api/handlers/dd_core_api/start.ts": ["9016ba553294", "da209b09d392"],
 		"src/core/api/json_body.ts": ["a486ce98ad8c"],

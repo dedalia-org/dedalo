@@ -19,7 +19,7 @@
 		"src/config/env_retired_rename.ts": 3,
 		"src/config/instance_color.ts": 1,
 		"src/config/legacy_dir_default.ts": 2,
-		"src/config/readers.ts": 19,
+		"src/config/readers.ts": 17,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 1,
 		"src/core/api/handlers/dd_core_api/start.ts": 1,
 		"src/core/api/handlers/dd_utils_api.ts": 2,
@@ -94,7 +94,6 @@
 		"src/core/media/ingest/add_file.ts": 1,
 		"src/core/media/ingest/companion_writes.ts": 1,
 		"src/core/media/ingest/ingest_event.ts": 1,
-		"src/core/media/ingest/staged_files.ts": 1,
 		"src/core/media/ingest/staged_name_record.ts": 3,
 		"src/core/media/ingest/staged_thumbnail.ts": 1,
 		"src/core/media/ingest/staging_gc.ts": 4,
@@ -254,8 +253,8 @@
 		"tools/tool_update_cache/server/index.ts": 1
 	},
 	"summary": {
-		"files": 250,
-		"total": 746
+		"files": 249,
+		"total": 743
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -284,10 +283,9 @@
 		"src/config/legacy_dir_default.ts": ["b62e7efc26f8", "bdffcc3636b9"],
 		"src/config/readers.ts": [
 			"33bea93aeea9",
-			"3e86e9fa6cfb",
+			"3e257a937f7f",
 			"3ef08ecc9dd2",
 			"67c3cd67edb5",
-			"74f65b97b31e",
 			"81312a61c9fc",
 			"834bdd9a0766",
 			"88766ec58033",
@@ -295,13 +293,12 @@
 			"a58b7011915d",
 			"a74f3273bdd7",
 			"b8ec70332178",
-			"c881b95c3c0e",
+			"c58305b269f3",
 			"d0496fea0586",
 			"d782cb6dd508",
 			"eef4600c70b8",
 			"f2234e251394",
-			"f53d023ea765",
-			"fb0c9e4ea39e"
+			"f53d023ea765"
 		],
 		"src/core/api/handlers/dd_component_text_area_api.ts": ["5f305ce372be"],
 		"src/core/api/handlers/dd_core_api/start.ts": ["e0061d66ebfc"],
@@ -497,7 +494,6 @@
 		"src/core/media/ingest/add_file.ts": ["3bbdff0a64b9"],
 		"src/core/media/ingest/companion_writes.ts": ["0822439f6865"],
 		"src/core/media/ingest/ingest_event.ts": ["b14e99364518"],
-		"src/core/media/ingest/staged_files.ts": ["77b788177ea1"],
 		"src/core/media/ingest/staged_name_record.ts": ["076c655f4d58", "4e47e902cc1d", "724065349d5a"],
 		"src/core/media/ingest/staged_thumbnail.ts": ["4ddc3be219d1"],
 		"src/core/media/ingest/staging_gc.ts": [
@@ -1035,6 +1031,10 @@
 				"src/core/archive/restore.ts"
 			],
 			"reason": "same count: the warning's wording moved into a returned string, the capture's refusal reworded; no new console site"
+		},
+		{
+			"files": ["src/config/readers.ts"],
+			"reason": "readers.ts falls from 19 to 17 sites; two existing lines were reworded, so their fingerprints are new; no new console site"
 		}
 	]
 }

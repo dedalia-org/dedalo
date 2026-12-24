@@ -115,7 +115,7 @@
 		"src/core/area_maintenance/widgets/publication_api.ts": 3,
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": 17,
 		"src/core/area_maintenance/widgets/publication_hosts.ts": 27,
-		"src/core/area_maintenance/widgets/reconcile_status.ts": 2,
+		"src/core/area_maintenance/widgets/reconcile_status.ts": 1,
 		"src/core/area_maintenance/widgets/register_tools.ts": 1,
 		"src/core/area_maintenance/widgets/registry.ts": 8,
 		"src/core/area_maintenance/widgets/sequences_status.ts": 4,
@@ -432,7 +432,7 @@
 		"src/core/media/pdf_ocr.ts": 5,
 		"src/core/media/processes_mount.ts": 7,
 		"src/core/media/processing.ts": 2,
-		"src/core/media/protection.ts": 17,
+		"src/core/media/protection.ts": 15,
 		"src/core/media/repair.ts": 2,
 		"src/core/media/rich_text_image_reconcile.ts": 9,
 		"src/core/media/served_rule_copies.ts": 5,
@@ -472,7 +472,7 @@
 		"src/core/ontology/ontology_delete.ts": 4,
 		"src/core/ontology/ontology_manifest.ts": 4,
 		"src/core/ontology/ontology_references.ts": 7,
-		"src/core/ontology/ontology_state.ts": 9,
+		"src/core/ontology/ontology_state.ts": 8,
 		"src/core/ontology/ontology_tipos.ts": 6,
 		"src/core/ontology/ontology_update.ts": 13,
 		"src/core/ontology/ontology_update_source.ts": 1,
@@ -712,7 +712,7 @@
 		"src/core/tools/security.ts": 1,
 		"src/core/tools/tool_config_move.ts": 1,
 		"src/core/tools/transcription_asr.ts": 8,
-		"src/core/tools/transcription_local_asr.ts": 3,
+		"src/core/tools/transcription_local_asr.ts": 2,
 		"src/core/tools/translation.ts": 16,
 		"src/core/tools/types.ts": 1,
 		"src/core/tools/zotero_map.ts": 1,
@@ -908,7 +908,7 @@
 	},
 	"summary": {
 		"files": 903,
-		"total": 3864
+		"total": 3859
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -1598,10 +1598,7 @@
 			"types:ReducedNginxMapPanel",
 			"types:ServedHostRow"
 		],
-		"src/core/area_maintenance/widgets/reconcile_status.ts": [
-			"exports:runMessage",
-			"types:ReconcileStatusRow"
-		],
+		"src/core/area_maintenance/widgets/reconcile_status.ts": ["types:ReconcileStatusRow"],
 		"src/core/area_maintenance/widgets/register_tools.ts": ["exports:duplicateRegistryIds"],
 		"src/core/area_maintenance/widgets/registry.ts": [
 			"exports:ALL_WIDGET_MODULES",
@@ -3367,13 +3364,11 @@
 		],
 		"src/core/media/protection.ts": [
 			"exports:ADDON_IFMODULES",
-			"exports:MARKER_COUNT_CAP",
 			"exports:addonLineRefusal",
 			"exports:addonRefusal",
 			"exports:addonTokens",
 			"exports:authStorePath",
 			"exports:configuredAddonLines",
-			"exports:countRegularFilesBounded",
 			"exports:currentMarkerOwner",
 			"exports:getAddonLines",
 			"exports:masterQualities",
@@ -3617,7 +3612,6 @@
 			"types:ReferenceField"
 		],
 		"src/core/ontology/ontology_state.ts": [
-			"exports:listProjectedTlds",
 			"exports:nodeDiffColumns",
 			"exports:releaseSyncVerdict",
 			"types:AliasTargetDefectRecord",
@@ -4863,7 +4857,6 @@
 		],
 		"src/core/tools/transcription_local_asr.ts": [
 			"exports:isSafeLocalAsrUrl",
-			"exports:localAsrModels",
 			"exports:privateTranscriberHostsAllowed"
 		],
 		"src/core/tools/translation.ts": [

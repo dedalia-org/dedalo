@@ -17,7 +17,7 @@
 		"src/ai/rag/embed_source.ts": 1,
 		"src/ai/rag/embedding_provider.ts": 1,
 		"src/ai/rag/image_source.ts": 7,
-		"src/ai/rag/indexer.ts": 7,
+		"src/ai/rag/indexer.ts": 6,
 		"src/ai/rag/multimodal_embedding_provider.ts": 3,
 		"src/ai/rag/queue.ts": 2,
 		"src/ai/rag/role_reader.ts": 1,
@@ -29,7 +29,7 @@
 		"src/config/env_retired_rename.ts": 3,
 		"src/config/install_state.ts": 2,
 		"src/config/legacy_dir_default.ts": 2,
-		"src/config/readers.ts": 9,
+		"src/config/readers.ts": 6,
 		"src/core/archive/restore.ts": 3,
 		"src/core/area/read.ts": 2,
 		"src/core/area_maintenance/backup.ts": 28,
@@ -44,12 +44,11 @@
 		"src/core/area_maintenance/widgets/diffusion_server_control.ts": 1,
 		"src/core/area_maintenance/widgets/error_reports.ts": 1,
 		"src/core/area_maintenance/widgets/export_hierarchy.ts": 5,
-		"src/core/area_maintenance/widgets/media_control.ts": 2,
+		"src/core/area_maintenance/widgets/media_control.ts": 1,
 		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": 1,
 		"src/core/area_maintenance/widgets/publication_api.ts": 2,
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": 5,
 		"src/core/area_maintenance/widgets/publication_hosts.ts": 9,
-		"src/core/area_maintenance/widgets/reconcile_status.ts": 1,
 		"src/core/area_maintenance/widgets/registry.ts": 1,
 		"src/core/area_maintenance/widgets/sequences_status.ts": 2,
 		"src/core/area_maintenance/widgets/site_builder_status.ts": 3,
@@ -172,7 +171,7 @@
 		"src/core/media/ingest/companion_writes.ts": 3,
 		"src/core/media/ingest/ingest_event.ts": 1,
 		"src/core/media/ingest/pdf_transcription.ts": 1,
-		"src/core/media/ingest/staged_files.ts": 4,
+		"src/core/media/ingest/staged_files.ts": 2,
 		"src/core/media/ingest/staged_image.ts": 2,
 		"src/core/media/ingest/staged_name_record.ts": 8,
 		"src/core/media/ingest/staged_thumbnail.ts": 1,
@@ -328,8 +327,8 @@
 		"src/write_process_boot.ts": 2
 	},
 	"summary": {
-		"files": 324,
-		"total": 907,
+		"files": 323,
+		"total": 899,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -369,7 +368,6 @@
 			"2cbc147530ea",
 			"65c385267704",
 			"775aabd6f43d",
-			"8ecf3eee8588",
 			"e490bb1025bf",
 			"ed7389852527"
 		],
@@ -390,10 +388,7 @@
 			"4fef3de8c330",
 			"6c8337bcc563",
 			"7f823ddeaa5c",
-			"98e050278be1",
-			"c1a74f41ef9f",
-			"e50c377e12c7",
-			"f8f147bd556c"
+			"c1a74f41ef9f"
 		],
 		"src/core/archive/restore.ts": ["3e23a4701920", "a130ad3c8e8d", "eb37d8b57358"],
 		"src/core/area/read.ts": ["54a8addc1263", "b6db2ac8345e"],
@@ -456,7 +451,7 @@
 			"b39d9be30fbf",
 			"ba05dbf90211"
 		],
-		"src/core/area_maintenance/widgets/media_control.ts": ["6b8ff96b62eb", "f657d114f4c7"],
+		"src/core/area_maintenance/widgets/media_control.ts": ["f657d114f4c7"],
 		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": ["edc5b69fbc80"],
 		"src/core/area_maintenance/widgets/publication_api.ts": ["ae80548389e9", "b4102e2d1780"],
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": [
@@ -477,7 +472,6 @@
 			"e49f1c234cfa",
 			"e6657b8318a2"
 		],
-		"src/core/area_maintenance/widgets/reconcile_status.ts": ["bae6d38023ec"],
 		"src/core/area_maintenance/widgets/registry.ts": ["89d2b79af348"],
 		"src/core/area_maintenance/widgets/sequences_status.ts": ["019276ff203b", "26352d75f9f2"],
 		"src/core/area_maintenance/widgets/site_builder_status.ts": [
@@ -730,12 +724,7 @@
 		"src/core/media/ingest/companion_writes.ts": ["148c659fec78", "3225d00b0867", "a50d201ec7d9"],
 		"src/core/media/ingest/ingest_event.ts": ["6ec35176498c"],
 		"src/core/media/ingest/pdf_transcription.ts": ["54c81d86547f"],
-		"src/core/media/ingest/staged_files.ts": [
-			"2a482967f15f",
-			"2ab20825437b",
-			"8afcdf433e99",
-			"f54ec1114f63"
-		],
+		"src/core/media/ingest/staged_files.ts": ["2ab20825437b", "8afcdf433e99"],
 		"src/core/media/ingest/staged_image.ts": ["2f26823554da", "a19fc90dbfa2"],
 		"src/core/media/ingest/staged_name_record.ts": [
 			"50186b5dd570",

@@ -53,7 +53,7 @@
 		"src/core/area_maintenance/widgets/legacy_passwords.ts": 9,
 		"src/core/area_maintenance/widgets/lock_components.ts": 2,
 		"src/core/area_maintenance/widgets/make_backup.ts": 4,
-		"src/core/area_maintenance/widgets/media_control.ts": 12,
+		"src/core/area_maintenance/widgets/media_control.ts": 10,
 		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": 4,
 		"src/core/area_maintenance/widgets/move_common.ts": 9,
 		"src/core/area_maintenance/widgets/publication_api.ts": 5,
@@ -258,7 +258,7 @@
 	},
 	"summary": {
 		"files": 253,
-		"total": 1317
+		"total": 1315
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -590,14 +590,12 @@
 		"src/core/area_maintenance/widgets/media_control.ts": [
 			"4643cbc8445e",
 			"7aee993361bf",
-			"8092ad40a22f",
 			"993daf7fc5ad",
 			"993daf7fc5ad",
 			"993daf7fc5ad",
 			"993daf7fc5ad",
 			"9b282bb15958",
 			"bb138c5a1c9b",
-			"c4b6d0bf505b",
 			"c695329ec921",
 			"daa46196e792"
 		],
