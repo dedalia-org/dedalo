@@ -774,7 +774,8 @@ async function embed_speaker_groups( audio, sample_rate, chunks, options ) {
 * @param {Object} options
 * @param {Float32Array} options.audio - mono PCM at 16 kHz (decoded by the caller)
 * @param {number} [options.sample_rate=16000]
-* @param {string} [options.language='en'] - ISO 639-1 code
+* @param {string} options.language - the model's code of the language (lib/speech_language.js).
+*   Required: the runtime hears a run without one as English (RDA-1417)
 * @param {string} options.model - model id resolved by the catalog
 * @param {string} [options.device='auto'] - 'auto' | 'webgpu' | 'wasm'
 * @param {Object} [options.dtype] - per-model quantisation override
@@ -795,7 +796,7 @@ self.transcribe = async function( options ) {
 
 	const audio			= options.audio || options.audio_file;
 	const sample_rate	= options.sample_rate || REQUIRED_SAMPLE_RATE;
-	const language		= options.language || 'en';
+	const language		= options.language;
 	const model			= options.model;
 	const decode		= Object.assign({}, DEFAULT_DECODE, options.decode || {});
 	// Beam search is unsupported by the runtime (see DEFAULT_DECODE): a stale
@@ -810,6 +811,9 @@ self.transcribe = async function( options ) {
 	}
 	if (!model) {
 		throw new Error('No model was supplied to the transcriber');
+	}
+	if (!language) {
+		throw new Error('No language was supplied to the transcriber');
 	}
 
 	// 1. Plan the decode windows BEFORE loading the model: planning is cheap, and

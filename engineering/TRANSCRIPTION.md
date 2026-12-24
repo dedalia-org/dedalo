@@ -88,11 +88,17 @@ Notes that are not optional:
   engines rather than reimplemented.
 - **A poll that got no answer is not the end of a job**, for this engine and for
   `babel_transcriber`: a timeout, a dropped connection or a 5xx keeps the completion poll
-  waiting. It ends on a refused address, and for `babel_transcriber` also on 404 or 410.
+  waiting. It ends on a refused address and, for both engines, on **404 or 410**: the job no
+  longer exists. So the box answers `200` with `queued` from the moment it accepted the job,
+  and keeps a finished job until it has been collected.
+- The poll has no count of its own: it waits as long as the job's lane allows
+  (`DEDALO_JOB_DEADLINE_TRANSCRIPTION_S`), so a long interview is not given up half way.
 - A host name is tried at each of its vetted addresses in turn, so a recogniser that listens
   on IPv4 only answers under `localhost`.
-- The **audio is deleted** by the completion poll when the job ends, whichever
-  way it ends.
+- The **audio is deleted** from the engine's disk as soon as the submit settles, whether the
+  box accepted it, refused it or failed: the bytes travelled in the POST.
+- `language` is the code the speech models use, and is **empty** when they do not know the
+  recording's language (or it has none): detect it then, never assume one.
 - **The sidecar's job id never reaches the browser.** `automatic_transcription`
   hands the client a server-issued POLL HANDLE (`tools/tool_transcription/server/poll_handle.ts`)
   sealing the job id, the engine, the submitting user and the media record it was

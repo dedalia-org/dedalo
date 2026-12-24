@@ -190,7 +190,7 @@
             {
                 "id": 1,
                 "lang": "lg-nolan",
-                "value": "3.4.0"
+                "value": "3.4.1"
             }
         ],
         "dd1328": [
@@ -5687,6 +5687,391 @@
                         "lang": "lg-spa",
                         "name": "server_result_not_saved",
                         "value": "El transcriptor ha terminado, pero su resultado no se ha guardado. Este motor solo escribe en una transcripción vacía."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "cancelling",
+                        "value": "جارٍ الإلغاء..."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "cancelling",
+                        "value": "Cancel·lant..."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "cancelling",
+                        "value": "Wird abgebrochen..."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "cancelling",
+                        "value": "Ακύρωση..."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "cancelling",
+                        "value": "Cancelling..."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "cancelling",
+                        "value": "Bertan behera uzten..."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "cancelling",
+                        "value": "Annulation..."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "cancelling",
+                        "value": "Annullamento..."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "cancelling",
+                        "value": "रद्द गर्दै..."
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "cancelling",
+                        "value": "A cancelar..."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "cancelling",
+                        "value": "Cancelando..."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "transcription_cancelled",
+                        "value": "أُلغي النسخ. لم يُمسّ النص الموجود."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "transcription_cancelled",
+                        "value": "S'ha cancel·lat la transcripció. El text existent no s'ha tocat."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "transcription_cancelled",
+                        "value": "Die Transkription wurde abgebrochen. Der vorhandene Text blieb unverändert."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "transcription_cancelled",
+                        "value": "Η μεταγραφή ακυρώθηκε. Το υπάρχον κείμενο έμεινε ως έχει."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "transcription_cancelled",
+                        "value": "The transcription was cancelled. The existing text was left untouched."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "transcription_cancelled",
+                        "value": "Transkripzioa bertan behera utzi da. Lehendik zegoen testua ez da ukitu."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "transcription_cancelled",
+                        "value": "La transcription a été annulée. Le texte existant n'a pas été modifié."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "transcription_cancelled",
+                        "value": "La trascrizione è stata annullata. Il testo esistente non è stato toccato."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "transcription_cancelled",
+                        "value": "ट्रान्सक्रिप्शन रद्द गरियो। पहिलेको पाठ जस्ताको तस्तै छ।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "transcription_cancelled",
+                        "value": "A transcrição foi cancelada. O texto existente não foi alterado."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "transcription_cancelled",
+                        "value": "Se ha cancelado la transcripción. El texto existente no se ha tocado."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "saving_transcription",
+                        "value": "جارٍ حفظ النسخ..."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "saving_transcription",
+                        "value": "Desant la transcripció..."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "saving_transcription",
+                        "value": "Transkription wird gespeichert..."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "saving_transcription",
+                        "value": "Αποθήκευση της μεταγραφής..."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "saving_transcription",
+                        "value": "Saving the transcription..."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "saving_transcription",
+                        "value": "Transkripzioa gordetzen..."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "saving_transcription",
+                        "value": "Enregistrement de la transcription..."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "saving_transcription",
+                        "value": "Salvataggio della trascrizione..."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "saving_transcription",
+                        "value": "ट्रान्सक्रिप्शन सुरक्षित गर्दै..."
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "saving_transcription",
+                        "value": "A guardar a transcrição..."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "saving_transcription",
+                        "value": "Guardando la transcripción..."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "language_not_transcribable",
+                        "value": "نماذج الكلام في هذا المتصفح لا تعرف هذه اللغة"
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "language_not_transcribable",
+                        "value": "Els models de veu d'aquest navegador no coneixen aquesta llengua"
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "language_not_transcribable",
+                        "value": "Die Sprachmodelle dieses Browsers kennen diese Sprache nicht"
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "language_not_transcribable",
+                        "value": "Τα μοντέλα ομιλίας αυτού του περιηγητή δεν γνωρίζουν αυτή τη γλώσσα"
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "language_not_transcribable",
+                        "value": "The speech models of this browser do not know this language"
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "language_not_transcribable",
+                        "value": "Nabigatzaile honetako hizketa-ereduek ez dute hizkuntza hau ezagutzen"
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "language_not_transcribable",
+                        "value": "Les modèles vocaux de ce navigateur ne connaissent pas cette langue"
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "language_not_transcribable",
+                        "value": "I modelli vocali di questo browser non conoscono questa lingua"
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "language_not_transcribable",
+                        "value": "यस ब्राउजरका वाक् मोडेलहरूले यो भाषा चिन्दैनन्"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "language_not_transcribable",
+                        "value": "Os modelos de voz deste navegador não conhecem esta língua"
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "language_not_transcribable",
+                        "value": "Los modelos de voz de este navegador no conocen este idioma"
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "languages_unreadable",
+                        "value": "تعذرت قراءة قائمة اللغات، لذا لم يبدأ شيء. حاول مرة أخرى."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "languages_unreadable",
+                        "value": "No s'ha pogut llegir la llista de llengües i no s'ha començat res. Torna-ho a provar."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "languages_unreadable",
+                        "value": "Die Sprachenliste konnte nicht gelesen werden, daher wurde nichts gestartet. Versuchen Sie es erneut."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "languages_unreadable",
+                        "value": "Δεν ήταν δυνατή η ανάγνωση της λίστας γλωσσών, οπότε δεν ξεκίνησε τίποτα. Δοκιμάστε ξανά."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "languages_unreadable",
+                        "value": "The list of languages could not be read, so nothing was started. Try again."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "languages_unreadable",
+                        "value": "Ezin izan da hizkuntzen zerrenda irakurri, eta ez da ezer hasi. Saiatu berriro."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "languages_unreadable",
+                        "value": "La liste des langues n'a pas pu être lue ; rien n'a été lancé. Réessayez."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "languages_unreadable",
+                        "value": "Impossibile leggere l'elenco delle lingue, quindi non è stato avviato nulla. Riprova."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "languages_unreadable",
+                        "value": "भाषाहरूको सूची पढ्न सकिएन, त्यसैले केही सुरु गरिएन। फेरि प्रयास गर्नुहोस्।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "languages_unreadable",
+                        "value": "Não foi possível ler a lista de línguas, pelo que nada foi iniciado. Tente novamente."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "languages_unreadable",
+                        "value": "No se ha podido leer la lista de idiomas, así que no se ha iniciado nada. Vuelve a intentarlo."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "interrupted_other_recording",
+                        "value": "النسخ المتوقف يخص إصدارًا آخر من التسجيل: يبدأ هذا من البداية."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "interrupted_other_recording",
+                        "value": "La transcripció interrompuda és d'una altra versió de l'enregistrament: aquesta comença des del principi."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "interrupted_other_recording",
+                        "value": "Die unterbrochene Transkription gehört zu einer anderen Version der Aufnahme: Diese beginnt von vorn."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "interrupted_other_recording",
+                        "value": "Η μεταγραφή που διακόπηκε ανήκει σε άλλη έκδοση της ηχογράφησης: αυτή αρχίζει από την αρχή."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "interrupted_other_recording",
+                        "value": "The interrupted transcription belongs to another version of the recording: this one starts from the beginning."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "interrupted_other_recording",
+                        "value": "Etendako transkripzioa grabazioaren beste bertsio batena da: hau hasieratik hasten da."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "interrupted_other_recording",
+                        "value": "La transcription interrompue correspond à une autre version de l'enregistrement : celle-ci repart du début."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "interrupted_other_recording",
+                        "value": "La trascrizione interrotta appartiene a un'altra versione della registrazione: questa riparte dall'inizio."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "interrupted_other_recording",
+                        "value": "रोकिएको ट्रान्सक्रिप्शन रेकर्डिङको अर्को संस्करणको हो: यो सुरुदेखि सुरु हुन्छ।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "interrupted_other_recording",
+                        "value": "A transcrição interrompida pertence a outra versão da gravação: esta começa do início."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "interrupted_other_recording",
+                        "value": "La transcripción interrumpida es de otra versión de la grabación: esta empieza desde el principio."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "server_saved_edit_kept",
+                        "value": "حُفظ النسخ، لكن هذا المحرر يحوي تغييرات لك غير محفوظة، لذا ما زال يعرض نصك. إذا حفظتها فقد تحل محل النسخ؛ ويحتفظ به Time Machine."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "server_saved_edit_kept",
+                        "value": "La transcripció s'ha desat, però aquest editor té canvis teus sense desar i encara mostra el teu text. Si els deses poden substituir la transcripció; Time Machine la conserva."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "server_saved_edit_kept",
+                        "value": "Die Transkription wurde gespeichert, aber dieser Editor enthält nicht gespeicherte Änderungen von Ihnen und zeigt weiter Ihren Text. Wenn Sie sie speichern, können sie die Transkription ersetzen; Time Machine bewahrt sie auf."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "server_saved_edit_kept",
+                        "value": "Η μεταγραφή αποθηκεύτηκε, αλλά αυτός ο επεξεργαστής έχει δικές σας μη αποθηκευμένες αλλαγές και δείχνει ακόμη το κείμενό σας. Αν τις αποθηκεύσετε, μπορεί να αντικαταστήσουν τη μεταγραφή· το Time Machine τη διατηρεί."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "server_saved_edit_kept",
+                        "value": "The transcription was saved, but this editor holds changes of yours that are not saved, so it still shows your text. If you save them they can replace the transcription; Time Machine keeps it."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "server_saved_edit_kept",
+                        "value": "Transkripzioa gorde da, baina editore honek gorde gabeko zure aldaketak ditu, eta oraindik zure testua erakusten du. Gordetzen badituzu, transkripzioa ordezka dezakete; Time Machine-k gordetzen du."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "server_saved_edit_kept",
+                        "value": "La transcription a été enregistrée, mais cet éditeur contient des modifications à vous non enregistrées et affiche toujours votre texte. Si vous les enregistrez, elles peuvent remplacer la transcription ; Time Machine la conserve."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "server_saved_edit_kept",
+                        "value": "La trascrizione è stata salvata, ma questo editor contiene modifiche tue non salvate e mostra ancora il tuo testo. Se le salvi possono sostituire la trascrizione; Time Machine la conserva."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "server_saved_edit_kept",
+                        "value": "ट्रान्सक्रिप्शन सुरक्षित भयो, तर यस सम्पादकमा तपाईंका सुरक्षित नगरिएका परिवर्तनहरू छन्, त्यसैले यसले अझै तपाईंकै पाठ देखाउँछ। ती सुरक्षित गरेमा ट्रान्सक्रिप्शनको ठाउँ लिन सक्छन्; Time Machine ले यसलाई राख्छ।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "server_saved_edit_kept",
+                        "value": "A transcrição foi guardada, mas este editor tem alterações suas por guardar e ainda mostra o seu texto. Se as guardar, podem substituir a transcrição; o Time Machine conserva-a."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "server_saved_edit_kept",
+                        "value": "La transcripción se ha guardado, pero este editor tiene cambios tuyos sin guardar y sigue mostrando tu texto. Si los guardas pueden sustituir la transcripción; Time Machine la conserva."
                     },
                     {
                         "lang": "lg-ara",

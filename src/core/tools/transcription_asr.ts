@@ -22,6 +22,7 @@ import { segments_to_html as segmentsToHtml } from '../../../tools/tool_transcri
 import { DedaloError } from '../errors/index.ts';
 import { reportIssue } from '../errors/report_issue.ts';
 import { emit } from '../log/emit.ts';
+import { isEmptyDataItem } from '../resolve/data_item_emptiness.ts';
 import { readLockedComponentItems } from '../section_record/component_items.ts';
 import type { Principal } from '../security/permissions.ts';
 // The ONE transcript formatter, shared verbatim with the browser engine (plain
@@ -407,15 +408,19 @@ export interface TranscriptionDdo {
 }
 
 /**
- * PHP process_file guard: the target component's existing data in the target
- * lang is NEVER overwritten — the user must delete it before re-transcribing.
- * (PHP checks !empty($current_data[0]); any object item is non-empty in PHP,
- * so ANY item in the lang slice blocks the save.)
+ * The target component's existing text in the target lang is NEVER overwritten — the user
+ * must delete it before re-transcribing. EMPTY is the engine's own rule for a rich text
+ * (data_item_emptiness): a deleted text leaves its item behind, with no value, beside a
+ * language that holds one, and that item is not a transcription (RDA-949). A timecode or a
+ * tag alone IS content. The client's twin: tool_transcription.js holds_transcription.
  */
 export function hasExistingTranscription(items: readonly unknown[], lang: string): boolean {
 	return items.some(
 		(item) =>
-			item !== null && typeof item === 'object' && (item as { lang?: string }).lang === lang,
+			item !== null &&
+			typeof item === 'object' &&
+			(item as { lang?: string }).lang === lang &&
+			!isEmptyDataItem('rich_text', item),
 	);
 }
 
@@ -597,7 +602,7 @@ export interface TranscriptionPollOptions {
 	 * saveTranscriptionResult, which asks the write door itself).
 	 */
 	save: (input: TranscriptionPollSave) => Promise<TranscriptionSaveOutcome>;
-	/** PHP recurses forever every 4 s; we BOUND the loop (default ~30 min). */
+	/** A gate's bound. Production has none: the job's `signal` is what ends the wait. */
 	maxAttempts?: number;
 	intervalMs?: number;
 	sleep?: (ms: number) => Promise<void>;
@@ -615,8 +620,9 @@ export interface TranscriptionPollOptions {
  *   1 → no pid / no result file on the server: terminal, nothing to do;
  *   2 → still processing: sleep (PHP sleep(4)) and poll again;
  *   3 → done: process_file-equivalent save (guarded against overwrite).
- * Bounded: after maxAttempts the poll gives up LOUDLY (an error line + a
- * failed job record) — it never throws into the server.
+ * Bounded by the JOB: its lane deadline (DEDALO_JOB_DEADLINE_TRANSCRIPTION_S) and a stop both
+ * arrive as `signal`. A count of its own (450 polls, half an hour) gave up on every recording
+ * whose recognition took longer, and the operator's key did not move it (RDA-874).
  *
  * THE PROVIDER FOLLOWS THE ENGINE (audit 2026-08 §5.6). This defaulted to
  * `babelTranscriberStatusProvider` for every job, whatever engine had produced
@@ -660,7 +666,7 @@ export async function pollTranscriptionCompletion(
 		return { ok: false, msg };
 	}
 	const save = opts.save;
-	const maxAttempts = opts.maxAttempts ?? 450;
+	const maxAttempts = opts.maxAttempts ?? Number.POSITIVE_INFINITY;
 	const intervalMs = opts.intervalMs ?? 4000;
 	const sleep = opts.sleep ?? ((ms: number) => pauseUntilNextPoll(ms, opts.signal));
 

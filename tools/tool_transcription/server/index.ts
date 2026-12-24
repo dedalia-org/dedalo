@@ -54,6 +54,7 @@
 import { existsSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import langList from '../../../client/dedalo/core/common/js/lang.json';
 import { config } from '../../../src/config/config.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
@@ -111,7 +112,6 @@ import {
 } from '../../../src/core/model_store/model_store.ts';
 import { getModelByTipo, relatedTipoByModel } from '../../../src/core/ontology/resolver.ts';
 import { filterItemsByLang } from '../../../src/core/resolve/component_data.ts';
-import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { readStoredComponentItems } from '../../../src/core/section_record/component_items.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
 import {
@@ -140,6 +140,7 @@ import {
 	type TranscriberProvider,
 	type TranscriberStatusProvider,
 } from '../../../src/core/tools/transcription_asr.ts';
+import { speech_language } from '../transcribers/lib/speech_language.js';
 import { bindingMatches, issuePollHandle, readPollHandle } from './poll_handle.ts';
 
 export interface MediaDdo {
@@ -552,7 +553,7 @@ export async function automaticTranscription(
 			quality,
 			audioUrl,
 			audioPath,
-			langTld2: getAlpha2FromCode(sourceLang) ?? '',
+			langTld2: speech_language(langList, sourceLang) ?? '', // '': the box detects it (RDA-1417)
 			userId: ctx.userId,
 			entityName: config.entity,
 		});
@@ -645,8 +646,8 @@ function isBackgroundSaveRefusal(error: unknown): error is DedaloError {
  * check_background_transcriber_status). Runs under the background executor;
  * reads its whole world from the options captured at enqueue time.
  *
- * THE SAVE RE-GATES (closure Step 3, TOOLS-3). The poll runs for up to half an
- * hour after the enqueue; the grant that admitted the enqueue may be revoked in
+ * THE SAVE RE-GATES (closure Step 3, TOOLS-3). The poll runs for as long as the lane's
+ * deadline allows (hours); the grant that admitted the enqueue may be revoked in
  * between. So the save seam resolves the principal AFRESH and re-runs the write
  * door on the transcription target immediately before the write — a refusal is
  * the job's terminal state (nothing written), never a silent pass.

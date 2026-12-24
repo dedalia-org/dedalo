@@ -230,6 +230,21 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 		expect(existsSync(wavPath)).toBe(false);
 	});
 
+	test('RDA-1417: the box is told the language of the recording, or none — never another', async () => {
+		const told: Record<string, string> = {};
+		for (const lang of ['lg-spa', 'lg-hun', 'lg-aar']) {
+			placeWav();
+			const { seams } = seamsWith(async (req) => {
+				told[lang] = req.langTld2;
+				return { ok: true, pid: 'zz-job-2', msg: 'ok' };
+			});
+			const ctx = contextFor();
+			ctx.options.source_lang = lang;
+			await automaticTranscription(ctx, seams);
+		}
+		expect(told).toEqual({ 'lg-spa': 'es', 'lg-hun': 'hu', 'lg-aar': '' });
+	});
+
 	// G2-R6: the grammar refused `/`, so every model the tool ships was refused.
 	test('every model name the shipped register declares is accepted; an unsafe or oversized one is not', async () => {
 		const register = JSON.parse(

@@ -14,7 +14,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import langList from '../../client/dedalo/core/common/js/lang.json';
+import { INSTALL_LANG_CODES } from '../../src/core/install/lang_catalog.ts';
 import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
+import { getAlpha2FromCode } from '../../src/core/resolve/lang_names.ts';
 import { packIpv6 } from '../../src/core/security/ip_address.ts';
 import {
 	nat64DiscoveryState,
@@ -26,6 +30,10 @@ import {
 	localAsrStatusProvider,
 	privateTranscriberHostsAllowed,
 } from '../../src/core/tools/transcription_local_asr.ts';
+import {
+	MODEL_LANGUAGES,
+	speech_language,
+} from '../../tools/tool_transcription/transcribers/lib/speech_language.js';
 
 /**
  * The exemption is read through the config chain. "Unset" is PINNED to '' — never
@@ -491,5 +499,55 @@ describe('localAsrStatusProvider', () => {
 		} finally {
 			restore();
 		}
+	});
+});
+
+/**
+ * RDA-1417. The code a recogniser is given. The vendored runtime hears a run without a code as
+ * English and throws on one it does not know, so the tool's table must be the runtime's own.
+ */
+describe('the language a recogniser is told', () => {
+	test('the codes the tool takes are the ones the vendored runtime knows', async () => {
+		const runtime = await Bun.file(
+			join(import.meta.dir, '../../vendor/transformers/dist/transformers.js'),
+		).text();
+		const table = runtime.match(/var WHISPER_LANGUAGES = \[([\s\S]*?)\n\];/)?.[1] ?? '';
+		const codes = [...table.matchAll(/\["([a-z]+)", "/g)].map((match) => match[1] as string);
+		expect(codes.length, 'the runtime table was not found').toBeGreaterThan(90);
+		expect([...MODEL_LANGUAGES].sort()).toEqual(codes.sort());
+	});
+
+	test('every language the engine has a two-letter code for keeps it', () => {
+		const engine = Object.fromEntries(
+			langList.map(({ dd_lang }) => [dd_lang, getAlpha2FromCode(dd_lang)]),
+		);
+		// the recogniser knows fewer languages than ISO 639-1 has codes for
+		const known = Object.entries(engine).filter(
+			([, code]) => code !== null && [...MODEL_LANGUAGES].includes(code),
+		);
+		expect(known.length).toBeGreaterThan(15);
+		for (const [lang, code] of known) {
+			expect(speech_language(langList, lang), lang).toBe(code);
+		}
+	});
+
+	test('every language the installer offers can be transcribed', () => {
+		// lg-chi is not in lang.json (it says lg-zho): a Chinese installation was refused
+		for (const lang of INSTALL_LANG_CODES) {
+			expect(speech_language(langList, lang), lang).not.toBeNull();
+		}
+		expect(speech_language(langList, 'lg-chi')).toBe('zh');
+	});
+
+	test('languages lang.json lacks or spells otherwise, and the ones no model knows', () => {
+		expect(speech_language(langList, 'lg-yor')).toBe('yo');
+		expect(speech_language(langList, 'lg-swa')).toBe('sw');
+		expect(speech_language(langList, 'lg-nob')).toBe('no'); // lang.json: nb
+		expect(speech_language(langList, 'lg-jav')).toBe('jw'); // lang.json: jv
+		expect(speech_language(langList, 'lg-hun')).toBe('hu'); // the server submit sent '' for it
+		// known to lang.json, not to a model: null, never a substitute
+		expect(speech_language(langList, 'lg-aar')).toBeNull();
+		expect(speech_language(langList, 'lg-nolan')).toBeNull();
+		expect(speech_language(null, 'lg-spa')).toBeNull();
 	});
 });

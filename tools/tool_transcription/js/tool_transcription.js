@@ -80,6 +80,7 @@
 	import { instance_scope } from '../../../core/common/js/lifecycle.js'
 	import { render_tool_transcription } from './render_tool_transcription.js'
 	import { parse_transcript, segments_to_html, tc_to_seconds } from '../transcribers/lib/paragraphs.js'
+	import { speech_language } from '../transcribers/lib/speech_language.js'
 	import { ui } from '../../../core/common/js/ui.js'
 	import { tr } from '../../../core/common/js/tr.js'
 	import { installed_answer, MODEL_STATES, model_state_of } from './transcription_report.js'
@@ -588,6 +589,32 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 
 	const self = this
 
+	// THE RUN, from the press to its end: what a Cancel is written on (abort_transcription).
+	// The worker exists only for the last part of it (RDA-1371).
+	const run = { cancelled : false }
+	self.transcription_run = run
+	try {
+		return await run_browser_engine(self, options, run)
+	} finally {
+		if (self.transcription_run===run) {
+			self.transcription_run = null
+		}
+	}
+}//end automatic_transcription
+
+
+
+/**
+* RUN_BROWSER_ENGINE
+* The body of automatic_transcription, over one run.
+* @param {Object} self - the tool_transcription instance
+* @param {Object} options - automatic_transcription's
+* @param {{cancelled:boolean}} run - looked at after every wait until the worker has the
+*   audio: from then on the worker itself hears the cancel
+* @returns {Promise<Array|boolean>} automatic_transcription's
+*/
+const run_browser_engine = async function(self, options, run) {
+
 	// options
 		const transcriber_quality	= options.transcriber_quality
 		const nodes					= options.nodes
@@ -598,6 +625,11 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 	// with the render layer, which reads the same store to announce an
 	// interrupted run before the button is pressed).
 		const resume_id = partial_id( self, source_lang )
+
+	// The recording this run transcribes, by the record's own facts and (once decoded) by
+	// its samples: a partial is resumed over the SAME recording only (RDA-1063).
+		const recording = recording_id( self.media_component )
+		let audio_print = null
 
 	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
 	// this generates a call as my_tool_name::my_function_name(options)
@@ -641,24 +673,20 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		const save_partial = async function( segments ) {
 
 			const stored	= await data_manager.get_local_db_data( resume_id, 'status' )
-			const partials	= read_partials( stored )
+			// what read_partials no longer offers (too old, another recording) is not
+			// written back either: the store cannot grow a slot per model forever
+			const partials	= read_partials( stored, recording )
 			const now		= Date.now()
 
 			if (Array.isArray(segments) && segments.length>0) {
-				partials[transcriber_quality] = { segments: segments, updated: now }
+				partials[transcriber_quality] = {
+					segments	: segments,
+					updated		: now,
+					recording	: recording,
+					audio		: audio_print
+				}
 			} else {
 				delete partials[transcriber_quality]
-			}
-
-			// A partial is recognised speech from an interrupted run; past
-			// PARTIAL_MAX_AGE the recording has moved on and splicing it into new
-			// work would be worse than starting over. Dropped on write, so the
-			// store cannot grow a slot per model forever.
-			for (const model in partials) {
-				const updated = partials[model].updated || 0
-				if (updated>0 && (now - updated)>PARTIAL_MAX_AGE) {
-					delete partials[model]
-				}
 			}
 
 			data_manager.set_local_db_data({
@@ -778,6 +806,26 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		}
 
 	/**
+	* ENDED_BY_CANCEL
+	* The archivist pressed Cancel before the worker had the audio: nothing was
+	* recognised, nothing is written, and the run says so.
+	* @returns {boolean} true when the run ends here
+	*/
+		const ended_by_cancel = function() {
+			if (run.cancelled!==true) {
+				return false
+			}
+			panel.report({
+				phase		: 'done',
+				severity	: 'warning',
+				message		: self.get_tool_label('transcription_cancelled')
+					|| 'The transcription was cancelled. The existing text was left untouched.'
+			})
+			end_run()
+			return true
+		}
+
+	/**
 	* PAGE_CLEANUP
 	* Delete the server-side WAV when the tool WINDOW is closed mid-job.
 	*
@@ -840,6 +888,24 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 			})
 		}
 
+	// The language the model is told the recording is in, settled BEFORE anything is
+	// prepared. Never a substitute (RDA-1417): a recording announced as English comes back
+	// as English-looking text over the existing transcription.
+		const json_langs	= self.json_langs || await get_json_langs() || []
+		const lang			= speech_language( json_langs, source_lang )
+		if (lang===null) {
+			set_message(
+				json_langs.length<1
+					? (self.get_tool_label('languages_unreadable') || 'The list of languages could not be read, so nothing was started. Try again.')
+					: `${self.get_tool_label('language_not_transcribable') || 'The speech models of this browser do not know this language'}: ${get_lang_label(source_lang)}`,
+				{ detail: `lang: ${source_lang}` }
+			)
+			return false
+		}
+		if (ended_by_cancel()) {
+			return false
+		}
+
 	// Server-side audio preparation. Long, because a large video has to be
 	// re-encoded before anything can be transcribed.
 	//
@@ -862,6 +928,12 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		// envelope v2: the payload is the media URL of the prepared WAV; a refusal
 		// carries the coded, translated error and no payload at all.
 		const audio_url = request_failed(response) ? null : response_data(response)
+		if (run.cancelled===true && audio_url) {
+			delete_audio()
+		}
+		if (ended_by_cancel()) {
+			return false
+		}
 		if (!audio_url) {
 			set_message(
 				(request_failed(response) ? error_text(response.error) : '')
@@ -874,18 +946,6 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 		// From here a WAV of the interview exists on the server: arm the unload
 		// hook so even a closed window deletes it.
 		window.addEventListener('pagehide', page_cleanup)
-
-	// Map the Dédalo lang tag ('lg-spa') to the ISO 639-1 code ('es') the model
-	// takes as its language hint.
-		const json_langs	= self.json_langs || await get_json_langs() || []
-		const lang_obj		= json_langs.find(item => item.dd_lang===source_lang)
-		const lang			= lang_obj ? lang_obj.tld2 : 'en'
-		if (json_langs.length<1) {
-			console.error('Error. Expected array of json_langs but empty result is obtained :', json_langs);
-		}
-		if(SHOW_DEBUG===true) {
-			console.log('Automatic_transcription source lang:', lang);
-		}
 
 	// Where the browser may load the model from. The browser cannot read the
 	// install's configuration, so it asks: the store URL, whether a public hub is
@@ -959,8 +1019,15 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 	// slot. Another model's partial is left exactly where it is: the readiness
 	// line offered the choice before this point (see refresh_readiness), and a
 	// run that was not told to take it does not get to destroy it.
-		const stored_partials	= read_partials( await data_manager.get_local_db_data( resume_id, 'status' ) )
-		const resume			= stored_partials[transcriber_quality] || null
+		const stored_partials	= read_partials( await data_manager.get_local_db_data( resume_id, 'status' ), recording )
+		const interrupted		= stored_partials[transcriber_quality] || null
+
+		if (run.cancelled===true) {
+			delete_audio()
+		}
+		if (ended_by_cancel()) {
+			return false
+		}
 
 	// The worker. Held on the instance so the cancel button can reach it.
 		const transcribe_worker = new Worker(
@@ -1027,6 +1094,10 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 			save_partial( undefined )
 
 			if (!Array.isArray(segments) || segments.length===0) {
+				if (ended_by_cancel()) {
+					resolve( false )
+					return
+				}
 				// A WARNING, not an error: nothing failed — there was simply no
 				// speech, and the existing text was deliberately left alone.
 				panel.report({
@@ -1222,6 +1293,29 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 			}
 			const audio_chanel	= audio_data.getChannelData(0)
 
+			// a Cancel pressed while the audio was read or decoded: the worker has
+			// nothing to stop yet, and would forget an abort that comes first
+			if (run.cancelled===true) {
+				retire_worker()
+				delete_audio()
+				ended_by_cancel()
+				resolve( false )
+				return
+			}
+
+			// THE SAME RECORDING, or the interrupted work is another one's: its text
+			// would be saved as this one's first minutes (RDA-1063)
+			audio_print		= audio_fingerprint( audio_chanel )
+			const resume	= interrupted && interrupted.audio===audio_print ? interrupted : null
+			if (interrupted && !resume) {
+				panel.report({
+					phase		: 'audio',
+					severity	: 'warning',
+					message		: self.get_tool_label('interrupted_other_recording')
+						|| 'The interrupted transcription belongs to another version of the recording: this one starts from the beginning.'
+				})
+			}
+
 			transcribe_worker.postMessage(
 				{
 					action	: 'transcribe',
@@ -1253,8 +1347,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 			resolve( false )
 		}
 	});
-
-}//end automatic_transcription
+}//end run_browser_engine
 
 
 
@@ -1387,8 +1480,58 @@ export const PARTIAL_MAX_AGE = 14 * 24 * 3600 * 1000
 
 
 /**
+* RECORDING_ID
+* Which recording the media component holds, from what the record says of its original (and
+* retouched) file: name, upload date, size and time. Replacing the file changes it, so the
+* text of the replaced recording is neither offered nor resumed (RDA-1063).
+* @param {Object} media_component - component_av
+* @returns {string}
+*/
+export const recording_id = function( media_component ) {
+
+	const item	= media_component?.data?.entries?.[0] || {}
+	const files	= (item.files_info || [])
+		.filter(file => ['original', 'modified'].includes(file.quality) && file.file_exist===true)
+		.map(file => [file.file_name, file.file_size, file.file_time?.timestamp])
+
+	return JSON.stringify([
+		item.original_file_name,
+		item.original_upload_date,
+		item.modified_file_name,
+		item.modified_upload_date,
+		files
+	])
+}//end recording_id
+
+
+
+/**
+* AUDIO_FINGERPRINT
+* The decoded recording itself, as a short word: its length and 4096 samples spread over it.
+* The record's facts (recording_id) are those the tool read when it opened; this is the audio
+* the worker is about to get.
+* @param {Float32Array} samples - 16 kHz mono
+* @returns {string}
+*/
+export const audio_fingerprint = function( samples ) {
+
+	const step	= Math.max(1, Math.floor(samples.length / 4096))
+	let hash	= 0x811c9dc5 // FNV-1a over the 16-bit values
+	for (let i = 0; i < samples.length; i += step) {
+		hash = Math.imul(hash ^ (Math.round(samples[i] * 32768) & 0xffff), 0x01000193) >>> 0
+	}
+
+	return `${samples.length}_${hash}`
+}//end audio_fingerprint
+
+
+
+/**
 * READ_PARTIALS
-* The saved partials, ONE SLOT PER MODEL, as `{[model]: {segments, updated}}`.
+* The saved partials that may still be continued, ONE SLOT PER MODEL, as
+* `{[model]: {segments, updated, recording, audio}}`. THE one reader (the readiness line, the
+* run, the writer): a slot older than PARTIAL_MAX_AGE, or of another recording — one that
+* does not say which, included — is not offered (RDA-1063).
 *
 * (!) PER MODEL, and this is the whole point of the shape. The store used to be a
 * single slot — `{segments, model}` — and the resume was gated on
@@ -1398,39 +1541,22 @@ export const PARTIAL_MAX_AGE = 14 * 24 * 3600 * 1000
 * window one of a `medium` run, before anything could ask. A slot per model means
 * the two coexist and the choice stays the archivist's.
 *
-* Legacy records (the single slot) are migrated on read, so an interrupted run
-* from before this change is still offered.
-*
 * @param {Object} stored - the raw local_db record, or null
-* @returns {Object} model → {segments, updated}; empty when there is nothing
+* @param {string} recording - recording_id of the media component now
+* @returns {Object} model → slot; empty when there is nothing
 */
-export const read_partials = function( stored ) {
+export const read_partials = function( stored, recording ) {
 
-	if (!stored) {
-		return {}
-	}
-
-	// the current shape
-	if (stored.partials && typeof stored.partials==='object') {
-		const out = {}
-		for (const model in stored.partials) {
-			const entry = stored.partials[model]
-			if (entry && Array.isArray(entry.segments) && entry.segments.length>0) {
-				out[model] = entry
-			}
-		}
-		return out
-	}
-
-	// the legacy single slot
-	if (typeof stored.model==='string' && stored.model!=='' && Array.isArray(stored.segments) && stored.segments.length>0) {
-		return {
-			[stored.model] : { segments: stored.segments, updated: stored.updated || 0 }
+	const oldest	= Date.now() - PARTIAL_MAX_AGE
+	const out		= {}
+	for (const [model, entry] of Object.entries(stored?.partials || {})) {
+		const continues = entry?.recording===recording && entry.updated>=oldest
+		if (continues && Array.isArray(entry.segments) && entry.segments.length>0) {
+			out[model] = entry
 		}
 	}
 
-
-	return {}
+	return out
 }//end read_partials
 
 
@@ -1735,18 +1861,23 @@ tool_transcription.prototype.has_transcription_text = function() {
 
 
 
+// What the editor leaves behind when a text is deleted: the engine's emptiness rule of a
+// rich text (src/core/resolve/data_item_emptiness.ts RICH_TEXT_GHOSTS).
+const EMPTY_TEXTS = ['', '<p></p>', '<p> </p>', '<br data-mce-bogus="1">']
+
 /**
 * HOLDS_TRANSCRIPTION
 * Is there ANYTHING in the shown language's item, tags alone included? The rule of
 * the server engine's save, which only fills an EMPTY language (hasExistingTranscription,
-* src/core/tools/transcription_asr.ts). An unsettled read counts, as above.
+* src/core/tools/transcription_asr.ts; gate: tool_transcription.test.ts compares the two).
+* An unsettled read counts, as above.
 * @returns {boolean}
 */
 tool_transcription.prototype.holds_transcription = function() {
 
 	const shown = this.shown_transcription()
 
-	return !shown.settled || shown.value!==''
+	return !shown.settled || !EMPTY_TEXTS.includes(shown.value.trim())
 }//end holds_transcription
 
 
@@ -2280,17 +2411,22 @@ tool_transcription.prototype.regroup_paragraphs = function(options) {
 * segment recognised so far, which then travels the normal path into the text
 * component. Terminating the worker outright would throw that away.
 *
+* Before the worker has the audio (it is being prepared, read or decoded) there is nothing
+* to stop yet: the cancel is written on the run, which ends at its next step with nothing
+* saved (RDA-1371).
+*
 * @returns {boolean} true when there was something to cancel
 */
 tool_transcription.prototype.abort_transcription = function() {
 
 	const self = this
 
-	if (!self.transcribe_worker) {
+	if (!self.transcription_run) {
 		return false
 	}
 
-	self.transcribe_worker.postMessage({ action: 'abort' })
+	self.transcription_run.cancelled = true
+	self.transcribe_worker?.postMessage({ action: 'abort' })
 
 	return true
 }//end abort_transcription

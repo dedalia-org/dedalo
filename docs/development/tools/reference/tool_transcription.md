@@ -41,7 +41,7 @@ Permission gating: the write/read target for each action is a nested `media_ddo`
 Two transcription paths, chosen by the configured engine's `type`:
 
 - `type: "browser"` (default, e.g. the `local` engine) → `automatic_transcription()` (client) spins up `transcribers/browser_whisper/browser_whisper.js` as a Web Worker (Transformers.js Whisper), first calls the server `create_transcribable_audio_file` action to get the 16 kHz WAV URL, fetches it **from the web server** (never through the engine — see `engineering/TRANSCRIPTION.md`; a media host on another origin must allow CORS), decodes it via `AudioContext`, **transfers** the channel data to the worker, streams progress into the UI and, on `end`, formats the returned segments into paragraphs and `set_value`s them into the text area. `delete_transcribable_audio_file` fires on EVERY exit path — success, error, cancel — because the temporary WAV is a copy of the interview. Partial results are persisted in the local `status` store (see *Interrupting a browser run* below), so a closed window resumes instead of restarting.
-- `type: "server"` → `automatic_transcription_server()` (client) sends the `automatic_transcription` action, stores the returned `pid` in the local status DB, and polls `check_server_transcriber_status` every ~4 s until the server reports done, then refreshes the text component. Two providers sit behind it: `babel_transcriber` (external service, fetches a public media URL — stub-verified only) and `local_whisper` (the institution's own recognition box, POSTed the audio bytes; see `engineering/TRANSCRIPTION.md`).
+- `type: "server"` → `automatic_transcription_server()` (client) sends the `automatic_transcription` action, stores the returned `pid` and `background_job_id` in the local status DB, and every ~4 s asks both: `check_server_transcriber_status` (is the transcriber still working?) and `get_background_job_status` (was the text **saved**?). The second is the result: when that job ends, the tool reports whether the text was written and refreshes the text component — unless the editor holds changes not saved yet, which it keeps and says so. Every window that follows the run gets the outcome, whichever saw the end first. Two providers sit behind it: `babel_transcriber` (external service, fetches a public media URL — stub-verified only) and `local_whisper` (the institution's own recognition box, POSTed the audio bytes; see `engineering/TRANSCRIPTION.md`).
 
 #### The browser recognition pipeline
 
@@ -116,14 +116,16 @@ reading together because each one covers a gap the others leave:
 1. **A slot per model.** Every completed window is persisted to the local
    `status` store under `partial_id(self)` — one key per record AND per
    component, so two transcriptions open at once cannot overwrite each other. The
-   record is `{partials: {<model>: {segments, updated}}}`: keyed BY MODEL, because
+   record is `{partials: {<model>: {segments, updated, recording, audio}}}`: keyed BY MODEL, because
    a single slot meant the next run's first completed window destroyed the
    previous one — an hour recognised under one quality died at window one of
    another, before anything could ask. Writes are read-modify-write per window
-   (a second tool window on the same record must not erase the first's slots),
-   records in the older single-slot shape are migrated on read, and slots older
-   than `PARTIAL_MAX_AGE` (14 days) are dropped on write so the store cannot grow
-   a slot per model forever. A finished run clears only its own slot.
+   (a second tool window on the same record must not erase the first's slots).
+   `read_partials()` is the one reader: it answers no slot older than
+   `PARTIAL_MAX_AGE` (14 days), and none of another recording — `recording` is the
+   original file's name, size and time (`recording_id()`), so replacing the file
+   retires the text of the old one. The run also compares `audio`, a fingerprint
+   of the decoded samples, before it resumes. A finished run clears only its own slot.
 2. **The readiness line reads that store.** Before the button is pressed, not
    after — the defect this fixed was not a lost transcript but an unannounced
    one: the store was read in a single place, inside the run, so the archivist
@@ -139,6 +141,16 @@ reading together because each one covers a gap the others leave:
    both `end_run` and `delete_audio`, because the success path resolves straight
    to the caller without passing through `end_run`. The browser ignores any
    custom text, so there is no string to translate here.
+
+**Cancel** works from the press on. While the audio is prepared or read there is no
+worker to stop: the run ends at its next step, deletes the temporary audio and writes
+nothing. Once the worker has the audio it finishes the stretch it is on, and what was
+recognised is saved.
+
+**The language** is settled first. `speech_language()` (`transcribers/lib/speech_language.js`,
+shared with the server submit) gives the code of the speech models; a language they do not
+know, or a language list that could not be read, stops the run before the audio is prepared.
+It is never replaced by another language.
 
 The **server** engine deliberately has none of this: the job runs on the
 transcriber, the PID is in the local status store, and `get_server_status()` is
@@ -166,7 +178,7 @@ Styling: `css/tool_transcription.less`.
 
 | Action | Gate | Key options it reads |
 | --- | --- | --- |
-| `automatic_transcription` | write door, write/2 on `transcription_ddo` (component REQUIRED) + read/1 on `media_ddo`; the background save re-gates write/2 | `source_lang` (`lg-…`), `transcription_ddo` `{component_tipo, section_id, section_tipo}` (where the text is written), `media_ddo` `{…}` (source AV), `transcriber_engine`, `transcriber_quality`, `config` (optional) |
+| `automatic_transcription` | write door, write/2 on `transcription_ddo` (component REQUIRED) + read/1 on `media_ddo`; the background save re-gates write/2 | `source_lang` (`lg-…`), `transcription_ddo` `{component_tipo, section_id, section_tipo}` (where the text is written), `media_ddo` `{…}` (source AV), `transcriber_engine`, `transcriber_quality`, `config` (optional). Answers `data.pid` (the poll handle) and `background_job_id` (the job that saves, see the note below) |
 | `create_transcribable_audio_file` | write door, read/1 on `media_ddo` (section, component, record) — the WAV is a derivative of the AV, the level every WAV-deriving path asks — with the SECTION at write/2: the WAV is one shared file per record | `media_ddo` `{component_tipo, section_id, section_tipo}` — builds the temporary `audio_tr` WAV/16 kHz/mono and returns its URL |
 | `delete_transcribable_audio_file` | write door, read/1 on `media_ddo` with the SECTION at write/2 — the same level as its creation: deleting the one shared WAV affects every other user of the record, so a read-only viewer may not | `media_ddo` `{…}` — hard-deletes the `audio_tr` file |
 | `check_server_transcriber_status` | write door, read/1 on `media_ddo` — unconditional, before validation — then the POLL HANDLE: `pid` must be the handle `automatic_transcription` issued to this user for this record | `media_ddo`, `pid` (the handle) — polls the handle's job on the handle's engine and answers `{status, msg?}` only; a handle that does not verify or belongs to another user or record answers `{status: 1}` without polling anything. `transcriber_engine` is no longer read |
@@ -175,6 +187,7 @@ Styling: `css/tool_transcription.less`.
 Notes:
 
 - `get_text_from_pdf` is not implemented on this engine (SEC-024 record-scope concerns) — use [tool_pdf_extractor](index.md).
+- **Finished is not saved.** `background_job_id`, beside `data` in the answer of `automatic_transcription`, names the job that writes the text. Ask it with the action `get_background_job_status` (`options: {background_job_id}`): `running`; `done` = the text was written; `error` or `stopped` = it was not, and `error` says why (the language already held text, the write grant was revoked, the transcriber failed). The job is answered to its owner and to global administrators. `tool.job_not_found` means the server no longer knows it (it was restarted, or the job ended long ago): read the text component to know. The key is absent when no job was scheduled: nothing will be saved.
 - The internal completion poll (`check_background_transcriber_status`) is the only entry in `backgroundRunnable`; it is not itself callable from the client (absent from `apiActions`) and is scheduled only by `automatic_transcription` itself. None of the five client-facing actions run through the background executor: the remote-ASR submit returns immediately with a job PID and the completion poll runs detached, while the browser-Whisper path runs entirely in the user's browser.
 - Engine names and models come from the tool config (`getToolConfig('tool_transcription')` — same dd996/dd1633 resolution as every other tool). The shipped default declares two engines: `local` (browser) and `local_whisper` (the institution's own recognition box), plus a `transcriber_quality` **catalog** whose entries carry `tier`, `languages`, `size_mb`, `requires` (`webgpu` models are disabled when the user picks the compatible device) and `dtype`. Default: `large_turbo` — near large-v3 accuracy with far fewer repetition loops. A server-type engine needs its `uri`/`key` in `transcriber_config`; for `local_whisper` on a LAN address, also `DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS=true`.
 - Model WEIGHTS for the browser engine come from the install's own model store (`/dedalo/ai_models/`, `DEDALO_AI_MODEL_STORE`) and the runtime from the client-lib registry — never a CDN or a public hub. Seeding has two doors, one downloader (`src/core/model_store/model_fetch.ts`): the operator CLI `scripts/fetch_ai_models.ts`, and the `download_model` action — global-admin-only, catalog names only (the id becomes a hub URL and a store directory), run as a background job while the client polls `get_model_sources` until the model reports installed. See `engineering/TRANSCRIPTION.md`.
@@ -238,9 +251,10 @@ const rqo = {
 data_manager.request({ body: rqo, retries: 1, timeout: 3600 * 1000 })
 // → response.data.pid — an OPAQUE poll handle (not the transcriber's job id): it is
 //   bound to this user, this engine and this recording, and sealed per server process.
-//   The client polls check_server_transcriber_status with it every ~4s until the job
-//   completes, while a detached server-side poll writes the finished transcript back
-//   automatically (the status poll never returns the text itself)
+//   check_server_transcriber_status with it says how the TRANSCRIBER is doing, never
+//   the text and never whether it was saved
+// → response.background_job_id — the detached job that writes the transcript. Ask
+//   get_background_job_status {background_job_id}: only its 'done' means the text was saved
 ```
 
 `build_subtitles_file()` generates the VTT file once a transcript is ready:
