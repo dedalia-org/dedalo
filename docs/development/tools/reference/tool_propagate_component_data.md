@@ -20,7 +20,7 @@ Use it when: the same component value must be set, appended, or removed across a
 
 **Server** (`tools/tool_propagate_component_data/server/{index,propagate}.ts`) — a single action, `propagate_component_data`, runs the whole batch:
 
-1. Validates the required options and the `action` value (`replace` | `delete` | `add`).
+1. Validates the required options and the `action` value (`replace` | `delete` | `add`). A `total` that is missing, negative or not a whole number is refused (`request.invalid_options`): without it the check of step 6 could not be made.
 2. **Permission gate — the write door:** `apiActions` declares `permission: null` here because the target is a `(section_tipo, component_tipo)` **pair with no single record**, and the request carries the component side of that pair under `component_tipo`, not `tipo` — the field name the declarative `tipo` gate kind reads. The handler therefore asks the shared write door itself: `authorizeSectionTarget` up front (read on the section — the section floor, level 1 — then write, level 2, on the pair), so a caller with no access to the section is refused before any record is searched, even when it holds a grant on the component; then, for every matched row, `authorizeRecordAccess` (write, level 2, section floor 1, the dd128-aware pair, the write scope), whose grant addresses that row's save. A refused row is reported in `errors` (`out of the user scope` / `no write permission …` / `invalid record address (…)`) and never written; the batch goes on.
 3. **Section membership:** a level is not membership — a global administrator holds level 3 on every component — so the handler also refuses, before the search and the bulk-process record, a `component_tipo` the declared `section_tipo` does not store (`assertSectionStoresTipo`, `src/core/section/record/stored_members.ts`): written, it would land in every matched record as a hidden key that no form, list or publication reads. The save door asks the same of each matched row's own section, so a row the SQO reaches in a section that does not store the component is reported in `errors` (`'<tipo>' is not a component of section '<section>' — nothing was written`) and never written.
 4. Drops the item `id` of every item of `propagate_data_value` (`propagatedItems`, `propagate.ts`): the client composes the value on the open record and sends that record's ids, and an item id is an address inside one record. Matching is then by value (or by locator for relations), an unchanged item keeps the id the target record holds it under, also when it moves in the list — with any dataframe frame paired to it — and a new item takes an id of its own. Resolves the component model; refuses a **derived** model outright (`isDerivedModel` — e.g. `component_relation_children`: it stores nothing, so the stored region would be leftover bytes and the write would re-parent every real child missing from them), before the search and the bulk-process record; refuses `add` for mono-value components (the `COMPONENTS_WITH_RELATIONS`/monovalue set defined in `propagate.ts`).
@@ -55,7 +55,7 @@ Key options read by `propagate_component_data`:
 | `section_tipo` | string (req.) | Target section. Used for the write gate and component resolution. |
 | `component_tipo` | string (req.) | The component to write. Model resolved via the ontology resolver. |
 | `action` | string (req.) | `replace` \| `delete` \| `add`. Any other value is refused. |
-| `lang` | string (req.) | Language the data is read/written in. |
+| `lang` | string (opt.) | Language the data is read/written in. Defaults to `lg-nolan`. |
 | `propagate_data_value` | mixed | The value to propagate. For replace: the full new value. For add/delete: the item(s) to append/remove (cast to array; delete on relations matches by `section_tipo`+`section_id` locator). Item ids are ignored. Its length is charged to the request's work budget at admission (`request.budget_exceeded`). Optional for delete-nothing/replace-with-empty. |
 | `sqo` | object (req.) | The selection to act on. Server forces the full result set (no limit/offset). |
 | `total` | int (req.) | Record count the client saw. Server aborts if its match count **exceeds** this (anti-drift security check). |
@@ -68,7 +68,7 @@ Response: envelope v2 `{ ok: true, request_id, data: { summary, errors, errors_t
 
 `tools/tool_propagate_component_data/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_propagate_component_data`; `dd1327` version (`2.0.4`); `dd1328` minimum Dédalo version (`6.2.5`); `dd1644` developer (`Dédalo team`); `dd799` label / `dd612` description (multi-language).
+- `dd1326` name = `tool_propagate_component_data`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer (`Dédalo team`); `dd799` label / `dd612` description (multi-language).
 - `dd1330` affected_models — a long list of **component models** (resolved against the models section dd1342). The tool therefore attaches to the components it can edit, not to whole sections.
 - `dd1331` show_in_inspector = `true` and `dd1332` show_in_component = `true` (the relation targets resolve to dd64 section_id `1` = yes), so the button can render both in the inspector panel and inline on the component. `dd1333` require_translatable = `false` (dd64 section_id `2` = no); `dd1354` active = `true`.
 - `dd1633` default_config carries `components_monovalue` (flagged `"client": true`) — the list of mono-value component models the client uses to hide the **Add** button and the server uses to refuse the `add` action.
@@ -93,9 +93,9 @@ const rqo = {
     source : source,
     options : {
         background_running   : true,                 // run detached (scheduleBackground)
-        section_tipo         : 'rsc167',             // Coins section
+        section_tipo         : 'oh1',                // Oral History section
         section_id           : self.main_element.section_id,
-        component_tipo       : 'rsc167-conservation',// the component being propagated
+        component_tipo       : 'oh16',               // Title, the component being propagated
         action               : 'replace',            // replace | add | delete
         lang                 : 'lg-eng',
         propagate_data_value : self.component_to_propagate.data.entries, // the composed value
@@ -116,10 +116,11 @@ A successful (non-background) response object:
     "ok": true,
     "request_id": "…",
     "data": {
-        "summary": "OK. replace data of '…' in section 'Coins' successfully. 800 of 800 record(s) processed.",
+        "summary": "OK. replace data of '…' in section 'Oral History' successfully. 800 of 800 record(s) processed.",
         "errors": [],
+        "errors_total": 0,
         "action": "replace",
-        "section_label": "Coins",
+        "section_label": "Oral History",
         "total": 800,
         "counter": 800,
         "records": 800,

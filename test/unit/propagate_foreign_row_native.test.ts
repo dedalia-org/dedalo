@@ -113,6 +113,7 @@ async function propagate(
 			component_tipo: TEXT,
 			action: 'replace',
 			lang: 'lg-nolan',
+			total: rows.length,
 			propagate_data_value: [{ id: 1, lang: 'lg-nolan', value: 'propagated' }],
 			sqo: {
 				section_tipo: [...new Set(rows.map((row) => row.section))],

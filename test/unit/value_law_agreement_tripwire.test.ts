@@ -198,6 +198,18 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 		expect(appending.map((descriptor) => descriptor.model)).toEqual([]);
 	});
 
+	test('the propagate tool hides Add on every monovalue model: its register list names each one (RDA-938)', () => {
+		const register = JSON.parse(
+			readFileSync(resolve(ROOT, 'tools/tool_propagate_component_data/register.json'), 'utf8'),
+		);
+		const hidden: unknown = register.misc.dd1633[0].value.components_monovalue.value;
+		const missing = descriptors
+			.map((descriptor) => descriptor.model)
+			.filter((model) => isMonovalueModel(model) && !getComponentModel(model)?.alias)
+			.filter((model) => !(hidden as string[]).includes(model));
+		expect(missing).toEqual([]);
+	});
+
 	test('registry-derived monovalue set == frozen PHP list minus the measured non-registered names, plus the two it left out', () => {
 		const derived = descriptors
 			.filter((descriptor) => descriptor.monovalue === true)

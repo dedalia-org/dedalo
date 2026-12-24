@@ -282,11 +282,10 @@ export async function authorizeRow(
 
 /**
  * Count-drift ceiling: a live result larger than the client total means the SQO widened —
- * abort rather than touch unexpected records (PHP :row_count>total). A negative total: the
- * caller sent none.
+ * abort rather than touch unexpected records (PHP :row_count>total).
  */
 function assertNoCountDrift(sectionTipo: string, live: number, expected: number): void {
-	if (expected < 0 || live <= expected) return;
+	if (live <= expected) return;
 	// The selection GREW under the caller: a conflict, not a bad request — the
 	// client re-counts and asks again.
 	throw new DedaloError('resource.conflict', {
@@ -307,13 +306,21 @@ function chargePropagatedValue({ options }: ToolAdmissionContext): void {
 	chargeRequestBudget(value.length, 'tool_propagate_component_data.value');
 }
 
+/** The count the caller saw. Required: without it the drift check would be skipped in silence. */
+function expectedTotal(options: Record<string, unknown>): number {
+	const total = options.total;
+	if (typeof total === 'number' && Number.isInteger(total) && total >= 0) return total;
+	throw invalidRequest(
+		'Missing/invalid parameter: total (the number of records the selection shows)',
+	);
+}
+
 async function propagateComponentData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { options, userId, principal } = ctx;
 	const sectionTipo = String(options.section_tipo ?? '');
 	const componentTipo = String(options.component_tipo ?? '');
 	const action = String(options.action ?? '') as PropagateAction;
 	const lang = String(options.lang ?? 'lg-nolan');
-	const total = Number(options.total ?? -1);
 	const sqoRaw = options.sqo;
 	const propagateValue = propagatedItems(options.propagate_data_value);
 
@@ -322,6 +329,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 			'Missing/invalid parameters: section_tipo, component_tipo, action(replace|delete|add), sqo',
 		);
 	}
+	const total = expectedTotal(options);
 
 	// A FIXED dataframe slot (dd560, the IRI label frame) is written only through
 	// its MAIN, paired per record (id_key): a batch names no main, so its level

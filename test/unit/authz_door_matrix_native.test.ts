@@ -836,7 +836,7 @@ function propagateProbe(handler: ToolActionSpec['handler']): Probe {
 					component_tipo: target.tipo,
 					action: 'delete',
 					lang: 'lg-nolan',
-					total: -1,
+					total: 1,
 					sqo: {
 						section_tipo: [target.section_tipo],
 						filter_by_locators: [

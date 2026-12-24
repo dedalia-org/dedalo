@@ -141,6 +141,10 @@ describe('propagate_component_data — gates', () => {
 			optionsFor({ action: 'obliterate' }),
 			optionsFor({ component_tipo: '' }),
 			{ ...optionsFor(), sqo: undefined },
+			// no count, no drift check: refused, never run without it (RDA-1045)
+			optionsFor({ total: undefined }),
+			optionsFor({ total: -1 }),
+			optionsFor({ total: 'many' }),
 		]) {
 			const refusal = await refusalOf(run(contextOf(bad)));
 			expect(refusal.code).toBe('request.invalid_options');
