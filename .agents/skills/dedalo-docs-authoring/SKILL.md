@@ -42,11 +42,22 @@ font AND in JSON. Point `psql` at the app DB named in `../private/.env` (never a
 hardcoded role/DB) and run **read-only** queries only:
 
 ```bash
-# connection = the app DB in ../private/.env
-env_val() { grep "^$1=" ../private/.env | cut -d= -f2- | tr -d '"'; }
-export PGHOST="$(env_val DEDALO_HOSTNAME_CONN)" PGPORT="$(env_val DEDALO_DB_PORT_CONN)" \
-  PGUSER="$(env_val DEDALO_USERNAME_CONN)" PGDATABASE="$(env_val DEDALO_DATABASE_CONN)" \
-  PGPASSWORD="$(env_val DEDALO_PASSWORD_CONN)"
+# connection = the app DB in ../private/.env, read as the engine reads it: the native
+# key wins, its v6 spelling is the fallback (PHP_KEY_ALIASES), a socket wins over the host
+env_val() {
+  for key in "$@"; do
+    if grep -q "^$key=" ../private/.env; then
+      grep "^$key=" ../private/.env | tail -1 | cut -d= -f2- |
+        sed -E -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\1/" -e 's/\\"/"/g'
+      return
+    fi
+  done
+}
+PGHOST="$(env_val DB_SOCKET DEDALO_SOCKET_CONN)"
+export PGHOST="${PGHOST:-$(env_val DB_HOST DEDALO_HOSTNAME_CONN)}" \
+  PGPORT="$(env_val DB_PORT DEDALO_DB_PORT_CONN)" PGUSER="$(env_val DB_USER DEDALO_USERNAME_CONN)" \
+  PGDATABASE="$(env_val DB_NAME DEDALO_DATABASE_CONN)" \
+  PGPASSWORD="$(env_val DB_PASSWORD DEDALO_PASSWORD_CONN)"
 
 # every tipo referenced in a doc page, checked against the ontology
 grep -o '`[a-z]\{2,12\}[0-9]\{1,5\}`' docs/<page>.md | tr -d '`' | sort -u > /tmp/t.txt
