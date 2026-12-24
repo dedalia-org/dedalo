@@ -72,7 +72,7 @@ async function computeDescriptors(ipo: unknown[], context: WidgetContext): Promi
 			const lastLocator = arLocator[arLocator.length - 1] ?? null;
 			for (const dataMap of output) {
 				const id = dataMap.id ?? '';
-				// one row per term link the reader is told of (a withheld tape says so in one)
+				// one row per term link of every recording
 				const value = id === 'indexation' ? mergedRows.length : lastGrid;
 				data.push({
 					widget: 'descriptors',

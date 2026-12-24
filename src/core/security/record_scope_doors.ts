@@ -342,6 +342,10 @@ export const OPTION_EMITTER_POSTURE: ReadonlyMap<string, OptionEmitterPosture> =
 	],
 	[
 		'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
-		{ kind: 'checked', emitter: 'get_coins_by_period.term' },
+		{
+			kind: 'exempt',
+			reason:
+				'a component_info widget shows its whole set to whoever may read the component_info (owner ruling E-1, WC-2026-12-24-info-widgets-show-everything); a publication is bounded in the widget (publishedAs)',
+		},
 	],
 ]);

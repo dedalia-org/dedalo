@@ -1484,31 +1484,6 @@ export async function withheldTargetLabel(
 	return gone ? null : restrictedLabel();
 }
 
-/** What a widget may show of a LINKED record; a withheld one carries the text that says so (null = nothing). */
-export type LinkedRecordAccess =
-	| { readonly shown: true }
-	| { readonly shown: false; readonly label: string | null };
-
-/**
- * THE ONE QUESTION before a widget emits another record's content (RDA-941): is it
- * in the scope of the reader the caller names? The host interview's grant says
- * nothing about the tape it links, nor about the tape's terms. The law of the flat
- * relation cell (WC-2026-12-23-relation-cell-targets): withheld answers the
- * `restricted` label, a record that is gone answers nothing. A publication or an
- * export (`includeAsync`) drops it without the marker, as its frontier does.
- * No principal = nobody to judge.
- */
-export async function linkedRecordAccess(
-	context: { readonly principal?: Principal; readonly includeAsync?: true },
-	sectionTipo: string,
-	sectionId: number | string,
-): Promise<LinkedRecordAccess> {
-	if (context.principal === undefined) return { shown: true };
-	if (await storedTargetInScope(context.principal, sectionTipo, sectionId)) return { shown: true };
-	if (context.includeAsync === true) return { shown: false, label: null };
-	return { shown: false, label: await withheldTargetLabel(sectionTipo, sectionId) };
-}
-
 async function checkLocatorLabelAccess(
 	principal: NonNullable<ReturnType<typeof currentPrincipal>>,
 	targetSection: string,

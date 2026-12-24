@@ -35,13 +35,18 @@ export interface WidgetContext {
 	mode: string;
 	lang: string;
 	/**
-	 * WHO the values are computed for: their record scope, grants and tools (an admin
-	 * resolves the superuser tool set, PHP parity). The caller names them — the request's
-	 * reader, a publication's run principal — because the ambient request scope is absent
-	 * in the diffusion runner and is the SAVER in an observer (RDA-124): a widget never
-	 * reads it. Absent = nobody to judge (a system run, a stored snapshot).
+	 * WHO the values are computed for: ONLY their tools depend on it (media_icons; absent
+	 * = the superuser's set). It never narrows a value: a widget shows the whole set to
+	 * whoever may read the component_info (owner ruling E-1,
+	 * WC-2026-12-24-info-widgets-show-everything). The caller names it, and the registry
+	 * computes with NO ambient reader (RDA-124).
 	 */
 	principal?: Principal;
+	/**
+	 * Set by a PUBLICATION only: the account it runs as, whose record scope bounds what
+	 * may be made public (grid.ts linkedRecordShown). A read or an export never sets it.
+	 */
+	publishedAs?: Principal;
 	/**
 	 * Compute the ASYNC widgets too (isAsync — PHP is_async(): user_activity).
 	 * The read/edit path never sets it: there the client fetches an async

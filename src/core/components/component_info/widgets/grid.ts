@@ -11,11 +11,35 @@ import {
 	memoizeAtGeneration,
 } from '../../../ontology/cache_invalidation.ts';
 import { findRecordTable, getModelByTipo, getNode } from '../../../ontology/resolver.ts';
-import { type LinkedRecordAccess, linkedRecordAccess } from '../../../relations/datalist.ts';
 import { resolveComponentValue } from '../../../resolve/component_data.ts';
 import { currentApplicationLang } from '../../../resolve/request_lang.ts';
+import { storedTargetInScope } from '../../../security/record_scope.ts';
 import { getComponentModel, getRenderClass } from '../../registry.ts';
 import { readWidgetComponentData, type WidgetContext } from './widget_common.ts';
+
+/**
+ * THE ONLY RECORD FILTER OF AN INFO WIDGET (owner ruling E-1, 2026-12-24,
+ * WC-2026-12-24-info-widgets-show-everything).
+ *
+ * A widget is a statement about the WHOLE set it reads. Whoever may read the
+ * component_info is shown all of it — linked records, their terms, every total —
+ * whatever their own projects and section grants are: the grant on the
+ * component_info is the one question a READER is asked, and its door asked it.
+ *
+ * A PUBLICATION is not a reader: what it may make public is bounded by the records
+ * the account it runs as may reach (`WidgetContext.publishedAs`). It leaves the
+ * others out, with no mark. A widget asks here, and never judges `principal`.
+ *
+ * True always, but for a publication.
+ */
+export async function linkedRecordShown(
+	context: Pick<WidgetContext, 'publishedAs'>,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	if (context.publishedAs === undefined) return true;
+	return storedTargetInScope(context.publishedAs, sectionTipo, sectionId);
+}
 
 /** dd_grid_cell_object serializes EVERY property, nulls included, in this order. */
 export function ddGridCell(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -149,29 +173,23 @@ export async function resolveGridColumns(
 	return columns;
 }
 
-/** One row of a relation component's grid: the target its locator names, and whether the reader may see it. */
+/** One row of a relation component's grid: the target its locator names. */
 interface GridTarget {
 	targetSection: string;
 	targetId: number;
-	access: LinkedRecordAccess;
 }
 
 /**
- * The rows of {@link buildPortalGridValue}, each target judged for the reader. A
- * HOST the reader may not see (a tape of another project) is not read at all: one
- * row says it is withheld, and neither its terms nor their number leave.
+ * The rows of {@link buildPortalGridValue}: every target, whoever reads. Only a
+ * publication leaves out a host or a target beyond its frontier (linkedRecordShown).
  */
 async function gridTargets(
 	componentTipo: string,
 	hostSectionTipo: string,
 	hostSectionId: number | string,
-	reader: Pick<WidgetContext, 'principal' | 'includeAsync'>,
+	context: Pick<WidgetContext, 'publishedAs'>,
 ): Promise<GridTarget[]> {
-	const host = await linkedRecordAccess(reader, hostSectionTipo, hostSectionId);
-	if (!host.shown) {
-		if (host.label === null) return [];
-		return [{ targetSection: hostSectionTipo, targetId: Number(hostSectionId), access: host }];
-	}
+	if (!(await linkedRecordShown(context, hostSectionTipo, hostSectionId))) return [];
 	const locators = (await readWidgetComponentData(
 		hostSectionTipo,
 		hostSectionId,
@@ -181,9 +199,8 @@ async function gridTargets(
 	for (const locator of locators) {
 		const targetSection = String(locator.section_tipo ?? '');
 		const targetId = Number(locator.section_id ?? 0);
-		const access = await linkedRecordAccess(reader, targetSection, targetId);
-		if (!access.shown && reader.includeAsync === true) continue;
-		targets.push({ targetSection, targetId, access });
+		if (!(await linkedRecordShown(context, targetSection, targetId))) continue;
+		targets.push({ targetSection, targetId });
 	}
 	return targets;
 }
@@ -201,24 +218,20 @@ export async function buildPortalGridValue(
 	hostSectionTipo: string,
 	hostSectionId: number | string,
 	lang: string,
-	reader: Pick<WidgetContext, 'principal' | 'includeAsync'>,
+	context: Pick<WidgetContext, 'publishedAs'>,
 ): Promise<{ grid: Record<string, unknown>; rows: unknown[] }> {
 	const { termByTipo } = await import('../../../ontology/labels.ts');
 	const columns = await resolveGridColumns(componentTipo, hostSectionTipo);
-	const targets = await gridTargets(componentTipo, hostSectionTipo, hostSectionId, reader);
+	const targets = await gridTargets(componentTipo, hostSectionTipo, hostSectionId, context);
 
 	const outerColumnsObj: { id: string; group: string }[] = [];
 	const seenColumnIds = new Set<string>();
 	const rows: unknown[] = [];
-	for (const { targetSection, targetId, access } of targets) {
+	for (const { targetSection, targetId } of targets) {
 		const group = `${hostSectionTipo}_${componentTipo}_${targetSection}`;
 		const targetTable = await findRecordTable(targetSection);
 		const targetRecord =
-			targetTable === null || !access.shown
-				? null
-				: await readMatrixRecord(targetTable, targetSection, targetId);
-		// a withheld target says so once, in its first text cell
-		let withheldText = access.shown ? null : access.label;
+			targetTable === null ? null : await readMatrixRecord(targetTable, targetSection, targetId);
 
 		const cells: unknown[] = [];
 		for (const [index, column] of columns.entries()) {
@@ -255,10 +268,6 @@ export async function buildPortalGridValue(
 				);
 				valueStrings = (value ?? []).map((item) => (item as { value?: unknown })?.value);
 				fallbackStrings = (fallbackValue ?? []).map((item) => (item as { value?: unknown })?.value);
-			}
-			if (withheldText !== null) {
-				valueStrings = [withheldText];
-				withheldText = null;
 			}
 			cells.push(
 				ddGridCell({

@@ -249,7 +249,10 @@ describe.if(DB_READY)('diffusion publishes component_info from the LIVE widget c
 				{ section_tipo: SECTION_TIPO, section_id: R_FRESH },
 				'test212',
 			);
-			expect(compute.mock.calls.map((call) => call[1].principal)).toEqual([runPrincipal]);
+			// …and its record scope bounds what is made public (widgets/grid.ts linkedRecordShown)
+			const contexts = compute.mock.calls.map((call) => call[1]);
+			expect(contexts.map((context) => context.principal)).toEqual([runPrincipal]);
+			expect(contexts.map((context) => context.publishedAs)).toEqual([runPrincipal]);
 		} finally {
 			compute.mockRestore();
 		}

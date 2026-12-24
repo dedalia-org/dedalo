@@ -85,6 +85,8 @@ export async function liveInfoItems(
 				mode: 'diffusion',
 				lang: env.lang,
 				principal: env.principal,
+				// what is made public stays bounded by the run account's records
+				...(env.principal === undefined ? {} : { publishedAs: env.principal }),
 				// Owner C9: a publication computes the async widgets (v6 did).
 				includeAsync: true,
 			}),

@@ -796,12 +796,16 @@ describe.if(DB_READY)('tool_export exports component_info (live widget outputs)'
 		expect(await computeInfoWidgetsParsed(W_LABEL, context)).toBeNull();
 	});
 
-	test('widgetComputeDataParsed: the get_data_parsed face, else computeData', () => {
+	test('widgetComputeDataParsed: the get_data_parsed face, else computeData', async () => {
 		const sumDates = getInfoWidget('sum_dates');
 		const testInfo = getInfoWidget('test_info');
 		if ('unported' in sumDates || 'unported' in testInfo) throw new Error('widgets unported');
-		expect(widgetComputeDataParsed(sumDates)).toBe(sumDates.computeDataParsed as never);
-		expect(widgetComputeDataParsed(testInfo)).toBe(testInfo.computeData);
+		const item = (face: string) => async () => [{ face }];
+		const faceOf = (widget: object) =>
+			widgetComputeDataParsed(widget as typeof testInfo)([], {} as never);
+		const both = { ...sumDates, computeData: item('raw'), computeDataParsed: item('parsed') };
+		expect(await faceOf(both)).toEqual([{ face: 'parsed' }]);
+		expect(await faceOf({ ...testInfo, computeData: item('raw') })).toEqual([{ face: 'raw' }]);
 	});
 });
 

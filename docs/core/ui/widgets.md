@@ -114,7 +114,8 @@ export type InfoWidgetDescriptor =
 | `sectionTipo` / `sectionId` | the host record the widget reads from |
 | `mode` | `edit` / `list` / `search` / `tm` |
 | `lang` | the request-scoped data language (`currentDataLang()`, not a static constant) |
-| `userId` / `isAdmin` | the request principal, for user-scoped tool availability (`media_icons`); absent → the superuser tool set |
+| `principal` | who the value is computed for; decides only which tools `media_icons` offers (absent → the superuser tool set), never what a value holds: a widget [shows its whole set to every reader](../components/component_info.md#what-a-reader-sees) |
+| `publishedAs` | set by a publication only: the user who runs it, whose record access bounds what becomes public |
 
 Every widget reads its inputs through `readWidgetComponentData(sectionTipo,
 sectionId, componentTipo)` — the full stored item array, **no** lang

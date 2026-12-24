@@ -105,7 +105,12 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
-import { computeInfoWidgets } from '../../src/core/components/component_info/widgets/registry.ts';
+import {
+	computeInfoDataList,
+	computeInfoWidgets,
+	computeInfoWidgetsParsed,
+	listInfoWidgets,
+} from '../../src/core/components/component_info/widgets/registry.ts';
 import { state as stateWidget } from '../../src/core/components/component_info/widgets/state/state.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -701,14 +706,15 @@ async function tsEntries(rqo: Record<string, unknown>): Promise<unknown[]> {
 }
 
 /**
- * The coins-by-period rows computed for `reader`, reduced to what they tell. The
- * scope ledger is armed, so an emitted term nobody judged throws.
+ * The coins-by-period rows computed for `reader` — or published as `publishedAs` —
+ * reduced to what they tell.
  */
 async function emittedPeriods(
 	componentTipo: string,
 	reader: Principal | undefined,
 	/** Who the ambient request scope names — the saver in an observer, nobody in a publication. */
 	ambient: Principal | null | undefined = reader,
+	publishedAs?: Principal,
 ): Promise<{ label: unknown; parent: unknown; count: unknown }[]> {
 	const items = await runWithRequestContext(
 		{
@@ -725,6 +731,7 @@ async function emittedPeriods(
 				mode: 'list',
 				lang: 'lg-spa',
 				...(reader === undefined ? {} : { principal: reader }),
+				...(publishedAs === undefined ? {} : { publishedAs }),
 			}),
 	);
 	const value = ((items ?? [])[0]?.value ?? {}) as object;
@@ -1132,9 +1139,9 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 		}
 	}, 30000);
 
-	test('get_coins_by_period: a term outside the reader’s record scope is never emitted (RDA-012)', async () => {
+	test('get_coins_by_period: every reader gets every term; a publication names only its account’s (E-1)', async () => {
 		// MEDIEVAL is a child of MATCHED (the roll-up model); coin A is filed under
-		// MATCHED, coin B under MEDIEVAL, coin D under nothing. The reader is a global
+		// MATCHED, coin B under MEDIEVAL, coin D under nothing. The account is a global
 		// admin bound by a dd478 list naming ONE of the two terms.
 		const parentTipo = await getParentTipo(PERIOD);
 		if (parentTipo === null) throw new Error('PERIOD has no parent component');
@@ -1172,39 +1179,36 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 				...coinB[0]?.relation,
 				[COIN_PERIOD]: [intLocatorOf(PERIOD, PERIOD_TERM_MEDIEVAL, COIN_PERIOD)],
 			});
-			const unlisted = await admitOnly(null);
-			expect(await emittedPeriods(COINS_DIRECT, unlisted)).toEqual([
+			const published = (component: string, account: Principal) =>
+				emittedPeriods(component, account, null, account);
+			const whole = [
 				{ label: 'Periodo', parent: null, count: 1 },
 				{ label: 'Edad Media', parent: PERIOD_TERM_MATCHED, count: 1 },
 				{ label: '?', parent: null, count: 1 },
-			]);
+			];
+			const unlisted = await admitOnly(null);
+			expect(await emittedPeriods(COINS_DIRECT, unlisted)).toEqual(whole);
+			expect(await published(COINS_DIRECT, unlisted)).toEqual(whole);
 			// the child alone: its parent's address goes too, coin A joins '?'
 			const childOnly = await admitOnly([PERIOD_TERM_MEDIEVAL]);
-			expect(await emittedPeriods(COINS_DIRECT, childOnly)).toEqual([
+			expect(await emittedPeriods(COINS_DIRECT, childOnly)).toEqual(whole);
+			expect(await published(COINS_DIRECT, childOnly)).toEqual([
 				{ label: 'Edad Media', parent: null, count: 1 },
 				{ label: '?', parent: null, count: 2 },
 			]);
-			expect(await emittedPeriods(COINS_ROLLUP, childOnly)).toEqual([
-				{ label: '?', parent: null, count: 3 },
-			]);
-			// RDA-124: the reader is the one the caller names, never the ambient one. A
-			// publication run has no ambient reader and is still narrowed to its principal…
-			expect(await emittedPeriods(COINS_ROLLUP, childOnly, null)).toEqual([
-				{ label: '?', parent: null, count: 3 },
-			]);
-			// …and a computation for nobody (a stored snapshot) is whole inside a saver's scope
-			expect(await emittedPeriods(COINS_DIRECT, undefined, childOnly)).toEqual([
-				{ label: 'Periodo', parent: null, count: 1 },
-				{ label: 'Edad Media', parent: PERIOD_TERM_MATCHED, count: 1 },
-				{ label: '?', parent: null, count: 1 },
-			]);
-			// the ancestor alone: coin B still rolls up THROUGH the withheld child — the
-			// readable term's total is the stored one, the same for every reader
-			const ancestorOnly = await admitOnly([PERIOD_TERM_MATCHED]);
-			expect(await emittedPeriods(COINS_ROLLUP, ancestorOnly)).toEqual([
+			const rolledUp = [
 				{ label: 'Periodo', parent: null, count: 2 },
 				{ label: '?', parent: null, count: 1 },
+			];
+			expect(await emittedPeriods(COINS_ROLLUP, childOnly)).toEqual(rolledUp);
+			expect(await published(COINS_ROLLUP, childOnly)).toEqual([
+				{ label: '?', parent: null, count: 3 },
 			]);
+			// a computation for nobody (a stored snapshot) is whole inside a saver's scope
+			expect(await emittedPeriods(COINS_DIRECT, undefined, childOnly)).toEqual(whole);
+			// the ancestor alone: coin B still rolls up THROUGH the withheld child
+			const ancestorOnly = await admitOnly([PERIOD_TERM_MATCHED]);
+			expect(await published(COINS_ROLLUP, ancestorOnly)).toEqual(rolledUp);
 		} finally {
 			await setRelation(COIN, IW.coinB, coinB[0]?.relation ?? {});
 			await sql.unsafe(
@@ -1228,9 +1232,8 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 		});
 	}, 60000);
 
-	test('media_icons + descriptors: a tape or a term outside the reader’s record scope is withheld (RDA-941)', async () => {
-		// interview → tape → terms 187 and 3. The reader is a global admin bound by a
-		// dd478 list; a publication (includeAsync) drops what the edit form marks.
+	test('media_icons + descriptors: every reader gets every tape and term; a publication leaves out what its account may not open (E-1)', async () => {
+		// interview → tape → terms 187 and 3. The account is a global admin bound by a dd478 list.
 		const readerBoundTo = async (lists: Record<string, number[]>) => {
 			const stored = Object.entries(lists).map(([tipo, value], i) => ({ id: i + 1, tipo, value }));
 			await sql.unsafe(
@@ -1249,7 +1252,7 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 				mode: published ? 'diffusion' : 'edit',
 				lang: 'lg-spa',
 				...(principal === undefined ? {} : { principal }),
-				...(published ? { includeAsync: true as const } : {}),
+				...(published && principal !== undefined ? { publishedAs: principal } : {}),
 			})) ?? []) as Record<string, unknown>[];
 			const terms = items.find((item) => item.widget_id === 'terms')?.value as
 				| { value: { value: { value: string[] }[] }[] }
@@ -1271,27 +1274,87 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 			expect(whole.terms.length).toBe(2);
 			expect(whole.terms.every((label) => label !== '')).toBe(true);
 			const [first] = whole.terms;
-			const { getLabels } = await import('../../src/core/labels/catalog.ts');
-			const { currentApplicationLang } = await import('../../src/core/resolve/request_lang.ts');
-			const restricted = (await getLabels(currentApplicationLang())).restricted as string;
-			expect(restricted).toBeTruthy();
-			expect(await shown(await readerBoundTo({}))).toEqual(whole);
-			// one term withheld: the row says so, its label does not leave
+			expect(await shown(await readerBoundTo({}), true)).toEqual(whole);
 			const oneTerm = await readerBoundTo({ [PERIOD]: [187] });
-			expect(await shown(oneTerm)).toEqual({ ...whole, terms: [first, restricted] } as never);
+			expect(await shown(oneTerm)).toEqual(whole);
 			expect(await shown(oneTerm, true)).toEqual({ ...whole, count: 1, terms: [first] } as never);
-			// the tape withheld: no duration, no terms, not even how many
+			// the tape out of reach: a publication tells no duration, no terms, not even how many
 			const noTape = await readerBoundTo({ [TAPE]: [IW.tapeSlow] });
-			expect(await shown(noTape)).toEqual({
-				tc: [restricted],
-				count: 1,
-				terms: [restricted],
-			});
+			expect(await shown(noTape)).toEqual(whole);
 			expect(await shown(noTape, true)).toEqual({ tc: [null], count: 0, terms: [] });
+			// the option labels of a state block: a leaf below the widget reads the AMBIENT reader
+			const optionsFor = (principal: Principal) =>
+				runWithRequestContext({ principal, recordScope: newRecordScopeLedger() } as never, () =>
+					computeInfoDataList(STATE_INFO, {
+						sectionTipo: MEDIA_RESOURCE,
+						sectionId: IW.stateRecord,
+						mode: 'edit',
+						lang: 'lg-spa',
+						principal,
+					}),
+				);
+			const everyOption = await optionsFor(await readerBoundTo({}));
+			expect(everyOption.length).toBeGreaterThan(0);
+			const noOption = await readerBoundTo({ dd501: [999_999], dd174: [999_999] });
+			expect(await optionsFor(noOption)).toEqual(everyOption);
 		} finally {
 			await removeAclIdentityFixture();
 			clearUserFilterRecordsCache();
 		}
+	}, 60000);
+
+	test('EVERY widget gives a reader without any grant or project what it gives an administrator (E-1)', async () => {
+		// Whether a reader may open the component_info is its door's question; past it, no
+		// face of a widget may depend on them. Only the TOOLS media_icons offers do.
+		const nobody: Principal = { userId: 999_999_943, isGlobalAdmin: false, isDeveloper: false };
+		const administrator = await resolvePrincipal(-1);
+		const hosts: [component: string, section: string, id: number][] = [
+			[ARCHIVE_INFO, ARCHIVE, IW.archive],
+			['test212', TEST3, 1],
+			[TAGS_INFO, MEDIA_RESOURCE, IW.tagsRecord],
+			[COINS_DIRECT, LOCATION, IW.hoard],
+			[COINS_ROLLUP, LOCATION, IW.hoard],
+			[MEDIA_ICONS, INTERVIEW, IW.interview],
+			[CALC_INFO, CALC_SECTION, IW.calc],
+			[STATE_INFO, MEDIA_RESOURCE, IW.stateRecord],
+			[USER_ACTIVITY_INFO, USERS, IW.userActivity],
+		];
+		const withoutTools = (faces: unknown) =>
+			JSON.parse(
+				JSON.stringify(faces, (key, value) => (key === 'tool_context' ? undefined : value)),
+			);
+		const shownTo = (
+			principal: Principal,
+			[component, sectionTipo, sectionId]: (typeof hosts)[0],
+		) =>
+			runWithRequestContext(
+				{ principal, recordScope: newRecordScopeLedger() } as never,
+				async () => {
+					const context = { sectionTipo, sectionId, mode: 'edit', lang: 'lg-spa', principal };
+					return withoutTools({
+						raw: await computeInfoWidgets(component, { ...context, includeAsync: true }),
+						parsed: await computeInfoWidgetsParsed(component, { ...context, includeAsync: true }),
+						datalist: await computeInfoDataList(component, context),
+					});
+				},
+			);
+		const covered = new Set<string>();
+		for (const host of hosts) {
+			const whole = await shownTo(administrator, host);
+			expect(whole.raw.length, host[0]).toBeGreaterThan(0);
+			expect(await shownTo(nobody, host), host[0]).toEqual(whole);
+			const widgets = (
+				(await getNode(host[0]))?.properties as { widgets?: { widget_name: string }[] }
+			)?.widgets;
+			for (const widget of widgets ?? []) covered.add(widget.widget_name);
+		}
+		// a widget no host above declares has its own case in info_widget_ports.test.ts
+		expect(
+			listInfoWidgets()
+				.map((widget) => widget.name)
+				.filter((name) => !covered.has(name))
+				.sort(),
+		).toEqual(['get_archive_states', 'sum_dates']);
 	}, 60000);
 
 	test('user_activity: async widget skipped at read (entries [])', async () => {

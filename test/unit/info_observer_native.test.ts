@@ -470,9 +470,9 @@ describe('component_info observer recompute (twin of the retired differential)',
 
 	/**
 	 * WHO AND WHICH LANGUAGE a same-record recompute is made for. The hoard's coins-by-
-	 * period widget differs by both: a term the reader's dd478 list hides is counted
-	 * under '?', and a label is in the data language. The answer is the SAVER's reading
-	 * (RDA-024); the Time Machine row is nobody's — the same bytes whoever saved, in
+	 * period widget differs by the data language alone: a saver whose own dd478 list hides
+	 * a term is still shown it (owner ruling E-1, WC-2026-12-24-info-widgets-show-everything).
+	 * The answer is the SAVER's reading (RDA-024); the Time Machine row is nobody's — the same bytes whoever saved, in
 	 * the default language (RDA-131, SEC7-106).
 	 */
 	test('the answer is computed for the saver, the shared history for nobody (RDA-024, RDA-131)', async () => {
@@ -568,12 +568,12 @@ describe('component_info observer recompute (twin of the retired differential)',
 					tsContext.principal = root;
 				}
 			};
-			// the restricted admin: their list and their language
+			// the restricted admin: their language, and every term (E-1)
 			expect(await asAdmin(langA as string, 'first')).toEqual([
 				{ label: `listed ${langA}`, count: 1 },
-				{ label: '?', count: 1 },
+				{ label: `hidden ${langA}`, count: 1 },
 			]);
-			// root, in another language: everything
+			// root, in another language
 			expect(await answered(-1, langB as string, 'second')).toEqual([
 				{ label: `listed ${langB}`, count: 1 },
 				{ label: `hidden ${langB}`, count: 1 },

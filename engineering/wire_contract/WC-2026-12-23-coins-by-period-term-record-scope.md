@@ -2,6 +2,10 @@
 
 **Adopted:** 2026-12-23 · **Area:** component_info widget `get_coins_by_period`
 
+> **Superseded 2026-12-24 for readers** by WC-2026-12-24-info-widgets-show-everything (owner ruling): a
+> reader is given every term and every coin. What follows holds for a PUBLICATION only, judged for the
+> account it runs as.
+
 ## Shape before (TS)
 
 The widget returned the label, id and parent of every period term it counted. Only the grant on the

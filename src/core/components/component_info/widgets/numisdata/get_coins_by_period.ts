@@ -42,7 +42,6 @@ import {
 	type ScopeAddress,
 	scopeRecords,
 } from '../../../../security/record_scope.ts';
-import { assertEmissionScoped } from '../../../../security/scope_ledger.ts';
 import { stringTermFragment } from '../../../../ts_object/term_resolver.ts';
 import {
 	findTyped,
@@ -154,9 +153,9 @@ async function computePeriodValue(
 		period.use_parent === true,
 		targetModelSectionId,
 	);
-	// coins are routed over the STORED tree (a roll-up crosses a term the reader may
-	// not open); what is EMITTED is judged per record, before any label is read
-	const withheldCount = await withholdUnreadableTerms(arHierarchies, context.principal);
+	// every reader is given every term and every coin; only what a PUBLICATION names
+	// is judged per record, before any label is read (grid.ts linkedRecordShown)
+	const withheldCount = await withholdUnpublishableTerms(arHierarchies, context.publishedAs);
 	await labelCountedTerms(arHierarchies, context.lang);
 	return buildPeriodValue(arHierarchies, addCounts(emptyPeriodCount, withheldCount));
 }
@@ -167,17 +166,17 @@ function addCounts(a: number | null, b: number | null): number | null {
 }
 
 /**
- * RDA-012: only a term the reader may open is emitted — section grant, projects
- * filter and dd478 list, the one record-scope predicate (scopeRecords). A counted
- * term outside it loses its row (address, label, parent) and its coins are
- * returned to be counted under '?', as a coin with no known period is; a readable
- * term under one emits `parent: null`. Returns the withheld coins, null when none.
+ * A publication names only the terms the account it runs as may open — section
+ * grant, projects filter and dd478 list, the one record-scope predicate
+ * (scopeRecords). A counted term outside it loses its row (address, label, parent)
+ * and its coins are returned to be counted under '?', as a coin with no known period
+ * is; a term under one emits `parent: null`. Returns the withheld coins, null when none.
  */
-async function withholdUnreadableTerms(
+async function withholdUnpublishableTerms(
 	entries: readonly HierarchyEntry[],
 	principal: Principal | undefined,
 ): Promise<number | null> {
-	if (principal === undefined) return null; // nobody to judge (WidgetContext.principal)
+	if (principal === undefined) return null; // a read: the whole set (owner ruling E-1)
 	const counted = entries.filter((entry) => entry.count !== null);
 	const emitted = counted
 		.flatMap((entry) => [entry, entry.parent ?? entry])
@@ -193,13 +192,15 @@ async function withholdUnreadableTerms(
 	const coins = withheld.reduce((sum, entry) => sum + Number(entry.count), 0);
 	for (const entry of withheld) entry.count = null;
 	const kept = counted.filter((entry) => entry.count !== null);
-	for (const entry of kept) admitEmittedTerm(entry, readable);
+	for (const entry of kept) dropUnpublishableParent(entry, readable);
 	return withheld.length === 0 ? null : coins;
 }
 
-/** Ledger one emitted term; its parent is named only when it is readable too. */
-function admitEmittedTerm(entry: HierarchyEntry, readable: ReadonlySet<string | null>): void {
-	assertEmissionScoped('get_coins_by_period.term', String(entry.section_tipo), entry.section_id);
+/** The parent is named only when it may be published too. */
+function dropUnpublishableParent(
+	entry: HierarchyEntry,
+	readable: ReadonlySet<string | null>,
+): void {
 	if (entry.parent !== null && !readable.has(addressKey(entry.parent))) entry.parent = null;
 }
 
@@ -225,16 +226,16 @@ async function readSourceCoins(
 		source.component_tipo,
 	)) as { section_id?: unknown }[];
 	if (portalData.length === 0) return EMPTY_SOURCE;
-	const { principal } = context;
+	const { publishedAs } = context;
 	let scopedPortal = portalData;
-	if (principal !== undefined) {
+	if (publishedAs !== undefined) {
 		const locators = portalData
 			.map((item) => ({
 				section_tipo: inputs.coinSection,
 				section_id: Number(item.section_id),
 			}))
 			.filter((loc) => Number.isInteger(loc.section_id) && loc.section_id > 0);
-		const kept = await filterLocatorsInScope(locators, principal, config.usersSectionTipo);
+		const kept = await filterLocatorsInScope(locators, publishedAs, config.usersSectionTipo);
 		const allowed = new Set(kept.map((loc) => Number(loc.section_id)));
 		scopedPortal = portalData.filter((item) => allowed.has(Number(item.section_id)));
 	}
@@ -244,7 +245,7 @@ async function readSourceCoins(
 
 /**
  * Every record of every target thesaurus section (section_id order) — the routing
- * index, not an answer: what leaves is judged by {@link withholdUnreadableTerms}.
+ * index, not an answer: what leaves is judged by {@link withholdUnpublishableTerms}.
  */
 async function loadThesaurusRows(targetSections: readonly string[]): Promise<ThesaurusRow[]> {
 	const tsRows: ThesaurusRow[] = [];

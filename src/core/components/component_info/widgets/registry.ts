@@ -38,10 +38,18 @@
  * formula the shipped ontology declares over typed inputs
  * (components/calculation_data.ts); PHP crashed its summarize on any
  * non-empty input (WC-2026-11-12-calculation-widget-port).
+ *
+ * WHOLE FOR EVERY READER (owner ruling E-1, WC-2026-12-24-info-widgets-show-everything):
+ * every face runs with NO ambient reader ({@link withNoReader}), so a leaf that narrows
+ * by the request's principal — the option list of the state widget — gives a
+ * project-scoped reader what it gives an administrator. The door asked the reader's
+ * grant on the component_info before; a publication's frontier is explicit
+ * (WidgetContext.publishedAs, grid.ts linkedRecordShown).
  */
 
 import { isJsonObject } from '../../../concepts/guards.ts';
 import { getEffectivePropertiesByTipo } from '../../../ontology/alias.ts';
+import { runWithNoReader } from '../no_reader.ts';
 import { calculation } from './calculation/calculation.ts';
 import { user_activity } from './dd/user_activity.ts';
 import { get_archive_states } from './dmm/get_archive_states.ts';
@@ -96,16 +104,21 @@ export function listInfoWidgets(): InfoWidgetDescriptor[] {
 	return [...INFO_WIDGETS.values()];
 }
 
+type WidgetCompute = (ipo: unknown[], context: WidgetContext) => Promise<WidgetItem[]>;
+
+/** `compute` run with no ambient principal (module header; no_reader.ts). */
+function withNoReader(compute: WidgetCompute): WidgetCompute {
+	return (ipo, context) => runWithNoReader(() => compute(ipo, context));
+}
+
 /** The widget's server compute, or a loud throw when it is an unported stub. */
-export function widgetComputeData(
-	descriptor: InfoWidgetDescriptor,
-): (ipo: unknown[], context: WidgetContext) => Promise<WidgetItem[]> {
+export function widgetComputeData(descriptor: InfoWidgetDescriptor): WidgetCompute {
 	if ('unported' in descriptor) {
 		return () => {
 			throw new WidgetUnportedError(descriptor.name, descriptor.unported.reason);
 		};
 	}
-	return descriptor.computeData;
+	return withNoReader((ipo, context) => descriptor.computeData(ipo, context));
 }
 
 /**
@@ -113,11 +126,11 @@ export function widgetComputeData(
  * grid / export face; mdcat sum_dates humanizes its intervals there): its
  * `computeDataParsed`, else its computeData. An unported stub throws.
  */
-export function widgetComputeDataParsed(
-	descriptor: InfoWidgetDescriptor,
-): (ipo: unknown[], context: WidgetContext) => Promise<WidgetItem[]> {
-	if ('unported' in descriptor) return widgetComputeData(descriptor);
-	return descriptor.computeDataParsed ?? descriptor.computeData;
+export function widgetComputeDataParsed(descriptor: InfoWidgetDescriptor): WidgetCompute {
+	if ('unported' in descriptor || descriptor.computeDataParsed === undefined) {
+		return widgetComputeData(descriptor);
+	}
+	return withNoReader(descriptor.computeDataParsed);
 }
 
 /** One declared widget output of a component_info and the values it resolved. */
@@ -320,7 +333,7 @@ export async function computeInfoDataList(
 		const descriptor = getInfoWidget(widget.widget_name ?? '');
 		if ('unported' in descriptor || descriptor.computeDataList === undefined) continue;
 		const ipo = Array.isArray(widget.ipo) ? widget.ipo : [];
-		const items = await descriptor.computeDataList(ipo, context);
+		const items = await withNoReader(descriptor.computeDataList)(ipo, context);
 		if (items.length > 0) data.push(...items);
 	}
 	return data;
