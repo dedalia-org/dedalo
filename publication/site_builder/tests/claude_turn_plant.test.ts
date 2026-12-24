@@ -308,6 +308,29 @@ describe('P3 — the brief still reaches the turn, from the daemon', () => {
   });
 });
 
+describe('the per-turn MCP config, which can carry the museum\'s Publication API key', () => {
+  // RDA-1734: the REAL driver's cleanup, not a stand-in's — the turn read the file, and it is gone.
+  test('is there during the turn and gone after it, whether the CLI succeeds or fails', async () => {
+    const { modern } = bins();
+    const failing = join(scratchDir('fake-claude-failing-'), 'claude');
+    writeFileSync(failing, `#!/bin/sh\n'${modern}' "$@"\ncase "$1" in -p) exit 3;; esac\n`, { mode: 0o755 });
+    for (const [slug, bin, failed] of [
+      ['zzplant-mcp-ok', modern, []],
+      ['zzplant-mcp-fail', failing, ['turn_agent_exited']],
+    ] as const) {
+      const { ws, home } = await plantedWorkspace(slug);
+      const events = await runTurn(slug, bin, home);
+      const servers = ((loadReport(texts(events))?.mcp ?? []) as Array<{ name: string }>).map(server => server.name);
+      expect({ slug, servers, errors: errors(events), left: existsSync(join(ws, '.builder', 'mcp.json')) }).toEqual({
+        slug,
+        servers: ['dedalo_publication'],
+        errors: [...failed],
+        left: false,
+      });
+    }
+  });
+});
+
 describe('P4 — a prompt is a prompt', () => {
   test('a prompt that looks like an option is passed as the prompt, never parsed', async () => {
     const { modern } = bins();
