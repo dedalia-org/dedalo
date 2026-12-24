@@ -624,6 +624,61 @@ test('column_formats: the declared output format; a global column by what its ma
 	});
 });
 
+/** formatsTree with the second table under an element of its own, in the SAME database. */
+function twoElementTree(maps?: unknown[]): VirtualDiffusionTree {
+	const tree = formatsTree();
+	const step = (tipo: string, model: string, label: string) => ({
+		tipo,
+		model,
+		label,
+		realTipo: null,
+	});
+	const dom = step('dom', 'diffusion_domain', 'dom');
+	const el2 = step('el2', 'diffusion_element', 'el2');
+	const db2 = step('db2', 'database', 'web_synthetic');
+	const nodeOf = (tipo: string) => tree.nodes.find((node) => node.tipo === tipo) as VirtualTreeNode;
+	const own = maps === undefined ? {} : { properties: { global_table_maps: maps } };
+	return {
+		...tree,
+		nodes: [
+			...tree.nodes.filter((node) => node.tipo !== 'tbl2'),
+			{ ...nodeOf('el'), ...el2, parents: [dom] },
+			{ ...nodeOf('db'), ...db2, parents: [el2, dom] },
+			{ ...nodeOf('tbl2'), ...own, parents: [db2, el2, dom] },
+		] as VirtualTreeNode[],
+	};
+}
+
+test('RDA-1771: elements that share a global table declare ONE format per column, whichever runs last', async () => {
+	const declaredBy = async (element: string, tree: VirtualDiffusionTree) => {
+		const plan = await compileElementPlan(element, { tree, classifyParserFn: testClassifier });
+		return plan.publicationSchema ?? {};
+	};
+	const globalOf = (row: Record<string, unknown>) =>
+		(row.column_formats as Record<string, Record<string, unknown>>)[GLOBAL];
+	// el maps ids_copy (JSON) and mixed (text); el2 has no map for ids_copy and maps mixed as JSON
+	const tree = twoElementTree();
+	const [first, second] = [await declaredBy('el', tree), await declaredBy('el2', tree)];
+	expect(globalOf(second)).toEqual(globalOf(first));
+	expect(globalOf(first)).toMatchObject({ ids_copy: 'json', dating_copy: 'text', mixed: null });
+	const afterFirst = mergePublicationSchema(undefined, first);
+	const afterSecond = mergePublicationSchema(afterFirst, second);
+	expect(globalOf(afterSecond)).toEqual(globalOf(afterFirst));
+	// each element still declares only its own source table
+	expect(Object.keys(second.column_formats as object).sort()).toEqual([GLOBAL, IMAGES].sort());
+
+	// control: an element that maps nothing into the table is no writer of it
+	const alone = globalOf(await declaredBy('el', twoElementTree([])));
+	expect(alone).toMatchObject({ ids_copy: 'json', mixed: 'text' });
+
+	// el, which alone fills ids_copy, stops compiling: its rows still stand in the shared table,
+	// so el2's run declares nothing for the column — 'text' would serve them as strings
+	const broken = twoElementTree();
+	const table = broken.nodes.find((node) => node.tipo === 'tbl1') as VirtualTreeNode;
+	table.properties = { ...table.properties, is_publishable: 'yes' };
+	expect(globalOf(await declaredBy('el2', broken))).toMatchObject({ ids_copy: null });
+});
+
 describe('RDA-439 — the engine publishes, the Publication API v2 reads', () => {
 	const tables = [OBJECTS, IMAGES, GLOBAL, LEGACY, PUBLICATION_SCHEMA_TABLE];
 	const row = (columns: Record<string, string | null>) => ({
@@ -697,7 +752,7 @@ describe('RDA-439 — the engine publishes, the Publication API v2 reads', () =>
 	}, 120_000);
 
 	afterAll(async () => {
-		await applyTableState(TARGET_DATABASE, OBJECTS, 'sec1', [], [1]);
+		await applyTableState(TARGET_DATABASE, OBJECTS, 'sec1', [], [1, 2]);
 		await applyTableState(TARGET_DATABASE, IMAGES, 'sec2', [], [1]);
 		await dropSuiteScratchTables(TARGET_DATABASE, tables);
 		await closeAllTargetPools();

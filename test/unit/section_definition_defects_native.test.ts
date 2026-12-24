@@ -50,18 +50,28 @@ import { buildImplicitComponentListConfig } from '../../src/core/relations/reque
 import { buildDdInfoChain } from '../../src/core/resolve/dd_info.ts';
 import { buildRelationList, resolveCellValue } from '../../src/core/resolve/relation_list.ts';
 import { countSectionRecords } from '../../src/core/search/count.ts';
+import { findInverseReferences } from '../../src/core/search/search_related.ts';
 import { buildSearchSql } from '../../src/core/search/sql_assembler.ts';
 import { prefetchGridRecords } from '../../src/core/section/indexation_grid.ts';
 import { readSection } from '../../src/core/section/read.ts';
 import { scanMissingDefaults } from '../../src/core/section/record/missing_default_check.ts';
 import { defaultReconcileIO } from '../../src/core/section/record/observer_reconcile.ts';
 import { getPermissions, type Principal } from '../../src/core/security/permissions.ts';
+import { filterLocatorsInScope, scopeRecords } from '../../src/core/security/record_scope.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { openExportGrid } from '../../src/diffusion/export/grid.ts';
+import type {
+	FieldPlan,
+	PublicationPlan,
+	ResolveStep,
+	SectionPlan,
+} from '../../src/diffusion/plan/types.ts';
+import { type ResolvedBatch, resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { parseSource } from '../helpers/matrix_table_brand_census.ts';
@@ -200,6 +210,7 @@ const HOST = situation({
 			properties: { tags_index: { tipo: 'zzbth5' } },
 		},
 		{ tipo: 'zzbth5', parent: 'zzbth1', model: 'component_portal' },
+		{ tipo: 'zzbth7', parent: 'zzbth1', model: 'component_relation_index' },
 		{
 			tipo: 'zzbth6',
 			parent: 'zzbth1',
@@ -260,8 +271,18 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 			project: 975_652,
 			grants: ['zzbth1', 'zzbth2', 'zzbth3'].map((tipo): Grant => ['zzbth1', tipo, 2]),
 		},
+		// a scoped user who may also read the misdeclared section's components
+		linker: {
+			userId: 975_653,
+			project: 975_654,
+			grants: [
+				...['zzbth1', 'zzbth2', 'zzbth3', 'zzbth7'].map((tipo): Grant => ['zzbth1', tipo, 2]),
+				...['zzbti1', 'zzbti2'].map((tipo): Grant => ['zzbti1', tipo, 2]),
+			],
+		},
 	});
 	let reader: Principal;
+	let linker: Principal;
 	beforeAll(async () => {
 		await deleteTldNodes('zzbti');
 		for (const node of [
@@ -290,7 +311,7 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 			await upsertDdOntologyNode({ ...node, tld: 'zzbti', term: { 'lg-eng': node.tipo } });
 		}
 		await ensureSituation(HOST);
-		reader = (await identities.install()).reader;
+		({ reader, linker } = await identities.install());
 	}, 60_000);
 	afterAll(async () => {
 		await identities.sweep();
@@ -340,25 +361,54 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 	});
 
 	test('the inverse side: a section of an unrecognised table pointing here keeps its pointer, no cells (RDA-648)', async () => {
-		await assertTestDatabase('section_definition_defects_native RDA-648');
-		const pointer = {
-			id: 1,
-			type: 'dd151',
-			section_tipo: 'zzbth1',
-			section_id: 1,
-			from_component_tipo: 'zzbti2',
-		};
-		// what the misdeclared section wrote before its table was retired
-		await sql.unsafe(
-			`INSERT INTO matrix_test (section_tipo, section_id, relation) VALUES ('zzbti1', 1, $1::text::jsonb)`,
-			[encodeForJsonb({ zzbti2: [pointer] })],
+		const list = await withPointerFromMisdeclared(() =>
+			buildRelationList('zzbth1', 1, { limit: 10, lang: 'lg-nolan' }),
 		);
-		try {
-			const list = await buildRelationList('zzbth1', 1, { limit: 10, lang: 'lg-nolan' });
-			expect(JSON.stringify(list.data)).toContain('zzbti1');
-		} finally {
-			await sql.unsafe(`DELETE FROM matrix_test WHERE section_tipo = 'zzbti1'`);
-		}
+		expect(JSON.stringify(list.data)).toContain('zzbti1');
+	});
+
+	test('a reader GRANTED the misdeclared section opens the host too: index, related records, scope (RDA-1567)', async () => {
+		expect(await getPermissions(linker, 'zzbti1', 'zzbti1'), 'FLOOR: granted').toBe(2);
+		const pointer = { section_tipo: 'zzbti1', section_id: 1 };
+		const host = { section_tipo: 'zzbth1', section_id: 1 };
+		await withPointerFromMisdeclared(() =>
+			asPrincipal(linker, async () => {
+				const { data } = await readSection(
+					{
+						action: 'read',
+						source: {
+							action: 'search',
+							model: 'section',
+							tipo: 'zzbth1',
+							section_tipo: 'zzbth1',
+							mode: 'edit',
+						},
+						sqo: { section_tipo: ['zzbth1'], limit: 10 },
+						show: {
+							ddo_map: ['zzbth2', 'zzbth7'].map((tipo) => ({
+								tipo,
+								parent: 'self',
+								section_tipo: 'zzbth1',
+							})),
+						},
+					} as never,
+					linker,
+				);
+				expect(JSON.stringify(data)).toContain('host text');
+				const index = (data as { tipo: string; entries?: Record<string, unknown>[] }[]).find(
+					(item) => item.tipo === 'zzbth7',
+				);
+				// the pointer stays an entry (inverse relations are always complete), without content
+				expect(index?.entries?.map((entry) => entry.section_tipo)).toContain('zzbti1');
+				await buildRelationList('zzbth1', 1, {
+					limit: 10,
+					lang: 'lg-nolan',
+					principal: linker,
+				});
+				expect(await scopeRecords(linker, [pointer, host])).toEqual([host]);
+				expect(await filterLocatorsInScope([pointer, host], linker, 'dd128')).toEqual([host]);
+			}),
+		);
 	});
 
 	test('a speaker, an index tag, a graph label, a grid row and a widget cell of such a record are empty (RDA-1568)', async () => {
@@ -413,6 +463,141 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 			widget_record: null,
 			walk: [],
 		});
+	});
+
+	/** What the misdeclared section wrote before its table was retired: a pointer at the host. */
+	async function withPointerFromMisdeclared<T>(run: () => Promise<T>): Promise<T> {
+		await assertTestDatabase('section_definition_defects_native pointer');
+		const pointer = {
+			id: 1,
+			type: 'dd151',
+			section_tipo: 'zzbth1',
+			section_id: 1,
+			from_component_tipo: 'zzbti2',
+		};
+		await sql.unsafe(
+			`INSERT INTO matrix_test (section_tipo, section_id, relation) VALUES ('zzbti1', 1, $1::text::jsonb)`,
+			[encodeForJsonb({ zzbti2: [pointer, { ...pointer, id: 2, type: 'dd96' }] })],
+		);
+		try {
+			return await run();
+		} finally {
+			await sql.unsafe(`DELETE FROM matrix_test WHERE section_tipo = 'zzbti1'`);
+		}
+	}
+
+	test('publication: a pointer from, a link to and a queued record of such a section never hold the host back (RDA-1535)', async () => {
+		const field = (id: string, sourceChain: ResolveStep[]): FieldPlan => ({
+			id,
+			columnName: id,
+			sourceChain,
+			transform: [],
+			column: { fieldModel: 'field_text' },
+			policy: {},
+		});
+		const hop = (tipo: string, model: string): ResolveStep => ({
+			kind: 'relation-hop',
+			tipo,
+			model,
+			sectionTipo: 'zzbth1',
+		});
+		const text = (tipo: string, sectionTipo: string, parent?: string): ResolveStep => ({
+			kind: 'component',
+			tipo,
+			model: 'component_input_text',
+			sectionTipo,
+			...(parent === undefined ? {} : { parent }),
+		});
+		const section = (sectionTipo: string, fields: FieldPlan[]): SectionPlan => ({
+			sectionTipo,
+			tableName: `${sectionTipo}_unused`,
+			tableTipo: `${sectionTipo}_table`,
+			fields,
+		});
+		const plan: PublicationPlan = {
+			planId: 'rda-1535',
+			elementTipo: 'test_element',
+			format: 'sql',
+			serviceName: null,
+			target: { kind: 'table', database: 'scratch_unused' },
+			sections: [
+				section('zzbth1', [
+					field('title', [text('zzbth2', 'zzbth1')]),
+					field('linked', [hop('zzbth3', 'component_portal'), text('zzbti2', 'zzbti1', 'zzbth3')]),
+					field('pointed_by', [hop('zzbth2', 'relation_list')]),
+				]),
+				section('zzbti1', [field('name', [text('zzbti2', 'zzbti1')])]),
+			],
+			recursion: { maxLevels: 1 },
+			langPolicy: { langs: ['lg-nolan'], mainLang: 'lg-nolan' },
+			warnings: [],
+		};
+		const resolve = async (sectionTipo: string) => {
+			const batches: ResolvedBatch[] = [];
+			for await (const batch of resolvePublication(plan, {
+				sectionTipo,
+				runStartedAt: 1_754_900_000,
+				skipPublicationStateCheck: true,
+				maxLevels: 1,
+			})) {
+				batches.push(batch);
+			}
+			return batches;
+		};
+		const batches = await withPointerFromMisdeclared(async () => {
+			// control: the pointer is really in the inverse index
+			const hits = await findInverseReferences([{ section_tipo: 'zzbth1', section_id: 1 }], {
+				sectionTipos: 'all',
+				limit: false,
+				order: 'section_id',
+			});
+			expect(hits.map((hit) => hit.section_tipo)).toContain('zzbti1');
+			return resolve('zzbth1');
+		});
+		expect(batches).toHaveLength(1);
+		expect(batches[0]?.skipped).toEqual([]);
+		expect(batches[0]?.errors).toEqual([]);
+		expect(batches[0]?.rows.map((row) => row.sectionId)).toEqual([1]);
+		expect(JSON.stringify(batches[0]?.rows)).toContain('host text');
+		// the misdeclared section ITSELF is still refused, by name
+		await expect(resolve('zzbti1')).rejects.toMatchObject({ code: 'ontology.invalid_node' });
+	});
+
+	test('export: a column that crosses into such a section is empty, the export runs (RDA-1535)', async () => {
+		const segment = (tipo: string, model: string, section_tipo: string) => ({
+			component_tipo: tipo,
+			section_tipo,
+			model,
+			name: tipo,
+		});
+		const column = (...path: ReturnType<typeof segment>[]) => ({
+			id: path[0]?.component_tipo,
+			path,
+		});
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		for (const principal of [root, linker]) {
+			const lines: unknown[] = [];
+			const grid = await openExportGrid({
+				principal,
+				applicationLang: 'lg-eng',
+				options: {
+					section_tipo: 'zzbth1',
+					model: 'section',
+					data_format: 'value',
+					ar_ddo_to_export: [
+						column(segment('zzbth2', 'component_input_text', 'zzbth1')),
+						column(
+							segment('zzbth3', 'component_portal', 'zzbth1'),
+							segment('zzbti2', 'component_input_text', 'zzbti1'),
+						),
+					],
+					sqo: { section_tipo: ['zzbth1'], limit: 10 },
+				},
+			});
+			for await (const line of grid.lines) lines.push(line);
+			expect(JSON.stringify(lines)).toContain('host text');
+			expect(lines.at(-1)).toMatchObject({ t: 'end' });
+		}
 	});
 
 	test('a link hop, a breadcrumb and a cell of such a record are empty, never a refusal (RDA-634)', async () => {
@@ -488,7 +673,12 @@ function resolverCalls(source: string): { refusing: number; classifying: number 
 	return { refusing, classifying };
 }
 
-/** Calls of the refusing door whose answer is only compared, or put in an object literal. */
+/**
+ * Calls of the refusing door whose answer is only compared, tested (`.has(table)`) or put in
+ * an object literal — also through `?? 'matrix'` and through a const whose EVERY use is one of
+ * those (RDA-1535: the publication walk held its answer in a const and passed unseen). A const
+ * compared with null alone is a door asking whether its own section exists: not one of them.
+ */
 function nameOnlyReads(source: string): number {
 	const program = parseSource(source);
 	expect(program).not.toBeNull();
@@ -497,6 +687,7 @@ function nameOnlyReads(source: string): number {
 		if (node?.type === 'ParenthesizedExpression' || node?.type === 'TSAsExpression') {
 			return isCall(node.expression as AstNode);
 		}
+		if (node?.type === 'LogicalExpression') return isCall(node.left as AstNode);
 		if (node?.type !== 'AwaitExpression') return false;
 		const call = node.argument as AstNode;
 		return (
@@ -508,8 +699,42 @@ function nameOnlyReads(source: string): number {
 			for (const side of [node.left, node.right]) if (isCall(side as AstNode)) found++;
 		}
 		if (node.type === 'ObjectProperty' && isCall(node.value as AstNode)) found++;
+		if (node.type === 'BlockStatement') found += testedOnlyBindings(node, isCall);
 	});
 	return found;
+}
+
+type AnswerUse = 'tested' | 'null_check' | 'used';
+
+/** What this use does with the answer: tests it, asks whether there is one, or uses it (reads, passes on, returns). */
+function answerUse(parent: AstNode | undefined, use: AstNode): AnswerUse {
+	if (parent?.type === 'BinaryExpression') {
+		const sides = [parent.left, parent.right] as AstNode[];
+		return sides.some((side) => side.type === 'NullLiteral') ? 'null_check' : 'tested';
+	}
+	if (parent?.type !== 'CallExpression') return 'used';
+	const callee = parent.callee as AstNode;
+	const asked = callee.type === 'MemberExpression' ? nameOf(callee.property) : '';
+	return callee !== use && ['has', 'includes'].includes(asked) ? 'tested' : 'used';
+}
+
+/** The consts of one block bound to the refusing door's answer and only tested in it. */
+function testedOnlyBindings(block: AstNode, isCall: (node: AstNode) => boolean): number {
+	const bound = (block.body as AstNode[])
+		.filter((statement) => statement.type === 'VariableDeclaration')
+		.flatMap((statement) => statement.declarations as AstNode[])
+		.filter((declaration) => isCall(declaration.init as AstNode))
+		.map((declaration) => declaration.id as AstNode);
+	return bound.filter((id) => {
+		const uses: AnswerUse[] = [];
+		walkAst(block, [], (node: AstNode, ancestors: readonly AstNode[]) => {
+			if (node.type !== 'Identifier' || node === id || nameOf(node) !== nameOf(id)) return;
+			const parent = ancestors.at(-1);
+			if (parent?.type === 'MemberExpression' && parent.property === node) return; // `x.table`
+			uses.push(answerUse(parent, node));
+		});
+		return uses.includes('tested') && !uses.includes('used');
+	}).length;
 }
 
 describe('#3 the classifying doors never call the refusing record door (P2-11)', () => {
@@ -547,6 +772,15 @@ describe('#3 the classifying doors never call the refusing record door (P2-11)',
 			'src/core/area/read.ts': 1,
 			// a write rule: two unrecognised tables must not compare equal as null === null
 			'src/core/relations/parent_link_rule.ts': 2,
+			// the section being written or restored: its save, delete, restore or child is refused
+			'src/core/api/handlers/dd_core_api/save.ts': 1,
+			'src/core/relations/children_write.ts': 1,
+			'src/core/section/record/delete_door.ts': 1,
+			'src/core/section/record/save_component.ts': 1,
+			'src/core/tm_record/frame_as_of.ts': 1,
+			'tools/tool_time_machine/server/tool_time_machine.ts': 1,
+			// the searched section's own ACL rule: the search over it is refused anyway
+			'src/core/search/sql_assembler.ts': 1,
 		});
 		expect(
 			nameOnlyReads(`
@@ -555,6 +789,25 @@ describe('#3 the classifying doors never call the refusing record door (P2-11)',
 				const c = await getMatrixTableFromTipo('c');
 			`),
 		).toBe(2);
+		// RDA-1535, the shape of the publication walk: held in a const, then only asked of a set
+		expect(
+			nameOnlyReads(`
+				for (const hit of hits) {
+					const table = (await getMatrixTableFromTipo(hit.tipo)) ?? 'matrix';
+					if (!relationTables.has(table)) continue;
+				}
+			`),
+		).toBe(1);
+		// control: an answer that is tested AND read from is a record door
+		expect(
+			nameOnlyReads(`
+				{
+					const table = await getMatrixTableFromTipo('d');
+					if (table === null) throw new Error('no table');
+					await readMatrixRecord(table, 'd', 1);
+				}
+			`),
+		).toBe(0);
 	});
 
 	test('planted: a direct call and a namespace-member call are both seen', () => {

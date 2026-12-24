@@ -89,6 +89,47 @@ export function otherElementsInDatabase(
 		.map((node) => node.tipo);
 }
 
+/** One section table node of another element that writes a shared global table. */
+interface GlobalCoWriter {
+	sectionTipo: string;
+	node: VirtualTreeNode;
+	/** The shared global tables its maps name. */
+	globalNames: string[];
+}
+
+/** Every section node of another element in `database` that writes a global table `sections` write. */
+export async function globalCoWriters(
+	tree: VirtualDiffusionTree,
+	elementTipo: string,
+	database: string,
+	sections: readonly SectionPlan[],
+): Promise<GlobalCoWriter[]> {
+	const own = new Set([...claimsOf(sections).values()].map((claim) => claim.globalName));
+	if (own.size === 0) return [];
+	const writers: GlobalCoWriter[] = [];
+	for (const { sectionTipo, node } of otherSectionNodes(tree, elementTipo, database)) {
+		const maps = await globalTableMapsOfNode(tree.index, node);
+		const names = await globalTableNamesOf(tree.index, maps);
+		const globalNames = names.filter((name) => own.has(name));
+		if (globalNames.length > 0) writers.push({ sectionTipo, node, globalNames });
+	}
+	return writers;
+}
+
+/** The section table nodes of the other elements of `database`, each with its element. */
+function otherSectionNodes(
+	tree: VirtualDiffusionTree,
+	elementTipo: string,
+	database: string,
+): { other: string; sectionTipo: string; node: VirtualTreeNode }[] {
+	return otherElementsInDatabase(tree, elementTipo, database).flatMap((other) =>
+		getSectionsForElement(tree, other).flatMap((sectionTipo) => {
+			const node = getSectionNodeForElement(tree, other, sectionTipo);
+			return node === null ? [] : [{ other, sectionTipo, node }];
+		}),
+	);
+}
+
 function conflictLine(
 	claim: Claim,
 	database: string,
@@ -138,12 +179,8 @@ export async function globalRowWriterErrors(
 	const claims = claimsOf(sections);
 	if (claims.size === 0) return [];
 	const errors: string[] = [];
-	for (const other of otherElementsInDatabase(tree, elementTipo, database)) {
-		for (const sectionTipo of getSectionsForElement(tree, other)) {
-			const node = getSectionNodeForElement(tree, other, sectionTipo);
-			if (node === null) continue;
-			errors.push(...(await conflictsOfNode(tree, claims, database, other, sectionTipo, node)));
-		}
+	for (const { other, sectionTipo, node } of otherSectionNodes(tree, elementTipo, database)) {
+		errors.push(...(await conflictsOfNode(tree, claims, database, other, sectionTipo, node)));
 	}
 	return [...new Set(errors)];
 }

@@ -92,7 +92,7 @@ import { currentOntologyRevision } from './cache.ts';
 import { COLUMN_FORMATS_KEY, columnFormatsOf, withSourceFormats } from './column_formats.ts';
 import { columnNameErrors } from './column_names.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
-import { globalRowWriterErrors } from './global_row_writers.ts';
+import { globalCoWriters, globalRowWriterErrors } from './global_row_writers.ts';
 import {
 	compileGlobalTables,
 	type GlobalTableCarrier,
@@ -888,6 +888,36 @@ function compileTransform(
 }
 
 /**
+ * THE CHAIN DOOR: a data-reading node's ddo_map, compiled, with every ddo the walk never reaches
+ * reported. Both readers of a map come through here — a column (compileFieldPlan) and an RDF
+ * property (RdfCompileContext.compileChain) — so neither can publish an empty value in silence.
+ */
+async function compileNodeChain(
+	tree: VirtualDiffusionTree,
+	node: {
+		nodeTipo: string;
+		properties: Record<string, unknown> | null;
+		sectionTipo: string;
+		label: string;
+	},
+	resolveModel: ModelResolver,
+	diagnostics: CompileDiagnostics,
+): Promise<{ ddoMap: DdoEntry[]; sourceChain: ResolveStep[] }> {
+	const { nodeTipo, properties, sectionTipo, label } = node;
+	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(nodeTipo), sectionTipo);
+	const sourceChain = await compileSourceChain(
+		ddoMap,
+		sectionTipo,
+		nodeTipo,
+		label,
+		resolveModel,
+		diagnostics,
+	);
+	reportUnreachableDdos(ddoMap, sectionTipo, nodeTipo, label, diagnostics);
+	return { ddoMap, sourceChain };
+}
+
+/**
  * Compile one field node of a table (build_datum_context :1263 re-expressed
  * as a plan concept). Returns null only on hard failures already recorded in
  * diagnostics.
@@ -938,16 +968,12 @@ async function compileFieldPlan(
 		columnName = identifier.name;
 	}
 
-	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(fieldTipo), sectionTipo);
-	const sourceChain = await compileSourceChain(
-		ddoMap,
-		sectionTipo,
-		fieldTipo,
-		label,
+	const { ddoMap, sourceChain } = await compileNodeChain(
+		tree,
+		{ nodeTipo: fieldTipo, properties, sectionTipo, label },
 		resolveModel,
 		diagnostics,
 	);
-	reportUnreachableDdos(ddoMap, sectionTipo, fieldTipo, label, diagnostics);
 	const transform = compileTransform(properties, classify, fieldTipo, label, diagnostics);
 
 	// Emit policies (build_datum_context :1354-1364 + process_datum :1170).
@@ -1327,15 +1353,12 @@ export async function compileElementPlan(
 					index: tree.index,
 					namespaces: new RdfNamespaceTable(rdfElement?.namespaces ?? []),
 					resolveModel,
-					compileChain: async (nodeTipo, properties, sectionTipo, label) =>
-						compileSourceChain(
-							buildDdoMap(properties, await tree.index.relationTipos(nodeTipo), sectionTipo),
-							sectionTipo,
-							nodeTipo,
-							label,
-							resolveModel,
-							diagnostics,
-						),
+					// The door a column's chain comes through, its unreachable ddos reported too (RDA-1349).
+					compileChain: async (nodeTipo, properties, sectionTipo, label) => {
+						const node = { nodeTipo, properties, sectionTipo, label };
+						const chain = await compileNodeChain(tree, node, resolveModel, diagnostics);
+						return chain.sourceChain;
+					},
 					errors: diagnostics.errors,
 					warnings: diagnostics.warnings,
 				}
@@ -1384,8 +1407,11 @@ export async function compileElementPlan(
 			);
 		}
 	}
+	// RDA-1771: a global column's format is decided over every element that writes the table.
+	const compilers = { classify, resolveModel };
+	const coWriters = await globalCoWriterPlans(tree, elementTipo, target, sections, compilers);
 	const publicationSchema = sqlTarget
-		? buildPublicationSchema(elementNode.properties, sections, diagnostics)
+		? buildPublicationSchema(elementNode.properties, sections, coWriters, diagnostics)
 		: null;
 
 	if (diagnostics.errors.length > 0 || target === null) {
@@ -1422,6 +1448,39 @@ export async function compileElementPlan(
 }
 
 /**
+ * The section plans of the OTHER elements of this database that write one of this element's
+ * global tables (RDA-1771): the table is shared, so its columns' declarations are decided over
+ * all its writers, whichever element runs. Compiled for their formats only — a defect of
+ * another element is reported by its own compile, never here; a writer whose map does not
+ * compile is `null`: its rows may stand in the table, in a format nobody can state.
+ */
+async function globalCoWriterPlans(
+	tree: VirtualDiffusionTree,
+	elementTipo: string,
+	target: TargetAddress | null,
+	sections: readonly SectionPlan[],
+	{ classify, resolveModel }: { classify: ParserClassifier; resolveModel: ModelResolver },
+): Promise<(SectionPlan | null)[]> {
+	if (target?.kind !== 'table') return [];
+	const plans: (SectionPlan | null)[] = [];
+	const unreported: CompileDiagnostics = { errors: [], warnings: [], degradations: [] };
+	for (const writer of await globalCoWriters(tree, elementTipo, target.database, sections)) {
+		const plan = await compileSectionPlan(
+			tree,
+			writer.node,
+			writer.sectionTipo,
+			true,
+			classify,
+			resolveModel,
+			unreported,
+		);
+		const written = new Set(plan?.globalTables?.map((global) => global.schema.tableName));
+		plans.push(writer.globalNames.every((name) => written.has(name)) ? plan : null);
+	}
+	return plans;
+}
+
+/**
  * PublicationPlan.publicationSchema: `properties.diffusion.publication_schema`
  * verbatim (v6 wrote it on ontology save; v7 had stopped writing it), with
  * `dd_relations` = section tipo → the table this plan writes it to (first
@@ -1434,6 +1493,7 @@ export async function compileElementPlan(
 function buildPublicationSchema(
 	properties: Record<string, unknown> | null | undefined,
 	sections: SectionPlan[],
+	coWriters: readonly (SectionPlan | null)[],
 	diagnostics: { errors: string[]; warnings: string[] },
 ): Record<string, unknown> {
 	const where = 'properties.diffusion.publication_schema';
@@ -1470,7 +1530,7 @@ function buildPublicationSchema(
 	return {
 		...schema,
 		dd_relations: { ...derivedRelations, ...(declaredRelations as Record<string, string>) },
-		[COLUMN_FORMATS_KEY]: columnFormatsOf(sections),
+		[COLUMN_FORMATS_KEY]: columnFormatsOf(sections, coWriters),
 	};
 }
 

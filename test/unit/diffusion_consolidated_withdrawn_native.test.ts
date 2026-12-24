@@ -49,6 +49,7 @@ import {
 	testRecordIri,
 } from '../helpers/rdf_test_documents.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { readZip } from '../helpers/zip_xml_reader.ts';
 
 const ROOT = scratchDir('ts_diffusion_consolidated_withdrawn');
 let savedRoot: string | undefined;
@@ -221,6 +222,15 @@ describe('a run that publishes nothing withdraws the consolidated artifacts', ()
 	}
 });
 
+/** The section_ids whose own record file is an entry of the archive, sorted. */
+function archivedRecords(zipPath: string): number[] {
+	return readZip(readFileSync(zipPath))
+		.entries.map((entry) => /[-_](\d+)\.\w+$/.exec(entry.name)?.[1])
+		.filter((id) => id !== undefined)
+		.map(Number)
+		.sort((a, b) => a - b);
+}
+
 /**
  * Owner C49 (WC-2026-11-13-external-outage-keeps-previous-row, addendum 2026-11-14):
  * a record held back on an external outage writes no file, so it never entered the
@@ -269,7 +279,13 @@ describe('a run that HOLDS records on an outage keeps their previous files in th
 					`${name} withdrawn by a run that held every record`,
 				).toBe(true);
 			}
-			expect(readFileSync(`${dir}/${zipName}`).includes('test6100')).toBe(true);
+			// RDA-1669: BOTH records, by name — the section tipo alone is in every entry's name
+			expect(archivedRecords(`${dir}/${zipName}`)).toEqual([1, 2]);
+			if (c.consolidated.length > 1) {
+				const merged = readFileSync(`${dir}/${c.consolidated[0]}`, 'utf8');
+				expect(merged).toContain('held-one');
+				expect(merged).toContain('held-two');
+			}
 			// the per-record files are untouched (kept, never rewritten)
 			expect(readdirSync(dir).filter((name) => !name.includes('.tmp-'))).toHaveLength(
 				2 + c.consolidated.length,
@@ -530,6 +546,7 @@ describe('an xmlns correction while a record is held back (RDA-433)', () => {
 		// its own file stands, in the directory and in the archive
 		const own = (await second.holds?.(c.section, [1])) ?? [];
 		expect(own).toEqual([1]);
+		expect(archivedRecords(`${ROOT}/${c.dir}/${c.consolidated.at(-1)}`)).toEqual([1, 2]);
 	});
 
 	test('a run that held EVERY record keeps its merged document: the older files merge among themselves', async () => {
@@ -546,5 +563,6 @@ describe('an xmlns correction while a record is held back (RDA-433)', () => {
 		expect(summary.errors).toEqual([]);
 		expect(mergedText()).toContain('old-one');
 		expect(mergedText()).toContain('old-two');
+		expect(archivedRecords(`${ROOT}/${c.dir}/${c.consolidated.at(-1)}`)).toEqual([1, 2]);
 	});
 });

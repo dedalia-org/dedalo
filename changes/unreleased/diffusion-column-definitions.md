@@ -12,3 +12,5 @@ names both fields, and a field of a table alias replaces the inherited one of th
 
 `field_point` columns are now created as text, because a point is published as text. If a table already has a `POINT`
 column, drop the column and publish again. Tables with several hundred columns no longer fail on large batches.
+
+An RDF property whose `ddo_map` never reaches the record is reported in the same way.

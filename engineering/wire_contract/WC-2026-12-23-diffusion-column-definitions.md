@@ -15,3 +15,7 @@
 
 Gates: `diffusion_plan_compile`, `diffusion_compile_degrade_native`, `diffusion_nested_table_columns`,
 `diffusion_row_size_native`, `diffusion_value_rejected`, `diffusion_seed_compiles_native`.
+
+Addendum 2026-12-24 (RDA-1349): `unreachable_ddo` covers an RDF property too. Its chain was compiled past the check, so
+an RDF document lost the value in silence; columns and RDF properties now compile through one function
+(`compile.ts` `compileNodeChain`). Gate: `diffusion_rdf_graph_native`.

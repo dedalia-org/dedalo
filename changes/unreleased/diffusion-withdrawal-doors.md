@@ -17,3 +17,5 @@ Some copies of a record stayed public after the record was deleted or set to *Pu
 With that setting wrong, rebuilding the media index also emptied it and answered that all was well. It is now refused,
 and so is a thesaurus reset. The `public_tier` reconcile finds the copies left by earlier versions; what it removes is
 now written to the record's publication history.
+
+The same reconcile also finds the XML files the previous version left for a record that is no longer public.

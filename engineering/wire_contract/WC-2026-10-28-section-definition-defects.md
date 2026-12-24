@@ -56,7 +56,21 @@ whole form, list, term or index page answer 503. These now ask `findRecordTable`
 that is gone (blank): the people and index tags of a text area (`tags_persons.ts`, `tags_info.ts`), the graph and tree
 label (`term_resolver.ts`), the related-component walk (`component_data_walk.ts`), the information widgets
 (`widgets/grid.ts`, `widget_common.ts`, `get_coins_by_period.ts`), and the top records of the indexation grid (its
-part of the 2026-12-23 addendum was not done). An export cell shows such a term blank as well. A publication still
-refuses: it reads the linked record itself before its term (`resolver.ts` `loadRecords`), so the term is not published
-blank; a published information widget computes without the records of the wrong section. A section named by a widget's
+part of the 2026-12-23 addendum was not done). An export cell shows such a term blank as well. A publication
+refused here until RDA-1535 (next addendum); a published information widget computes without the records of the wrong section. A section named by a widget's
 own configuration still refuses. Gate: `section_definition_defects_native` ("a speaker, an index tag, …").
+
+## Addendum 2026-12-24 — a publication and an export read a linked record by the same law (RDA-1535)
+
+A publication run died, and an export was refused, when ONE record they reached by a link belonged to a section with a
+wrong table. Every read of a linked or pointing record in `src/diffusion/resolve/resolver.ts` now classifies
+(`linkedRecordTable`): the link is a gone record's, so its value is blank and the healthy record is published or
+exported. The linked section's own records are not published, and the run writes one log line for it
+(`frontier_section_unreadable`, warn). The section a run or an export is asked FOR still refuses with
+`ontology.invalid_node`. Gate: `section_definition_defects_native` (publication and export legs, root and a scoped user).
+
+## Addendum 2026-12-24 — a related-section hit on an unrecognised table is dropped (RDA-1567)
+
+The record-scope batch threw for a scoped reader when one hit belonged to a section whose table is not recognised, so
+an unrelated record did not open. Such hits are now not admitted, as a section without grant. A direct read of the
+broken section still throws. Gate: `section_definition_defects_native`.

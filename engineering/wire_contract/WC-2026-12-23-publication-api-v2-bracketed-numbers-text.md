@@ -36,3 +36,12 @@ The same guess lost data where the engine wrote a **global table**: every source
 - `test/unit/diffusion_publication_schema_native.test.ts`: the declarations, their merge, and the round trip (engine writer → suite MariaDB → API v2 in its own process).
 - `test/unit/diffusion_global_table_native.test.ts`: each format, copied, listed and joined; the compiled `sourceFormats`.
 - Package: `tests/parse-json.test.ts`.
+
+## Addendum 2026-12-24 — a global column is decided over every element that writes it (RDA-1771)
+
+A global table is shared by the publication elements of one database, and the declaration was made over the sections of
+the element that ran: two elements writing different formats into one column each declared their own, and the last run
+won. The column is now decided over every element of the database that maps a section into the table
+(`global_row_writers.ts` `globalCoWriters`): different formats declare nothing (`null`), and a column only another
+element fills keeps that element's format instead of `text` (`null` while that element does not compile). Publish one of the elements again to correct a stored
+declaration. Gate: `diffusion_publication_schema_native`.

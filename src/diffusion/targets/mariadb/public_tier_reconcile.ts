@@ -103,7 +103,7 @@ import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { emit } from '../../../core/log/emit.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
-import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
+import { type ReconcileReport, unjudgedUnits } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
@@ -676,7 +676,7 @@ export async function scanPublicTier(
 	// (b) + (c) + MISSING: per section, per target the ontology declares.
 	const filesRoot = volumeStore(scan, 'published files', diffusionFilesRoot);
 	const probedDatabases = new Map<string, boolean>();
-	const readDirs = new Set<string>();
+	const shared = { inScope, readDirs: new Set<string>(), overrideOf, verdictOf };
 	for (const [sectionTipo, targets] of targetsBySection) {
 		if (inScope !== null && !inScope.has(sectionTipo)) continue;
 		const publishableOf = publishableMemo(sectionTipo);
@@ -708,17 +708,17 @@ export async function scanPublicTier(
 			}
 			if (!PER_RECORD_FILE_FORMATS.has(target.type) || filesRoot === null) continue;
 			await scanFileTarget(scan, {
+				...shared,
+				filesRoot,
 				target,
 				sectionTipo,
-				filesRoot,
-				inScope,
-				readDirs,
-				overrideOf,
-				verdictOf,
 				publishableOf,
 			});
 		}
 	}
+
+	// v6's files of a section no element publishes any more (RDA-1237).
+	await scanLeftoverFiles(scan, targetsBySection, { ...shared, filesRoot });
 
 	const debt = await debtCounts(inScope);
 	scan.pending_debt = debt.pending;
@@ -733,16 +733,21 @@ export async function scanPublicTier(
 	return scan;
 }
 
-/** What one file target of a section is compared with. */
-interface FileTargetScan {
-	target: DiffusionSqlTarget;
-	sectionTipo: string;
+/** What every file target of a scan shares. */
+interface FileScan {
 	filesRoot: string;
 	inScope: ReadonlySet<string> | null;
-	/** What this scan already judged: a service directory once, v6's flat one once per section of it. */
+	/** What this scan already judged: a service directory once, v6's flat one once per section
+	 * of a service, then once for the sections no service publishes. */
 	readDirs: Set<string>;
 	overrideOf: ReturnType<typeof notedOverrides>;
 	verdictOf: ReturnType<typeof verdictMemo>;
+}
+
+/** What one file target of a section is compared with. */
+interface FileTargetScan extends FileScan {
+	target: DiffusionSqlTarget;
+	sectionTipo: string;
 	publishableOf: ReturnType<typeof publishableMemo>;
 }
 
@@ -758,7 +763,7 @@ async function scanFileTarget(scan: PublicTierScan, input: FileTargetScan): Prom
 		...(firstRead(input.readDirs, dir) ? inDir : []),
 		...(await legacyFilesToJudge(input, dir)),
 	];
-	await judgePublishedFiles(scan, input, key, service, judged);
+	await judgePublishedFiles(scan, input, target.type, service, judged);
 
 	const override = await input.overrideOf(
 		`file ${key}`,
@@ -792,18 +797,61 @@ function firstRead(readDirs: Set<string>, key: string): boolean {
 async function legacyFilesToJudge(input: FileTargetScan, dir: string): Promise<PublishedFile[]> {
 	const flat = legacyFlatDir(input.target.type, dir);
 	if (flat === null || !firstRead(input.readDirs, `${dir}|${input.sectionTipo}`)) return [];
+	input.readDirs.add(flatSectionKey(flat, input.sectionTipo));
 	const files = await publishedFilesIn(flat, input.target.type);
 	return files.filter((file) => file.sectionTipo === input.sectionTipo);
 }
 
-/** The files the matrix does not back, as ghosts of the file target `key`. */
+/** A section's v6 files in the flat directory were judged (by any element that publishes it). */
+function flatSectionKey(flat: string, sectionTipo: string): string {
+	return `${flat}#${sectionTipo}`;
+}
+
+/**
+ * The files no target of an examined section leads to (RDA-1237): v6's flat directory holds every
+ * section's, so those of a section no element publishes any more belong to none of the targets
+ * above; and a run scoped to such a section visits no target at all. Read through every file target
+ * the domain declares — a flat file is a ghost of the first element that shares its directory.
+ */
+async function scanLeftoverFiles(
+	scan: PublicTierScan,
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+	{ filesRoot, ...shared }: Omit<FileScan, 'filesRoot'> & { filesRoot: string | null },
+): Promise<void> {
+	if (filesRoot === null) return; // no files root: listed as not compared already
+	const input: FileScan = { ...shared, filesRoot };
+	for (const { type, element_tipo } of [...targetsBySection.values()].flat()) {
+		if (!PER_RECORD_FILE_FORMATS.has(type)) continue;
+		const service = await elementServiceName(element_tipo);
+		if (service === null) continue;
+		const dir = `${filesRoot}/${type}/${service}`;
+		const inDir = firstRead(input.readDirs, dir) ? await publishedFilesIn(dir, type) : [];
+		const left = [...inDir, ...(await legacyLeftovers(input, type, dir))];
+		await judgePublishedFiles(scan, input, type, service, left);
+	}
+}
+
+/** v6's flat files above `dir` whose section no target of this scan judged; read once per scan. */
+async function legacyLeftovers(
+	{ readDirs }: FileScan,
+	type: string,
+	dir: string,
+): Promise<PublishedFile[]> {
+	const flat = legacyFlatDir(type, dir);
+	if (flat === null || !firstRead(readDirs, flat)) return [];
+	const files = await publishedFilesIn(flat, type);
+	return files.filter((file) => !readDirs.has(flatSectionKey(flat, file.sectionTipo)));
+}
+
+/** The files the matrix does not back, as ghosts of the file target `<type>:<service>`. */
 async function judgePublishedFiles(
 	scan: PublicTierScan,
-	input: FileTargetScan,
-	key: string,
+	input: FileScan,
+	type: string,
 	service: string,
 	files: readonly PublishedFile[],
 ): Promise<void> {
+	const key = `${type}:${service}`;
 	const bySection = new Map<string, PublishedFile[]>();
 	for (const file of files) {
 		if (input.inScope !== null && !input.inScope.has(file.sectionTipo)) continue;
@@ -814,7 +862,7 @@ async function judgePublishedFiles(
 		const override = await input.overrideOf(
 			`file ${key}`,
 			sectionTipo,
-			writesFileDir(input.target.type, service),
+			writesFileDir(type, service),
 		);
 		const verdicts = await input.verdictOf(
 			sectionTipo,
@@ -1462,11 +1510,14 @@ export function runPublicTierReconcile(options: {
 	return serializedOperatorRun(async () => {
 		const scan = await scanPublicTier(options.scope);
 		const drift = scan.ghosts.length + scan.missing.length;
-		if (!options.apply) return { drift, applied: 0, detail: { ...scan } };
+		const { unreachable, shared_tables, unjudgeable, missing } = scan;
+		const unjudged = unjudgedUnits({ missing, unreachable, unjudgeable, shared_tables });
+		if (!options.apply) return { drift, applied: 0, unjudged, detail: { ...scan } };
 		const applied = await unpublishGhosts(scan.ghosts);
 		return {
 			drift,
 			applied: applied.removed,
+			unjudged: { ...unjudged, ...unjudgedUnits({ failed: applied.failed }) },
 			detail: { ...scan, apply: applied },
 		};
 	});

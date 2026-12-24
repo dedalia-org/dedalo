@@ -345,6 +345,33 @@ describe('compile: an rdf element compiles to a GRAPH plan', () => {
 		]);
 	});
 
+	test('RDA-1349: a property whose ddo hangs under a parent the map never reaches is named, as a column is', async () => {
+		expect(plan.degradations).toEqual([]); // control: the shipped-shape element reports nothing
+		const lost = 'zzrdfnoparent1';
+		const broken: VirtualDiffusionTree = {
+			...tree,
+			index: {
+				...tree.index,
+				nodeOf: async (tipo) => {
+					const node = await tree.index.nodeOf(tipo);
+					if (tipo !== ZZDIF_RDF_REFERENCED_BY_PROPERTY || node === null) return node;
+					const process = node.properties?.process as { ddo_map: Record<string, unknown>[] };
+					const ddo_map = process.ddo_map.map((ddo) => ({ ...ddo, parent: lost }));
+					return { ...node, properties: { ...node.properties, process: { ...process, ddo_map } } };
+				},
+			},
+		};
+		const compiled = await compileElementPlan(ZZDIF_RDF_ELEMENT, { tree: broken });
+		expect(compiled.degradations).toMatchObject([
+			{
+				fieldId: ZZDIF_RDF_REFERENCED_BY_PROPERTY,
+				reason: 'unreachable_ddo',
+				ddoTipo: ZZDIF_RDF_RELATION_LIST,
+			},
+		]);
+		expect(compiled.degradations[0]?.message).toContain(`parent '${lost}'`);
+	});
+
 	test('a malformed rdf element is REFUSED, every reason named at once', async () => {
 		let caught: unknown;
 		try {

@@ -56,12 +56,14 @@ import { DedaloError } from '../../core/errors/index.ts';
 import { emit } from '../../core/log/emit.ts';
 import { refuseLabelNode } from '../../core/ontology/label_node_guard.ts';
 import {
+	findRecordTable,
 	getAncestorSectionTipo,
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
 	getPropertiesByTipo,
+	getSectionTableVerdict,
 	hasLangVersions,
 	tipoBelongsToSection,
 } from '../../core/ontology/resolver.ts';
@@ -703,16 +705,11 @@ async function _parentTipoOf(ctx: RunContext, sectionTipo: string): Promise<stri
 	return tipo;
 }
 
-/**
- * The record-loading slice of RunContext — the structural subset the P6
- * export atom run (resolveRecordAtoms below) shares with the publication run:
- * same caches, same batched reader, ONE loading machinery for both entry
- * points.
- */
+/** The record-loading slice of RunContext (a gate builds only this much of it). */
 interface RecordLoadContext {
 	tableCache: Map<string, string | null>;
 	recordCache: Map<string, MatrixRecord | null>;
-	/** The run's memo bound (the export run's cacheLimit; the publication run: RECORD_CACHE_LIMIT). */
+	/** The run's memo bound (absent: RECORD_CACHE_LIMIT). */
 	cacheLimit?: number;
 }
 
@@ -720,14 +717,28 @@ interface RecordLoadContext {
  * section_tipo → matrix table, memoized BOUNDED (RCZ-301): since RCY-063 the key is any
  * section_tipo string an editor writes in a text mark (a dangling address is legal), so the
  * key space grows with the archive's text, not with the ontology — an LRU like every other
- * record/data-keyed memo, a stored null (no such section) included.
+ * record/data-keyed memo, a stored null (no such section) included. The CLASSIFYING read
+ * (RDA-1535): these are the sections a record LINKS to, and one of them naming a table outside
+ * this version's set holds no record — it must not refuse the record that links to it. The
+ * section a run publishes is asked through the refusing door (processBatch).
  */
 async function matrixTableOf(ctx: RecordLoadContext, sectionTipo: string): Promise<string | null> {
 	const cached = getBoundedRunMemo(ctx.tableCache, sectionTipo);
 	if (cached !== undefined) return cached;
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	setBoundedRunMemo(ctx.tableCache, sectionTipo, table, ctx.cacheLimit ?? RECORD_CACHE_LIMIT);
 	return table;
+}
+
+/**
+ * The table a LINKED or POINTING section's records are read from; null = its ontology names a
+ * table this version does not hold (RDA-1535): the section holds no record here, so a link to
+ * it is a gone record's — never a refusal of the healthy record that carries the link. A
+ * section that declares no table keeps the PHP fallback ('matrix').
+ */
+async function linkedRecordTable(sectionTipo: string): Promise<string | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	return verdict.kind === 'table' ? (verdict.table ?? 'matrix') : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -845,6 +856,29 @@ export async function resolveGate(
 		);
 		return { status: 'unpublish', failure: message };
 	}
+}
+
+/**
+ * The gate as BOTH record paths ask it (sql rows and rdf documents), a failure already in the
+ * errors: the SAME channel a field failure uses, so an operator reading the run report sees
+ * "this record was removed because the gate could not be resolved", never a silent disappearance.
+ */
+async function gateRecord(
+	ctx: RunContext,
+	record: MatrixRecord,
+): Promise<{ status: 'publish' | 'unpublish'; errors: FieldResolutionError[] }> {
+	const gate = await resolveGate(ctx, record);
+	const errors: FieldResolutionError[] = [];
+	if (gate.failure !== undefined) {
+		errors.push({
+			sectionTipo: record.section_tipo,
+			sectionId: record.section_id,
+			fieldId: PUBLICATION_GATE_ERROR_FIELD,
+			columnName: PUBLICATION_GATE_ERROR_FIELD,
+			message: `publication gate unresolved, failing closed (record REMOVED from the public site): ${gate.failure}`,
+		});
+	}
+	return { status: gate.status, errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -2339,8 +2373,8 @@ async function relationListLocators(
 	const relationTables = new Set(await getRelationTables());
 	const locators: StoredLocator[] = [];
 	for (const hit of hits) {
-		const table = (await getMatrixTableFromTipo(hit.section_tipo)) ?? 'matrix';
-		if (!relationTables.has(table)) continue;
+		const table = await linkedRecordTable(hit.section_tipo);
+		if (table === null || !relationTables.has(table)) continue;
 		locators.push({
 			section_tipo: hit.section_tipo,
 			section_id: String(hit.section_id),
@@ -3153,21 +3187,7 @@ async function processRecord(
 	record: MatrixRecord,
 	level: number,
 ): Promise<ProcessedRecord> {
-	const errors: FieldResolutionError[] = [];
-	const gate = await resolveGate(ctx, record);
-	const status = gate.status;
-	if (gate.failure !== undefined) {
-		// Into the SAME channel a field failure uses, so an operator reading the
-		// run report sees "this row was removed because the gate could not be
-		// resolved", never a silent disappearance.
-		errors.push({
-			sectionTipo: record.section_tipo,
-			sectionId: record.section_id,
-			fieldId: PUBLICATION_GATE_ERROR_FIELD,
-			columnName: PUBLICATION_GATE_ERROR_FIELD,
-			message: `publication gate unresolved, failing closed (record REMOVED from the public site): ${gate.failure}`,
-		});
-	}
+	const { status, errors } = await gateRecord(ctx, record);
 	const recordIr: RecordIR = {
 		sectionTipo: record.section_tipo,
 		sectionId: record.section_id,
@@ -3520,24 +3540,14 @@ async function processRdfRecord(
 	errors: FieldResolutionError[];
 	skipped?: SkippedRecord;
 }> {
-	const errors: FieldResolutionError[] = [];
-	const gate = await resolveGate(ctx, record);
-	if (gate.failure !== undefined) {
-		errors.push({
-			sectionTipo: record.section_tipo,
-			sectionId: record.section_id,
-			fieldId: PUBLICATION_GATE_ERROR_FIELD,
-			columnName: PUBLICATION_GATE_ERROR_FIELD,
-			message: `publication gate unresolved, failing closed (record REMOVED from the public site): ${gate.failure}`,
-		});
-	}
+	const { status, errors } = await gateRecord(ctx, record);
 	const recordIr: RecordIR = {
 		sectionTipo: record.section_tipo,
 		sectionId: record.section_id,
-		status: gate.status,
+		status,
 		fields: new Map<string, FieldIR>(),
 	};
-	if (gate.status === 'unpublish') return { record: recordIr, graph: null, errors };
+	if (status === 'unpublish') return { record: recordIr, graph: null, errors };
 	const columnOf = (fieldId: string): string =>
 		sectionPlan.fields.find((field) => field.id === fieldId)?.columnName ?? fieldId;
 	try {
@@ -3583,7 +3593,8 @@ async function processBatch(
 	cursor: number,
 	viaFrontier = false,
 ): Promise<ResolvedBatch> {
-	const table = await matrixTableOf(ctx, sectionPlan.sectionTipo);
+	// The REFUSING door: the section being published itself, never a linked one.
+	const table = await getMatrixTableFromTipo(sectionPlan.sectionTipo);
 	if (table === null) {
 		throw new Error(`diffusion resolver: no matrix table for section '${sectionPlan.sectionTipo}'`);
 	}
@@ -3656,6 +3667,18 @@ async function processBatch(
 	};
 }
 
+/** A linked section this version cannot read owes no row: named in the log, never a dead run (RDA-1535). */
+function reportUnreadableFrontier(sectionTipo: string): void {
+	emit({
+		severity: 'warn',
+		subsystem: 'diffusion',
+		event: 'frontier_section_unreadable',
+		fields: {
+			msg: `linked section '${sectionTipo}' names a record table this version does not hold — its linked records are not published; correct the section's matrix_table in the ontology`,
+		},
+	});
+}
+
 /**
  * Drain ONE frontier key: its ids not yet used, in batches. Extracted so a
  * resumed run can finish the remainder of the key a dead run was draining
@@ -3670,6 +3693,10 @@ async function* drainKey(
 ): AsyncGenerator<ResolvedBatch> {
 	const sectionPlan = ctx.sectionPlans.get(sectionTipo);
 	if (sectionPlan === undefined) return;
+	if ((await linkedRecordTable(sectionTipo)) === null) {
+		reportUnreadableFrontier(sectionTipo);
+		return;
+	}
 	const pendingIds = [...queued].filter(
 		(sectionId) => !ctx.usedRecords.has(RECORD_KEY(sectionTipo, sectionId)),
 	);
@@ -3814,7 +3841,7 @@ export async function* resolvePublication(
 // tool_export needs pre-projection atoms (owner record + leaf step + locator
 // index provenance), NOT the lang-laddered publication values. This is the
 // sanctioned atom-level entry point of the SAME engine (DIFFUSION_PLAN D8/P6):
-// it rides matrixTableOf/readMatrixRecords and the RunContext-shaped caches
+// it rides linkedRecordTable/readMatrixRecords and the RunContext-shaped caches
 // above, so no third resolution walker exists. It deliberately DIFFERS from
 // walkChainLevel in the ways the export contract requires (all PHP
 // get_export_value semantics, byte-gated by the A/B suite):
@@ -3825,7 +3852,8 @@ export async function* resolvePublication(
 //   the index vector; holes/invalid entries consume a position — the legacy
 //   walker indexed the raw array, and grid_value '|n' suffixes depend on it);
 // - a missing matrix-table mapping falls back to the 'matrix' table (the
-//   legacy `?? 'matrix'` read), instead of resolving to "no record".
+//   legacy `?? 'matrix'` read), instead of resolving to "no record"; a mapping
+//   this version does not hold IS "no record" (linkedRecordTable).
 
 /**
  * A chain step that reads data. Export chains are compiled by
@@ -3844,7 +3872,6 @@ export interface ExportAtomRun {
 	 * target sets grow N^depth nodes, and each is refused before it is walked.
 	 */
 	recordTally?: RecordTally;
-	tableCache: Map<string, string | null>;
 	recordCache: Map<string, MatrixRecord | null>;
 	/**
 	 * THE EXPORT FRONTIER (SEC-01's larger half, named 2026-08-28).
@@ -3900,8 +3927,7 @@ export interface ExportAtomRun {
 	/** Bound of this run's growing memos (record + frontier caches here, the
 	 * projection's caches in export/atoms.ts). Defaults to
 	 * {@link EXPORT_RUN_CACHE_LIMIT}; a gate injects a small one to prove the
-	 * bound holds and the output does not move. `tableCache` is capped by it too
-	 * (RCZ-301: its keys come from text marks, not only the ontology). */
+	 * bound holds and the output does not move. */
 	cacheLimit: number;
 }
 
@@ -3962,7 +3988,6 @@ export function createExportAtomRun(options: { cacheLimit?: number } = {}): Expo
 	// biome-ignore lint/complexity/useMathMinMax: NaN-absorbing clamp: Math.max(NaN, x) is NaN, this ternary yields the floor. (the NaN case above)
 	const cacheLimit = requested >= 1 ? requested : 1;
 	return {
-		tableCache: new Map(),
 		recordCache: new Map(),
 		frontierRecordCache: new Map(),
 		existenceCache: new Map(),
@@ -4056,16 +4081,7 @@ async function exportCrossingRefusal(
 	const key = RECORD_KEY(sectionTipo, sectionId);
 	let allowed = getBoundedRunMemo(run.frontierRecordCache, key);
 	if (allowed === undefined) {
-		allowed = await frontierRecordAllowed(scope, sectionTipo, sectionId);
-		if (!allowed) {
-			// A locator whose TARGET DOES NOT EXIST leaks nothing, and a dangling
-			// locator is ordinary in heritage data (the target was deleted after
-			// the reference was stored). Refusing one would kill the whole export
-			// over a row that has no value to disclose — a guard that refuses
-			// lawful traffic. The unscoped read is the run's own cached loader, so
-			// this costs nothing the walk was not about to spend anyway.
-			allowed = (await loadExportRecord(run, sectionTipo, sectionId)) === null;
-		}
+		allowed = await exportRecordKeyAdmits(run, scope, sectionTipo, sectionId);
 		setBoundedRunMemo(run.frontierRecordCache, key, allowed, run.cacheLimit);
 	}
 	if (allowed) return null;
@@ -4076,6 +4092,26 @@ async function exportCrossingRefusal(
 		return null;
 	}
 	return 'record';
+}
+
+/** The frontier's RECORD key for one crossing: a record the caller may read, or one that is not there. */
+async function exportRecordKeyAdmits(
+	run: ExportAtomRun,
+	scope: FrontierScope,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	// Asked first: the record key is a search over the section, and a section whose table this
+	// version does not hold refuses every search (RDA-1535). It holds no record to disclose.
+	if ((await linkedRecordTable(sectionTipo)) === null) return true;
+	if (await frontierRecordAllowed(scope, sectionTipo, sectionId)) return true;
+	// A locator whose TARGET DOES NOT EXIST leaks nothing, and a dangling
+	// locator is ordinary in heritage data (the target was deleted after
+	// the reference was stored). Refusing one would kill the whole export
+	// over a row that has no value to disclose — a guard that refuses
+	// lawful traffic. The unscoped read is the run's own cached loader, so
+	// this costs nothing the walk was not about to spend anyway.
+	return (await loadExportRecord(run, sectionTipo, sectionId)) === null;
 }
 
 /**
@@ -4275,7 +4311,8 @@ async function implicitChildAnswer(
 /**
  * Load ONE record through the export run's caches — the legacy reader twin:
  * unknown section tipos fall back to the 'matrix' table (PHP/legacy
- * `getMatrixTableFromTipo(...) ?? 'matrix'`), non-integer ids resolve to null.
+ * `getMatrixTableFromTipo(...) ?? 'matrix'`), non-integer ids and a section whose
+ * declared table this version does not hold (linkedRecordTable) resolve to null.
  */
 export async function loadExportRecord(
 	run: ExportAtomRun,
@@ -4289,7 +4326,8 @@ export async function loadExportRecord(
 		setBoundedRunMemo(run.recordCache, RECORD_KEY(sectionTipo, sectionId), null, run.cacheLimit);
 		return null;
 	}
-	const table = (await matrixTableOf(run, sectionTipo)) ?? 'matrix';
+	const table = await linkedRecordTable(sectionTipo);
+	if (table === null) return null;
 	return loadExportRecordFromTable(run, table, sectionTipo, numeric);
 }
 
@@ -4334,7 +4372,8 @@ export async function prefetchExportRecords(
 			(id): id is number => isSectionId(id) && !run.recordCache.has(RECORD_KEY(sectionTipo, id)),
 		);
 	if (wanted.length === 0) return;
-	const table = (await matrixTableOf(run, sectionTipo)) ?? 'matrix';
+	const table = await linkedRecordTable(sectionTipo);
+	if (table === null) return; // the lazy loader answers null for it too
 	// Evict BEFORE seeding so a whole freshly-read chunk is never dropped — and
 	// evict when the chunk would not FIT, so the map stays <= cacheLimit for
 	// any chunk no larger than the bound (a larger chunk is kept whole: it is
@@ -4636,3 +4675,6 @@ function materializeHopPath(leaf: HopLink): Pick<ExportLeafAtom, 'hopOwners' | '
 	}
 	return { hopOwners: hopOwners.reverse(), indexVector: indexVector.reverse() };
 }
+
+/** For the publication-gate test only: the two record paths, each driven whole. */
+export const __test = { processRecord, processRdfRecord };

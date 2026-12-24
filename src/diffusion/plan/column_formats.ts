@@ -15,7 +15,11 @@
  *   source keeps the source column's format — the format its cells are READ by too, compiled
  *   into the map (withSourceFormats): what is declared is what is stored. The provenance `link`
  *   is JSON, the rest text.
- *   Sections that disagree on one global column declare nothing for it.
+ *   The table is shared by every element of the database that maps a section into it, so the
+ *   declaration is decided over ALL of them (`coWriters`, RDA-1771), never over the running
+ *   element alone: writers that disagree on one global column declare nothing for it, and a
+ *   column only another element fills keeps that element's format. While one of those elements
+ *   does not compile (`null` in `coWriters`), a column no other fills is not declared at all.
  */
 
 import { getFlatValueFamily } from '../../core/components/registry.ts';
@@ -118,14 +122,16 @@ function sectionFormat(
 function globalColumnFormat(
 	global: GlobalTablePlan,
 	field: FieldPlan,
-	sections: readonly SectionPlan[],
+	sections: readonly (SectionPlan | null)[],
 ): PublishedColumnFormat | null {
 	if (field.outputFormat !== undefined) return formatOf(field);
+	const known = sections.filter((section) => section !== null);
 	const written = new Set(
-		sections.map((section) => sectionFormat(section, global.schema.tableName, field.columnName)),
+		known.map((section) => sectionFormat(section, global.schema.tableName, field.columnName)),
 	);
 	written.delete(undefined);
-	if (written.size === 0) return 'text'; // no section writes it: always NULL
+	// no element writes it: always NULL — unless one of them could not be read
+	if (written.size === 0) return known.length === sections.length ? 'text' : null;
 	return written.size === 1 ? ([...written][0] ?? null) : null;
 }
 
@@ -141,8 +147,15 @@ function declared(
 	return columns;
 }
 
-/** Every declaration of an sql element's plan. */
-export function columnFormatsOf(sections: readonly SectionPlan[]): ColumnFormats {
+/**
+ * Every declaration of an sql element's plan. `coWriters`: the other elements' sections that
+ * write the same global tables (compile.ts globalCoWriterPlans); null = one that does not compile.
+ */
+export function columnFormatsOf(
+	sections: readonly SectionPlan[],
+	coWriters: readonly (SectionPlan | null)[] = [],
+): ColumnFormats {
+	const writers = [...sections, ...coWriters];
 	const formats: ColumnFormats = {};
 	for (const section of sections) {
 		const table = section.tableName.toLowerCase();
@@ -150,7 +163,7 @@ export function columnFormatsOf(sections: readonly SectionPlan[]): ColumnFormats
 	}
 	for (const global of sections.flatMap((section) => section.globalTables ?? [])) {
 		formats[global.schema.tableName.toLowerCase()] = declared(global.schema, (field) =>
-			globalColumnFormat(global, field, sections),
+			globalColumnFormat(global, field, writers),
 		);
 	}
 	return formats;

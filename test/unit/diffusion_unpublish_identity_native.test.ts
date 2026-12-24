@@ -1372,6 +1372,38 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		}
 	}, 120_000);
 
+	test('RDA-1237: v6 files of a section no element publishes any more are found, scoped or not', async () => {
+		silence();
+		mkdirSync(`${ROOT}/xml/${ALIAS_SERVICE}`, { recursive: true });
+		// a real section with no xml target, and one the ontology does not know at all
+		const files = ['test3_525253_5_2024-03-01', 'zzui999_7_5_2024-03-01'].map(
+			(name) => `${ROOT}/xml/${name}.xml`,
+		);
+		const inService = `${ROOT}/xml/${ALIAS_SERVICE}/zzui999_8.xml`;
+		for (const file of [...files, inService]) writeFileSync(file, '<r/>');
+		const poolOf = (() => ({ unsafe: async () => [] })) as unknown as TargetPoolOf;
+		try {
+			for (const scope of [undefined, ['test3', 'zzui999']]) {
+				const scan = await scanPublicTier(scope, { poolOf });
+				const ghosts = scan.ghosts.filter(({ path }) => [...files, inService].includes(path ?? ''));
+				// each once, whoever shares the directory
+				expect(new Set(ghosts.map((ghost) => `${ghost.path} ${ghost.reason}`))).toEqual(
+					new Set([
+						`${files[0]} record_absent`,
+						`${files[1]} unknown_section`,
+						`${inService} unknown_section`,
+					]),
+				);
+				expect(ghosts).toHaveLength(3);
+				if (scope === undefined) continue;
+				expect(await unpublishGhosts(ghosts, absentRecheck)).toEqual({ removed: 3, failed: [] });
+				for (const file of [...files, inService]) expect(existsSync(file)).toBe(false);
+			}
+		} finally {
+			for (const file of [...files, inService]) rmSync(file, { force: true });
+		}
+	}, 120_000);
+
 	test("RDA-522: what the reconcile withdraws is written to the record's publication history", async () => {
 		silence();
 		const dir = `${ROOT}/xml/${ALIAS_SERVICE}`;
