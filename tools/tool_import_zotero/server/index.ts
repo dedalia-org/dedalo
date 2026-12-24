@@ -73,7 +73,10 @@ import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { buildMediaLocation } from '../../../src/core/media/path.ts';
-import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
+import {
+	readStoredMediaItems,
+	resolveMediaToolContext,
+} from '../../../src/core/media/tool_support.ts';
 import { nameKeysForQuality } from '../../../src/core/media/tools/files_info_persist.ts';
 import { getEffectivePropertiesByTipo } from '../../../src/core/ontology/alias.ts';
 import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
@@ -823,6 +826,31 @@ async function ingestArchivePdf(
 	}
 }
 
+/**
+ * The line of an archive with no staged file. An earlier run of the same upload may have
+ * attached it (an ingest MOVES its file, so a run after a stop finds only the ones left):
+ * the record's PDF component then holds it, and the line says so (RDA-1204). Asked behind the
+ * component's write door, as the ingest would be.
+ */
+async function absentArchiveLine(
+	scope: AttachmentScope,
+	sectionId: number,
+	pdfTipo: string,
+	archive: string,
+	absent: ReportLine,
+): Promise<ReportLine> {
+	let held: { kind: 'ok'; same: boolean } | { kind: 'failed'; error: unknown };
+	try {
+		await authorizeMedia(scope, sectionId, pdfTipo);
+		const items = await readStoredMediaItems(scope.sectionTipo, sectionId, pdfTipo);
+		held = { kind: 'ok', same: items.some((item) => item.original_file_name === archive) };
+	} catch (error) {
+		held = { kind: 'failed', error };
+	}
+	if (held.kind === 'failed') return attachmentFailure(scope, archive, held.error);
+	return held.same ? `${archive}: not imported again — the record already holds this file` : absent;
+}
+
 /** One record's `archive` PDF (+ its cover), as report lines. */
 async function importArchive(
 	scope: AttachmentScope,
@@ -835,10 +863,15 @@ async function importArchive(
 	}
 	const entry = scope.filesByName.get(archive);
 	if (entry === undefined) {
-		return [`${archive}: not imported — the file was not uploaded with the export`];
+		const absent = `${archive}: not imported — the file was not uploaded with the export`;
+		return [await absentArchiveLine(scope, sectionId, pdfTipo, archive, absent)];
 	}
 	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null, `${archive}: not imported`);
-	if (typeof staged !== 'string') return [notImportedLine(staged.error)];
+	if (typeof staged !== 'string') {
+		return [
+			await absentArchiveLine(scope, sectionId, pdfTipo, archive, notImportedLine(staged.error)),
+		];
+	}
 	const result = await ingestArchivePdf(scope, sectionId, pdfTipo, staged, archive);
 	if (result.kind !== 'ok') return [attachmentFailure(scope, archive, result.error)];
 	const { pdf, cover } = result;
@@ -977,7 +1010,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// THE ONE VERDICT of the stop — the summary, `stopped`, the uploads and the form follow it.
 	const notReached = report.notReached + unresolved;
 	const stopped = notReached + attachmentsLeft > 0;
-	// A stopped run keeps its upload and its form: the operator runs it again.
+	// A stopped run keeps its form, its export and the PDFs not attached yet (an attached one
+	// was moved into its record): the operator runs it again.
 	if (!stopped) {
 		for (const staged of batch.consumed) rmSync(staged, { force: true });
 		if (report.created + report.updated > 0) await clearForm(ctx.userId);

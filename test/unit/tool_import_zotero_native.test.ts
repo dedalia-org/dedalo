@@ -2506,6 +2506,54 @@ describe('RDA-720: a stop while the attachments are written is a stopped run', (
 	});
 });
 
+describe('RDA-1204: the run after a stop', () => {
+	test('a PDF the stopped run attached is said to be held already; the one left is attached', async () => {
+		const names = [`${RUN}r1.pdf`, `${RUN}r2.pdf`];
+		const files_data = stage(
+			'rerun.json',
+			names.map((archive, index) => ({ id: uri(`RERUN${index + 1}`), archive })),
+			names.map((name) => ({ name, from: PDF_KIT })),
+		);
+		const job = new AbortController();
+		const ingest = ingestDoor.ingestAndPersist;
+		const first = await (async () => {
+			using _door = spyOn(ingestDoor, 'ingestAndPersist').mockImplementation(
+				async (input, persist) => {
+					job.abort();
+					return ingest(input, persist);
+				},
+			);
+			return await runEnvelope(
+				{ files_data },
+				{ principal: await resolvePrincipal(-1), userId: SCRATCH_USER, signal: job.signal },
+			);
+		})();
+		expect(first.report.stopped).toBe(true);
+		expect(existsSync(resolve(stagedDir, names[0] as string))).toBe(false);
+		expect(existsSync(resolve(stagedDir, names[1] as string))).toBe(true);
+
+		const second = await run({ files_data });
+		expect(second.updated).toBe(2);
+		expect(second.stopped).toBe(false);
+		expect(second.attachments).toContain(
+			`${names[0]}: not imported again — the record already holds this file`,
+		);
+		expect(second.attachments.some((line) => String(line).includes('not imported —'))).toBe(false);
+		for (const suffix of ['RERUN1', 'RERUN2']) {
+			const [id] = await recordsWithKey(key(suffix));
+			expect(await itemsOf(id as number, 'media', 'test85'), suffix).toHaveLength(1);
+		}
+
+		// after a reload the upload list no longer names the attached file
+		const third = await run({
+			files_data: stage('rerun.json', [{ id: uri('RERUN1'), archive: names[0] }]),
+		});
+		expect(third.attachments).toEqual([
+			`${names[0]}: not imported again — the record already holds this file`,
+		]);
+	}, 60_000);
+});
+
 describe("attachments: the cover is THIS import's, and every failure is named where it happened", () => {
 	/** The test85 PDF cover path of one record (where a previous document's cover sits). */
 	async function coverPathOf(sectionId: number): Promise<string> {

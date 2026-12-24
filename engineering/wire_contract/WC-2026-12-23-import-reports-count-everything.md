@@ -63,16 +63,23 @@
 - **Shape before:** every line of a run was in the answer and in the job's stored frame.
 - **Gate:** `test/unit/import_mapped_row_verdict_native.test.ts` (RDA-713). No fixture change.
 
-## Addendum 2026-12-24 (RDA-899, RDA-907, RDA-910) — a value held in no field, digits in brackets, name parts
+## Addendum 2026-12-24 (RDA-899, RDA-910) — a value held in no field, name parts
 
 - **RDA-899:** refused, every importer and `validate_import` — a JSON date item that holds something but no
   `start` / `end` / `period` (nor a bare `hour`), a date bound that is no object or has none of the date
   parts, a JSON number item that holds something but no `value`. They replaced the stored value with an item
   that says nothing and were counted as updated. An item with a null value, or only its `id` / `lang`, is
   read as before.
-- **RDA-907:** warned — one line for an unwrapped JSON list with bare numbers in a text cell (`[1987]` in
-  `component_input_text` / `component_text_area`): it is stored as before (`1987`,
-  WC-2026-10-03-save-refuses-malformed-value-shape), and the line says how to keep a cell of numbers as one text.
 - **RDA-910:** Zotero names are written with their particles and suffix (`Vincent van Gogh`, was
   `Vincent Gogh`, as PHP wrote it); a text part the reader does not know adds a notice.
 - **Gate reconciliation:** `import_conform.test.ts`, `csl_json.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1346, RDA-1204) — broken data in a text cell, a PDF already attached
+
+- **RDA-1346:** refused — a cell of a text, e-mail or URI component that opens like Dédalo data (`{"`, `[{`, `["`) and is not
+  valid JSON (an e-mail cell also when it ends in `"]`, as the other two already were): `IGNORED: malformed data <cell>`, the record keeps its value. It was stored as its own
+  source text and counted as updated. Text in brackets (`[Ac]`) is text, as before.
+- **RDA-1204:** Zotero — an attachment with no staged file whose record already holds a file of that
+  name answers `<file>: not imported again — the record already holds this file` (a run after a stopped
+  one). It answered `staged file not found — not imported`.
+- **Gate reconciliation:** `import_conform.test.ts`, `tool_import_zotero_native.test.ts`. No fixture change.

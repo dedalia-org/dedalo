@@ -235,28 +235,54 @@ describe('RDA-061: what a cell holds and the component cannot store is refused o
 		}
 	});
 
-	test('digits in brackets are read as a list, and the report says so (RDA-907)', async () => {
-		for (const [model, stored] of [
-			['component_input_text', ['12', '14']],
-			['component_text_area', ['<p>12</p>', '<p>14</p>']],
-		] as const) {
-			const out = await conform(model, '[12, 14]');
-			expect(out.result).toEqual(stored.map((value) => ({ value })));
-			expect(out.warnings).toHaveLength(1);
-			// what the warning says to write keeps the whole cell, in silence
-			const advice = /write (\[.*\])$/.exec(out.warnings[0]?.msg ?? '')?.[1] as string;
-			const kept = await conform(model, advice);
-			expect(kept.warnings).toEqual([]);
-			const [item] = kept.result as { value: string }[];
-			expect(item?.value.replace(/<\/?p>/g, '')).toBe('[12, 14]');
-			// numbers among texts: said, with no form that would join them
-			const mixed = await conform(model, '["one", 12]');
-			expect(mixed.warnings.map((warning) => warning.msg)).toEqual([
-				expect.not.stringContaining('To keep'),
-			]);
-			// a list of texts, and a Dédalo export, are what they say
-			expect((await conform(model, '["12"]')).warnings).toEqual([]);
-			expect((await conform(model, '[12]', { wrapped: true })).warnings).toEqual([]);
+	const TEXT_MODELS = [
+		['component_input_text', (text: string) => text],
+		['component_text_area', (text: string) => `<p>${text}</p>`],
+	] as const;
+
+	test('bare numbers in brackets are the text itself, brackets kept (RDA-907)', async () => {
+		for (const [model, stored] of TEXT_MODELS) {
+			for (const cell of ['[1987]', '[12, 14]', '[1.50]', '[1987?]']) {
+				const out = await conform(model, cell);
+				expect(out, `${model} ${cell}`).toMatchObject({ errors: [], warnings: [] });
+				expect(out.result, `${model} ${cell}`).toEqual([{ value: stored(cell) }]);
+			}
+			// quoted texts, a mixed list and a Dédalo export are lists, and an empty one clears
+			const lists: [string, { wrapped?: boolean }, string[]][] = [
+				['["1987"]', {}, ['1987']],
+				['["one", 12]', {}, ['one', '12']],
+				['[12, 14]', { wrapped: true }, ['12', '14']],
+				['[]', {}, []],
+			];
+			for (const [cell, options, texts] of lists) {
+				const out = await conform(model, cell, options);
+				expect(out.result ?? [], `${model} ${cell}`).toEqual(
+					texts.map((text) => ({ value: stored(text) })),
+				);
+			}
+		}
+		// text components only: a number stays a number
+		expect((await conform('component_number', '[1987]')).result).toEqual([{ value: 1987 }]);
+	});
+
+	test('a text cell of broken Dédalo data is refused, never stored as its source (RDA-1346)', async () => {
+		for (const [model, stored] of TEXT_MODELS) {
+			for (const cell of [
+				'{"dedalo_data":[{"value":"x","lang":"lg-spa"}]',
+				'[{"value":"x"}',
+				'{"lg-spa":["mi dato"],"lg-eng":["my "data""]}',
+				'["a","b',
+				'[ { "value": "x"',
+			]) {
+				const out = await conform(model, cell);
+				expect(out.result, `${model} ${cell}`).toBeNull();
+				expect(out.errors[0]?.msg, `${model} ${cell}`).toStartWith('IGNORED: malformed data');
+			}
+			for (const text of ['[Ac]', '{sic}', '[ca. 1987]', 'see {"a"}']) {
+				const out = await conform(model, text);
+				expect(out.errors, `${model} ${text}`).toEqual([]);
+				expect(out.result, `${model} ${text}`).toEqual([{ value: stored(text) }]);
+			}
 		}
 	});
 
@@ -293,6 +319,17 @@ describe('component_email', () => {
 	test("multiple addresses split on ' | ' (space-pipe-space, not a bare pipe)", async () => {
 		const out = await conform('component_email', 'a@b.com | c@d.org');
 		expect(out.result).toEqual([{ value: 'a@b.com' }, { value: 'c@d.org' }]);
+	});
+	test('broken Dédalo data is refused, never stored as an address (RDA-1346)', async () => {
+		for (const cell of [
+			'{"dedalo_data":[{"value":"a@b.com"}]',
+			'[{"value":"a@b.com"}',
+			'["a@b.com',
+		]) {
+			const out = await conform('component_email', cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toStartWith('IGNORED: malformed data');
+		}
 	});
 });
 

@@ -124,3 +124,14 @@ bare-`hour` root) must now hold INTEGER fields (`year`, `month`, `day`, `hour`, 
 otherwise `request.invalid_data` (400), nothing written. `time` itself is never judged (always
 restamped); unknown keys pass. The read half (typed date sort key) is C3's be5a9c467d. Gate:
 `test/unit/value_shape_native.test.ts` (A predicate, B through the door).
+
+## Addendum 2026-12-24 — bare numbers in brackets are the text itself in a CSV text cell (RDA-907, owner ruling)
+
+- **Shape before:** an unwrapped CSV cell `[1987]` in `component_input_text` / `component_text_area` was
+  read as a JSON list and stored as the text `1987`, brackets lost.
+- **Shape after:** a non-empty list whose every element is a bare number is the literal text, brackets
+  kept (`[1987]`, `[12, 14]`), in these two models only. A list with any other element, and a cell
+  wrapped as `{"dedalo_data": …}`, are read as before. `["1987"]` writes the text `1987`.
+- **Reason:** `[1987]` is a cataloguer's supplied date; an export never writes unwrapped bare numbers
+  for a text.
+- **Gate:** `test/unit/import_conform.test.ts` (RDA-907). No fixture change.
