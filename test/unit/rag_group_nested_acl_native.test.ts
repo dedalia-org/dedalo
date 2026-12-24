@@ -76,6 +76,14 @@ const CROSS_DENIED = { host: 'test3', hostFilter: 'test101', pairSection: 'test2
 const CROSS_OPEN = { host: 'test2', hostFilter: FILTER, pairSection: 'test3', id: 946755 };
 const CROSS = [CROSS_DENIED, CROSS_OPEN];
 
+/** Chunks that quote a LINKED record (SEC7-026/028, RDA-924): the record decides, not the schema. */
+const TARGET_GROUP = 'zztarget';
+const OUTSIDE_TARGET = 946759; // a record of no project of CONTROL's
+const QUOTES_READABLE = 946756;
+const QUOTES_OUTSIDE = 946757;
+const QUOTES_UNNAMED = 946758; // text of another section, no word on whose record
+const QUOTING = [QUOTES_READABLE, QUOTES_OUTSIDE, QUOTES_UNNAMED];
+
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const textProvider = new DeterministicHashProvider();
 let control: Principal;
@@ -135,8 +143,24 @@ function groupRow(sectionId: number, embedding: number[]): EmbeddingRow {
 	};
 }
 
+function quotingRow(id: number, embedding: number[]): EmbeddingRow {
+	const target = { sectionTipo: SECTION, sectionId: id === QUOTES_OUTSIDE ? OUTSIDE_TARGET : OPEN };
+	const readable = {
+		componentTipo: TOP_LEVEL,
+		sectionTipos: id === QUOTES_UNNAMED ? [SECTION, 'test3'] : [SECTION],
+		gated: [{ sectionTipo: SECTION, componentTipo: READABLE_NESTED }],
+	};
+	return {
+		...groupRow(id, embedding),
+		componentTipo: `rag:${TARGET_GROUP}`,
+		chunkMeta: {
+			contributors: [id === QUOTES_UNNAMED ? readable : { ...readable, targetRecords: [target] }],
+		},
+	};
+}
+
 async function sweep(): Promise<void> {
-	for (const id of ALL_IDS) {
+	for (const id of [...ALL_IDS, ...QUOTING, OUTSIDE_TARGET]) {
 		await deleteRecordChunks(SECTION, id);
 		await cleanScratchRecord(SECTION, id);
 	}
@@ -150,7 +174,8 @@ beforeAll(async () => {
 	await assertTestDatabase('rag_group_nested_acl_native');
 	await installReadDoorIdentityFixture();
 	await sweep();
-	for (const id of ALL_IDS) {
+	await createScratchRecord(SECTION, OUTSIDE_TARGET);
+	for (const id of [...ALL_IDS, ...QUOTING]) {
 		await createScratchRecord(SECTION, id, {
 			relation: { [FILTER]: [{ ...doorProjectLocator(), from_component_tipo: FILTER }] },
 		});
@@ -165,6 +190,7 @@ beforeAll(async () => {
 	await upsertEmbeddingRows([
 		...ALL_IDS.map((id) => groupRow(id, vector)),
 		...CROSS.map((cross) => crossRow(cross, vector)),
+		...QUOTING.map((id) => quotingRow(id, vector)),
 	]);
 	control = await resolvePrincipal(DOOR_CONTROL_USER_ID);
 });
@@ -178,8 +204,8 @@ afterAll(async () => {
 	else process.env.DEDALO_RAG_EMBEDDING_PROVIDER = PRIOR_EMBEDDING_PROVIDER;
 });
 
-const idsOf = async (principal: Principal) =>
-	(await semanticSearch(principal, TOKEN, 10, [SECTION], 'zznested'))
+const idsOf = async (principal: Principal, group = 'zznested') =>
+	(await semanticSearch(principal, TOKEN, 10, [SECTION], group))
 		.map((hit) => hit.section_id)
 		.sort();
 
@@ -327,5 +353,22 @@ describe('RDA-500/562 — a caller finds what they may read below what they may 
 		expect(found.map((hit) => hit.section_id)).toEqual([READABLE]);
 		const passages = await retrievePassages(control, QUERY, 5, [SECTION], CROWD_GROUP);
 		expect(passages.map((hit) => hit.section_id)).toEqual([READABLE]);
+	});
+});
+
+describe('SEC7-026/028 — a chunk that quotes a linked record is judged by that record (RDA-924)', () => {
+	test('a target outside the caller’s projects withholds the chunk; the superuser reads it', async () => {
+		expect(await idsOf(control, TARGET_GROUP)).toEqual([QUOTES_READABLE]);
+		expect(await idsOf(SUPERUSER, TARGET_GROUP)).toEqual([QUOTES_READABLE, QUOTES_OUTSIDE]);
+	});
+
+	test('the passages answer alike, and text of another section with no named record is for nobody', async () => {
+		for (const [principal, ids] of [
+			[control, [QUOTES_READABLE]],
+			[SUPERUSER, [QUOTES_READABLE, QUOTES_OUTSIDE]],
+		] as const) {
+			const passages = await retrievePassages(principal, TOKEN, 10, [SECTION], TARGET_GROUP);
+			expect(passages.map((passage) => passage.section_id).sort()).toEqual([...ids]);
+		}
 	});
 });

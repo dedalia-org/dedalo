@@ -3,7 +3,7 @@
  * (SEC7-119 / 120: external_transport_native.test.ts, steps 5 and 7.)
  */
 import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateChangePlan } from '../../src/ai/agent/change_plan.ts';
@@ -37,9 +37,6 @@ import { downloadReleaseArchive } from '../../src/core/update/code_download.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const { MAX_PLACES_PER_PERSON, personLoad } = pacingTest;
-
-const ROOT = join(import.meta.dir, '../..');
-const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 
 /** Run `fn` as the foreground request of user `userId`. */
 const asUser = <T>(userId: number, fn: () => T): T =>
@@ -431,19 +428,13 @@ describe('SEC7-118: a download that stalls, or cannot be written, ends and lets 
 	}
 });
 
-describe('SEC7-121..129: source contract checks', () => {
-	test('SEC7-121..125 & SEC7-128/129: MCP AuthZ, RAG model filter & fail-closed ask, identify scope', () => {
-		expect(read('src/ai/mcp/tools/fields_write.ts')).toContain(
-			'isTargetAllowed(targets, targetSection)',
-		);
-		expect(read('src/ai/rag/vector_store.ts')).toContain('AND model = $');
-		expect(read('src/ai/rag/ask.ts')).toContain("passage.component_tipo.startsWith('rag:')");
-		expect(read('src/core/identify/match.ts')).toContain(
-			'const allReadable = await filterAccessible(principal, pool)',
-		);
-		expect(read('src/config/catalog/ai.ts')).toContain("choices: ['address', 'external']");
-	});
-
+/**
+ * The rest of SEC7-121..129 is proved where it behaves: 121 agent_change_plan; 122
+ * rag_image_context_acl_native (the active image model alone); 123 agent_egress_tripwire
+ * (hitIsPublic) and rag_ask; 128 identify_by_image; 129 identify_scope_native; the values
+ * the two endpoint-egress keys accept, config_boolean_refusal_native.
+ */
+describe('SEC7-125: the MCP doors ask the section grant', () => {
 	test.if(DB_READY)(
 		'SEC7-125: MCP discovery, read, media, and change_plan refuse unauthorized sections',
 		async () => {

@@ -340,6 +340,28 @@ describe('runAsk egress gate', () => {
 		expect(result.provenance.length).toBeGreaterThan(0); // sources still surfaced
 	});
 
+	test('a group passage that names no contributor is restricted, whatever the policy says (SEC7-123)', async () => {
+		const ask = async (contributors: string[]) => {
+			const external = new StubLlmProvider();
+			const result = await runAsk(
+				{ principal: SUPERUSER, query: 'moneda de bronce', sectionTipos: [SECTION_TIPO], topK: 5 },
+				{
+					...baseDeps(external),
+					llmIsExternal: true,
+					egress: async () => 'public' as const,
+					contributorEgress: async () => 'public' as const,
+					// the last stage before the provider: it hands on what it is given
+					reranker: {
+						rerank: async () => [passage({ component_tipo: 'rag:card', contributors })],
+					} as unknown as AskDeps['reranker'],
+				},
+			);
+			return { sent: external.calls.length, restricted: result.restricted === true };
+		};
+		expect(await ask([])).toEqual({ sent: 0, restricted: true });
+		expect(await ask([SECTION_TIPO])).toEqual({ sent: 1, restricted: false }); // the control
+	});
+
 	test('a restricted passage falls back to the injected local provider', async () => {
 		const external = new StubLlmProvider({ model: 'external' });
 		const local = new StubLlmProvider({ model: 'local' });

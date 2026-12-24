@@ -1,16 +1,15 @@
 /**
  * Permanent regression gate for SEC7 Wave 4 (AI, RAG, Agent & MCP):
- *   - SEC7-005 / SEC7-025: agent RAG tools gate isRagEnabled(), off-premises embedding egress
- *     (including local chat LLM), and query-embed metering.
  *   - SEC7-026 / SEC7-028: embed_source records emitted own-config pairs + targetRecords;
  *     GROUP_META_VERSION past gmeta_v1; retrieval fails closed on cross-section rows
  *     lacking targetRecords metadata.
- *   - SEC7-027: loop.ts removes restricted_hits_removed oracle, gates forbidden/default-deny
- *     scope pre-query, and applies egress filter pre-limit via retrieval.ts extraFilter.
  *   - SEC7-029: contributorSectionTipos unions gated[].sectionTipo; ask_config and indexer
  *     resolve virtual sections via getRealSectionTipo for never-egress checks.
  *   - SEC7-030: path_read.ts omits table on frontierComponentAllowed and passes undefined
  *     sectionId for rsc832; frontier_scope.ts refuses rsc832 without explicit section grant.
+ *
+ * SEC7-005 / 025 / 027 (the agent loop's RAG tools) are proved by running the loop:
+ * agent_loop.test.ts, 'what leaves for a provider is judged before the search'.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -28,25 +27,10 @@ const ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 
 describe('SEC7 Wave 4 — AI, RAG, Agent & MCP hardening', () => {
-	test('SEC7-005/025/027: agent loop gates RAG enabled, off-premises embed egress, embed metering, pre-query scope, pre-limit filter, and drops restricted_hits_removed', () => {
-		const loop = read('src/ai/agent/loop.ts');
-		expect(loop).not.toContain('restricted_hits_removed');
-		expect(loop).toContain('isRagEnabled()');
-		expect(loop).toContain('chargeEmbed?(');
-		expect(loop).toContain('meter?.chargeEmbed?.(name)');
-		expect(loop).toContain('embedProvider.egress.offPremises');
-		expect(loop).toContain('__unscoped_default__');
-		expect(loop).toContain('hitIsPublic(egress,');
-		expect(loop).toContain('extraFilter');
-
-		const mcp = read('src/core/api/handlers/dd_mcp_api.ts');
-		expect(mcp).toContain('chargeEmbed:');
-		expect(mcp).toContain('chargeAiSpend(principal, { door: `${door}.${toolName}`, embeds: 1 })');
-
-		const retrieval = read('src/ai/rag/retrieval.ts');
-		expect(retrieval).toContain('extraFilter?: (candidate: Candidate) => Promise<boolean>');
-		expect(retrieval).toContain('contributorTargetRecords(');
-		expect(retrieval).toContain('hasCrossSection');
+	test('SEC7-005: the assistant door gives the loop its embed charge (a source pin: no gate runs the door with a searching model)', () => {
+		expect(read('src/core/api/handlers/dd_mcp_api.ts')).toContain(
+			'chargeEmbed: (toolName) => chargeAiSpend(principal,',
+		);
 	});
 
 	test('SEC7-026/028: resolveEmbedDocs captures emitted own-config pairs and non-host targetRecords, and GROUP_META_VERSION moved past gmeta_v1', async () => {
