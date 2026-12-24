@@ -120,18 +120,22 @@ section.
 
 ### Value scope: what `resolveCellValue()` covers
 
-Cell values are resolved directly, and the coverage is **explicitly bounded and
-ledgered**:
+The cell is built by the model's flat-value family, which each component declares in
+its own descriptor (`flatValue` in `src/core/components/component_<model>/descriptor.ts`):
 
-| model family | how the cell value is built |
+| family and models | how the cell value is built |
 | --- | --- |
-| `component_section_id` | the record's own numeric id, as a string |
-| string family (`component_input_text`, `component_text_area`, `component_email`, `component_number`) | lang-sliced literal values, multi-item joined with the separator (default `' \| '`, per-component `fields_separator` at deeper recursion levels) |
-| `component_date` | the flat date atom, formatted on the node's `date_mode` by the engine's single date formatter (`src/core/components/component_date/date_value.ts`): `Y/m/d`, degrading to `Y/m` and then to a bare year as the stored parts thin out; ranges render `start <> end`; the clock (`time`, `time_range`, `date_time`) and `period` modes render their own shapes |
-| `component_iri` | the iri value plus its `dd560` label-dataframe pairing (id_key-matched), joined `', '` |
-| datalist-resolvable relation models (`component_select`, `component_radio_button`, `component_check_box`, `component_autocomplete`, `component_autocomplete_hi`, `component_relation_model`, `component_portal`) | the resolved datalist label per locator, **or** — when the component declares export-atom children (a `section_list`-style config) — each child's own flat value, joined by the child's `fields_separator` |
-| media models (`component_image`, `component_svg`, `component_pdf`, `component_av`) | the absolute URL of the model's default quality (`1.5MB`/`web`/`404`) under `DEDALO_MEDIA_EXPORT_BASE`; a missing env value or an unmapped default quality is **ledgered as unresolved**, never guessed |
-| anything else | **ledgered as unresolved** — the cell value is `null` (key omitted from the row) and the model name is collected in `RelationListResult.unresolved`, never silently guessed. The API answer still succeeds and carries one `engine.uncovered_scope` entry in `notices` (no model names on the wire); the model names go to the server log |
+| `section_id`: `component_section_id` | the record's own numeric id, as a string |
+| `string` (`component_input_text`, `component_text_area`, `component_email`, `component_number`) | lang-sliced literal values, multi-item joined with the separator (default `' \| '`, per-component `fields_separator` at deeper recursion levels) |
+| `date`: `component_date` | the flat date atom, formatted on the node's `date_mode` by the engine's single date formatter (`src/core/components/component_date/date_value.ts`): `Y/m/d`, degrading to `Y/m` and then to a bare year as the stored parts thin out; ranges render `start <> end`; the clock (`time`, `time_range`, `date_time`) and `period` modes render their own shapes |
+| `iri`: `component_iri` | the iri value plus its `dd560` label-dataframe pairing (id_key-matched), joined `', '` |
+| `datalist`, the relation models (`component_select`, `component_select_lang`, `component_radio_button`, `component_check_box`, `component_publication`, `component_filter`, `component_filter_master`, `component_relation_model`, `component_relation_parent`, `component_relation_children`, `component_relation_related`, `component_relation_index`, `component_portal` and the autocompletes) | the resolved datalist label per locator, **or** — when the component declares export-atom children (a `section_list`-style config) — each child's own flat value, joined by the child's `fields_separator` |
+| `json` (`component_json`, `component_geolocation`, `component_filter_records`, `component_security_access`) | each stored item as JSON text; a geolocation without its map definition (`sources`, `legend`) |
+| `info` (`component_info`) | the values its widgets compute now, one per output |
+| `inverse` (`component_inverse`) | the ids of the records that point at this one, up to a ceiling; a longer list ends with its total, `… (N)` |
+| `external` (`component_external`) | the value read from the external service |
+| `media` (`component_image`, `component_svg`, `component_pdf`, `component_av`, `component_3d`) | the absolute URL of the model's default quality (`1.5MB` for images, `404` for audiovisual, `web` for the others) under `DEDALO_MEDIA_EXPORT_BASE`; a missing env value or an unmapped default quality is **ledgered as unresolved**, never guessed |
+| a model with no family (`component_password`) | **ledgered as unresolved** — the cell value is `null` (key omitted from the row) and the model name is collected in `RelationListResult.unresolved`, never silently guessed. The API answer still succeeds and carries one `engine.uncovered_scope` entry in `notices` (no model names on the wire); the model names go to the server log |
 
 A relation cell (a portal, an autocomplete, a computed relation index, or a
 backlinks field) resolves at most its first 500 targets and then closes with

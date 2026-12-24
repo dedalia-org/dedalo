@@ -4,7 +4,7 @@
 
 ```json
 {
-    "could_be_translatable" : false,
+    "could_be_translatable" : true,
     "is_literal"            : true,
     "is_related"            : false,
     "is_media"              : true,
@@ -76,7 +76,7 @@
 
 **Value type:** `string` (the default-quality URL, or the `external_source` URL when the media lives outside Dédalo), or `null`.
 
-**Storage shape.** A component never touches the database directly; it reads and writes through its section (`src/core/section/read.ts`, `src/core/section/record/save_component.ts`), which persists the component data in its matrix `media` column. The stored descriptor describes the **source** filenames, not the renderable files. Its real keys (verified from `processUploadedFile()` and `scanFilesInfo()`, `src/core/media/ingest/process_uploaded_file.ts` / `src/core/media/files_info.ts`):
+**Storage shape.** A component never touches the database directly; it reads and writes through its section (`src/core/section/read.ts`, `src/core/section/record/save_component.ts`), which persists the component data in its matrix `media` column. The stored descriptor holds the **source** filenames and the list of the renderable files (`files_info`). Its real keys (verified from `processUploadedFile()` and `scanFilesInfo()`, `src/core/media/ingest/process_uploaded_file.ts` / `src/core/media/files_info.ts`):
 
 ```json
 [
@@ -93,10 +93,10 @@
 - `original_normalized_name` — the deterministic on-disk name of the original-quality file (keeps the source extension).
 - `original_upload_date` — a Dédalo date object (`dd_date`) recording when the original was bound.
 
-`component_svg` is **non-translatable** (`translatable:false`); every instance resolves to `lang = lg-nolan`. (Among the media components only `component_pdf` can be translatable.)
+Normally the node is **not** translatable (`translatable: false`): one item, language `lg-nolan`. On a translatable node each language has its own item, its own files (`_<lang>` at the end of the file name) and its own Time Machine history, as in every media component.
 
-!!! note "files_info is reconstructed, not stored"
-    The live picture of the renderable files is **not** kept in the descriptor — it is rebuilt on demand by `scanFilesInfo()` (`src/core/media/files_info.ts`), which scans the disk per quality and per allowed extension. Each resolved file is a `files_info` object:
+!!! note "files_info is stored, not scanned on every read"
+    The picture of the renderable files is stored in the item and served as stored. `scanFilesInfo()` (`src/core/media/files_info.ts`) scans the disk per quality and per allowed extension, and its answer is written to the item when a file is uploaded, a version is built or the record's media is updated, and in bulk by the repair script `scripts/media_repair_files_info.ts`. Files copied by hand into the media folders are not shown until one of these runs. Each resolved file is a `files_info` object:
 
     ```json
     {
@@ -112,7 +112,7 @@
 
     For an external link (`external_source`, see below) `scanFilesInfo()` returns a synthetic item with `external:true` and `file_path` set to the remote URL — the scanner already accepts an `externalSource` override for any media type. The `files_info` list is what travels to the client inside `data.entries[0].files_info`; the client picks the entry whose `quality` matches the instance quality.
 
-**Naming and storage (deterministic).** The on-disk filename is `<id>.<extension>`, where the id is the component identifier `{component_tipo}_{section_tipo}_{section_id}` (no `_lang` suffix because SVG is non-translatable) and the extension is `svg` (`DEDALO_SVG_EXTENSION`), built by `buildMediaIdentifier()` (`src/core/media/path.ts`). The directory is
+**Naming and storage (deterministic).** The on-disk filename is `<id>.<extension>`, where the id is the component identifier `{component_tipo}_{section_tipo}_{section_id}` (plus `_<lang>` on a translatable node) and the extension is `svg` (`DEDALO_SVG_EXTENSION`), built by `buildMediaIdentifier()` (`src/core/media/path.ts`). The directory is
 
 ```text
 DEDALO_MEDIA_PATH + folder + initial_media_path + '/' + quality + additional_path
@@ -122,7 +122,7 @@ computed by `buildMediaLocation()` (same module). `folder` is `DEDALO_SVG_FOLDER
 
 ## Ontology instantiation
 
-A `component_svg` is created as an ontology node whose `model` is `component_svg`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. Because it is non-translatable, the node sets `translatable: false`; the label and flags are read from the ontology node and the working lang is forced to `lg-nolan`.
+A `component_svg` is created as an ontology node whose `model` is `component_svg`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. The node normally sets `translatable: false`, and the working language is then `lg-nolan`; the label and flags are read from the ontology node.
 
 Node definition (shape, taken from a real instance — `rsc855` *Vectorial* in section `rsc302`):
 
@@ -206,7 +206,7 @@ DOM (edit / default): `wrapper_component component_svg <tipo> <mode> view_defaul
 
 ## Import / export model
 
-**Import.** `component_svg` has no bespoke import handling; a plain CSV string is *not* auto-wrapped into a value item — pass the descriptor as JSON (or a lang-keyed object, though SVG only has `lg-nolan`). The practical import payload is the file descriptor array:
+**Import.** `component_svg` has no bespoke import handling; a plain CSV string is *not* auto-wrapped into a value item — pass the descriptor as JSON (or a lang-keyed object; a node that is not translatable only has `lg-nolan`). The practical import payload is the file descriptor array:
 
 ```json
 [{
@@ -218,7 +218,7 @@ DOM (edit / default): `wrapper_component component_svg <tipo> <mode> view_defaul
 
 Importing the descriptor records the metadata; the actual `.svg` bytes must already exist on disk under the deterministic path (importing the descriptor does not move bytes). For interactive ingestion the normal path is the **upload flow** (see Notes), which both stores the bytes and writes the descriptor. See [importing data](../../using/importing_data.md).
 
-**Export.** A single export atom with `cell_type` `text` whose scalar value is the resolved URL: the **default quality** URL in `edit` mode, the **thumb** quality URL in list/export contexts, or the `external_source` URL when the SVG links outside Dédalo. See [exporting data](../../using/exporting_data.md).
+**Export.** A single export atom with `cell_type` `text` for the file. In every mode the value is the absolute URL of the stored default-quality file (`web`): its path under `DEDALO_MEDIA_EXPORT_BASE`. When that key is not set, the cell is empty and the export reports the model as unresolved; the external address of `external_source` is not exported (a publication does use it). See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 

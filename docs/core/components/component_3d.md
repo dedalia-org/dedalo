@@ -4,7 +4,7 @@
 
 ```json
 {
-    "could_be_translatable" : false,
+    "could_be_translatable" : true,
     "is_literal"            : true,
     "is_related"            : false,
     "is_media"              : true,
@@ -98,7 +98,7 @@
 
 **Value:** `string` (the default-quality file URL) or `null`. As with every component the stored unit is an array; the displayable value is derived from it.
 
-**Storage shape.** A component never touches the database directly; it reads and writes through its section, which stores the component data in the section matrix `media` column (`src/core/section/read.ts`, `src/core/section/record/save_component.ts`). For `component_3d` the persisted item describes the **source filenames**, not the renderable files — the renderable picture (`files_info`) is reconstructed at read time by `scanFilesInfo()` (`src/core/media/files_info.ts`), which scans disk per quality and extension. Because 3D is non-translatable, the single item lives in the `lg-nolan` slot.
+**Storage shape.** A component never touches the database directly; it reads and writes through its section, which stores the component data in the section matrix `media` column (`src/core/section/read.ts`, `src/core/section/record/save_component.ts`). For `component_3d` the persisted item holds the **source filenames** and the list of the renderable files (`files_info`), served as stored. `scanFilesInfo()` (`src/core/media/files_info.ts`) scans the disk per quality and extension; the list is written when a file is uploaded, a version is built or the record's media is updated, and in bulk by the repair script `scripts/media_repair_files_info.ts`. On a node that is not translatable the single item lives in the `lg-nolan` slot.
 
 Stored item (on disk, before files_info is recomputed — see `src/core/components/component_3d/samples/data.json`):
 
@@ -125,7 +125,7 @@ API datum (surfaced under `data.entries` — see `src/core/components/component_
 
 ## Ontology instantiation
 
-A `component_3d` is created as an ontology node whose `model` is `component_3d`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. The node declares its label through the standard `lg-*` terms; it is non-translatable, so `translatable` is `false` (and may be omitted, since media is non-translatable by default).
+A `component_3d` is created as an ontology node whose `model` is `component_3d`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. The node declares its label through the standard `lg-*` terms; `translatable` is normally `false` (and may be omitted). On a translatable node each language has its own item and its own files (`_<lang>` at the end of the file name).
 
 Node definition (shape):
 
@@ -247,7 +247,7 @@ The DRACO geometry and KTX2 texture decoders are fetched from the same registry 
 
 See [importing data](../../using/importing_data.md).
 
-**Export.** The export path (`src/diffusion/export/atoms.ts`) emits a **single export atom** carrying the 3D model URL with `cell_type` `av` (shown as a link). In `edit` mode it is the default-quality (`web`) model URL; otherwise it is the **posterframe** URL. URL absoluteness comes from the `export_context` (`absolute_urls`). When the media is external (`external_source`), diffusion/export surface the external URI instead. See [exporting data](../../using/exporting_data.md).
+**Export.** The export path (`src/diffusion/export/atoms.ts`) emits a **single export atom** carrying the 3D model URL with `cell_type` `av` (shown as a link). In every mode the value is the absolute URL of the stored default-quality file (`web`): its path under `DEDALO_MEDIA_EXPORT_BASE`. When that key is not set, the cell is empty and the export reports the model as unresolved; the external address of `external_source` is not exported (a publication does use it). See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 

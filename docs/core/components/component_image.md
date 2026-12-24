@@ -4,7 +4,7 @@
 
 ```json
 {
-    "could_be_translatable" : false,
+    "could_be_translatable" : true,
     "is_literal"            : false,
     "is_related"            : false,
     "is_media"              : true,
@@ -272,7 +272,7 @@ Typical import structure (advanced — the persisted item):
 }]
 ```
 
-**Export.** The export atoms path (`src/diffusion/export/atoms.ts`) emits **one export atom** carrying the media URL with `cell_type: img`. The exported quality is the default quality in `edit` context and the thumb quality otherwise; URL absoluteness is taken from the `export_context` (relative vs absolute). For an external image the atom resolves to the `external_source` URL. See [exporting data](../../using/exporting_data.md).
+**Export.** The export atoms path (`src/diffusion/export/atoms.ts`) emits **one export atom** carrying the media URL with `cell_type: img`. In every mode the value is the absolute URL of the stored default-quality file (`1.5MB`): its path under `DEDALO_MEDIA_EXPORT_BASE`. When that key is not set, the cell is empty and the export reports the model as unresolved; the external address of `external_source` is not exported (a publication does use it). See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 

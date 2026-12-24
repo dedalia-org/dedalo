@@ -305,7 +305,7 @@ DOM (edit / default): `wrapper_component component_pdf <tipo> <mode>` -> `label`
 
 See [importing data](../../using/importing_data.md#related-data) for the broader import model.
 
-**Export.** A single export atom carrying the media URL, `cell_type` `text`. In `edit` it resolves the default quality, otherwise the thumb quality; URL absoluteness is taken from the `export_context`. See [exporting data](../../using/exporting_data.md).
+**Export.** A single export atom carrying the media URL, `cell_type` `text`. In every mode the value is the absolute URL of the stored default-quality file (`web`): its path under `DEDALO_MEDIA_EXPORT_BASE`. When that key is not set, the cell is empty and the export reports the model as unresolved. See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 
