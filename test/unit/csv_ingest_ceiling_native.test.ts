@@ -38,6 +38,11 @@ import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { readIngestTextFile } from '../../src/core/tools/ingest_encoding.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
+import {
+	CSV_WORKER_TIMEOUT_MS,
+	MAX_CSV_WORKERS_GLOBAL,
+	MAX_CSV_WORKERS_PER_USER,
+} from '../../tools/tool_import_dedalo_csv/server/index.ts';
 import { CsvWorkerSlots } from '../../tools/tool_import_dedalo_csv/server/worker_slots.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -261,6 +266,89 @@ describe('a CSV read waits its turn', () => {
 			expect(mine).toBeDefined();
 			expect(mine?.read_error).toBeUndefined();
 		}
+	});
+
+	/** The CSV workers alive at once while `work` runs; `silent` = they never answer. */
+	async function workersDuring(work: () => Promise<unknown>, silent = false) {
+		const seen = { started: 0, live: 0, peak: 0 };
+		const RealWorker = globalThis.Worker;
+		const realSetTimeout = globalThis.setTimeout;
+		class CountedWorker extends RealWorker {
+			#live = true;
+			constructor(url: string | URL, options?: WorkerOptions) {
+				super(url, options);
+				expect(String(url)).toEndWith('csv_worker.ts');
+				seen.started += 1;
+				seen.live += 1;
+				seen.peak = Math.max(seen.peak, seen.live);
+			}
+			override postMessage(message: unknown): void {
+				if (!silent) super.postMessage(message);
+			}
+			override terminate(): void {
+				if (this.#live) seen.live -= 1;
+				this.#live = false;
+				super.terminate();
+			}
+		}
+		globalThis.Worker = CountedWorker;
+		if (silent) {
+			// the worker's own limit, spent at once
+			globalThis.setTimeout = Object.assign(
+				(handler: () => void, ms?: number) =>
+					realSetTimeout(handler, ms === CSV_WORKER_TIMEOUT_MS ? 5 : ms),
+				realSetTimeout,
+			);
+		}
+		try {
+			await work();
+		} finally {
+			globalThis.Worker = RealWorker;
+			globalThis.setTimeout = realSetTimeout;
+		}
+		return seen;
+	}
+
+	const OTHER_USERS = [987662, 987663];
+	const otherDirs = OTHER_USERS.map((id) => resolve(root, 'import/files', String(id)));
+	const doorsOf = (userId: number) => {
+		const files = [{ file: HEADER_ONLY, section_tipo: 'test3', ar_columns_map: [] }];
+		return [
+			() => run('get_csv_files', {}, { userId }),
+			() => run('validate_import', { files }, { userId }),
+			() => run('import_files', { files }, { userId }),
+		];
+	};
+	const atOnce = (calls: (() => Promise<unknown>)[]) => Promise.all(calls.map((call) => call()));
+
+	test('AT THE DOORS: one worker per user, two in the process, whatever is asked at once (RDA-1611)', async () => {
+		// each door on its own first: one that takes no slot cannot hide behind the others
+		for (const door of doorsOf(SCRATCH_USER)) {
+			const seen = await workersDuring(() => atOnce([door, door, door]));
+			expect(seen).toEqual({ started: 3, live: 0, peak: MAX_CSV_WORKERS_PER_USER });
+		}
+		for (const dir of otherDirs) {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(resolve(dir, HEADER_ONLY), 'section_id;test52');
+		}
+		try {
+			const everyone = [SCRATCH_USER, ...OTHER_USERS].flatMap(doorsOf);
+			const seen = await workersDuring(() => atOnce(everyone));
+			expect(seen).toEqual({ started: everyone.length, live: 0, peak: MAX_CSV_WORKERS_GLOBAL });
+		} finally {
+			for (const dir of otherDirs) rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a worker that never answers is ended at its limit, and gives its place back (RDA-1611)', async () => {
+		let listing: ToolResponse | undefined;
+		const seen = await workersDuring(async () => {
+			listing = await run('get_csv_files', {});
+		}, true);
+		expect(seen).toEqual({ started: 1, live: 0, peak: 1 });
+		const { files } = listing?.data as { files: { name: string; read_error?: string }[] };
+		expect(files.find((file) => file.name === HEADER_ONLY)?.read_error).toContain('busy');
+		expect(JSON.stringify((await importOf())?.errors)).toContain('CSV has no data rows');
 	});
 
 	test('a client that left does not cut the batch; the run’s own stop does', async () => {
