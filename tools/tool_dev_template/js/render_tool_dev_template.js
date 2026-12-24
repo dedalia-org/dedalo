@@ -115,7 +115,7 @@ render_tool_dev_template.prototype.edit = async function(options) {
 *  4. value_container    — display area shared by all four button callbacks.
 *
 * Demo buttons:
-*  - test_button  : reads self.main_element.data.value from the in-memory instance
+*  - test_button  : reads self.main_element.data.entries from the in-memory instance
 *    and displays it as pretty-printed JSON via ui.load_item_with_spinner.
 *  - test_button2 : calls self.get_some_data_from_server() (routes to the
 *    server module's 'read_demo' action) and displays the result.
@@ -205,7 +205,7 @@ const get_content_data = async function(self) {
 					const value_node = ui.create_dom_element({
 						element_type	: 'pre',
 						class_name		: '',
-						text_content	: JSON.stringify(self.main_element.data.value, null, 2)
+						text_content	: JSON.stringify(self.main_element.data.entries, null, 2)
 					})
 					return value_node
 				}
@@ -403,12 +403,12 @@ const get_content_data = async function(self) {
 								// available files
 									// build component again to force read DDBB updated data
 									await component_image.build(true);
-									const data	= component_image.data || {}
-									const value	= data.value || []
+									const data		= component_image.data || {}
+									const entries	= data.entries || []
 									// files_info is an array of file descriptors produced by the
 									// image processor; each entry contains extension, quality, file_path, etc.
-									const files_info = value[0]
-										? value[0].files_info
+									const files_info = entries[0]
+										? entries[0].files_info
 										: null
 
 									if (files_info) {

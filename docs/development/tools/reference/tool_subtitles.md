@@ -18,7 +18,7 @@ Use it when: someone is producing or correcting subtitles/captions from an exist
 
 **Client (JS).** `tools/tool_subtitles/js/` holds the real behavior, following the standard `tool_common` lifecycle:
 
-- `tool_subtitles.js` is the instance. `init()` calls `tool_common.prototype.init`, then fixes the working languages (`page_globals.dedalo_projects_default_langs`) and the source language from the caller, and selects `service_ckeditor` as its text-editor service. `build()` calls the common build, then resolves three component instances from the tool's `tool_config.ddo_map`: the **transcription** component (the caller `component_text_area`), the **media** component (the entry whose `role === "media_component"`, an `component_av`), and the **subtitles** component (the entry whose `role === "subtitles_component"`, a `component_json` that stores the per-line subtitle model). It then loads the existing subtitle data for the current language via `get_subtitles_data(lang)`, which reads `subtitles_component.data.value[0][lang]` and, when empty, seeds an empty model from the raw transcription text.
+- `tool_subtitles.js` is the instance. `init()` calls `tool_common.prototype.init`, then fixes the working languages (`page_globals.dedalo_projects_default_langs`) and the source language from the caller, and selects `service_ckeditor` as its text-editor service. `build()` calls the common build, then resolves three component instances from the tool's `tool_config.ddo_map`: the **transcription** component (the caller `component_text_area`), the **media** component (the entry whose `role === "media_component"`, an `component_av`), and the **subtitles** component (the entry whose `role === "subtitles_component"`, a `component_json` that stores the per-line subtitle model). It then loads the existing subtitle data for the current language via `get_subtitles_data(lang)`, which reads `subtitles_component.data.entries[0].value[lang]` and, when empty, seeds an empty model from the raw transcription text.
 - `render_tool_subtitles.js` builds the DOM. `edit()` produces a two-column layout: a **`left_container`** with the per-line subtitle nodes (each text line gets its own `service_ckeditor` instance with a `bold / italic / underline / undo / redo / Save` toolbar; `tc` lines render as editable timecode blocks), and a **`right_container`** with the media component in `player` mode. For `component_av` media it adds the play-speed slider and the keyboard/rewind controls — the play/pause key, auto-rewind seconds, and insert-tag key are persisted in `localStorage` (`av_playpause_key`, `av_rewind_secs`, `tag_insert_key`) and pushed onto `component_text_area.features.context.av_player` — plus the *Build subtitles* button and the *characters per line* input (`subtitles_characters_per_line`, default 90). The header carries a **language selector** (re-loads and re-renders the left pane for the chosen language) and, if the user is authorized for it, a **Time Machine** button that calls `open_tool({ tool_context: tool_tm, caller: self.caller })`. An `activity_info` panel subscribes to the `save` event to show save notifications.
 
 The tool reaches its sibling components purely through `tool_config.ddo_map` (resolved by `tool_common`), and reaches Time Machine through `get_user_tools(['tool_time_machine'])`, which calls the **tools API** action `user_tools` (an action of `dd_tools_api`, *not* of `tool_subtitles`) to discover whether the current user may open it.
@@ -38,7 +38,7 @@ Because there are no server actions, the meaningful "options" are the **client**
 | `tool_config.ddo_map` | role `media_component` → `tipo` | Resolves the AV (`component_av`) instance shown in the player pane. |
 | `tool_config.ddo_map` | role `subtitles_component` → `tipo` | Resolves the `component_json` instance that stores the subtitle model. |
 | caller | the `component_text_area` instance | The transcription being edited (left pane); also `self.transcription_component`. |
-| `subtitles_component.data.value[0][lang]` | per-language subtitle array | Source of the editable line model (`self.ar_value`); empty → seeded from transcript text. |
+| `subtitles_component.data.entries[0].value[lang]` | per-language subtitle array | Source of the editable line model (`self.ar_value`); empty → seeded from transcript text. |
 | `localStorage` | `av_playpause_key` (default `Escape`) | Keyboard code that pauses + rewinds the player while transcribing. |
 | `localStorage` | `av_rewind_secs` (default `3`) | Seconds the player rewinds on pause. |
 | `localStorage` | `tag_insert_key` (default `F2`) | Keyboard code that inserts a timecode tag at the playhead. |
@@ -93,8 +93,8 @@ open_tool({
 The subtitle model the tool edits lives on the `subtitles_component` (a `component_json`), read per language during `build()`:
 
 ```js
-// self.subtitles_component.data.value[0] is keyed by language
-const original_ar_value = self.subtitles_component.data.value[0]
+// the stored item's value is keyed by language; a record with no subtitles has no item
+const original_ar_value = self.subtitles_component?.data?.entries?.[0]?.value || {}
 self.ar_value = original_ar_value[lang] && original_ar_value[lang].length
     ? original_ar_value[lang]   // existing subtitle lines for this language
     : []                        // none yet → seed from the transcript text

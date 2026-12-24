@@ -71,6 +71,18 @@ describe('TOOL_SUBTITLES CLIENT TEST', function() {
 		assert.equal(typeof tool_subtitles.prototype.build_subtitles, 'function', 'expected build_subtitles defined')
 	})
 
+	it('the stored subtitles are read from data.entries, the key the server sends', async function() {
+		const tool	= new tool_subtitles()
+		const lines	= [{type: 'tc', value: '00:00:01.000'}, {type: 'text', value: '<p>Hello</p>'}]
+		tool.caller = {data: {entries: []}}
+		tool.subtitles_component = {data: {entries: [{id: 1, value: {'lg-eng': lines}}]}}
+		await tool.get_subtitles_data('lg-eng')
+		assert.deepEqual(tool.ar_value, lines)
+		tool.subtitles_component = {data: {entries: []}}
+		await tool.get_subtitles_data('lg-eng')
+		assert.deepEqual(tool.ar_value, [], 'a record with no subtitles')
+	})
+
 })
 
 // @license-end

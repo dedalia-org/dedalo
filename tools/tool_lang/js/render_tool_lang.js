@@ -618,7 +618,7 @@ const render_propagate_marks_block = function(self) {
 			e.stopPropagation()
 
 			// user confirmation to overwrite content
-				if (self.target_component.data.value && self.target_component.data.value.length>0) {
+				if (self.target_component.data.entries && self.target_component.data.entries.length>0) {
 					if (!confirm( get_label.sure || 'Sure?' )) {
 						return false
 					}
@@ -626,7 +626,7 @@ const render_propagate_marks_block = function(self) {
 
 			// source value
 				const source_component	= self.main_element
-				const source_value		= source_component.data.value
+				const source_value		= source_component.data.entries
 
 			// (!) WORKING HERE. Note that this functionality it's not finished in v5
 		})
