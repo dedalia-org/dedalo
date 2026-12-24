@@ -16,7 +16,11 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { envSnapshot } from '../../src/config/env.ts';
 import {
 	clearLabelsCache,
 	getLabels,
@@ -31,6 +35,7 @@ import {
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { handleRequest } from '../../src/server.ts';
+import { engineServerFiles, scriptTreeFiles } from '../helpers/door_census.ts';
 
 const context = { requestId: 'labels-resource-test', startedAt: 0 };
 const PATHS = ['/api/v1/labels', '/dedalo/core/api/v1/labels'] as const;
@@ -165,5 +170,84 @@ describe('environment', () => {
 			expect(response.status).toBe(200);
 			expect(response.headers.get('cache-control')).toContain('immutable');
 		}
+	});
+});
+
+describe('the dictionary of another install (a child process with its own languages)', () => {
+	/** `probe` run by a checkout whose path has an accent and a space, on a Spanish-default install. */
+	const inAccentedCheckout = (probe: string): unknown => {
+		const dir = join(mkdtempSync(join(tmpdir(), 'dedalo_labels_')), 'Dédalo x');
+		mkdirSync(dir);
+		symlinkSync(join(import.meta.dir, '../..'), join(dir, 'repo'));
+		writeFileSync(join(dir, 'probe.ts'), probe);
+		try {
+			const run = Bun.spawnSync([process.execPath, '--preserve-symlinks', join(dir, 'probe.ts')], {
+				cwd: dir,
+				env: {
+					...envSnapshot(),
+					DEDALO_APPLICATION_LANGS: '{"lg-spa":"Castellano","lg-zzz":"English variant"}',
+					DEDALO_APPLICATION_LANGS_DEFAULT: 'lg-spa',
+					DEDALO_LANG_EQUIVALENCES: '[["lg-eng","lg-zzz"]]',
+				},
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			expect(run.stderr.toString()).toBe('');
+			return JSON.parse(run.stdout.toString());
+		} finally {
+			rmSync(dirname(dir), { recursive: true, force: true });
+		}
+	};
+
+	test('labels are read under a path with an accent and a space; an alias of English is English', () => {
+		const answer = inAccentedCheckout(`
+			import { getLabels, ownLabels } from './repo/src/core/labels/catalog.ts';
+			const next = async (dict) => (await dict)?.next ?? null;
+			console.log(JSON.stringify({
+				path: import.meta.url.includes('%C3%A9dalo%20x'),
+				install: await next(getLabels('lg-spa')),
+				alias: await next(getLabels('lg-zzz')),
+				aliasOwn: await next(ownLabels('lg-zzz')),
+				unknown: await next(getLabels('lg-zzy')),
+				unknownOwn: await next(ownLabels('lg-zzy')),
+			}));
+		`);
+		expect(answer).toEqual({
+			path: true, // RDA-1310: `master.json is missing` here before
+			install: 'Siguiente',
+			alias: 'Next', // RDA-1112: « Siguiente » before
+			aliasOwn: 'Next',
+			unknown: 'Siguiente',
+			unknownOwn: null,
+		});
+	}, 30_000);
+});
+
+describe('no module takes a file path from a URL (RDA-1310)', () => {
+	/**
+	 * `new URL('./x', import.meta.url).pathname` is PERCENT-ENCODED: under a checkout whose path
+	 * holds a space or an accent it names no file. Use `join(import.meta.dir, 'x')`, or
+	 * `fileURLToPath` of the URL.
+	 */
+	const URL_AS_PATH = /new URL\([^)]{0,200}import\.meta\.url\)\s{0,40}\.pathname/g;
+	const sitesIn = (source: string): number => source.match(URL_AS_PATH)?.length ?? 0;
+
+	/** Not fixed yet, with the number of sites. Shrink only: a fixed file leaves the list. */
+	const PENDING: Readonly<Record<string, number>> = {
+		'src/core/media/engine/binaries.ts': 1,
+		'src/core/media/engine/imagemagick.ts': 2,
+	};
+
+	test('src/, the tools’ servers and scripts/ hold no other site than the pending ones', () => {
+		const found = [...engineServerFiles(), ...scriptTreeFiles()]
+			.map(({ file, source }): [string, number] => [file, sitesIn(source)])
+			.filter(([, sites]) => sites > 0);
+		expect(Object.fromEntries(found)).toEqual(PENDING);
+	});
+
+	test('the pattern sees both layouts, and leaves a URL used as a URL alone', () => {
+		expect(sitesIn("new URL('./a/', import.meta.url).pathname")).toBe(1);
+		expect(sitesIn("new URL('./a', import.meta.url)\n\t.pathname")).toBe(1);
+		expect(sitesIn("new Worker(new URL('./a.ts', import.meta.url).href)")).toBe(0);
 	});
 });

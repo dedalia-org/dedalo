@@ -26,6 +26,9 @@
  *     missing literals. SHRINK-ONLY: entries may be removed (by defining the
  *     key), never added; a stale entry (no longer referenced, or now defined)
  *     fails.
+ *  4b. two wrong-word checks a machine can make (RDA-1210, 1211): words that must
+ *     differ do not share one translation (WORDS_APART), and a catalog in a
+ *     non-Latin script carries no Latin word its master string lacks;
  *  5. tool labels (tools/<tool>/register.json → dd1372) — every lang of a
  *     label name carries the same fill-placeholder multiset (`{n}` ≡ `%s`).
  *
@@ -94,6 +97,49 @@ const UNCATALOGED_CLIENT_KEYS: ReadonlySet<string> = new Set([
 	'show_more',
 	'theme_toggle',
 ]);
+
+/**
+ * Words a user must be able to tell apart: no catalog gives two of them one translation. French
+ * `next` read « Supprimer » (its `delete`), `file` « Télécharger » (its `download`) and Italian
+ * `less_than_or_equal` « Minore di » (its `less_than`) — RDA-1210.
+ */
+const WORDS_APART = [
+	...['and', 'back', 'build', 'cancel', 'close', 'contains', 'copy', 'day', 'delete', 'download'],
+	...['edit', 'empty', 'fail_to_save', 'file', 'greater_than', 'greater_than_or_equal', 'hour'],
+	...['import', 'less_than', 'less_than_or_equal', 'literal', 'loading', 'month', 'new', 'next'],
+	...['no', 'or', 'password', 'previous', 'print', 'publish', 'reset', 'save', 'saved', 'search'],
+	...['situation', 'state', 'terms', 'upload', 'year', 'yes'],
+] as const;
+
+/** Catalogs not written in the Latin script. */
+const NON_LATIN = ['ara', 'ben', 'chi', 'ell', 'hin', 'jpn', 'kor', 'nep', 'rus', 'urd'];
+
+/** Latin words a translator keeps on purpose, though the master string words it otherwise. */
+const KEPT_LATIN_WORDS: ReadonlySet<string> = new Set(['tables', 'endpoints']);
+
+/** The pairs of WORDS_APART one catalog translates with the same words. */
+function confusedWords(map: Record<string, string>): string[] {
+	const byText = new Map<string, string>();
+	const confused: string[] = [];
+	for (const key of WORDS_APART) {
+		const text = (map[key] ?? '').toLowerCase().replace(/[\s.…!]/g, '');
+		const other = byText.get(text);
+		if (other !== undefined && text !== '') confused.push(`${other} = ${key} (${map[key]})`);
+		byText.set(text, key);
+	}
+	return confused;
+}
+
+/** Latin words (4 letters and more) of a non-Latin catalog that its master strings do not carry. */
+function strayLatinWords(map: Record<string, string>, master: Record<string, string>): string[] {
+	return Object.entries(map).flatMap(([key, text]) => {
+		const source = (master[key] ?? '').toLowerCase();
+		return (text.match(/[A-Za-z]{4,}/g) ?? [])
+			.map((word) => word.toLowerCase())
+			.filter((word) => !source.includes(word) && !KEPT_LATIN_WORDS.has(word))
+			.map((word) => `${key}: ${word}`);
+	});
+}
 
 interface Catalog {
 	lang: string;
@@ -232,6 +278,28 @@ describe('labels tripwire (WC-033 — master.json defines, catalogs translate)',
 			}
 		}
 		expect(drifted).toEqual([]);
+	});
+
+	test('no catalog gives one translation to two words that must differ (RDA-1210)', () => {
+		for (const key of WORDS_APART) expect(masterKeys.has(key), key).toBe(true);
+		expect(catalogs.length).toBeGreaterThan(15);
+		const confused = catalogs.flatMap(({ lang, map }) =>
+			confusedWords(map).map((pair) => `${lang} ${pair}`),
+		);
+		expect(confused).toEqual([]);
+		expect(confusedWords({ delete: 'Supprimer', next: 'Supprimer' })).toHaveLength(1);
+	});
+
+	test('a non-Latin catalog carries no Latin word its master string lacks (RDA-1211)', () => {
+		const nonLatin = catalogs.filter(({ lang }) => NON_LATIN.includes(lang.slice(3)));
+		expect(nonLatin).toHaveLength(NON_LATIN.length);
+		const stray = nonLatin.flatMap(({ lang, map }) =>
+			strayLatinWords(map, master).map((found) => `${lang} ${found}`),
+		);
+		expect(stray, 'a word left untranslated: translate it, or list it in KEPT_LATIN_WORDS').toEqual(
+			[],
+		);
+		expect(strayLatinWords({ a: 'στην langgerger' }, { a: 'in lang' })).toEqual(['a: langgerger']);
 	});
 
 	test('every catalog key set is a subset of the master', () => {

@@ -65,3 +65,8 @@
   every key the module resolves must exist in the master catalog, with
   `strict_different_from` as the one pinned parity exemption (PHP never had it
   either). Red without the restore, green with it.
+
+## Addendum 2026-12-24 — `delete_diffusion_records` removed
+
+- The delete dialogs no longer offer to keep the published copy (every delete unpublishes), so no
+  code reads the label. Removed from the master, every catalog and, as a `removals` row, the map.

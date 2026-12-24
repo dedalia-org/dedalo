@@ -75,14 +75,16 @@ export function clearLabelsCache(): void {
 registerOntologyCacheClearer(clearLabelsCache);
 
 async function readJsonDict(url: URL): Promise<Record<string, string> | null> {
-	const file = Bun.file(url.pathname);
+	// The URL itself: its `pathname` is percent-encoded, so a checkout under `Dédalo x/`
+	// read no file (RDA-1310; gate: labels_resource_native).
+	const file = Bun.file(url);
 	if (!(await file.exists())) return null;
 	try {
 		return (await file.json()) as Record<string, string>;
 	} catch (error) {
 		// A malformed label file is a broken deploy — surface it, never serve a
 		// silently-narrowed dictionary.
-		throw new Error(`UI-label file ${url.pathname} is not valid JSON: ${String(error)}`);
+		throw new Error(`UI-label file ${url.href} is not valid JSON: ${String(error)}`);
 	}
 }
 
@@ -92,6 +94,19 @@ async function readCatalog(lang: string): Promise<Record<string, string> | null>
 	// a hostile value from ever forming a path segment.
 	if (!/^lg-[a-z0-9_]+$/.test(lang)) return null;
 	return readJsonDict(new URL(`./catalog/${lang}.json`, import.meta.url));
+}
+
+/**
+ * What one fallback stage overlays. The master-source language's own file is a sparse override of
+ * the master, so its stage is the master plus that file (RDA-1112: an alias of English overlaid
+ * nothing and kept the install default's words).
+ */
+async function readStage(
+	stage: string,
+	master: Record<string, string>,
+): Promise<Record<string, string> | null> {
+	const own = await readCatalog(stage);
+	return stage === MASTER_SOURCE_LANG ? { ...master, ...own } : own;
 }
 
 /**
@@ -127,7 +142,7 @@ export async function getLabels(lang: string): Promise<Record<string, string>> {
 	for (const stage of stages) {
 		if (stage === undefined || applied.has(stage)) continue;
 		applied.add(stage);
-		Object.assign(labels, await readCatalog(stage));
+		Object.assign(labels, await readStage(stage, master));
 	}
 
 	dictionaryCache.set(lang, labels);
@@ -142,7 +157,9 @@ export async function getLabels(lang: string): Promise<Record<string, string>> {
 export async function ownLabels(lang: string): Promise<Record<string, string> | null> {
 	if (lang === MASTER_SOURCE_LANG) return getLabels(lang);
 	const canonical = translationLangOf(lang);
-	return (await readCatalog(lang)) ?? (canonical === null ? null : readCatalog(canonical));
+	const own = await readCatalog(lang);
+	if (own !== null || canonical === null) return own;
+	return canonical === MASTER_SOURCE_LANG ? getLabels(canonical) : readCatalog(canonical);
 }
 
 /**

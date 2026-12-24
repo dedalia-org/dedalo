@@ -17,6 +17,8 @@
  */
 
 import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readString } from '../../config/readers.ts';
 import { DedaloError, logError, toErrorBody } from '../../core/errors/index.ts';
 import {
@@ -167,7 +169,9 @@ export async function drainAndResume(
 const SCHEDULER_TICK_MS = 2000;
 const SWEEPER_TICK_MS = 30000;
 
-const runnerModulePath = new URL('../runner.ts', import.meta.url).pathname;
+// Decoded, never a URL's `pathname`: that is percent-encoded, so a checkout under a folder
+// with an accent or a space had no runner to start (RDA-1310).
+const runnerModulePath = fileURLToPath(new URL('../runner.ts', import.meta.url));
 
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 let sweeperTimer: ReturnType<typeof setInterval> | null = null;
@@ -226,7 +230,7 @@ function spawnRunner(claimed: DiffusionJobRow): void {
 		child = Bun.spawn(
 			[process.execPath, 'run', runnerModulePath, '--job', jobId, '--epoch', String(lease.attempt)],
 			{
-				cwd: new URL('../../../', import.meta.url).pathname,
+				cwd: join(import.meta.dir, '../../..'),
 				stdout: 'ignore',
 				stderr: 'inherit',
 				env: { ...process.env },

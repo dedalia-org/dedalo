@@ -275,6 +275,16 @@ export function getAlpha2FromCode(langCode: string): string | null {
 }
 
 /**
+ * The language tag (`xml:lang`, BCP 47) a document carries for a stored language: its ISO 639-1
+ * code, else the three-letter code it is stored under (`lg-ast` → `ast`, a tag as it is). null =
+ * neither (`lg-nolan` too). THE one rule of every reader and writer of tags (RDA-921): a language
+ * with no two-letter code lost its texts, or held back its record.
+ */
+export function langTagFromCode(langCode: string): string | null {
+	return getAlpha2FromCode(langCode) ?? /^lg-([a-z]{3})$/.exec(langCode)?.[1] ?? null;
+}
+
+/**
  * The ISO 639-1 code of the ONE language that owns it — the first of the map — else null: for a
  * consumer that uses the code as a NAME, where two languages must not collide (the xml writer).
  */

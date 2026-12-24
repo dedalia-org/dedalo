@@ -50,7 +50,7 @@ import type { Sqo } from '../../core/concepts/sqo.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { readComponentItems } from '../../core/resolve/component_data.ts';
-import { getAlpha2FromCode } from '../../core/resolve/lang_names.ts';
+import { langTagFromCode } from '../../core/resolve/lang_names.ts';
 import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
 import type { MetaValueIR } from '../parsers/types.ts';
@@ -436,15 +436,6 @@ function fillPlaceholders(template: string, values: ReadonlyMap<string, string>)
 	return out + template.slice(at);
 }
 
-/**
- * The `xml:lang` of a publication language: its ISO 639-1 code, else the three-letter
- * code it is stored under (a BCP 47 tag as it is: `lg-ast` → `ast`). null = the code is
- * neither (RDA-921: a language with no two-letter code held back every record with text in it).
- */
-function xmlLangOf(lang: string): string | null {
-	return getAlpha2FromCode(lang) ?? /^lg-([a-z]{3})$/.exec(lang)?.[1] ?? null;
-}
-
 /** The default branch: one literal per published lang. */
 function literalTriples(
 	env: RdfGraphEnv,
@@ -461,7 +452,7 @@ function literalTriples(
 	);
 	let produced = false;
 	for (const lang of used) {
-		const xmlLang = xmlLangOf(lang);
+		const xmlLang = langTagFromCode(lang);
 		if (xmlLang === null) {
 			throw new RdfBuildError(
 				`${where}: publication lang '${lang}' is no language code (xml:lang)`,
