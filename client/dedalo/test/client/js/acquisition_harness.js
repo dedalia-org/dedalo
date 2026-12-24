@@ -23,6 +23,8 @@
  * after every run.
  */
 
+import { data_manager } from '../../../core/common/js/data_manager.js';
+
 /** A progress payload, as background.ts publishes it before the handler runs. */
 export const running_payload = (model, method) => ({
 	msg: `Running ${model}::${method}`,
@@ -89,6 +91,44 @@ const sse_response = (frames) =>
 		}),
 		{ status: 200, headers: { 'content-type': 'text/event-stream' } },
 	);
+
+/**
+ * FOLLOW_SCRIPTED_JOB
+ * Runs `follow` while every job status stream it opens answers `frames`
+ * (an Error: the stream cannot be opened), then lets the panel settle.
+ * @param {Array|Error} frames
+ * @param {Function} follow
+ * @returns {Promise<void>}
+ */
+export const follow_scripted_job = async (frames, follow) => {
+	const original = data_manager.request_stream;
+	data_manager.request_stream = async () => {
+		if (frames instanceof Error) {
+			throw frames;
+		}
+		return sse_response(frames).body;
+	};
+	try {
+		follow();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	} finally {
+		data_manager.request_stream = original;
+	}
+};
+
+/** The frame of a stream REFUSED for the caller's session: it says nothing about the job. */
+export const session_refused_frame = () => ({
+	is_running: false,
+	data: null,
+	errors: [],
+	error: {
+		code: 'auth.not_logged',
+		category: 'auth',
+		message: 'Authentication required',
+		label_key: 'error_auth_not_logged',
+		retryable: false,
+	},
+});
 
 const wait_until = async (predicate, what, timeout_ms = 8000) => {
 	const started = Date.now();

@@ -3,12 +3,13 @@
 /*eslint no-undef: "error"*/
 
 import {
+	following_lost,
 	normalize_stream_error,
 	request_failed,
 	response_data,
 } from '../../../core/common/js/api_error.js';
 import { data_manager, release_stream_reader } from '../../../core/common/js/data_manager.js';
-import { handle_api_error, outcome_unknown } from '../../../core/common/js/error_dispatch.js';
+import { outcome_unknown } from '../../../core/common/js/error_dispatch.js';
 import { error_text } from '../../../core/common/js/render_api_error.js';
 import { render_stream } from '../../../core/common/js/render_common.js';
 // imports
@@ -582,6 +583,9 @@ const get_content_data = (self) => {
 				});
 
 				let final_rendered = false;
+				// the last frame read: it says whether the job ended or only its
+				// following did (a cut stream, one refused for the session)
+				let last_frame = null;
 				// the terminal frame's errors[] lines when it ended without saying
 				// what it did (unknown_on_uncoded_end); null for a known end
 				let ended_unknown = null;
@@ -615,8 +619,16 @@ const get_content_data = (self) => {
 
 				const on_read = (sse_response) => {
 					arm_watchdog();
+					last_frame = sse_response;
 					render_response.update_info_node(sse_response, (info_node) => {
 						const is_running = sse_response?.is_running ?? true;
+
+						// refused for the caller's session: no end of the job, so no
+						// result and no settle. render_stream opens the relogin overlay;
+						// on_done states the loss and offers "Check again".
+						if (is_running === false && following_lost(sse_response)) {
+							return;
+						}
 
 						if (is_running === false && final_rendered === false) {
 							final_rendered = true;
@@ -637,11 +649,6 @@ const get_content_data = (self) => {
 							if (frame_error) {
 								info_node.msg_node.textContent = '';
 								container.appendChild(render_error(frame_error));
-								// a session that died mid-job must reach the relogin
-								// overlay, not a dead line of text (as render_stream does)
-								if (frame_error.code.startsWith('auth.')) {
-									handle_api_error(frame_error);
-								}
 								return;
 							}
 
@@ -687,14 +694,15 @@ const get_content_data = (self) => {
 					});
 				};
 
-				// The stream ended. With the terminal frame read, the job is over:
-				// settle. WITHOUT it (a dropped connection, a proxy cut, an idle
-				// stream the watchdog released) the job may still be running — say
-				// so, not nothing.
+				// The stream ended. With the job's terminal frame read, the job is over:
+				// settle. WITHOUT it (following_lost: a dropped connection, a proxy
+				// cut, an idle stream the watchdog released, a session refused) the
+				// job may still be running — say so, not nothing.
 				const on_done = () => {
 					stop_watchdog();
-					render_response.done();
-					if (final_rendered) {
+					const lost = following_lost(last_frame);
+					render_response.done({ lost });
+					if (!lost) {
 						if (ended_unknown !== null) {
 							render_ended_unknown(ended_unknown);
 							return;
@@ -702,7 +710,7 @@ const get_content_data = (self) => {
 						if (on_settle) on_settle();
 						return;
 					}
-					render_status_lost(null, idle_expired);
+					render_status_lost(normalize_stream_error(last_frame), idle_expired);
 				};
 
 				arm_watchdog();
@@ -724,7 +732,7 @@ const get_content_data = (self) => {
 					})
 					.catch((error) => {
 						stop_watchdog();
-						render_response.done();
+						render_response.done({ lost: true });
 						// the watchdog's own abort is the idle loss, not a second error
 						render_status_lost(idle_expired ? null : error, idle_expired);
 					});

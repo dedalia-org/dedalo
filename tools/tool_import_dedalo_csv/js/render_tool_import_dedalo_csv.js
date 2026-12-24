@@ -10,7 +10,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {a11y} from '../../../core/common/js/a11y.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
-	import {normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {following_lost, normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {report_entry_text} from '../../../core/tools_common/js/import_report.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
@@ -1465,27 +1465,6 @@ export const follow_import_job = (options) => {
 		}
 	})
 }//end follow_import_job
-
-
-
-/**
-* FOLLOWING_LOST
-* Whether the FOLLOWING ended while the job's own fate is unknown: no terminal frame at
-* all, or a stream refused for the caller's session (logged out, maintenance) — neither
-* says anything about the import.
-*
-* @param {Object|null} frame - follow_job's on_done argument
-* @returns {boolean}
-*/
-const following_lost = (frame) => {
-
-	if (!frame) {
-		return true
-	}
-	const api_error = normalize_stream_error(frame)
-
-	return api_error!==null && String(api_error.code).startsWith('auth.')
-}//end following_lost
 
 
 

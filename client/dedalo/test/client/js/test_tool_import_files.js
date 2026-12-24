@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, beforeEach, afterEach, get_label */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -21,8 +21,10 @@
  */
 
 import {event_manager} from '../../../core/common/js/event_manager.js'
-import {render_configuration_options, render_matching_options, render_target_field_selector} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
+import {set_relogin_renderer_for_test, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
+import {render_configuration_options, render_matching_options, render_target_field_selector, update_process_status} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
 import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
+import {follow_scripted_job, session_refused_frame} from './acquisition_harness.js'
 
 
 
@@ -216,6 +218,65 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 				event_manager.unsubscribe(token)
 			}
 		}
+	})
+
+	// RDA-1067: the upload queue is emptied only by the job's own end. A cut stream or a
+	// session refusal says nothing about the files, so their rows and options stay.
+	describe('following the import', function() {
+
+		let restore_relogin
+		beforeEach(function() {
+			restore_relogin = set_relogin_renderer_for_test(() => { throw new Error('test: no relogin overlay') })
+		})
+		afterEach(function() {
+			restore_relogin()
+			reset_error_dispatch_state()
+		})
+
+		const follow = async (frames) => {
+			const resets	= []
+			const container	= document.createElement('div')
+			await follow_scripted_job(frames, () => update_process_status({
+				pid			: 4242,
+				pfile		: 'zz_import_files_job.json',
+				local_db_id	: 'zz_import_files_follow_test',
+				container,
+				lock_items	: [document.createElement('div')],
+				self		: {
+					node			: document.createElement('div'),
+					service_upload	: { reset_queue : (keep) => { resets.push(keep) } }
+				}
+			}))
+			return {resets, container}
+		}
+		const may_be_running = () => get_label.process_may_be_running || 'The process may still be running on the server.'
+
+		it('a cut stream and a refused session keep the queue', async function() {
+			for (const frames of [[{is_running : true, data : {msg : 'Importing', counter : 1, total : 9}}], [session_refused_frame()], []]) {
+				const {resets, container} = await follow(frames)
+				assert.deepEqual(resets, [], 'the queue is not touched')
+				assert.include(container.textContent, may_be_running())
+				assert.notInclude(container.textContent, 'Process completed')
+			}
+		})
+
+		it('the end of the job empties it, except the files not reached', async function() {
+			const {resets, container} = await follow([{
+				is_running	: false,
+				total_time	: 3,
+				errors		: [],
+				data		: {ok : true, data : {
+					summary				: 'Imported 1 of 2',
+					files_not_reached	: ['two.jpg'],
+					errors				: ['plain line', {code : 'internal.unexpected', category : 'internal', message : 'Unexpected', subject : 'one.jpg', request_id : 'req-zz1'}]
+				}}
+			}])
+			assert.deepEqual(resets, [['two.jpg']])
+			const errors = container.querySelector('.container.error').textContent
+			assert.include(errors, 'plain line')
+			assert.include(errors, 'one.jpg: ', 'a report issue names its file')
+			assert.include(errors, '(request req-zz1)', 'and its request')
+		})
 	})
 
 })

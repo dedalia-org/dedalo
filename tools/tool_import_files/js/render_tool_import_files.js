@@ -10,10 +10,10 @@
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
-	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {following_lost, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
-	import {render_stream, render_stream_not_opened} from '../../../core/common/js/render_common.js'
+	import {report_issue_text} from '../../../core/common/js/render_api_error.js'
+	import {render_stream, render_stream_not_opened, store_process_handle} from '../../../core/common/js/render_common.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 	import {is_empty} from '../../../core/component_common/js/component_common.js'
 	import {assign_global_field, assign_suffix_field, start_added_row} from './queue_row_choice.js'
@@ -560,7 +560,7 @@ const render_options_container = function (self, content_data) {
 * @param {Object}        options.self       - tool_import_files instance
 * @returns {void}
 */
-const update_process_status = (options) => {
+export const update_process_status = (options) => {
 
 	const pid			= options.pid
 	const pfile			= options.pfile
@@ -582,6 +582,9 @@ const update_process_status = (options) => {
 		container.removeChild(container.firstChild);
 	}
 
+	// before the stream: a job whose stream never opens is running all the same
+	store_process_handle(local_db_id, pid, pfile)
+
 	// get_process_status from API and returns a SEE stream
 	data_manager.request_stream({
 		body : {
@@ -602,6 +605,8 @@ const update_process_status = (options) => {
 		let final_report_rendered = false
 		// The files a stopped run did not reach (report `files_not_reached`): their rows stay.
 		let files_not_reached = []
+		// The last frame read: it says whether the job ended or only its following did.
+		let last_frame = null
 
 		// render base nodes and set functions to manage
 		// the stream reader events
@@ -627,12 +632,19 @@ const update_process_status = (options) => {
 		// on_read event (called on every chunk from stream reader)
 		// sse_response shape: { is_running: bool, data: { msg, counter, total, total_ms, current_time, errors }, total_time }
 		const on_read = (sse_response) => {
+			last_frame = sse_response
 
 			// fire update_info_node on every reader read chunk
 			render_response.update_info_node(sse_response, (info_node) => {
 
 				// is_running defaults to true when absent (stream still open)
 				const is_running = sse_response?.is_running ?? true
+
+				// a stream refused for the caller's session is not the end of the job:
+				// it carries no report, and render_stream says the job may be running
+				if (is_running===false && following_lost(sse_response)) {
+					return
+				}
 
 				// THE FINAL REPORT, at the end of the stream.
 				//
@@ -681,15 +693,15 @@ const update_process_status = (options) => {
 					if (report_errors.length>0) {
 						// TEXT nodes + real <br> elements: a stream frame is server text
 						// (paths, tool output) and must never be parsed as HTML.
-						// A bare string prints as-is; a coded entry resolves through the
-						// ONE renderer (label in the user's language, then message, then code).
+						// report_issue_text: a string as is; a report issue as the file it is
+						// about, the label in the user's language and the request id.
 						append_text_lines(
 							ui.create_dom_element({
 								element_type	: 'div',
 								class_name		: 'container error',
 								parent			: container
 							}),
-							report_errors.map(entry => typeof entry==='string' ? entry : error_text(entry))
+							report_errors.map(report_issue_text)
 						)
 					}
 				}
@@ -749,11 +761,18 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done({lost: final_report_rendered===false})
+			const lost = following_lost(last_frame)
+			render_response.done({lost})
 			// unlock lock_items
 			lock_items.forEach(el =>{
 				el.classList.remove('loading')
 			})
+
+			// The import may still be running: nothing says which files it reached, so
+			// every row stays, with the per-file options the user chose.
+			if (lost) {
+				return
+			}
 
 			// service_upload. Clean files list.
 			// (!) `reset_queue`, not a reassignment of files_data: the queue owns

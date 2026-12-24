@@ -5,4 +5,4 @@ audience: user
 date: 2026-12-24
 breaking: false
 ---
-While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason.
+While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one, and an acquisition keeps its button disabled until *Check again* finds how the task ended.

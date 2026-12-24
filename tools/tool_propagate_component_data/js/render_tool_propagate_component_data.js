@@ -6,6 +6,7 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
+	import {following_lost} from '../../../core/common/js/api_error.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {render_run_report, render_stream, render_stream_not_opened, store_process_handle} from '../../../core/common/js/render_common.js'
@@ -551,7 +552,7 @@ const get_content_data = async function(self) {
 *   'loading' class during the process and clean up in `on_done`.
 * @returns {void}
 */
-const update_process_status = (options) => {
+export const update_process_status = (options) => {
 
 	const pid			= options.pid
 	const pfile			= options.pfile
@@ -593,6 +594,8 @@ const update_process_status = (options) => {
 		// terminal frame can be read more than once (a re-poll, a reconnect), which
 		// would otherwise append a second copy of the summary and the error list.
 		let final_report_rendered = false
+		// The last frame read: it says whether the job ended or only its following did.
+		let last_frame = null
 
 		// render base nodes and set functions to manage
 		// the stream reader events
@@ -605,11 +608,18 @@ const update_process_status = (options) => {
 
 		// on_read event (called on every chunk from stream reader)
 		const on_read = (sse_response) => {
+			last_frame = sse_response
 
 			// fire update_info_node on every reader read chunk
 			render_response.update_info_node(sse_response, (info_node) => {
 
 				const is_running = sse_response?.is_running ?? true
+
+				// a stream refused for the caller's session is not the end of the job:
+				// it carries no report, and render_stream says the job may be running
+				if (is_running===false && following_lost(sse_response)) {
+					return
+				}
 
 				// THE FINAL REPORT, at the end of the stream.
 				// Report keys (tools/tool_propagate_component_data/server/index.ts):
@@ -668,7 +678,7 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done({lost: final_report_rendered===false})
+			render_response.done({lost: following_lost(last_frame)})
 			// unlocks the lock_items
 			lock_items.forEach(el =>{
 				el.classList.remove('loading')
