@@ -14,6 +14,7 @@ import { readEnv } from '../../config/env.ts';
 import { readList } from '../../config/readers.ts';
 import { reportDegraded } from '../../core/errors/swallow.ts';
 import { getSectionRealTipo } from '../../core/ontology/resolver.ts';
+import { timerMsFromSeconds } from '../bounds.ts';
 import {
 	type EndpointEgress,
 	endpointEgress,
@@ -101,7 +102,7 @@ export function buildLlmProvider(env: Env): LlmProvider {
 				? { temperature: Number.parseFloat(env.DEDALO_RAG_LLM_TEMPERATURE) }
 				: {}),
 			// DEDALO_RAG_LLM_TIMEOUT is seconds (catalog parity) → ms here.
-			timeoutMs: parseIntOr(env.DEDALO_RAG_LLM_TIMEOUT, 60) * 1000,
+			timeoutMs: timerMsFromSeconds(parseIntOr(env.DEDALO_RAG_LLM_TIMEOUT, 60)),
 		});
 	}
 	return new StubLlmProvider({ model: env.DEDALO_RAG_LLM_MODEL ?? 'stub-llm' });

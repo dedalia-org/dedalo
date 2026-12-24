@@ -167,14 +167,19 @@ async function outcomeOf(work: Promise<unknown>): Promise<unknown> {
 describe('the vector pool keeps the database bounds of the matrix pools', () => {
 	const { openRagPool, ragPool } = vectorStoreTest;
 
-	test('TLS mode is DB_SSLMODE, never the ambient PGSSLMODE (RDA-872)', async () => {
+	test.each([
+		['unset: DB_SSLMODE', undefined],
+		['DEDALO_RAG_DB_SSLMODE', config.db.sslMode === 'require' ? 'disable' : 'require'],
+	])('TLS mode is its own key, never the ambient PGSSLMODE (RDA-872) — %s', async (_name, own) => {
 		// Bun's numbering of the modes; the ambient value is the other end of the scale.
 		const modes = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'];
-		const configured = modes.indexOf(config.db.sslMode);
+		const configured = modes.indexOf(own ?? config.db.sslMode);
 		// A TCP route (never connected to): Bun negotiates no TLS over a unix socket.
 		const ambient = {
 			PGSSLMODE: configured === 4 ? 'disable' : 'verify-full',
 			DEDALO_RAG_DB_HOSTNAME_CONN: 'db.example.org',
+			// Empty is unset: whatever this machine's own .env says is not what is measured.
+			DEDALO_RAG_DB_SSLMODE: own ?? '',
 		};
 		const before = Object.keys(ambient).map((key) => [key, process.env[key]] as const);
 		Object.assign(process.env, ambient);

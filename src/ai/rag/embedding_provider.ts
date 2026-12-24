@@ -10,6 +10,7 @@
 
 import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
+import { timerMsFromSeconds } from '../bounds.ts';
 import { type EndpointEgress, endpointEgress } from '../egress_decision.ts';
 import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 
@@ -196,9 +197,6 @@ function sidecarFromEnv(endpoint: string): SidecarEmbeddingProvider {
 				.trim()
 				.toLowerCase() === 'external',
 		maxBatch: Number.isFinite(batch) && batch > 0 ? Math.trunc(batch) : undefined,
-		timeoutMs:
-			Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
-				? Math.trunc(timeoutSeconds * 1000)
-				: undefined,
+		timeoutMs: timerMsFromSeconds(timeoutSeconds),
 	});
 }

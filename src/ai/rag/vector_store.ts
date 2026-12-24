@@ -62,7 +62,7 @@ import {
 	type VectorStatements,
 } from './vector_pool.ts';
 
-/** PostgreSQL's `sslmode` words, which Bun.sql takes for `tls` (DB_SSLMODE's catalog type). */
+/** PostgreSQL's `sslmode` words, which Bun.sql takes for `tls` (DEDALO_RAG_DB_SSLMODE, DB_SSLMODE). */
 type RagTlsMode = 'disable' | 'allow' | 'prefer' | 'require' | 'verify-ca' | 'verify-full';
 
 /** The vector pool's bounds: four connections, the matrix pools' two timeouts. */
@@ -75,7 +75,8 @@ const RAG_POOL_LIMITS: VectorPoolLimits = {
 /**
  * Separate RAG database (never the matrix DB — vectors are rebuildable).
  * Connection facts default to the matrix DB server; the PHP rag-catalog keys
- * (DEDALO_RAG_DB_HOSTNAME_CONN / PORT / USERNAME / PASSWORD / SOCKET_CONN)
+ * (DEDALO_RAG_DB_HOSTNAME_CONN / PORT / USERNAME / PASSWORD / SOCKET_CONN, and
+ * DEDALO_RAG_DB_SSLMODE)
  * override them when the pgvector database lives on a DIFFERENT server.
  */
 function buildRagSqlOptions(limits: VectorPoolLimits): ConstructorParameters<typeof SQL>[0] {
@@ -102,9 +103,9 @@ function buildRagSqlOptions(limits: VectorPoolLimits): ConstructorParameters<typ
 		username: user,
 		password: password || undefined,
 		// ALWAYS explicit, as on the matrix pools (core/db/pool.ts): without `tls` Bun
-		// reads the ambient PGSSLMODE, and DB_SSLMODE would not cover the record text
-		// this pool carries (RDA-872).
-		tls: config.db.sslMode as RagTlsMode,
+		// reads the ambient PGSSLMODE. This database has its own mode, because it may live
+		// on another host; unset, the key's default is DB_SSLMODE (RDA-872).
+		tls: readString('DEDALO_RAG_DB_SSLMODE') as RagTlsMode,
 		max: limits.max,
 		...startupCeiling(limits.statementTimeoutMs),
 	};

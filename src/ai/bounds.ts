@@ -45,6 +45,18 @@ export function similarSeedLimit(): number {
 	return Math.trunc(readNumber('DEDALO_RAG_SIMILAR_MAX_SEEDS'));
 }
 
+/** setTimeout's largest delay (a signed 32-bit millisecond count); a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * A provider timeout in SECONDS as timer milliseconds, held at the longest wait a timer
+ * takes (RDA-1356); undefined when it is not a positive number (the caller's default stands).
+ */
+export function timerMsFromSeconds(seconds: number): number | undefined {
+	if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+	return Math.min(Math.trunc(seconds * 1000), MAX_TIMER_MS);
+}
+
 /** Seed scans of one `similar_to` running at once (the RAG pool holds 4 connections). */
 export const SIMILAR_SCAN_CONCURRENCY = 2;
 
