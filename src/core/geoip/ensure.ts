@@ -22,6 +22,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	DB_BASENAME,
 	downloadCountryDb,
@@ -160,6 +161,7 @@ export async function ensureGeoipDb(): Promise<void> {
 			console.warn(`[geoip] failed to load database: ${(error as Error).message}`);
 		}
 	} else {
-		console.warn('[geoip] no database available — IP addresses shown without country flag');
+		// IP addresses are shown without a country flag until this file exists
+		reportDegraded('geoip', 'database_absent', 'no country database', { path: dbPath });
 	}
 }

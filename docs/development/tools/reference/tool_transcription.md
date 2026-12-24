@@ -200,7 +200,7 @@ Notes:
 
 `tools/tool_transcription/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials it declares:
 
-- `name` (dd1326): `tool_transcription`; `version` (dd1327): `3.0.3`; `dedalo_version_min` (dd1328): `6.6.0`; developer (dd1644): "Dédalo team"; label (dd799): "Transcription".
+- `name` (dd1326): `tool_transcription`; `version` (dd1327) and `dedalo_version_min` (dd1328), whose current values are in the file; developer (dd1644): "Dédalo team"; label (dd799): "Transcription".
 - **affected_models** (dd1330 → dd1342 model records, section_ids 8 / 20 / 30): `component_av`, `component_image`, `component_pdf`. The tool therefore attaches inline to those media components.
 - **active** (dd1354 → dd64 §1 = Yes): registered active.
 - **show_in_inspector** (dd1331 → dd64 §1 = Yes) **and** **show_in_component** (dd1332 → dd64 §1 = Yes): both true — the button renders both in the inspector panel and inline in the component.

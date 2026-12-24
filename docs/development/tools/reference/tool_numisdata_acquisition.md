@@ -27,7 +27,7 @@ Key behaviours to know:
   `numisdata275` URI field) where its source adapter can rebuild one from the lot's own identity —
   each under its own advisory lock before creating it. The URL key covers the lots the first one cannot: search-batch
   lots, a lot whose auction did not resolve, a lot with no number. Re-committing the same batch
-  reports the pre-existing `section_id` with `skipped: true` and attempts nothing else for it.
+  reports the pre-existing `section_id` with `skipped: true` and attempts nothing else for it but its images, when it had none.
 - **The Type link only ever points to an EXISTING `numisdata3` record** — a shared scholarly
   classification (Mint/Denomination cross-links, weight/diameter averages computed across every
   linked object). A catalog citation parsed from the description is matched against the Catalogues
@@ -167,7 +167,7 @@ Key behaviours to know:
    never raw tipos. The per-lot loop itself checks
    `context.signal?.aborted` at its top and breaks (setting `stopped: true`) rather than throwing, so
    a cancelled batch reports a partial summary instead of running to completion. Returns
-   `{results, stopped, lots_total}`.
+   `{results, stopped, lots_total, bulk_process_id}`.
 
 Shared helpers worth knowing: `writeField`/`writeField(..., lang)` is a thin wrapper over
 `saveComponentData` for a bare `{id, value}` scalar write, throwing `record.save_failed` (never
@@ -250,7 +250,7 @@ media budget downloading/cropping images). `isAvailable` scopes the tool to
 | --- | --- | --- | --- |
 | `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'numisdata4'}` (never the client's own `options.section_tipo`) | `url` (required) | `{auction, lots, auction_status, lots_truncated_by, pages_left_out}` |
 | `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
-| `commit_lots` | declarative `permission: 'targets', minLevel: 2` on `numisdata4` + every component it writes (weight/diameter/inventory number/date/obverse+reverse design/public remark/Auction relation/Type relation/image portals) + `numisdata224` (Auction) + its Company/Number-title/Code components + `rsc106` (Entity) + its Name component + `rsc170` (Image) + its image component | `lots` (required, `MAX_LOTS`-capped), `auction`, `company_selection` | `{results: CommitOneLotResult[], stopped, lots_total}` |
+| `commit_lots` | declarative `permission: 'targets', minLevel: 2` on `numisdata4` + every component it writes (weight/diameter/inventory number/date/obverse+reverse design/public remark/Auction relation/Type relation/image portals) + `numisdata224` (Auction) + its Company/Number-title/Code components + `rsc106` (Entity) + its Name component + `rsc170` (Image) + its image component | `lots` (required, `MAX_LOTS`-capped), `auction`, `company_selection` | `{results: CommitOneLotResult[], stopped, lots_total, bulk_process_id}` |
 
 **`CommitOneLotResult`** (one entry per lot in `commit_lots`' `results`):
 
@@ -258,11 +258,12 @@ media budget downloading/cropping images). `isAvailable` scopes the tool to
 | --- | --- |
 | `lot_identifier` | The source's own lot identifier, echoed back for the client's summary line. |
 | `section_id` | `null` only when the whole lot failed before anything was created (its transaction rolled back); `error` names why. |
-| `skipped` | `true` when a `numisdata4` record for this (Auction, Inventory number) already existed — nothing else was attempted. |
-| `fields_written` | Component tipos actually written on the record. |
+| `skipped` | `true` when a `numisdata4` record for this (Auction, Inventory number) already existed, or one with the lot's canonical URL — nothing else was attempted but its images, when it had none. |
+| `fields_written` | Labels of the components written on the record, in the request's application language (the tipo only when the ontology has no term for it). |
 | `auction_section_id` / `auction_created` / `auction_error` | The resolved Auction, whether it was newly created, or why linking it failed. |
 | `type_section_id` / `type_citation` / `type_error` | The matched Type (never created, only linked); a non-null citation with a null `type_section_id` means a citation was found but nothing in the catalog matched it. |
-| `images_created` / `images_error` | The `rsc170` image records created (as `"<portal tipo>→rsc170#<id>"` strings), or why the image import failed. |
+| `images_created` / `images_error` | The `rsc170` image records created (one `"<portal label> #<id>"` per face; `null` when none was), or why the image import failed. |
+| `images_orphaned` | Ids of `rsc170` records a failed image import created and could not delete again: they may have no media and need removing by hand. Empty otherwise. |
 
 Each `*_error` field is the error system's wire body (`toErrorBody(toDedaloError(error))`) — never a
 raw exception's own text, which could carry tipos, ids and driver text to the client.
@@ -366,15 +367,16 @@ The terminal frame's unwrapped `data`, as `build_review` consumes it:
   "section_id": 8421,
   "error": null,
   "skipped": false,
-  "fields_written": ["numisdata133", "numisdata135", "numisdata151", "numisdata147"],
+  "fields_written": ["Weight", "Diameter", "Inventory number", "Public remark"],
   "auction_section_id": 612,
   "auction_created": true,
   "auction_error": null,
   "type_section_id": null,
   "type_citation": "ACIP-1759",
   "type_error": null,
-  "images_created": ["numisdata164→rsc170#9901", "numisdata165→rsc170#9902"],
-  "images_error": null
+  "images_created": ["Obverse #9901", "Reverse #9902"],
+  "images_error": null,
+  "images_orphaned": []
 }
 ```
 

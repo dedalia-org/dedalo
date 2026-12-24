@@ -72,7 +72,7 @@ There is therefore no `tool_request` envelope, no permission gate spec and no `b
 
 `tools/tool_user_admin/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials it carries:
 
-- `dd1326` name = `tool_user_admin`; `dd1327` version `2.0.2`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_user_admin`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *User admin* (localized across project languages — Administración de usuario, Administration des utilisateurs, etc.); `dd612` description = "Manages logged user basic data directly from the menu link".
 - `dd1350` **affected_tipos** = `["dd85"]`.
 - `dd999` config carries an empty `ddo_map` (the operative ddo_map is built client-side in `get_ddo_map()`, not from config).

@@ -154,7 +154,7 @@ The owner can free that space before the TTL with `delete_export_job` (the tool'
 
 `tools/tool_export/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_export`; `dd1327` version (`2.0.3`); `dd1328` minimum Dédalo version (`6.0.0`); `dd1644` developer.
+- `dd1326` name = `tool_export`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer.
 - `dd1330` affected_models = `["section"]` → the tool attaches to **sections**.
 - `dd1331` show_in_inspector = `false` and `dd1332` show_in_component = `false` (it is a section-toolbar tool, not an inspector/inline-component button).
 - `dd1335` properties = `{ "open_as": "window", "windowFeatures": null }` → opens in its own window.

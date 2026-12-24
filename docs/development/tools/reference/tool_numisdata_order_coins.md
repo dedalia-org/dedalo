@@ -52,7 +52,7 @@ Components the client operates on: `numisdata133` (weight), `numisdata135` (diam
 
 `tools/tool_numisdata_order_coins/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_numisdata_order_coins`; `dd1327` version (`2.0.2`); `dd1328` minimum Dédalo version (`6.0.0`); `dd1644` developer (`Dédalo team`).
+- `dd1326` name = `tool_numisdata_order_coins`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer (`Dédalo team`).
 - `dd799` label = "Sorting numismatic objects" (localised); `dd612` description = "Grouping and sorting of numismatic objects".
 - `dd1335` properties = `{ "open_as": "window", "windowFeatures": null }` → the tool opens in its own window.
 - `dd1331` show_in_inspector and `dd1332` show_in_component both resolve to **no** (dd64 section_id `2`); `dd1354` active = **yes**. The register carries no `dd1330` affected_models relation, so the tool is not attached by model. It surfaces through the **`properties->tool_config` path**: a section names the tool and supplies the `ddo_map` (the `coins` and `ordered_coins` roles), and the tool opens in its own window from there.

@@ -396,9 +396,9 @@ tool_import_dedalo_csv.prototype.load_csv_files_list = async function() {
 				// and must not hide the ones that did parse.
 				const files_data	= response_data(response)
 				// ERRORS — kept for render() to show the operator (T1-S18). A file the
-				// server could not read (too large, not text, damaged) is NOT in
-				// `files`, so a console line was its only trace: it vanished from the
-				// panel with no reason given.
+				// server could not read (too large, not text, damaged) is also in
+				// `files`, as `{dir, name, read_error}`: the panel gives it a card that
+				// only offers to delete it.
 				const file_errors	= files_data?.errors
 				self.csv_files_errors = Array.isArray(file_errors) ? file_errors : []
 

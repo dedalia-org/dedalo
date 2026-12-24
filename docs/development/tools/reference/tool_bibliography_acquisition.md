@@ -26,7 +26,7 @@ Key behaviours to know:
 - **A publication already imported is skipped, not duplicated.** `commit_publications` matches each
   publication by a short, host-qualified form of its OAI identifier under a per-key advisory lock
   before creating it; re-committing the same batch reports the pre-existing `section_id` with
-  `skipped: true` and attempts nothing else for it.
+  `skipped: true` and attempts nothing else for it but its PDF, when it had none.
 - **This is one bounded set of articles per run, never a whole journal's history.** The pasted URL
   either names a single article, or is scanned for the real article links it carries (capped at 200
   found; `commit_publications` separately caps at 200 kept per batch) — the same "one auction's
@@ -145,8 +145,8 @@ variant the source carries (`abstractVariants`, one `{lang, text}` per `xml:lang
 `dc:description`) is written into **its own** data-lang slot rather than merged into whichever
 variant happened to be English-preferred. `planAbstractLangs`
 (`server/lib/domain/abstract_langs.ts`, pure) plans the slots against the install's own data
-languages — `installedDataLangs()` paired with the engine's ISO 639-1 map (`getAlpha2FromCode`,
-`src/core/resolve/lang_names.ts`), the same `{data, current}` shape `tool_import_rdf` plans with. A
+languages — `dataLangTags()` (`src/core/tools/data_lang_tags.ts`): each installed language with its
+ISO 639-1 code, or its three-letter code when it has none — the same `{data, current}` shape `tool_import_rdf` plans with. A
 region tag (`es-ES`, `en_US`) is normalised to its primary subtag; a 3-letter ISO 639-2/T code
 (`spa`) matches the installed `lg-<code>` directly. A variant whose language is unmappable or not
 installed is **skipped** (`language_not_installed`), and a second variant for an already-taken slot
@@ -241,7 +241,7 @@ possibly-resolved real tipo).
 
 | Action | Permission gate | Key options it reads | Returns |
 | --- | --- | --- | --- |
-| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, partial_error, publications_truncated_by}` |
+| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, article_failures, publications_truncated_by}` |
 | `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
 | `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/Issue/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, publications_total, bulk_process_id}` |
 

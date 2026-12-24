@@ -64,7 +64,7 @@ The three lifecycle hooks are **framework-called, never in `apiActions`** — th
 
 `tools/tool_dev_template/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not the hand-authored authoring format a scaffolded tool gets); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). What it carries:
 
-- `dd1326` name = `tool_dev_template`; `dd1327` version `1.0.1`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_dev_template`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Development Template*; `dd612` description = "This a sample of Dédalo tool. You can use it as start point to create new tools…".
 - `dd1335` properties = `{ "open_as": "window", "windowFeatures": null }` → the tool opens in its own window.
 - `dd1372` labels = the sample labels `my_first_label` / `my_second_label` (the two demo buttons).

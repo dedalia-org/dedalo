@@ -65,7 +65,7 @@ Response: the same as `tool_lang` (the shared core) — on success `{ ok: true, 
 
 `tools/tool_lang_multi/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). What it carries:
 
-- `dd1326` name = `tool_lang_multi`; `dd1327` version `2.1.1`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_lang_multi`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Multi-language*; `dd612` description = "Tool to translate the content to any other configured language."; `dd1362` a config help note.
 - `dd1372` labels supply the localized UI strings (`automatic_translation`, `translate_all_confirm`, `skip_non_empty`, `overwrite`, `cpu_device`, `loading`, `empty_source`, `translation_completed`, …).
 - The affected_models / show_in_inspector / show_in_component / require_translatable / active flags (`dd1330` / `dd1331` / `dd1332` / `dd1333` / `dd1354`) appear as **relations** to their ontology records in this dump rather than as inline values. There is **no** `dd1350` affected_tipos and **no** per-tool config record — the engine list is resolved from `tool_lang`.

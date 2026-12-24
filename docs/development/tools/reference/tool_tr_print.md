@@ -45,7 +45,7 @@ The meaningful "options" are the client-side display toggles and the view-mode s
 
 `tools/tool_tr_print/register.json` is a **column-keyed dump** (a seeded matrix-row snapshot); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials:
 
-- `dd1326` name = `tool_tr_print`; `dd1327` version `1.0.2`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_tr_print`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Print transcription* (localized); `dd612` description = "Generates a printable version of the interview transcript. Allows you to customize the printout by adding or removing tags for time code, indexing, people, etc." (localized).
 - `dd1350` **affected_tipos** = `["rsc36"]` — the transcription text component tipo.
 - `dd1330` **affected_models** → the `component_text_area` model record (`dd1342`).

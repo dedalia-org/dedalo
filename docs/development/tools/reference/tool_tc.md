@@ -42,7 +42,7 @@ There is no `backgroundRunnable` and no lifecycle hook — the single action run
 
 `tools/tool_tc/register.json` is a **column-keyed dump** (a seeded matrix-row snapshot, not hand-authored); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials it carries:
 
-- `dd1326` name = `tool_tc`; `dd1327` version `2.0.2`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_tc`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Time codes* (localized across project languages); `dd612` description = "Manages offset timecode of transcriptions tags by adding or subtracting seconds".
 - `dd1350` **affected_tipos** = `["rsc36"]` — restricted to the transcription text component tipo.
 - `dd1330` **affected_models** → the `component_text_area` model record (`dd1342`).

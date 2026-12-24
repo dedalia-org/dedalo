@@ -52,7 +52,7 @@ Each cell is a `contenteditable` div. It is used while authoring or translating 
 
 `tools/tool_dd_label/register.json` is a **column-keyed dump** (a seeded matrix-row snapshot, not hand-authored); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_dd_label`; `dd1327` version = `1.0.2`; `dd1328` minimum Dédalo version = `6.0.1`; `dd1644` developer = *Dédalo team*.
+- `dd1326` name = `tool_dd_label`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = *Dédalo team*.
 - `dd799` label = *Label composition* (localized across project languages).
 - `dd612` description = *"Creates tool labels in all available langs. This tool will generate JSON data and only will be applied to component_json (dd1372)"*.
 - `dd1350` **affected_tipos** = `["dd1372"]` → the tool attaches **only** to `component_json` fields of tipo `dd1372`.

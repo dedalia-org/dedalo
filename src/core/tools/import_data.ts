@@ -4,11 +4,12 @@
  *
  * TWO PATHS, and the difference is the whole design:
  *
- *   - a cell that IS json is the STORED DATA coming back (a `dedalo_raw` export
- *     wraps each component's stored slice as {"dedalo_data": <slice>}).
- *     Re-importing it must reproduce it EXACTLY — the round-trip invariant.
- *     This path is mostly
- *     model-agnostic, so it works for every component model, ported or not.
+ *   - a cell that IS json holds items in the component's stored shape (a
+ *     `dedalo_raw` export wraps them as {"dedalo_data": <slice>}, unwrapped
+ *     first). It is conformed like typed input, NOT restored verbatim: a model's
+ *     facet checks and normalizes it (text_area paragraphs are rewritten, a
+ *     geolocation item is rebuilt without its id); a model with no facet takes
+ *     the items as they are. The lossless door is the archive (core/archive).
  *   - a cell that is NOT json is HUMAN input ('12-03-1998', '1.234,56',
  *     '41.38, 2.17', '273,418'). Parsing it is model-specific: each model
  *     declares an `importConform` facet (tools/import_conform.ts) and that facet
@@ -20,8 +21,7 @@
  * destruction of data the CSV never meant to touch. PHP is laxer here (it stores
  * the raw string and corrupts the column); we do not copy that.
  *
- * THE ONE EXCEPTION to "json always round-trips" (2026-08-05): a DERIVED field
- * refuses BOTH cell shapes. See the relation-column check in conformImportData.
+ * A DERIVED field refuses BOTH cell shapes (genericConform, the relation-column check).
  */
 
 import {

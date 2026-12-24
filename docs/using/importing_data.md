@@ -145,7 +145,7 @@ To import the component `Key` [numisdata81](https://dedalo.dev/ontology/numisdat
 
 !!! warning "The header must match the mapped column exactly"
 
-    During the import, every CSV header is compared with its mapped column name and they must match **exactly**, including suffixes as `tch56_dmy` (date format) or `tch191_rsc723` (relation target). Columns whose header does not match are **silently skipped** — no data is imported for them and no error is reported. Review the column mapping in the import tool before launching the import.
+    During the import, every CSV header is compared with its mapped column name and they must match **exactly**, including suffixes as `tch56_dmy` (date format) or `tch191_rsc723` (relation target). A column whose header does not match its mapping (for example because the file was replaced after you mapped it) is not imported, and the check and the import report name it: `Ignored column 3 ('…')`. A column that is not ticked, or not mapped to any component, is left out with no message. Review the column mapping in the import tool before launching the import.
 
     A header is matched to a component only when it has the shape of an ontology code: letters followed by digits, optionally followed by `_` suffixes made of letters and digits, and at most 64 characters. Any other header (`Notes`, `Column A`, `test52_my notes`) is left unmapped; map it by hand in the import tool if it holds data to import.
 
@@ -306,9 +306,13 @@ In both cases every language present in the import value replaces that language 
 
     The import process assumes the Dédalo data lang defined by the user in the menu and saves into this lang, or, if the component is non-translatable, uses `lg-nolan`. Each string is automatically wrapped into a v7 object with a `value` property.
 
-    !!! warning "Digits in brackets are a list, not a text"
+    !!! note "Digits in brackets are a text"
 
-        A cell that holds only numbers in brackets is read as this format: `[1987]` is stored as `1987`, and `[12, 14]` as the two values `12` and `14`. The report has a warning for the cell, with the form that keeps it as one text. To keep the brackets (a supplied date, unnumbered leaves), write the value as an object: `[{"value":"[1987]"}]`, `[{"value":"[12, 14]"}]`. A cell that is not a valid list, such as `[1987?]` or `[ca. 1987]`, keeps its brackets as they are.
+        A cell that holds only numbers in brackets is the text itself, with its brackets: `[1987]` (a supplied date) and `[12, 14]` (unnumbered leaves) are stored as you wrote them, like `[1987?]` or `[Ac]`. A list of texts has them in quotes: `["1987"]`.
+
+    !!! warning "Broken data is refused"
+
+        A cell that opens like Dédalo data (`{"`, `[{`, `["`) or ends in `"]` but is not valid JSON, for example a raw export that lost a brace, is refused and listed in the report. The record keeps its value. To store such a text (`[signed "REX"]`), write it as an object: `[{"value":"[signed \"REX\"]"}]`.
 
 3. Multi-language object with plain strings
 
@@ -326,31 +330,20 @@ Components: `component_text_area` and `component_html_text`.
 
 Dédalo uses standard HTML format to import formatted text. As Dédalo uses CKEditor as its text editor, the accepted HTML tags are the same as [CKEditor](https://ckeditor.com/docs/ckeditor5/latest/features/basic-styles.html#available-text-styles):
 
-1. `text_area` accepts:
+```html
+<p></p> // a Paragraph
+<strong></strong> // Bold text
+<i></i> // Italic text
+<u></u> // Underscore text
+<s></s> // Strikethrough text
+<code></code> // programming code
+<sub></sub> // Subscript text
+<sup></sup> // Superscript text
+```
 
-    ```html
-    <p></p> // a Paragraph
-    <strong></strong> // Bold text
-    <i></i> // Italic text
-    <u></u> // Underscore text
-    ```
+!!! note "text_area and html_text keep the same HTML"
 
-2. `html_text` accepts:
-
-    ```html
-    <p></p> // a Paragraph
-    <strong></strong> // Bold text
-    <i></i> // italic text
-    <u></u> // underscore text
-    <s></s> // Strikethrough text
-    <Code></Code> // programming code
-    <sub></sub> // Subscript text
-    <sup></sup> // Superscript text
-    ```
-
-!!! note "Import behavior for text_area vs html_text"
-
-    Both components use the same import format and data structure. The difference is only in which HTML tags are preserved after import. `text_area` will strip unsupported tags (like `<s>`, `<code>`, `<sub>`, `<sup>`), while `html_text` preserves them.
+    `component_html_text` is another name of `component_text_area`: both store the same text. The import keeps every formatting tag, and removes only what can run or is dangerous (`<script>`, `<iframe>`, `on…` attributes, `javascript:` addresses…).
 
 Besides, import format text support some compatible elements and CSS styles:
 
@@ -365,7 +358,7 @@ Besides, import format text support some compatible elements and CSS styles:
 ```
 
 !!! note
-    These elements and styles are changed to supported elements during the import process.
+    The import stores these elements and styles as they are. The text editor changes them to its own tags when the text is edited and saved.
 
 Canonical v7 input:
 
@@ -917,6 +910,8 @@ Basic locator has only two properties:
     - an integer, or text convertible to one (`2`, `"2"`) → stored as the integer;
     - a remote id of an [external service](../core/system/external_services.md) section (`"001338683"`, `"Q42"`) → stored **verbatim**, it is not an address;
     - anything else — a synthetic token, a zero-padded or out-of-range number on a normal section — is a **conform error**: the cell is rejected and reported, and the record keeps its previous value.
+
+    **Exception, the [plain list of numbers](#alternative-formats-to-import-related-data):** a zero-padded number there (`007`, or `1,007`) is **not** rejected. It is stored as the text `"007"`, which is the address of no record, and the report says nothing. Write the numbers without zeros in front.
 
     Law: `engineering/wire_contract/WC-2026-08-10-section-id-int-canonical.md`.
 

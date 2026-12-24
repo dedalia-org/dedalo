@@ -141,7 +141,7 @@ The button reads the record back through the API (a `read_raw` request on that s
 **Move the downloaded file into the root of your tool directory**, next to `css/`, `js/` and `server/`, replacing the placeholder the scaffolder wrote.
 
 !!! note "Exported files are column-keyed, and that is a supported shape"
-    The export is a matrix-row dump — top-level `data` / `string` / `relation` / `misc` keyed by component tipo — and every `register.json` shipped in `tools/` is one. `importTools()` detects that shape and passes it through as-is. Do not hand-edit it: change the `dd1340` record and export again, so the record and the file never disagree.
+    The export is a matrix-row dump — top-level `data` / `string` / `relation` / `misc` keyed by component tipo — and most `register.json` files shipped in `tools/` are one (a file with a top-level `name` is in the flat authoring format instead). `importTools()` detects that shape and passes it through as-is. Do not hand-edit it: change the `dd1340` record and export again, so the record and the file never disagree.
 
 ### Alternative: hand-write the authoring format
 

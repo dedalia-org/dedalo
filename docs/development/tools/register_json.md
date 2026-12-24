@@ -16,9 +16,9 @@ The same rules are enforced at registration by `importTools()`: an invalid autho
 
 | Shape | Detected by | Status |
 | --- | --- | --- |
-| **Column-keyed dump** | top-level `data`/`string`/`relation`/… keys | Pass-through — validated and used as-is. **All 34 in-repo `register.json` files are this shape**: matrix-row dumps of a "Tools development" (dd1340) record, produced by the inspector's *Download register file* button — see [Creating new tools](creating_tools.md#4-export-the-register-file). Never hand-edited: the record is edited and re-exported. |
+| **Column-keyed dump** | top-level `data`/`string`/`relation`/… keys | Pass-through — validated and used as-is. **Most in-repo `register.json` files are this shape**: matrix-row dumps of a "Tools development" (dd1340) record, produced by the inspector's *Download register file* button — see [Creating new tools](creating_tools.md#4-export-the-register-file). Never hand-edited: the record is edited and re-exported. |
 | **Authoring** (flat, hand-written) | top-level `name` key | Converted to the column-keyed shape before validation/import. This is the format `scripts/create_tool.ts` writes for a **new** tool. |
-| **Legacy v6** | top-level `components` key | **Not supported this wave** — none of the 34 in-repo tools use it, so this has not blocked any real port; `register.ts` reports it and does not import it. |
+| **Legacy v6** | top-level `components` key | **Not supported this wave** — no in-repo tool uses it; `register.ts` reports it and does not import it. |
 
 Both supported shapes are legitimate ways to register a new tool: author the record in dd1340 and export it (the shipped tools' route), or hand-write the **authoring** format below (what the scaffolder gives you, and the portable one — `affected_models` are names resolved to dd1342 locators at import). What you must not do is hand-edit an exported dump.
 
@@ -110,4 +110,4 @@ At registration the file is reconciled into a record of the "Registered Tools" s
 
 ## Legacy v6 format
 
-Files with a top-level `components`/`relations` key (raw v6 record dumps) are **not supported this wave** — `register.ts` detects the shape but does not convert it. None of the 34 in-repo tools are in this shape, so no in-repo tool is affected; a genuinely legacy v6 file would need converting to the column-keyed or authoring format before it can be imported.
+Files with a top-level `components`/`relations` key (raw v6 record dumps) are **not supported this wave** — `register.ts` detects the shape but does not convert it. No in-repo tool uses this shape. A genuinely legacy v6 file would need converting to the column-keyed or authoring format before it can be imported.

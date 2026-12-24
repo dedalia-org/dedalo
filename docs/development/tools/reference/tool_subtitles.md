@@ -54,7 +54,7 @@ The tool does make one server call from the client, but it targets the **shared 
 
 `tools/tool_subtitles/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_subtitles`; `dd1327` version (`1.0.1`); `dd1328` minimum Dédalo version (`6.0.0`); `dd1644` developer (`Dédalo team`); `dd612` description (*"Create and edit the subtitles of a transcript to use them in VTT format"*, localized across project languages).
+- `dd1326` name = `tool_subtitles`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer (`Dédalo team`); `dd612` description (*"Create and edit the subtitles of a transcript to use them in VTT format"*, localized across project languages).
 - `dd799` label = *Subtitles* (localized: `Subtítols` / `Untertitel` / `Υπότιτλος` / `Subtitles` / `Sous-titres` / `Sottotitolo` / `Subtítulos`).
 - `dd1350` `affected_tipos` = `["rsc36"]` — the tool is restricted to that transcription text component tipo.
 - `dd1335` `properties` = `{ "open_as": "window", "windowFeatures": null }` — the tool opens **as its own window** (it needs the room for the two-pane editor + player), not as a modal.
