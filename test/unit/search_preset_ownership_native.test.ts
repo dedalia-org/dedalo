@@ -520,9 +520,8 @@ describe.if(DB_READY)(
 
 /**
  * RDA-351: opening Export with no remembered selection reads the preset marked
- * Default (dd641) — the request export_user_presets.js load_default_export_preset
- * sends, through the door it uses, with the exact target section and the
- * list's own visibility (public OR owned).
+ * Default (dd641): load_default_export_preset itself runs here, its requests through
+ * the door it uses.
  */
 describe.if(DB_READY)('export presets (dd1781): the Default preset of one section', () => {
 	const EXPORT_PRESETS = 'dd1781';
@@ -549,81 +548,67 @@ describe.if(DB_READY)('export presets (dd1781): the Default preset of one sectio
 		return id;
 	}
 
-	const clause = (q: unknown, componentTipo: string, model: string, extra = {}) => ({
-		q,
-		path: [{ component_tipo: componentTipo, section_tipo: EXPORT_PRESETS, model, name: model }],
-		type: 'jsonb',
-		...extra,
-	});
-	const yes = (tipo: string) => ({
-		section_id: '1',
-		section_tipo: YES_NO_SECTION,
-		from_component_tipo: tipo,
-	});
+	/** The tool's own code, its requests dispatched as the page's would be. */
+	let reader: Principal;
+	const ask = async ({ body }: { body: Record<string, unknown> }) => {
+		const rqo = JSON.parse(JSON.stringify({ dd_api: 'dd_core_api', prevent_lock: true, ...body }));
+		const answer = await dispatchRqo(rqo, contextOf(reader));
+		expect(answer.status).toBe(200);
+		return answer.body as { data?: unknown };
+	};
+	const served = serveToolClient(
+		['tool_export'],
+		{
+			data_manager: { request: ask },
+			request_once: async (_key: string, options: { body: Record<string, unknown> }) => {
+				const answer = await ask(options);
+				planted.push(Number(answer.data));
+				return answer;
+			},
+			is_earlier_creation: () => false,
+			assemble_record: async (record: {
+				section_id: number;
+				fields: { tipo: string; changed_data: unknown }[];
+			}) => {
+				for (const { tipo, changed_data } of record.fields) {
+					const source = {
+						tipo,
+						section_tipo: EXPORT_PRESETS,
+						section_id: record.section_id,
+						lang: 'lg-nolan',
+						type: 'component',
+					};
+					await ask({ body: { action: 'save', source, data: { changed_data } } });
+				}
+				return { data: record.section_id };
+			},
+		},
+		['core/common/js/api_error.js'],
+	);
+	const page = globalThis as Record<string, unknown>;
+	const globalsBefore = page.page_globals;
 
 	async function defaultOf(principal: Principal, target: string) {
-		const result = await dispatchRqo(
-			{
-				action: 'read',
-				dd_api: 'dd_core_api',
-				source: {
-					typo: 'source',
-					type: 'section',
-					action: 'search',
-					model: 'section',
-					tipo: EXPORT_PRESETS,
-					section_tipo: EXPORT_PRESETS,
-					mode: 'list',
-					lang: 'lg-spa',
-				},
-				sqo: {
-					section_tipo: [EXPORT_PRESETS],
-					filter: {
-						$and: [
-							clause(target, TARGET_COMPONENT, 'component_input_text', { q_operator: '==' }),
-							{
-								$or: [
-									clause(
-										yes(PRESET_PUBLIC_COMPONENT),
-										PRESET_PUBLIC_COMPONENT,
-										'component_radio_button',
-									),
-									clause(
-										{ section_id: String(principal.userId), section_tipo: USERS_SECTION },
-										PRESET_OWNER_COMPONENT,
-										'component_select',
-									),
-								],
-							},
-							clause(yes(DEFAULT_FLAG), DEFAULT_FLAG, 'component_radio_button'),
-						],
-					},
-					limit: 1,
-					offset: 0,
-				},
-				show: {
-					ddo_map: [{ tipo: CONFIG, section_tipo: EXPORT_PRESETS, parent: EXPORT_PRESETS }],
-				},
-			} as never,
-			contextOf(principal),
-		);
-		const body = result.body as {
-			error?: unknown;
-			data?: { data?: { tipo: string; section_id: unknown; entries?: { value: unknown }[] }[] };
-		};
-		expect(body.error).toBeUndefined();
-		const found = body.data?.data?.find((el) => el.tipo === CONFIG);
-		return found === undefined
-			? null
-			: { section_id: Number(found.section_id), value: found.entries?.[0]?.value };
+		reader = principal;
+		page.page_globals = { user_id: principal.userId, dedalo_data_lang: 'lg-spa' };
+		const presets = await served.load('tools/tool_export/js/export_user_presets.js');
+		const found = await presets.load_default_export_preset({ target_section_tipo: target });
+		return found === null ? null : { section_id: Number(found.section_id), value: found.config };
 	}
 
 	beforeAll(async () => {
 		await assertTestDatabase('search_preset_ownership_native');
-		await sbx.install([[EXPORT_PRESETS, EXPORT_PRESETS]]);
+		await sbx.install(
+			[EXPORT_PRESETS, CONFIG, TARGET_COMPONENT, PRESET_OWNER_COMPONENT].map((tipo) => [
+				EXPORT_PRESETS,
+				tipo,
+			]),
+		);
 		slot = await resolvePrincipal(sbx.userA);
 	});
 	afterAll(async () => {
+		page.page_globals = globalsBefore;
+		rmSync(served.root, { recursive: true, force: true });
 		try {
 			for (const id of planted) {
 				await sql.unsafe(`DELETE FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`, [
@@ -656,6 +641,40 @@ describe.if(DB_READY)('export presets (dd1781): the Default preset of one sectio
 			'shared',
 		);
 		expect((await defaultOf(slot, 'zzspo2'))?.section_id).toBe(shared);
+		// RDA-1467: the user's own default wins, though the shared one is older
+		const mine = await plant(sbx.userA, 'zzspo2', [DEFAULT_FLAG], 'mine');
+		expect((await defaultOf(slot, 'zzspo2'))?.section_id).toBe(mine);
+	});
+
+	test('a preset is created with its configuration, stored as an entry', async () => {
+		reader = slot;
+		const presets = await served.load('tools/tool_export/js/export_user_presets.js');
+		const column = { id: 'zz_new', tipo: 'test52' };
+		const id = await presets.create_new_export_preset({
+			self: { target_section_tipo: 'zzspo3', ar_ddo_to_export: [column], node: new FakeNode() },
+			section_tipo: EXPORT_PRESETS,
+		});
+		const [row] = (await sql.unsafe(
+			`SELECT misc->$3 AS stored FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
+			[EXPORT_PRESETS, id, CONFIG],
+		)) as { stored: { value: { ar_ddo_to_export: unknown[] } }[] }[];
+		expect(row?.stored).toHaveLength(1);
+		expect(row?.stored[0]?.value.ar_ddo_to_export).toEqual([expect.objectContaining(column)]);
+	});
+
+	test('a created preset is the applied one even when its row is on another page (RDA-1482)', async () => {
+		const presets = await served.load('tools/tool_export/js/export_user_presets.js');
+		const refreshed: string[] = [];
+		const tool = {
+			user_preset_section_id: 4,
+			user_presets_section: {
+				invalidate_total: () => refreshed.push('total'),
+				refresh: async () => refreshed.push('list'),
+			},
+		};
+		await presets.activate_created_preset(tool, 77);
+		expect(tool.user_preset_section_id).toBe(77);
+		expect(refreshed).toEqual(['total', 'list']);
 	});
 });
 

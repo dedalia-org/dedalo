@@ -372,7 +372,7 @@ export const create_new_layout = async function(options) {
 				{ // the layout blob (dd625)
 					tipo			: LAYOUT_COMPONENT_JSON_TIPO,
 					model			: 'component_json',
-					changed_data	: [{ action:'insert', id:null, value: layout }]
+					changed_data	: [{ action:'insert', id:null, value: { value: layout } }] // the entry shape save_layout stores
 				},
 				{ // the owner (dd654)
 					tipo			: LAYOUT_OWNER_TIPO,
@@ -477,8 +477,7 @@ const save_layout_field = async function(section_id, tipo, value) {
 
 	// API request
 		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+			body		: rqo
 		})
 
 		if (request_failed(api_response) || !response_data(api_response)) {

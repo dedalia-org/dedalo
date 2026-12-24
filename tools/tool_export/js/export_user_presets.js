@@ -31,6 +31,7 @@
 *   edit_user_export_preset   – open a preset record in edit mode (modal)
 *   load_default_export_preset – the preset marked Default, for the tool's open
 *   set_applied_preset        – the applied preset and its 'Save changes' button
+*   activate_created_preset   – the preset just created becomes the applied one
 *   load_export_preset        – read the raw config blob for a preset record
 *   create_new_export_preset  – create a new dd1781 record from current state
 *   save_export_preset        – overwrite the config blob of an existing record
@@ -294,15 +295,37 @@ export const set_applied_preset = function(self, section_id) {
 
 
 /**
+* ACTIVATE_CREATED_PRESET
+* The preset just created becomes the applied one, by its id and never by its row:
+* the row may be on another page of the list, and 'Save changes' would then overwrite
+* the preset applied before (RDA-1482). The refreshed list marks the row of the
+* applied preset when it shows it.
+* @param {Object} self - The tool_export instance
+* @param {string|number} section_id - The new dd1781 record
+* @returns {Promise<void>}
+*/
+export const activate_created_preset = async function(self, section_id) {
+
+	set_applied_preset(self, section_id)
+
+	if (self.user_presets_section) {
+		self.user_presets_section.invalidate_total()
+		await self.user_presets_section.refresh()
+	}
+}//end activate_created_preset
+
+
+
+/**
 * GET_PRESETS_FILTER
 * The SQO filter of the presets the current user may use for the tool's section:
-* scope (dd642) AND (public (dd640) OR owned by the user (dd654)), plus the
-* Default flag (dd641) on request.
+* scope (dd642) AND (public (dd640) OR owned by the user (dd654)). With
+* `default_of`, the presets marked Default (dd641) of one side only.
 * @param {Object} self - The tool_export instance
-* @param {boolean} [only_default=false] - Only the presets marked Default
+* @param {string|null} [default_of=null] - 'own' | 'public'
 * @returns {Object} filter
 */
-const get_presets_filter = function(self, only_default=false) {
+const get_presets_filter = function(self, default_of=null) {
 
 	const clause = (q, component_tipo, model, name) => ({
 		q		: q,
@@ -324,21 +347,21 @@ const get_presets_filter = function(self, only_default=false) {
 		section_tipo	: 'dd128'
 	}
 
+	const is_public	= clause(yes(presets_component_public_value_tipo), presets_component_public_value_tipo, 'component_radio_button', 'Public')
+	const is_own	= clause(locator_user, presets_component_user_id_value_tipo, 'component_select', 'User')
+
 	const clauses = [
 		{
 			// exact: a contains match would list the presets of 'oh10' for 'oh1'
 			...clause(get_target_section_tipo(self), presets_component_section_value_tipo, 'component_input_text', 'Section tipo'),
 			q_operator	: '=='
-		},
-		{
-			"$or": [
-				clause(yes(presets_component_public_value_tipo), presets_component_public_value_tipo, 'component_radio_button', 'Public'),
-				clause(locator_user, presets_component_user_id_value_tipo, 'component_select', 'User')
-			]
 		}
 	]
-	if (only_default) {
+	if (!default_of) {
+		clauses.push({"$or": [is_public, is_own]})
+	} else {
 		clauses.push(
+			default_of==='own' ? is_own : is_public,
 			clause(yes(presets_component_default_value_tipo), presets_component_default_value_tipo, 'component_radio_button', 'Default')
 		)
 	}
@@ -370,13 +393,34 @@ const get_preset_config = function(entries) {
 /**
 * LOAD_DEFAULT_EXPORT_PRESET
 * The preset marked Default (dd641) the current user may use for the tool's
-* section, if one exists. Mirrors the search panel's load_default_preset
-* (core/search/js/search_user_presets.js): same visibility as the list, limit 1.
+* section, if one exists. The user's OWN default first; another user's PUBLIC one
+* only when there is none (RDA-1467), as the search panel's load_default_preset
+* (core/search/js/search_user_presets.js) does.
 * Read when the tool opens with no remembered column selection (RDA-351).
 * @param {Object} self - The tool_export instance
 * @returns {Promise<Object|null>} {section_id, config}, or null when none
 */
 export const load_default_export_preset = async function(self) {
+
+	const own = await read_default_preset(self, 'own')
+	// found, or refused: a refusal says nothing about the user's own default
+	if (own.preset || own.failed) {
+		return own.preset
+	}
+
+	return (await read_default_preset(self, 'public')).preset
+}//end load_default_export_preset
+
+
+
+/**
+* READ_DEFAULT_PRESET
+* The first preset marked Default of one side (load_default_export_preset).
+* @param {Object} self - The tool_export instance
+* @param {string} default_of - 'own' | 'public'
+* @returns {Promise<Object>} {failed, preset: {section_id, config}|null}
+*/
+const read_default_preset = async function(self, default_of) {
 
 	const api_response = await data_manager.request({
 		body : {
@@ -393,7 +437,7 @@ export const load_default_export_preset = async function(self) {
 			},
 			sqo		: {
 				section_tipo	: [presets_section_tipo],
-				filter			: get_presets_filter(self, true),
+				filter			: get_presets_filter(self, default_of),
 				limit			: 1,
 				offset			: 0
 			},
@@ -404,22 +448,24 @@ export const load_default_export_preset = async function(self) {
 					parent			: presets_section_tipo
 				}]
 			}
-		},
-		use_worker	: true
+		}
 	})
 	if (request_failed(api_response)) {
 		console.error('Error on load default export preset. api_response:', api_response)
-		return null
+		return {failed: true, preset: null}
 	}
 
 	const found = (response_data(api_response)?.data || [])
 		.find(el => el.tipo===presets_component_json_tipo)
 	const config = get_preset_config(found?.entries)
 
-	return config.ar_ddo_to_export?.length
-		? {section_id : found.section_id, config : config}
-		: null
-}//end load_default_export_preset
+	return {
+		failed	: false,
+		preset	: config.ar_ddo_to_export?.length
+			? {section_id : found.section_id, config : config}
+			: null
+	}
+}//end read_default_preset
 
 
 
@@ -702,7 +748,7 @@ export const create_new_export_preset = async function(options) {
 				{ // current export config blob (dd625)
 					tipo			: presets_component_json_tipo,
 					model			: 'component_json',
-					changed_data	: [{action:'insert', id:null, value: config}]
+					changed_data	: [{action:'insert', id:null, value: {value: config}}] // the entry shape save_export_preset stores
 				}
 			]
 		})
@@ -776,8 +822,7 @@ export const save_export_preset = async function(options) {
 
 	// API request
 		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+			body		: rqo
 		})
 
 	// error check
@@ -833,8 +878,7 @@ export const delete_user_export_preset = async function(section_id) {
 
 	// API request
 		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+			body		: rqo
 		})
 
 

@@ -81,7 +81,7 @@
 	import {error_text, error_debug_suffix} from '../../../core/common/js/render_api_error.js'
 	import {ROW_WINDOW_MAX_ROWS} from '../../../core/common/js/row_window.js'
 	import {ui} from '../../../core/common/js/ui.js'
-	import {dd_request_idle_callback, when_in_viewport} from '../../../core/common/js/events.js'
+	import {when_in_viewport} from '../../../core/common/js/events.js'
 	import {flat_table} from './flat_table.js'
 	import {
 		presets_section_tipo,
@@ -91,10 +91,11 @@
 		edit_user_export_preset,
 		load_default_export_preset,
 		apply_export_preset,
+		activate_created_preset,
 		storage_get,
 		storage_set
 	} from './export_user_presets.js'
-	import {render_preset_modal, select_preset} from '../../../core/section/js/view_export_user_presets.js'
+	import {render_preset_modal} from '../../../core/section/js/view_export_user_presets.js'
 
 
 
@@ -3081,26 +3082,7 @@ const render_presets_ui = function(self, parent) {
 				section_id	: section_id,
 				on_close	: async () => {
 
-					// force refresh the presets list
-					if (self.user_presets_section) {
-						self.user_presets_section.invalidate_total()
-						await self.user_presets_section.refresh()
-					}
-
-					// activate created preset (mark selected, do not re-apply)
-					dd_request_idle_callback(
-						() => {
-							const button_apply = document.getElementById('apply_preset_' + section_id)
-							if (button_apply) {
-								select_preset({
-									self			: self,
-									section_id		: section_id,
-									button_apply	: button_apply,
-									load_preset		: false
-								})
-							}
-						}
-					)
+					await activate_created_preset(self, section_id)
 				}
 			})
 		})
