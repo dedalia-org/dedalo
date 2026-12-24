@@ -104,7 +104,7 @@ describe('an error outside a test is invisible to JUnit and named by the runner'
 	test('each other way a run can be unaccounted for is a fault of its own', () => {
 		const outcome = (exitCode: number | null, fail: number, errors = 0) => ({
 			exitCode,
-			summary: { pass: 3, fail, errors },
+			summary: { pass: 3, fail, errors, skip: 0 },
 			unhandled: [],
 		});
 		expect(bunRunnerFaults(outcome(1, 2), 2)).toEqual([]); // named failures are the caller's

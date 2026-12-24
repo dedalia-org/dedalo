@@ -169,7 +169,6 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
-import { PACKAGES } from '../../scripts/ci/audit.ts';
 import {
 	DRIVER_SCRIPT,
 	groupsFileName,
@@ -187,6 +186,7 @@ import {
 	lockedImageRef,
 	readCiImageLock,
 } from '../../scripts/lib/ci_image.ts';
+import { daemonPackages } from '../../scripts/lib/daemon_stage.ts';
 import { findStatusProse } from '../../scripts/lib/status_prose.ts';
 import {
 	checkGeneratedTargets,
@@ -219,19 +219,13 @@ const repoRoot = join(import.meta.dir, '..', '..');
 const read = (rel: string) => readFileSync(join(repoRoot, rel), 'utf8');
 
 /**
- * THE ISOLATED DAEMON PACKAGES, DERIVED — never a list kept here. A daemon package is a
- * locked package (scripts/ci/audit.ts `PACKAGES`: every package.json with a sibling
- * bun.lock) other than the root, that carries its OWN bunfig.toml — a Bun program with its
- * own test configuration, gated by its own install + tsc + suite. The site template
- * (publication/site_builder/templates/basic) locks but has no bunfig: a vite toolchain
- * copied into generated sites, not a daemon. Rules 11, 11b and 15 hold every place a
+ * THE ISOLATED DAEMON PACKAGES, DERIVED — never a list kept here (scripts/lib/daemon_stage.ts
+ * `daemonPackages`, which verify.ts's stages read too). Rules 11, 11b and 15 hold every place a
  * daemon package must be wired to THIS set, so the next package is red the day its
  * lockfile lands instead of silently unrun. The hand lists they replace said "exactly
  * two", and a third package (publication/host_agent) had to edit around each of them.
  */
-const DAEMON_PACKAGES: readonly string[] = PACKAGES.filter(
-	(root) => root !== '.' && existsSync(join(repoRoot, root, 'bunfig.toml')),
-);
+const DAEMON_PACKAGES: readonly string[] = daemonPackages();
 
 /**
  * Every package a Dockerfile's `apt-get install` lines name (rule 1c). Comment lines
@@ -1615,7 +1609,7 @@ describe('CI workflow tripwire', () => {
 		// pass over nothing.
 		expect(
 			DAEMON_PACKAGES.length,
-			'the daemon-package derivation (PACKAGES with a bunfig.toml) found too few packages',
+			'the daemon-package derivation (locked packages with a bunfig.toml) found too few packages',
 		).toBeGreaterThanOrEqual(3);
 		const enforcing: string[] = [];
 		const reportingOnly: string[] = [];
@@ -3380,10 +3374,21 @@ describe('CI workflow tripwire', () => {
 	 * asserted is the OUTCOME the skip depends on — does `git diff <base>` see a
 	 * lockfile change made in a non-tip commit — not how the function is spelled.
 	 */
-	test('the dependency audit skips only on a base that covers every pushed commit (rule 18)', () => {
+	test('the dependency audit and the crap ledger judge a base that covers every pushed commit (rule 18)', () => {
 		const hermetic = read('scripts/ci/hermetic.sh');
-		const fn = hermetic.match(/^audit_reference\(\) \{\n[\s\S]*?^\}$/m)?.[0];
-		expect(fn, 'hermetic.sh defines no audit_reference() function').toBeDefined();
+		const fn = [
+			'push_before',
+			'push_commit',
+			'landing_merge_base',
+			'crap_ledger_reference',
+			'audit_reference',
+		]
+			.map((name) => {
+				const body = hermetic.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, 'm'))?.[0];
+				expect(body, `hermetic.sh defines no ${name}() function`).toBeDefined();
+				return body;
+			})
+			.join('\n');
 		expect(hermetic).toMatch(/^AUDIT_REFERENCE="\$\(audit_reference\)" \|\| AUDIT_REFERENCE=""$/m);
 		expect(hermetic).toMatch(
 			/^bun run scripts\/ci\/audit\.ts --changed-since "\$AUDIT_REFERENCE"( |$)/m,
@@ -3412,7 +3417,7 @@ describe('CI workflow tripwire', () => {
 			const tip = commit('src.ts', 'y\n', 'push 3/3');
 			expect(tip).not.toBe(before);
 
-			const resolve = (env: Record<string, string>) => {
+			const run = (call: string, env: Record<string, string>) => {
 				// Only what this leg's event hands the tier: the CI variables of the run
 				// executing THIS gate (a real push on GitHub) are unset first.
 				const exports = Object.entries(env)
@@ -3422,7 +3427,7 @@ describe('CI workflow tripwire', () => {
 					'set -euo pipefail\n' +
 					'unset GITHUB_BASE_REF CI_MERGE_REQUEST_TARGET_BRANCH_NAME DEDALO_CI_AUDIT_BASE ' +
 					'GITHUB_EVENT_NAME GITHUB_EVENT_PATH CI_COMMIT_BEFORE_SHA\n' +
-					`${exports}CI_REFERENCE=""\n${fn}\naudit_reference || true\n`;
+					`${exports}CI_REFERENCE=""\n${fn}\n${call} || true\n`;
 				const r = Bun.spawnSync(['bash', '-c', script], {
 					cwd: scratch,
 					stdout: 'pipe',
@@ -3430,6 +3435,7 @@ describe('CI workflow tripwire', () => {
 				});
 				return r.stdout.toString().trim();
 			};
+			const resolve = (env: Record<string, string>) => run('audit_reference', env);
 			const event = (payload: unknown) => {
 				const path = join(scratch, `.event-${Math.random().toString(36).slice(2)}.json`);
 				writeFileSync(path, JSON.stringify(payload));
@@ -3455,6 +3461,28 @@ describe('CI workflow tripwire', () => {
 			expect(resolve({ DEDALO_CI_AUDIT_BASE: 'f'.repeat(40) })).toBe(''); // unfetchable
 			// A pull request defers to the one fetched target tip; none → nothing.
 			expect(resolve({ GITHUB_BASE_REF: 'master' })).toBe('');
+
+			// THE CRAP LEDGER'S REFERENCE obeys the same law (RDA-1006): a line rewritten in
+			// push 1/3 is already in HEAD^, so the first parent never shows it.
+			const ledger = (env: Record<string, string>) => run('crap_ledger_reference', env);
+			const names: Record<string, string>[] = [
+				event({ before }),
+				{ CI_COMMIT_BEFORE_SHA: before },
+				{ DEDALO_CI_AUDIT_BASE: before },
+			];
+			for (const env of names) expect(ledger(env)).toBe(before);
+			// a `before` nobody can fetch, or that is no sha: unresolved, so the stage is red
+			expect(ledger({ DEDALO_CI_AUDIT_BASE: 'f'.repeat(40) })).toBe('');
+			expect(ledger({ DEDALO_CI_AUDIT_BASE: 'HEAD^' })).toBe('');
+			// a new branch with no landing branch to be found: unresolved too
+			const created = event({ before: '0'.repeat(40) });
+			expect(ledger(created)).toBe('');
+			// … and with one: every commit since it left that branch
+			git('update-ref', 'refs/remotes/origin/master', before);
+			expect(ledger(created)).toBe(before);
+			expect(ledger(event({}))).toBe(before);
+			// a re-run of the tip already pushed still judges that commit against its parent
+			expect(ledger({ DEDALO_CI_AUDIT_BASE: tip })).toBe(git('rev-parse', 'HEAD^'));
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}

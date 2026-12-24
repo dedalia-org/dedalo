@@ -14,8 +14,10 @@
  *   1. the EXIT CODE of the command (tsc + bun test);
  *   2. bun's SUMMARY BLOCK — the contiguous tally lines directly above its
  *      final `Ran N tests across M files.` line (` 12 pass`, ` 0 fail`, …).
- * Green needs exit 0 AND a summary whose fail count is 0. Nothing outside that
- * block is read: a line a test printed can never move the tally.
+ * Green needs exit 0 AND a summary whose fail count is 0 AND at least one case that
+ * RAN: a run whose every case was skipped proves nothing and is red (RDA-1276), and a
+ * partly skipped one says how many. Nothing outside that block is read: a line a test
+ * printed can never move the tally.
  *
  * FAIL-CLOSED. Exit 0 with no summary block (the suite never ran) is RED.
  *
@@ -37,6 +39,8 @@ export interface BunTestSummary {
 	readonly fail: number;
 	/** bun's ` N error(s)` tally — errors OUTSIDE a named test (a load crash, an unhandled rejection between tests). 0 when absent. */
 	readonly errors: number;
+	/** bun's ` N skip` tally: cases that did NOT run (a missing service). 0 when absent. */
+	readonly skip: number;
 }
 
 export interface BunTestVerdict {
@@ -87,17 +91,36 @@ export function bunTestSummary(output: string): BunTestSummary | null {
 	if (ran < 0) return null;
 	let pass: number | null = null;
 	let fail: number | null = null;
-	let errors = 0;
+	const extra = { errors: 0, skip: 0 };
 	for (let i = ran - 1; i >= 0; i--) {
 		const m = (lines[i] ?? '').match(TALLY_LINE);
 		if (m === null) break;
 		if (m[2] === 'pass' && pass === null) pass = Number(m[1]);
 		if (m[2] === 'fail' && fail === null) fail = Number(m[1]);
-		if (m[2] === 'error' || m[2] === 'errors') errors = Number(m[1]);
+		if (m[2] === 'error' || m[2] === 'errors') extra.errors = Number(m[1]);
+		if (m[2] === 'skip') extra.skip = Number(m[1]);
 	}
 	// bun always prints both lines; a block without them is not a summary.
 	if (pass === null || fail === null) return null;
-	return { pass, fail, errors };
+	return { pass, fail, ...extra };
+}
+
+/** No case ran at all: every one was skipped. */
+function nothingRan(summary: BunTestSummary): boolean {
+	return summary.pass + summary.fail === 0;
+}
+
+/** What the verdict's detail says of the cases that did not run. */
+function skipNote(summary: BunTestSummary): string {
+	if (summary.skip === 0) return nothingRan(summary) ? ' — no case ran' : '';
+	return ` / ${summary.skip} SKIPPED${nothingRan(summary) ? ' — no case ran' : ''}`;
+}
+
+/** The skipped cases bun named (`(skip) <name>`), in order. */
+export function bunSkippedNames(output: string): string[] {
+	return cleanLines(output)
+		.filter((line) => line.startsWith('(skip) '))
+		.map((line) => line.slice('(skip) '.length));
 }
 
 /** Judge one run from its exit code and its output. */
@@ -106,9 +129,13 @@ export function judgeBunTestRun(exitCode: number, output: string): BunTestVerdic
 	if (summary === null) {
 		return { ok: false, summary, detail: `? pass / ? fail (exit ${exitCode}, no summary)` };
 	}
-	const ok = exitCode === 0 && summary.fail === 0;
+	const ok = exitCode === 0 && summary.fail === 0 && !nothingRan(summary);
 	const exitNote = exitCode !== 0 && summary.fail === 0 ? ` (exit ${exitCode})` : '';
-	return { ok, summary, detail: `${summary.pass} pass / ${summary.fail} fail${exitNote}` };
+	return {
+		ok,
+		summary,
+		detail: `${summary.pass} pass / ${summary.fail} fail${skipNote(summary)}${exitNote}`,
+	};
 }
 
 const isFailLine = (line: string): boolean => line.startsWith('(fail)');
@@ -358,7 +385,7 @@ export function judgeBunTestRunWithFrozen(
 	const summary = base.summary;
 	if (summary === null) return { ...base, unfrozen, frozenSeen, frozenPerFile };
 	const faults = bunRunnerFaults(bunRunnerOutcome(exitCode, output), failures.length);
-	const ok = faults.length === 0 && unfrozen.length === 0;
+	const ok = faults.length === 0 && unfrozen.length === 0 && !nothingRan(summary);
 	const frozenNote = frozenSeen > 0 ? ` (${frozenSeen} frozen)` : '';
 	const errorNote = summary.errors > 0 ? `, ${summary.errors} error(s) outside a test` : '';
 	const unnamed = summary.fail - failures.length;
@@ -369,6 +396,6 @@ export function judgeBunTestRunWithFrozen(
 		unfrozen,
 		frozenSeen,
 		frozenPerFile,
-		detail: `${summary.pass} pass / ${unfrozen.length} fail${frozenNote}${errorNote}${unnamedNote}${ok || exitCode === 0 ? '' : ` (exit ${exitCode})`}`,
+		detail: `${summary.pass} pass / ${unfrozen.length} fail${skipNote(summary)}${frozenNote}${errorNote}${unnamedNote}${ok || exitCode === 0 ? '' : ` (exit ${exitCode})`}`,
 	};
 }

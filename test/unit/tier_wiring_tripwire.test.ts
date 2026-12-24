@@ -129,6 +129,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mariadbTierSet, realListing } from '../../scripts/ci/mariadb_tier.ts';
 import { ciImageFingerprint } from '../../scripts/lib/ci_image.ts';
+import { daemonPackages } from '../../scripts/lib/daemon_stage.ts';
 import type { FileCounts } from '../../scripts/lib/parity_census.ts';
 import {
 	baselineCiImageStamp,
@@ -564,6 +565,9 @@ function verifyStages(): string[] {
 	for (const m of src.matchAll(/results\.push\(\{\s*name:\s*'([A-Za-z0-9_:]+)'/g))
 		names.add(m[1] as string);
 	for (const m of src.matchAll(/runTestFiles\('([A-Za-z0-9_:]+)'/g)) names.add(m[1] as string);
+	// One stage per daemon package the change touches, named by its directory.
+	if (/for \(const pkg of daemonPackages\(\)/.test(src))
+		for (const pkg of daemonPackages()) names.add(pkg);
 	return [...names].sort();
 }
 
@@ -594,6 +598,16 @@ interface TwinContext {
 	claimed: Set<string>;
 	corpus: Corpus;
 }
+
+const daemonTwin =
+	(pkg: string) =>
+	({ lines }: TwinContext): string | null => {
+		const inline = lines.some((l) => l.includes(pkg) && /\bbun test\b/.test(l));
+		const viaFunction =
+			lines.some((l) => l.split(/\s+/).slice(0, 2).join(' ') === `daemon_gate ${pkg}`) &&
+			lines.some((l) => /\(cd "\$dir" && .*\bbun test\b/.test(l));
+		return inline || viaFunction ? null : `no reached script runs \`bun test\` in ${pkg}`;
+	};
 
 /** Each verify stage → what a hosted chain must EXECUTE to stand in for it; null = delivered. */
 const VERIFY_STAGE_TWINS: Record<string, (ctx: TwinContext) => string | null> = {
@@ -630,37 +644,15 @@ const VERIFY_STAGE_TWINS: Record<string, (ctx: TwinContext) => string | null> = 
 	},
 	'crap:ledger': ({ lines }) =>
 		// verify.ts compares the ledger against the merge-base; hermetic.sh fetches
-		// the reference itself (base tip on a PR, first parent on a push) and runs
+		// the reference itself (base tip on a PR, the push's `before` otherwise) and runs
 		// the same `--check --reference` — an empty reference is refused by the script.
 		lines.some((l) => /^bun run scripts\/crap_baseline\.ts --check --reference\b/.test(l))
 			? null
 			: "no reached script runs `scripts/crap_baseline.ts --check --reference` — the ledger's append-only proof against history (P2-18/GATE-22) executes nowhere",
-	site_builder: ({ lines }) => {
-		// hermetic.sh runs the daemon package through its daemon_gate() function: the
-		// invocation names the package, the function body carries the `bun test`.
-		const inline = lines.some(
-			(l) => l.includes('publication/site_builder') && /\bbun test\b/.test(l),
-		);
-		const viaFunction =
-			lines.some((l) => /^daemon_gate publication\/site_builder\b/.test(l)) &&
-			lines.some((l) => /\(cd "\$dir" && .*\bbun test\b/.test(l));
-		return inline || viaFunction
-			? null
-			: 'no reached script runs `bun test` in publication/site_builder';
-	},
-	host_agent: ({ lines }) => {
-		// Same shape as site_builder: hermetic.sh's daemon_gate() names the package on the
-		// invocation line and carries the `bun test` in its body.
-		const inline = lines.some(
-			(l) => l.includes('publication/host_agent') && /\bbun test\b/.test(l),
-		);
-		const viaFunction =
-			lines.some((l) => /^daemon_gate publication\/host_agent\b/.test(l)) &&
-			lines.some((l) => /\(cd "\$dir" && .*\bbun test\b/.test(l));
-		return inline || viaFunction
-			? null
-			: 'no reached script runs `bun test` in publication/host_agent';
-	},
+	// verify.ts's daemon stages are the DERIVED packages: hermetic.sh runs each through its
+	// daemon_gate() function, whose invocation names the package and whose body carries the
+	// `bun test`.
+	...Object.fromEntries(daemonPackages().map((pkg) => [pkg, daemonTwin(pkg)])),
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
