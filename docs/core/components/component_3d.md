@@ -208,7 +208,7 @@ Modes:
 
 - **edit** — read/write. Loads the three.js viewer to display the `web`-quality model interactively; a quality selector lists the existing `glb` files; the posterframe image is the fallback/preview. `tool_upload` binds a new model; `tool_posterframe` **and the media-versions panel's thumb gear** both capture a still the same way (the client renders the current view to a JPG, uploads it and calls the `dd_component_3d_api` action `move_file_to_dir`, which also builds the thumb and persists `files_info`). Both wait for the viewer to finish mounting — `component_3d.ensure_viewer()` — because the scene loads lazily. A new model upload retires the previous posterframe and thumb: nothing here can re-render a mesh, so the record shows its placeholder until the browser captures the new scene.
 - **list / tm** — read-only. `tm` (Time Machine) reuses the list render. Both show the still image (thumb, falling back to posterframe), never the heavy model.
-- **search** — builds a simple text filter input; one `input` per filter, publishing `change_search_element`.
+- **search** — a simple text input per filter, publishing `change_search_element`. **Not searchable:** the engine has no search for media fields, so the search panel does not offer this field, and a search that names it is refused whole (`engine.uncovered_scope`, HTTP 503; `src/core/search/conform.ts`).
 
 DOM (edit / default): `wrapper_component component_3d <tipo> edit media_wrapper` → `label`, `buttons`, `content_data.media_content_data` → `content_value` (canvas viewer + `posterframe` + control buttons).
 

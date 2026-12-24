@@ -9,18 +9,22 @@ import {
 	get_instance,
 	get_instance_by_id,
 } from '../../../core/common/js/instances.js';
+import { ui } from '../../../core/common/js/ui.js';
 import { render_filter } from '../../../core/search/js/render_search.js';
 import {
 	apply_semantic_from_preset,
+	build_pinned_chip,
 	build_semantic_quick_input,
 } from '../../../core/search/js/render_semantic.js';
 import { search } from '../../../core/search/js/search.js';
 import {
 	get_editing_preset_json_filter,
 	load_default_preset,
+	load_search_preset,
 	save_preset,
 	save_temp_preset,
 } from '../../../core/search/js/search_user_presets.js';
+import { select_preset } from '../../../core/section/js/view_search_user_presets.js';
 import { lang, section_id, section_tipo } from './elements.js';
 
 /**
@@ -503,6 +507,136 @@ describe('SEARCH_TEARDOWN', function () {
 		}
 	}); //end describe refused search
 
+	it('a refused refresh keeps the Max the user changed for the next search (RDA-1361)', async () => {
+		// an embedded list: the callback ran, the read was refused, the old rows and sqo stay
+		let refuses = true;
+		const caller = make_caller({ filter: active_filter, limit: 50 });
+		caller.navigate = async (options) => {
+			const before = structuredClone(caller.rqo.sqo);
+			await options.callback();
+			if (refuses) caller.rqo.sqo = before;
+			return !refuses;
+		};
+		const self = make_bound_search(caller);
+		self.max_input = document.createElement('input');
+		self.max_input.value = '25';
+		self.limit = 25;
+		self.limit_changed = true;
+
+		assert.strictEqual(await self.exec_search(), false);
+		assert.strictEqual(caller.rqo.sqo.limit, 50, 'the rows on screen');
+		assert.strictEqual(self.max_input.value, '25', 'what the panel shows');
+		assert.strictEqual(self.page_limit(), 25, 'what the panel shows is what it applies');
+
+		refuses = false;
+		await self.exec_search();
+		assert.strictEqual(caller.rqo.sqo.limit, 25);
+	});
+
+	it('a refused refresh keeps what the user changed while it ran (RDA-1361)', async () => {
+		const caller = make_caller({ filter: active_filter, limit: 50 });
+		const self = make_bound_search(caller);
+		self.max_input = document.createElement('input');
+		self.max_input.value = '25';
+		self.limit = 25;
+		self.limit_changed = true;
+		self.semantic.q = 'first';
+		caller.navigate = async (options) => {
+			await options.callback();
+			// typed before the refusal arrives
+			self.semantic.q = 'second';
+			self.max_input.value = '30';
+			self.limit = 30;
+			self.limit_changed = true;
+			return false;
+		};
+		await self.show_all(document.createElement('button'));
+		assert.strictEqual(self.semantic.q, 'second', 'a search queued meanwhile runs this one');
+		assert.strictEqual(self.max_input.value, '30');
+		assert.strictEqual(self.page_limit(), 30);
+	});
+
+	for (const door of ['exec_search', 'show_all']) {
+		it(`${door}: the history entry carries the search it shows (RDA-1412)`, async () => {
+			const caller = make_caller({ filter: active_filter, limit: 50, offset: 100 });
+			let pushed; // what section.navigate pushes: options.sqo, read after the refresh
+			caller.navigate = async (options) => {
+				await options.callback();
+				pushed = options.sqo;
+				return true;
+			};
+			const self = make_bound_search(caller);
+			await self[door](document.createElement('button'));
+			assert.deepEqual(pushed, caller.rqo.sqo);
+			assert.strictEqual(pushed.offset, 0);
+			assert.deepEqual(pushed.filter, door === 'show_all' ? { $and: [] } : active_filter);
+			assert.notStrictEqual(pushed, caller.rqo.sqo, 'a copy: the next search must not edit it');
+		});
+	}
+
+	it('a column sort: the history entry carries the order it shows (RDA-1412)', async () => {
+		let pushed; // what section.navigate pushes: options.sqo, read after the refresh
+		const caller = make_caller({ filter: active_filter, limit: 50 });
+		caller.navigate = async (options) => {
+			await options.callback();
+			pushed = options.sqo;
+			return true;
+		};
+		const header_wrapper = document.createElement('div');
+		const path = [{ section_tipo, component_tipo: 'test52', model: 'component_input_text' }];
+		const arrow = ui.add_column_order_set(caller, { tipo: 'test52', path, sortable: true }, header_wrapper);
+		header_wrapper.sort_nodes = [arrow];
+		arrow.click();
+		for (let i = 0; i < 50 && arrow.classList.contains('loading'); i++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.deepEqual(pushed?.order, [{ direction: 'DESC', path }]);
+		assert.deepEqual(pushed, caller.rqo.sqo);
+		assert.notStrictEqual(pushed, caller.rqo.sqo, 'a copy: the next sort must not edit it');
+	});
+
+	describe('a meaning search the server cut at its ceiling (RDA-1375)', () => {
+		const run_with = async (answer) => {
+			const original_request = data_manager.request;
+			const original_capability = page_globals.ai_capabilities;
+			page_globals.ai_capabilities = { ...original_capability, semantic: true };
+			data_manager.request = async ({ body }) =>
+				body.action === 'semantic_search'
+					? { ok: true, ...answer }
+					: { ok: true, data: { groups: ['all'] } }; // the embed groups probe
+			const caller = make_caller();
+			const self = make_bound_search(caller);
+			// a section of its own: the probe's answer is cached per section for the page
+			self.target_section_tipo = ['test65'];
+			caller.filter = self;
+			self.semantic.q = 'ships of the dead';
+			try {
+				await self.exec_search();
+				return build_pinned_chip(caller)?.querySelector('.chip_label').textContent;
+			} finally {
+				data_manager.request = original_request;
+				page_globals.ai_capabilities = original_capability;
+			}
+		};
+		const hit = { section_tipo: 'test65', section_id: 4 };
+		const partial_text = () =>
+			get_label.semantic_partial ||
+			'Incomplete meaning search: there may be more matches. Try more specific words.';
+		const none_text = () => get_label.semantic_no_results || 'No records match the meaning search';
+
+		it('says so beside a short answer and instead of "no matches"', async () => {
+			assert.include(await run_with({ data: [hit], partial: true }), partial_text());
+			const empty = await run_with({ data: [], partial: true });
+			assert.include(empty, partial_text());
+			assert.notInclude(empty, none_text(), 'nobody can assert that');
+		});
+
+		it('a complete answer carries no such note', async () => {
+			assert.notInclude(await run_with({ data: [hit] }), partial_text());
+			assert.strictEqual(await run_with({ data: [] }), none_text());
+		});
+	});
+
 	describe('a condition row still loading (RDA-1215)', () => {
 		const make_loading = () => {
 			const caller = make_caller();
@@ -612,6 +746,121 @@ describe('SEARCH_TEARDOWN', function () {
 			});
 		}
 	}); //end describe stored presets
+
+	describe('stored presets: which one, and only when it stores something', () => {
+		const with_presets = async (presets, run) => {
+			const original_request = data_manager.request;
+			// the server's rule: every leaf of the filter, lowest record id first
+			data_manager.request = async ({ body }) => {
+				const matches = (leaf, preset) => {
+					if (leaf.$or) return leaf.$or.some((el) => matches(el, preset));
+					const tipo = leaf.path[0].component_tipo;
+					if (tipo === 'dd640') return preset.is_public;
+					if (tipo === 'dd654') return String(leaf.q.section_id) === String(preset.owner);
+					return true;
+				};
+				const found = presets.find((preset) =>
+					(body.sqo?.filter?.$and || []).every((leaf) => matches(leaf, preset)),
+				);
+				return {
+					ok: true,
+					data: {
+						context: [],
+						data: found
+							? [{ tipo: 'dd625', section_tipo: 'dd623', section_id: found.id, entries: [found.entry] }]
+							: [],
+					},
+				};
+			};
+			try {
+				return await run();
+			} finally {
+				data_manager.request = original_request;
+			}
+		};
+		const stored = (q) => ({ $and: [{ q, path: [] }] });
+		const theirs = { id: 40, owner: 'zz_other', is_public: true, entry: stored('theirs') };
+		const mine = () => ({
+			id: 95,
+			owner: page_globals.user_id,
+			is_public: false,
+			entry: stored('mine'),
+		});
+		const load = () => load_default_preset(make_bound_search(make_caller()));
+
+		it("the user's own default wins over an older public one (RDA-1363)", async () => {
+			assert.deepEqual(await with_presets([theirs, mine()], load), stored('mine'));
+			assert.deepEqual(await with_presets([theirs], load), stored('theirs'), 'none of their own');
+			assert.strictEqual(await with_presets([], load), null);
+		});
+
+		it('a preset with no stored filter is null, never an empty tree (RDA-948)', async () => {
+			for (const data of [[], [{ tipo: 'dd625', section_tipo: 'dd623', section_id: 5, entries: [] }]]) {
+				const original_request = data_manager.request;
+				data_manager.request = async () => ({
+					ok: true,
+					data: {
+						context: [
+							{ type: 'component', model: 'component_json', tipo: 'dd625', section_tipo: 'dd623' },
+						],
+						data,
+					},
+				});
+				try {
+					assert.strictEqual(await load_search_preset({ section_id: 5 }), null);
+				} finally {
+					data_manager.request = original_request;
+				}
+			}
+		});
+
+		it('applying a preset that answers no filter keeps the panel and says so (RDA-948)', async () => {
+			const self = make_bound_search(make_caller());
+			const kept = document.createElement('div');
+			self.search_container_selection = document.createElement('div');
+			self.search_container_selection.appendChild(kept);
+			self.user_preset_section_id = 4;
+			let redrawn = 0;
+			self.render_search_buttons = () => {
+				redrawn++;
+			};
+			// the row of the list: apply button → cell → row → list
+			const list = document.createElement('div');
+			list.innerHTML =
+				'<div class="section_record selected"></div><div class="section_record"><div><span></span></div></div>';
+			const notes = [];
+			const token = event_manager.subscribe('notification', (note) => {
+				notes.push(note);
+			});
+			const original_request = data_manager.request;
+			data_manager.request = async () => ({
+				ok: true,
+				data: {
+					context: [
+						{ type: 'component', model: 'component_json', tipo: 'dd625', section_tipo: 'dd623' },
+					],
+					data: [],
+				},
+			});
+			try {
+				const applied = await select_preset({
+					self,
+					section_id: 5,
+					button_apply: list.querySelector('span'),
+				});
+				assert.strictEqual(applied, false);
+				assert.ok(kept.parentNode, 'the conditions on screen stay');
+				assert.strictEqual(redrawn, 0);
+				assert.strictEqual(self.user_preset_section_id, 4, 'Save changes writes to the same preset');
+				assert.ok(list.firstChild.classList.contains('selected'), 'the mark stays');
+				assert.lengthOf(notes, 1);
+				assert.strictEqual(notes[0].type, 'warning');
+			} finally {
+				data_manager.request = original_request;
+				event_manager.unsubscribe(token);
+			}
+		});
+	});
 
 	it('a created preset is the current one even when its row is on another page (RDA-1482)', async () => {
 		const self = make_bound_search(make_caller());

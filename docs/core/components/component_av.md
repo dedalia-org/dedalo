@@ -273,7 +273,7 @@ Modes:
 
 - **edit** — read/write a real record: upload, generate/rebuild qualities, set the poster frame, manage subtitles, drive the player. The datum carries `posterframe_url` and a per-language `subtitles` block.
 - **list / tm** — read-only listing. The list value keeps only the `default_quality` (`404`) and `thumb` `files_info` entries; the value shown is the poster-frame URL. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
-- **search** — one text input per filter feeding the SQO through the shared search builders (`src/core/search/conform.ts`); nothing is saved.
+- **search** — one text input per filter; nothing is saved. **Not searchable:** the engine has no search for media fields, so the search panel does not offer this field, and a search that names it is refused whole (`engine.uncovered_scope`, HTTP 503; `src/core/search/conform.ts`).
 
 ## Import / export model
 

@@ -9,7 +9,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { allComponentModels } from '../../src/core/components/registry.ts';
+import {
+	allComponentModels,
+	getComponentModel,
+	getSearchBuilderFamily,
+} from '../../src/core/components/registry.ts';
+import { getColumnNameByModel } from '../../src/core/ontology/resolver.ts';
 import {
 	buildSearchOptionsTitle,
 	CLASSIFIED_SEARCH_OPERATOR_MODELS,
@@ -61,6 +66,31 @@ describe('search_operators drift guard', () => {
 		for (const model of CLASSIFIED_SEARCH_OPERATOR_MODELS) {
 			expect(CANONICAL_COMPONENT_MODELS.has(model)).toBe(true);
 		}
+	});
+
+	// RDA-1255: a search of a model with no builder is refused whole
+	// (conform.ts, engine.uncovered_scope), the user's other criteria included.
+	test('the search panel leaves out every model the engine cannot search', async () => {
+		const client = await Bun.file(
+			new URL('../../client/dedalo/core/search/js/search.js', import.meta.url),
+		).text();
+		const list = /self\.ar_components_exclude\s*=\s*\[([^\]]*)\]/.exec(client)?.[1];
+		if (list === undefined) throw new Error('the panel sends no exclude list');
+		const excluded = new Set([...list.matchAll(/'(\w+)'/g)].map((match) => match[1] as string));
+
+		const unsearchable = [...CANONICAL_COMPONENT_MODELS].filter((model) => {
+			const column = getColumnNameByModel(model);
+			return (
+				column !== null && column !== 'relation' && getSearchBuilderFamily(model) === undefined
+			);
+		});
+		expect(unsearchable).toContain('component_svg'); // the census sees the media family
+		expect(unsearchable.filter((model) => !excluded.has(model))).toEqual([]);
+		// the list names real models: a misspelt entry leaves its field offered
+		const unknown = [...excluded].filter(
+			(model) => model.startsWith('component_') && getComponentModel(model) === undefined,
+		);
+		expect(unknown).toEqual([]);
 	});
 
 	test('the empty set actually resolves to no operators', () => {

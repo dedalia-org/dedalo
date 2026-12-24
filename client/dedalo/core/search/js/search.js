@@ -79,7 +79,7 @@
 		save_temp_preset
 	} from './search_user_presets.js'
 	import {is_filter_empty, preset_filter_value, settle_leaf_builds} from './search_utils.js'
-	import {response_data} from '../../common/js/api_error.js'
+	import {response_data, response_extension} from '../../common/js/api_error.js'
 	import {has_embed_groups, is_semantic_enabled} from './render_semantic.js'
 	export {is_filter_empty} from './search_utils.js'
 
@@ -265,11 +265,15 @@ search.prototype.init = async function(options) {
 		self.panels_status_id					= 'search'
 
 		// ar_components_exclude. Custom list of elements to exclude in the left list (section fields)
+		// A model the engine cannot search must be here: offered, it makes the server refuse
+		// the WHOLE search (engine.uncovered_scope). Gate: test/unit/search_operators.test.ts
 		self.ar_components_exclude = [
 			'component_3d',
 			'component_av',
 			'component_image',
 			'component_pdf',
+			'component_svg',
+			'component_filter_records',
 			'component_password',
 			'component_security_access',
 			'component_geolocation',
@@ -1671,7 +1675,7 @@ search.prototype.update_state = async function(options) {
 					}
 					self.semantic.pinned = semantic.pinned
 					if (semantic.asked && caller.model==='section') {
-						caller.semantic_status = semantic.unavailable ? 'unavailable' : null
+						caller.semantic_status = semantic.status
 					}
 				}
 			)
@@ -1706,12 +1710,14 @@ search.prototype.update_state = async function(options) {
 	* red toast nobody asked for), no status flag, no chip.
 	*
 	* @param {Object} self - search instance
-	* @returns {Promise<Object>} {asked, pinned, unavailable, filter_by_locators, order}
+	* @returns {Promise<Object>} {asked, pinned, status, filter_by_locators, order}
 	*   `asked`: there was a query, so a status flag of an earlier search is superseded
+	*   `status`: 'unavailable' (the call failed), 'partial' (the server stopped at its
+	*   row ceiling: more matches may exist, RDA-1375) or null; the list chip says it
 	*/
 	const resolve_semantic_pins = async function(self) {
 
-		const none		= { asked: false, pinned: false, unavailable: false, filter_by_locators: null, order: null }
+		const none		= { asked: false, pinned: false, status: null, filter_by_locators: null, order: null }
 		const has_query	= () => (self.semantic.q || '').trim()!==''
 
 		if (!has_query()) {
@@ -1726,16 +1732,18 @@ search.prototype.update_state = async function(options) {
 			return { ...none, asked: true }
 		}
 
-		const hits = await self.resolve_semantic_hits()
-		if (!Array.isArray(hits)) {
+		const answer = await self.resolve_semantic_hits()
+		if (!answer) {
 			// API error/RAG unavailable → proceed unpinned, flag visibly
 			console.warn('[exec_search] semantic search unavailable — searching without it');
-			return { ...none, asked: true, unavailable: true }
+			return { ...none, asked: true, status: 'unavailable' }
 		}
+		const { hits, partial } = answer
+		const status = partial ? 'partial' : null
 		if (hits.length===0) {
 			// zero hits: an EMPTY array means NO pin server-side → sentinel
 			// pin yields an honest empty list (no record has id < 1)
-			return { ...none, asked: true, pinned: true, filter_by_locators: [{
+			return { ...none, asked: true, pinned: true, status, filter_by_locators: [{
 				section_tipo	: self.target_section_tipo[0] || self.target_section_tipo,
 				section_id		: -1
 			}] }
@@ -1745,6 +1753,7 @@ search.prototype.update_state = async function(options) {
 			...none,
 			asked				: true,
 			pinned				: true,
+			status				: status,
 			filter_by_locators	: hits.map(hit => ({
 				section_tipo	: hit.section_tipo,
 				section_id		: hit.section_id
@@ -1758,7 +1767,9 @@ search.prototype.update_state = async function(options) {
 	/**
 	* RESOLVE_SEMANTIC_HITS
 	* Calls dd_rag_api semantic_search with the instance's semantic state and the
-	* searched section as scope. Returns the ranked hits array, or false on any
+	* searched section as scope. Returns the ranked hits and whether the server cut the
+	* answer at its row ceiling (extension key `partial`,
+	* WC-2026-12-23-rag-answers-position-and-partial), or false on any
 	* API/transport error (the caller proceeds unpinned and flags the status).
 	* Results are ACL-gated server-side; limit is clamped server-side to [1,50].
 	*
@@ -1766,7 +1777,7 @@ search.prototype.update_state = async function(options) {
 	* semantic search" case never reaches this function: exec_search asks the
 	* capability probe first (has_embed_groups) and drops the query instead.
 	*
-	* @returns {Promise<Array|false>}
+	* @returns {Promise<{hits:Array, partial:boolean}|false>}
 	*/
 	search.prototype.resolve_semantic_hits = async function() {
 
@@ -1793,7 +1804,7 @@ search.prototype.update_state = async function(options) {
 			})
 			const hits = response_data(api_response)
 			return Array.isArray(hits)
-				? hits
+				? { hits: hits, partial: response_extension(api_response, 'partial')===true }
 				: false
 		} catch (error) {
 			console.error('Error on resolve_semantic_hits:', error);
@@ -1863,6 +1874,9 @@ search.prototype.update_state = async function(options) {
 				// semantic reset — show_all also unpins any semantic result set
 				self.semantic.q			= ''
 				self.semantic.pinned	= false
+				if (self.caller.model==='section') {
+					self.caller.semantic_status = null
+				}
 				// source search_action
 				self.source.search_action = 'show_all'
 			}
@@ -1896,6 +1910,12 @@ search.prototype.update_state = async function(options) {
 	*  3. Dispatches navigation via `caller_instance.navigate()`:
 	*     - `area_thesaurus` / `area_ontology`: `navigation_history:false`, `action:'search'`.
 	*     - `section`: `navigation_history:true`, `action:'search'` (adds a browser history entry).
+	*
+	* A refresh the server refused AFTER that callback (an embedded list keeps its rows)
+	* puts the caller's sqo back; what this panel holds goes back too, so a Max the user
+	* changed still counts in the next search (RDA-1361).
+	* The history entry carries the search it shows: without its sqo, browser Back
+	* re-opens the list with the LAST stored search instead (RDA-1412).
 	*
 	* The function is module-private (not assigned to the prototype) because it is
 	* a pure utility for `exec_search` and `show_all`; callers outside this module
@@ -1933,23 +1953,82 @@ search.prototype.update_state = async function(options) {
 			paginator_node?.classList.add('loading')
 
 		// refresh the current section or area using navigation. A section adds a history entry
+			const panel_state		= snapshot_panel_state(caller_instance, self)
+			const navigate_options	= {
+				callback			: async () => {
+					on_apply()
+					write_caller_sqo(caller_instance, json_query_obj, filter_by_locators, self)
+					panel_state.applied()
+					// read by navigate after the callback (the history entry)
+					navigate_options.sqo = clone(caller_instance.rqo.sqo)
+					if (is_section) {
+						await reset_opposite_offset(caller_instance, self)
+					}
+				},
+				navigation_history	: is_section,
+				action				: 'search'
+			}
 			try {
-				return await caller_instance.navigate({
-					callback			: async () => {
-						on_apply()
-						write_caller_sqo(caller_instance, json_query_obj, filter_by_locators, self)
-						if (is_section) {
-							await reset_opposite_offset(caller_instance, self)
-						}
-					},
-					navigation_history	: is_section,
-					action				: 'search'
-				})
+				const navigated = await caller_instance.navigate(navigate_options)
+				if (navigated===false) {
+					panel_state.put_back()
+				}
+				return navigated
 			} finally {
 				// loading css remove
 				paginator_node?.classList.remove('loading')
 			}
 	}//end update_caller
+
+
+
+	/**
+	* SNAPSHOT_PANEL_STATE
+	* What a search changes outside the caller's sqo (update_caller): the panel's page
+	* size, its meaning-search state and the caller's semantic status.
+	* Two calls: `applied()` right after the changes, `put_back()` on a refusal. A Max or a
+	* meaning query the user changed between the two stays: a search queued meanwhile runs it.
+	* @param {Object} caller_instance
+	* @param {Object} self - search instance
+	* @returns {Object} {applied, put_back}
+	*/
+	const snapshot_panel_state = function(caller_instance, self) {
+
+		const read_max	= () => ({
+			limit			: self.limit,
+			limit_changed	: self.limit_changed,
+			max_value		: self.max_input?.value
+		})
+		const same_max	= (a, b) => Object.keys(a).every(key => a[key]===b[key])
+
+		const max				= read_max()
+		const semantic			= { ...self.semantic }
+		const semantic_status	= caller_instance.semantic_status
+		let after				= null // null: nothing was changed
+
+		return {
+			applied		: () => {
+				after = { max: read_max(), q: self.semantic.q }
+			},
+			put_back	: () => {
+				if (!after) {
+					return
+				}
+				if (same_max(after.max, read_max())) {
+					self.limit			= max.limit
+					self.limit_changed	= max.limit_changed
+					if (self.max_input) {
+						self.max_input.value = max.max_value ?? self.max_input.value
+					}
+				}
+				if (self.semantic.q===after.q) {
+					self.semantic.q = semantic.q
+				}
+				self.semantic.pinned			= semantic.pinned
+				caller_instance.semantic_status	= semantic_status
+			}
+		}
+	}//end snapshot_panel_state
 
 
 

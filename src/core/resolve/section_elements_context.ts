@@ -35,7 +35,10 @@ import { familyElementLevel, SECTION_INFO_GROUP_TIPO } from '../security/search_
 import { currentDataLang } from './request_lang.ts';
 import { buildStructureContext, type StructureContextEntry } from './structure_context.ts';
 
-/** PHP default ar_components_exclude (class.common.php:3729) + section_tab. */
+/**
+ * PHP default ar_components_exclude (class.common.php:3729) + section_tab, and the two models
+ * no search leaf can be built on (RDA-1255).
+ */
 const DEFAULT_EXCLUDE: ReadonlySet<string> = new Set([
 	'component_3d',
 	'component_av',
@@ -46,6 +49,8 @@ const DEFAULT_EXCLUDE: ReadonlySet<string> = new Set([
 	'component_geolocation',
 	'component_info',
 	'component_inverse',
+	'component_svg',
+	'component_filter_records',
 	'section_tab',
 ]);
 

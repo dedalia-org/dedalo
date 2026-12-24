@@ -488,12 +488,14 @@ export const edit_user_search_preset = async function(self, section_id) {
 * Uses page_globals.dedalo_data_nolan (the language-neutral lang code) because the
 * preset JSON filter is language-independent metadata, not translatable text.
 *
-* Returns an empty filter object {"$and":[]} as default when no entries are present,
-* so the caller always receives a valid filter tree root to work with.
+* Null when the preset stores no filter: the read carried no data for it (deleted or
+* withdrawn in another tab) or its record holds no entry. NEVER an empty tree: applied,
+* that emptied the user's panel and marked the preset as the current one (RDA-948).
+* A refused or failed read REJECTS (read_stored_entries).
 *
 * @param {Object} options - Options object.
 * @param {string} options.section_id - The section_id of the preset record to load.
-* @returns {Promise<Object>} The JSON filter object (e.g. {"$and":[...]}).
+* @returns {Promise<Object|null>} The JSON filter object (e.g. {"$and":[...]}), or null.
 */
 export const load_search_preset = async function(options) {
 
@@ -512,11 +514,8 @@ export const load_search_preset = async function(options) {
 		// read from the server every time, never a page-wide instance (RDA-764)
 		const entries = await read_stored_entries(instance_options)
 
-	// json_filter
-		const json_filter = preset_filter_value(entries?.[0]) || {"$and":[]} // default
 
-
-	return json_filter
+	return preset_filter_value(entries?.[0])
 }//end load_search_preset
 
 
@@ -561,8 +560,10 @@ export const load_preset_save_arguments = async function(section_id) {
 /**
 * LOAD_DEFAULT_PRESET
 * Fetches the JSON filter of the user's DEFAULT preset (dd641) for the searched
-* section, if one exists. Same visibility rules as the list (scope AND
-* (public OR owned by the current user)) plus dd641 == true; limit 1.
+* section, if one exists. The user's OWN default first; another user's PUBLIC one only
+* when there is none, the order the engine's layout presets follow too
+* (WC-2026-12-13-search-preset-ownership). Asked in one read, the lowest record id
+* decided, so an older public default replaced the user's own (RDA-1363).
 *
 * Consumed by search.build to seed the initial filter ONLY when there is no
 * in-progress temp filter (an in-progress filter wins — see the caller).
@@ -572,6 +573,54 @@ export const load_preset_save_arguments = async function(section_id) {
 */
 export const load_default_preset = async function(self) {
 
+	const own = await read_default_preset(self, {
+		q		: {
+			section_id		: '' + page_globals.user_id,
+			section_tipo	: 'dd128'
+		},
+		path	: [{
+			component_tipo	: presets_component_user_id_value_tipo, // dd654
+			section_tipo	: presets_section_tipo,
+			model			: 'component_select',
+			name			: 'User'
+		}],
+		type: 'jsonb'
+	})
+	// found, or refused: a refusal says nothing about the user's own default
+	if (own.found || own.failed) {
+		return own.filter
+	}
+
+	const shared = await read_default_preset(self, {
+		q		: {
+			section_id			: '1',
+			section_tipo		: 'dd64',
+			from_component_tipo	: presets_component_public_value_tipo // dd640
+		},
+		path	: [{
+			component_tipo	: presets_component_public_value_tipo, // dd640
+			section_tipo	: presets_section_tipo,
+			model			: 'component_radio_button',
+			name			: 'Public'
+		}],
+		type: 'jsonb'
+	})
+
+	return shared.filter
+}//end load_default_preset
+
+
+
+/**
+* READ_DEFAULT_PRESET
+* The first preset of the searched section flagged Default that also meets `owner_leaf`
+* (load_default_preset).
+* @param {Object} self - The search instance.
+* @param {Object} owner_leaf - filter leaf: whose preset it is
+* @returns {Promise<Object>} {found, failed, filter}
+*/
+const read_default_preset = async function(self, owner_leaf) {
+
 	// source
 		const source = create_source(self, 'search')
 		source.tipo			= presets_section_tipo // dd623
@@ -580,23 +629,14 @@ export const load_default_preset = async function(self) {
 		// read_only assigns at-least-1 permissions to the target section/components.
 		source.config		= { read_only : true }
 
-	// locators (same shapes as load_user_search_presets)
-		const locator_user = {
-			section_id		: '' + page_globals.user_id,
-			section_tipo	: 'dd128'
-		}
-		const locator_public_true = {
-			section_id			: '1',
-			section_tipo		: 'dd64',
-			from_component_tipo	: presets_component_public_value_tipo // dd640
-		}
+	// locator
 		const locator_default_true = {
 			section_id			: '1',
 			section_tipo		: 'dd64',
 			from_component_tipo	: presets_component_default_value_tipo // dd641
 		}
 
-	// filter: scope AND default==true AND (public OR owned)
+	// filter: scope AND default==true AND owner_leaf
 		const filter = {
 			"$and": [
 				{
@@ -622,31 +662,7 @@ export const load_default_preset = async function(self) {
 					}],
 					type: 'jsonb'
 				},
-				{
-					// visible if public OR owned by the current user.
-					"$or": [
-						{
-							q		: locator_public_true,
-							path	: [{
-								component_tipo	: presets_component_public_value_tipo, // dd640
-								section_tipo	: presets_section_tipo,
-								model			: 'component_radio_button',
-								name			: 'Public'
-							}],
-							type: 'jsonb'
-						},
-						{
-							q		: locator_user,
-							path	: [{
-								component_tipo	: presets_component_user_id_value_tipo, // dd654
-								section_tipo	: presets_section_tipo,
-								model			: 'component_select',
-								name			: 'User'
-							}],
-							type: 'jsonb'
-						}
-					]
-				}
+				owner_leaf
 			]
 		}
 
@@ -673,7 +689,7 @@ export const load_default_preset = async function(self) {
 		})
 		const preset_datum = response_data(api_response)
 		if (!preset_datum) {
-			return null
+			return { found: false, failed: true, filter: null }
 		}
 
 	// json_filter from the matched record's dd625 component data.
@@ -681,8 +697,12 @@ export const load_default_preset = async function(self) {
 		const json_component	= data.find(el => el.tipo === presets_component_json_tipo)
 
 
-	return preset_filter_value(json_component?.entries?.[0])
-}//end load_default_preset
+	return {
+		found	: json_component!==undefined,
+		failed	: false,
+		filter	: preset_filter_value(json_component?.entries?.[0])
+	}
+}//end read_default_preset
 
 
 

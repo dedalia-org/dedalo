@@ -325,7 +325,8 @@ writes, so it is judged as a write). A row with no owner is **not** public by
 that alone: only `dd640` makes it readable to others, and only a global admin
 (or its creator) may change it. The editing preset (`dd655`) never has a public
 side: it is each user's working copy of a search. A global admin reaches every
-row.
+row. The search panel opens with the user's own preset marked *Default*
+(`dd641`); another user's public default opens only when the user has none.
 
 ## How permissions are enforced
 

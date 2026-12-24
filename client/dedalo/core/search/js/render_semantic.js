@@ -228,6 +228,33 @@ export const build_semantic_quick_input = function(section_self) {
 
 
 /**
+* PINNED_TEXT
+* The chip's sentence for a pinned list (see build_pinned_chip states).
+* @param {Object} options - {total, is_semantic, is_partial}
+* @returns {string}
+*/
+const pinned_text = function({total, is_semantic, is_partial}) {
+
+	const partial_text = get_label.semantic_partial
+		|| 'Incomplete meaning search: there may be more matches. Try more specific words.'
+
+	if (total===0) {
+		return is_partial
+			? partial_text
+			: (get_label.semantic_no_results || 'No records match the meaning search')
+	}
+	if (!is_semantic) {
+		return `${total} ${get_label.records_pinned || 'records pinned'}`
+	}
+
+	const text = `${total} ${get_label.semantic_results_pinned || 'results pinned'}`
+
+	return is_partial ? `${text}. ${partial_text}` : text
+}//end pinned_text
+
+
+
+/**
 * BUILD_PINNED_CHIP
 * SQO-derived status chip for the list header: rendered whenever the caller's
 * sqo carries filter_by_locators (any pin source — semantic, open-in-window…).
@@ -238,6 +265,9 @@ export const build_semantic_quick_input = function(section_self) {
 *    (e.g. back to list after creating a record: navigate_to_new_section
 *    pins the new record and the session SQO carries it into the list)
 *  - section_self.semantic_status==='unavailable' → 'semantic unavailable'
+*  - section_self.semantic_status==='partial' → the server stopped at its row ceiling:
+*    'may be more matches' after the count, or INSTEAD of 'no matches', which nobody
+*    can assert then (RDA-1375)
 * The ✕ clears pins+order through the search instance's show_all (the one
 * existing "reset navigation" path) and clears the semantic state with it.
 *
@@ -283,11 +313,11 @@ export const build_pinned_chip = function(section_self) {
 
 	const label_text = unavailable
 		? (get_label.semantic_unavailable || 'Semantic search unavailable')
-		: is_sentinel
-			? (get_label.semantic_no_results || 'No records match the meaning search')
-			: is_semantic
-				? `${pins.length} ${get_label.semantic_results_pinned || 'results pinned'}`
-				: `${pins.length} ${get_label.records_pinned || 'records pinned'}`
+		: pinned_text({
+			total		: is_sentinel ? 0 : pins.length,
+			is_semantic	: is_semantic,
+			is_partial	: section_self.semantic_status==='partial'
+		})
 
 	ui.create_dom_element({
 		element_type	: 'span',

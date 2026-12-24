@@ -200,7 +200,7 @@ Modes:
 
 - **edit** — read/write a real record; shows the current default-quality SVG and the upload UI; an empty value renders the upload-trigger fallback image.
 - **list / tm** — read-only listing; `list` and `tm` share the same render. The list value is a reduced descriptor keeping only the default and thumb qualities. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
-- **search** — emits an SQO filter input (plain text); no media is uploaded or rendered.
+- **search** — a plain text input; no media is uploaded or rendered. **Not searchable:** the engine has no search for media fields, so the search panel does not offer this field, and a search that names it is refused whole (`engine.uncovered_scope`, HTTP 503; `src/core/search/conform.ts`).
 
 DOM (edit / default): `wrapper_component component_svg <tipo> <mode> view_default media_wrapper` -> `label`, `buttons_container` (tools + optional full-screen button), `content_data media_content_data` -> `content_value media_content_value` -> `image_container` -> `img.image.svg_element`.
 
