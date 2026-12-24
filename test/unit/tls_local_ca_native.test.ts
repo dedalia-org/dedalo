@@ -122,6 +122,16 @@ DRILL.stub(
 	`#!/bin/sh\necho "docker $*" >> '${STUB_LOG}'\n[ ! -f '${STUBS}/docker-fails' ]\n`,
 );
 
+/** `ps`: the real one, unless a case armed `ps-race`: then the holder asked about is dead, and
+ * another run takes the lock right after the script learned it. */
+DRILL.stub(
+	'ps',
+	`#!/bin/sh\nrace='${STUBS}/ps-race'\n[ -s "$race" ] || exec ${Bun.which('ps')} "$@"\nlock=$(cat "$race"); rm "$race" "$lock"; ln -s ${process.pid} "$lock"; exit 1\n`,
+);
+/** flock(1): the host's own where it has one, else its `flock -n FD` over perl's flock(2). */
+const FLOCK_SHIM = `#!/bin/sh\nexec perl -e 'use Fcntl qw(:flock); open(my $fh, "<&=", $ARGV[0]) or exit 1; flock($fh, LOCK_EX | LOCK_NB) or exit 1' "$2"\n`;
+const HOST_FLOCK = Bun.which('flock', { PATH: '/usr/bin:/bin' });
+
 type Run = { code: number | null; out: string; err: string };
 
 function lane(openssl: string) {
@@ -1098,6 +1108,75 @@ for (const openssl of OPENSSLS) {
 			expect(generations(flat).length).toBe(2);
 			// the run's own lock goes with it
 			expect(readdirSync(flat)).not.toContain('.dedalo-tls-lock');
+		});
+
+		// RDA-1223: two runs read the same dead holder; the second must not remove the lock
+		// the first one took meanwhile.
+		test('E. a dead lock another run took over meanwhile is refused and left alone; so is one being taken over', () => {
+			const flat = flatInstall('lock_race', join(dir, 'privkey.pem'));
+			const lock = join(flat, '.dedalo-tls-lock');
+			const force = ['--mode', 'renew', '--force', '--dir', flat, '--no-reload'];
+			symlinkSync(String(Bun.spawnSync(['/bin/sh', '-c', 'exit 0']).pid), lock);
+			writeFileSync(join(STUBS, 'ps-race'), lock);
+			const second = rotate(force, true);
+			expect(existsSync(join(STUBS, 'ps-race'))).toBe(false);
+			expect({ code: second.code, lock: readlinkSync(lock) }).toEqual({
+				code: 1,
+				lock: String(process.pid),
+			});
+			rmSync(lock);
+			symlinkSync('999999999', lock);
+			mkdirSync(`${lock}.takeover`);
+			const third = rotate(force, true);
+			expect(third.code).toBe(1);
+			expect(third.err).toContain(`${lock}.takeover`);
+			rmSync(`${lock}.takeover`, { recursive: true });
+			expect(rotate(force, true).code).toBe(0);
+			expect(readdirSync(flat).filter((name) => name.includes('lock'))).toEqual([]);
+		});
+
+		// RDA-1223: after a power loss the lock's pid belongs to another program.
+		test('E. flock: a killed run leaves a lock no reused pid can hold; a running one still refuses', async () => {
+			if (HOST_FLOCK === null) DRILL.stub('flock', FLOCK_SHIM);
+			DRILL.wrap('mv');
+			try {
+				const flat = flatInstall('flock', join(dir, 'privkey.pem'));
+				const lock = join(flat, '.dedalo-tls-lock');
+				const force = ['--mode', 'renew', '--force', '--dir', flat, '--no-reload'];
+				const id = `kill_locked_${lane}`;
+				DRILL.inject(killAfter('mv', { id, match: { lastArg: '*/served/gen-*' } }));
+				rotate(force, true);
+				expect(DRILL.fired(id)).toBe(true);
+				// the same lock, its pid now this live process's
+				const reused = readlinkSync(lock).replace(/^\d+/, String(process.pid));
+				rmSync(lock);
+				symlinkSync(reused, lock);
+				expect(rotate(['--mode', 'migrate', '--check', '--dir', flat], true).code).toBe(0);
+				expect(rotate(force, true)).toMatchObject({ code: 0 });
+				expect(readdirSync(flat)).not.toContain('.dedalo-tls-lock');
+
+				// a live run: it holds the flock, whatever the lock says
+				const hold = Bun.spawn(
+					[
+						'/bin/bash',
+						'-c',
+						`exec 9<'${flat}'; ${HOST_FLOCK ?? join(DRILL.bin, 'flock')} -n 9 && echo held; read -r _`,
+					],
+					{ stdin: 'pipe', stdout: 'pipe' },
+				);
+				const held = hold.stdout.getReader();
+				await held.read();
+				symlinkSync('999999999-flock', lock);
+				const refused = rotate(force, true);
+				expect(refused.code).toBe(1);
+				expect(refused.err).toContain('is changing');
+				expect(refused.err).toContain(`delete ${lock}`);
+				hold.stdin.end();
+				await hold.exited;
+				expect(rotate(force, true).code).toBe(0);
+			} finally {
+				if (HOST_FLOCK === null) rmSync(join(DRILL.bin, 'flock'));
+			}
 		});
 
 		/** The public key of a certificate / of a key: what a handshake needs equal. */

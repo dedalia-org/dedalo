@@ -175,7 +175,7 @@ cleanup() {
 	if [ "${LOCKED:-false}" = 'true' ] && [ -d "$NEXT_AUTHORITY" ]; then (settle_authority) || true; fi
 	for path in ${CLEANUP[@]+"${CLEANUP[@]}"}; do rm -rf "$path"; done
 	# Only this run's own lock (taken once the directory exists, below).
-	if [ "${LOCKED:-false}" = 'true' ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ]; then rm -f "$LOCK"; fi
+	if [ "${LOCKED:-false}" = 'true' ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$LOCK_ID" ]; then rm -f "$LOCK"; fi
 }
 trap cleanup EXIT
 
@@ -382,24 +382,72 @@ if [ "$MODE" != 'renew' ] && [ "$CHECK" != 'true' ]; then mkdir -p "$CERT_DIR"; 
 # operator's rotation) would each switch `current`, and each one's verify would see the
 # other's generation and switch back — to a generation the other already removed. The
 # lock is a symbolic link whose target is the holder's pid: created in one step (`ln -s`
-# fails when it exists) and read without a race. A lock whose pid no longer runs (a
-# SIGKILL, a power loss) is taken over; a live holder is a refusal that names it. `ps -p`,
-# not `kill -0`: a holder of another account must read as alive, never as dead.
+# fails when it exists) and read without a race. The protocol is the one of
+# dedalo-tree-backup.sh and dedalo-image-lib.sh (RDA-1223), written out here because this
+# script is installed alone:
+#  - flock(1), where the host has it, is taken FIRST, on the certificate directory itself
+#    (nothing is created for it), and the lock then reads `<pid>-flock`. Under the flock such
+#    a lock is stale by construction: its run would still hold the flock. So a pid that a
+#    power loss left behind and another program has since been given blocks no renewal.
+#  - Any other lock is judged by its pid. `ps -p`, not `kill -0`: a holder of another
+#    account must read as alive, never as dead.
+#  - A dead lock is taken over by ONE run: whoever creates `<lock>.takeover` reads the lock
+#    again and replaces it only when it still names the same dead run.
+#  - docker runs with the descriptor closed (as in dedalo-image-lib.sh): a child that
+#    outlived the run would hold the flock with nobody behind it.
+docker() { (exec 9<&- && exec docker "$@"); }
 LOCK="$CERT_DIR/.dedalo-tls-lock"
+LOCK_ID="$$"
 LOCKED='false'
+
+lock_holder() { readlink "$LOCK" 2>/dev/null || true; }
+
+# take_flock — status 1 only when another run holds the flock. No flock here, or a directory
+# this account cannot open: status 0, and the pid decides.
+take_flock() {
+	command -v flock >/dev/null 2>&1 && [ -r "$CERT_DIR" ] || return 0
+	exec 9<"$CERT_DIR" || return 0
+	flock -n 9 || { exec 9<&-; return 1; }
+	LOCK_ID="$$-flock"
+}
+
+# lock_alive <holder> — is the run a lock names still there?
+lock_alive() {
+	case "$1" in
+		'') return 1 ;;
+		*-flock) [ "$LOCK_ID" = "$$" ] || return 1 ;;
+	esac
+	ps -p "${1%-flock}" >/dev/null 2>&1
+}
+
+lock_refused() {
+	fail "Another run (pid ${1%-flock}) is changing $CERT_DIR — nothing was done. Run again once it has finished. If no such run exists (after a power loss another program can have that number: ps -p ${1%-flock}), delete $LOCK and run again."
+}
+
+# take_over_lock <holder> — the dead run's lock replaced, by exactly one taker.
+take_over_lock() {
+	local mutex="$LOCK.takeover" taken='false'
+	if [ "$LOCK_ID" != "$$" ] && [ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+		rmdir "$mutex" 2>/dev/null || true # its taker was killed: under the flock none is alive
+	fi
+	mkdir "$mutex" 2>/dev/null \
+		|| fail "Another run is taking over the lock $LOCK of a run that ended — nothing was done. Run again. If $mutex is still there after a minute, delete it."
+	if [ "$(lock_holder)" = "$1" ]; then
+		rm -f "$LOCK"
+		if ln -s "$LOCK_ID" "$LOCK" 2>/dev/null; then taken='true'; fi
+	fi
+	rmdir "$mutex" 2>/dev/null || true
+	[ "$taken" = 'true' ] || fail "Another run took the lock on $CERT_DIR at the same moment — nothing was done. Run again."
+}
+
 take_lock() {
 	local holder
 	[ -d "$CERT_DIR" ] || return 0
-	if [ "$CHECK" = 'true' ] && ! [ -L "$LOCK" ]; then return 0; fi
-	if [ "$CHECK" != 'true' ] && ln -s "$$" "$LOCK" 2>/dev/null; then LOCKED='true'; return 0; fi
-	holder="$(readlink "$LOCK" 2>/dev/null || true)"
-	if [ -n "$holder" ] && ps -p "$holder" >/dev/null 2>&1; then
-		fail "Another run (pid $holder) is changing $CERT_DIR — nothing was done. Run again once it has finished."
-	fi
-	[ "$CHECK" != 'true' ] || return 0
-	rm -f "$LOCK"
-	ln -s "$$" "$LOCK" 2>/dev/null \
-		|| fail "Another run took the lock on $CERT_DIR at the same moment — nothing was done. Run again."
+	take_flock || lock_refused "$(lock_holder)"
+	holder="$(lock_holder)"
+	if lock_alive "$holder"; then lock_refused "$holder"; fi
+	if [ "$CHECK" = 'true' ]; then exec 9<&-; return 0; fi
+	ln -s "$LOCK_ID" "$LOCK" 2>/dev/null || take_over_lock "$holder"
 	LOCKED='true'
 }
 take_lock
