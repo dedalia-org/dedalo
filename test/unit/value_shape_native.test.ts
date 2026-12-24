@@ -309,6 +309,33 @@ describe('the save door refuses a value shape its model does not store', () => {
 		}
 	});
 
+	test('B1. an item that says something in NO field its model reads is refused, not stored empty (RDA-899)', async () => {
+		const fieldless: Record<string, Change[]> = {
+			[NUMBER]: [
+				{ action: 'set_data', value: [{ number: 5 }] },
+				{ action: 'update', id: 1, value: { number: 5 } },
+				{ action: 'insert', value: { number: 5 } },
+			],
+			[DATE]: [
+				{ action: 'set_data', value: [{ value: '1990' }] },
+				{ action: 'update', id: 1, value: { value: '1990' } },
+				{ action: 'insert', value: { year: 1990 } },
+			],
+		};
+		for (const [tipo, changes] of Object.entries(fieldless)) {
+			for (const change of changes) {
+				await reseed();
+				const before = JSON.stringify(await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID));
+				const error = await refusalOf(save(tipo, [change]));
+				expect(error.code, JSON.stringify(change)).toBe('request.invalid_data');
+				expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID))).toBe(before);
+			}
+		}
+		// The client empties a slot with an item that holds nothing but its identity: served.
+		await save(DATE, [{ action: 'update', id: 1, value: { id: 1 } }]);
+		await save(NUMBER, [{ action: 'update', id: 1, value: { id: 1, value: null } }]);
+	});
+
 	test('B2. a refused save to an ABSENT record creates no row', async () => {
 		await cleanScratchRecord(SECTION_TIPO, ABSENT_ID, TABLE);
 		for (const [tipo, changes] of Object.entries(MALFORMED)) {

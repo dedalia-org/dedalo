@@ -42,6 +42,7 @@ import { canonicalizeStoredSectionId, INT4_MAX, INT4_MIN } from '../concepts/sec
 import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
 import { ERROR_REGISTRY, type ErrorCode } from '../errors/index.ts';
+import { hasDrawnFeatures } from '../geo/drawn_features.ts';
 import {
 	type EntrySiblings,
 	hasEntrySiblings,
@@ -49,7 +50,7 @@ import {
 } from '../geo/entry_siblings.ts';
 import { getElementTargetSectionTipos } from '../relations/request_config/build.ts';
 import { getLangSectionIdsByCodes } from '../relations/select_lang.ts';
-import { holdsNoneOf } from '../resolve/data_item_emptiness.ts';
+import { DATE_ITEM_FIELDS, holdsNoneOf } from '../resolve/data_item_emptiness.ts';
 import { PHP_NUMERIC } from '../section/record/value_shape.ts';
 import { countSeparators, type ImportCeiling, splitImportList } from './import_ceiling.ts';
 import { textAsParagraph } from './import_code_lookup.ts';
@@ -288,13 +289,16 @@ function asText(value: unknown): string {
 	return String(value);
 }
 
+/** How Dédalo data opens: an object with a key, a list of items or of quoted texts. */
+const DATA_OPENING = /^\s*(?:\{\s*"|\[\s*["{])/;
+
 /**
- * PHP component_common::is_plain_bracket_string (:4891): a literal that LOOKS
- * like a JSON string-array is refused rather than stored as text. Note the
- * asymmetry — '[Ac]' is fine (it is not json and does not look like one).
+ * Is a cell that is NOT json a text? '[Ac]', '[1987?]' and '{sic}' are. One that opens like
+ * Dédalo data, or ends like a list of texts, is data that lost a brace or a quote: refused,
+ * never stored over the value as its own source (RDA-1346; PHP asked for '["' and '"]' only).
  */
 function isPlainBracketString(value: string): boolean {
-	return !(value.startsWith('["') || value.endsWith('"]'));
+	return !DATA_OPENING.test(value) && !value.endsWith('"]');
 }
 
 /** The first key of an object, or ''. */
@@ -480,8 +484,6 @@ const conformDate: ImportConformFn = async (value, json, ctx) => {
 	return validateDateItems(items, ctx, value);
 };
 
-/** Where a date item holds its value (concepts/dd_date_time.ts addTimeToDateItem; a bare `hour` is the time mode). */
-const DATE_ITEM_FIELDS = ['start', 'end', 'period', 'hour'] as const;
 const DATE_PARTS = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
 
 /** A date bound that is there and says no date: another type, or an object of unknown keys. */
@@ -770,28 +772,42 @@ function textItem(item: Record<string, unknown>): Record<string, unknown> {
 		: item;
 }
 
-const conformEmail: ImportConformFn = async (value, json, ctx) => {
-	const normalize = (items: unknown[]): unknown[] =>
-		items.map((item) => textItem(isJsonObject(item) && 'value' in item ? item : { value: item }));
+/** The items of an address list: each keeps its fields, a bare text becomes the value. */
+function emailItems(items: unknown[]): unknown[] {
+	return items.map((item) =>
+		textItem(isJsonObject(item) && 'value' in item ? item : { value: item }),
+	);
+}
 
-	if (json.isJson) {
-		const decoded = json.decoded;
-		if (Array.isArray(decoded)) return ok(normalize(decoded));
-		if (isLangKeyed(decoded)) {
-			const only = onlyLangGroup(decoded);
-			if ('failure' in only) return fail(ctx, only.failure, value);
-			const { group } = only;
-			if (group === null) return ok(null);
-			return ok(normalize(Array.isArray(group) ? group : [group]));
-		}
-		if (isJsonObject(decoded)) {
-			if ('value' in decoded) return ok([decoded]);
-			return fail(ctx, `IGNORED: object without value property ${asText(value)}`, value);
-		}
-		return ok(null);
-	}
+/** A list per language, of a model that keeps none: the one filled group. */
+function emailFromLangs(
+	decoded: Record<string, unknown>,
+	value: string,
+	ctx: ImportConformContext,
+): ConformResult {
+	const only = onlyLangGroup(decoded);
+	if ('failure' in only) return fail(ctx, only.failure, value);
+	const { group } = only;
+	if (group === null) return ok(null);
+	return ok(emailItems(Array.isArray(group) ? group : [group]));
+}
+
+/** The JSON forms of an address cell: a list, a list per language, or one item. */
+function emailFromJson(decoded: unknown, value: string, ctx: ImportConformContext): ConformResult {
+	if (Array.isArray(decoded)) return ok(emailItems(decoded));
+	if (!isJsonObject(decoded)) return ok(null);
+	if (isLangKeyed(decoded)) return emailFromLangs(decoded, value, ctx);
+	if ('value' in decoded) return ok([decoded]);
+	return fail(ctx, `IGNORED: object without value property ${asText(value)}`, value);
+}
+
+const conformEmail: ImportConformFn = async (value, json, ctx) => {
+	if (json.isJson) return emailFromJson(json.decoded, value, ctx);
 
 	if (isEmptyString(value)) return ok(null);
+	if (ctx.literal !== true && !isPlainBracketString(value)) {
+		return fail(ctx, `IGNORED: malformed data ${asText(value)}`, value);
+	}
 
 	// The multi-value separator is ' | ' (space-pipe-space), not a bare pipe: an
 	// address may legitimately contain '|' in its local part.
@@ -846,16 +862,6 @@ function framingError(source: Record<string, unknown>): string {
 		(key) => !isAbsentCoordinate(source[key]) && !isNumericFraming(source[key]),
 	);
 	return bad === undefined ? '' : `${bad} must be a number`;
-}
-
-/** A lib_data layer set carries CONTENT only when some layer holds a feature. */
-function hasDrawnGeometry(libData: unknown[] | null): boolean {
-	if (libData === null) return false;
-	return libData.some((layer) => {
-		const features = (layer as { layer_data?: { features?: unknown } } | null)?.layer_data
-			?.features;
-		return Array.isArray(features) && features.length > 0;
-	});
 }
 
 /**
@@ -936,9 +942,9 @@ function conformGeoItem(source: Record<string, unknown>): { item: GeoItem | null
 	if (isAbsentCoordinate(lat) && isAbsentCoordinate(lon)) {
 		// Content without a view: drawn geometry and/or sources/legend. Each is a
 		// value in its own right (a map definition needs no coordinate).
-		if (hasDrawnGeometry(lib_data) || hasEntrySiblings(siblings.value)) {
+		if (hasDrawnFeatures(lib_data) || hasEntrySiblings(siblings.value)) {
 			const contentOnly: GeoItem = { ...siblings.value };
-			if (hasDrawnGeometry(lib_data)) contentOnly.lib_data = lib_data as unknown[];
+			if (hasDrawnFeatures(lib_data)) contentOnly.lib_data = lib_data as unknown[];
 			// Framing is view-only; keep it only when the source stated it.
 			if (isNumericFraming(source.zoom)) contentOnly.zoom = Math.trunc(Number(source.zoom));
 			if (isNumericFraming(source.alt)) contentOnly.alt = Math.trunc(Number(source.alt));
@@ -1087,41 +1093,24 @@ function normalizeInputTextItems(items: unknown[]): unknown[] {
 	});
 }
 
-/** A longer cell is not repeated in the warning that says how to write it. */
-const REPEATED_CELL_MAX = 200;
+/** A cell that is TEXT, whatever it decodes to. */
+const TEXT_CELL: JsonCell = Object.freeze({ isJson: false, decoded: null });
 
 /**
- * The warning of a text cell read as a JSON list that holds bare numbers: '[1987]' is
- * stored as the text 1987, and the brackets a cataloguer writes round a supplied date are
- * gone (RDA-907). It names the form that keeps the WHOLE cell ('[12, 14]' is one text, not
- * two). A `dedalo_data` cell is no hand-written text.
+ * How a TEXT component reads a cell. '[1987]' and '[12, 14]' are a cataloguer's supplied date
+ * and unnumbered leaves, not lists: a text export quotes its strings ('["1987"]'), so an
+ * unwrapped list of bare numbers is the literal text, brackets kept (owner ruling RDA-907).
  */
-function numeralWarnings(
-	items: readonly unknown[],
-	cell: string,
-	ctx: ImportConformContext,
-): CellWarnings {
-	const warnings: CellWarnings = new CappedLines();
-	const numbers = items.filter((item) => typeof item === 'number').length;
-	if (ctx.wrapped || numbers === 0) return warnings;
-	const oneText = numbers === items.length && cell.length <= REPEATED_CELL_MAX;
-	const keep = oneText ? `. To keep the cell as one text write ${asText([{ value: cell }])}` : '';
-	warnings.add(
-		issue(
-			ctx,
-			`WARNING: the cell was read as a list, its numbers stored without the brackets${keep}`,
-			cell,
-		),
-	);
-	return warnings;
+function textCellOf(json: JsonCell, ctx: ImportConformContext): JsonCell {
+	if (ctx.wrapped || !Array.isArray(json.decoded) || json.decoded.length === 0) return json;
+	return json.decoded.every((item) => typeof item === 'number') ? TEXT_CELL : json;
 }
 
-const conformInputText: ImportConformFn = async (value, json, ctx) => {
+const conformInputText: ImportConformFn = async (value, cell, ctx) => {
+	const json = textCellOf(cell, ctx);
 	if (json.isJson) {
 		const decoded = json.decoded;
-		if (Array.isArray(decoded)) {
-			return ok(normalizeInputTextItems(decoded), numeralWarnings(decoded, value, ctx));
-		}
+		if (Array.isArray(decoded)) return ok(normalizeInputTextItems(decoded));
 		if (isLangKeyed(decoded)) {
 			// Stays an OBJECT: the executor saves each lang separately (set_data_lang).
 			const out: Record<string, unknown> = {};
@@ -1206,7 +1195,8 @@ function unreadableTextRefusal(decoded: unknown): string | null {
 	return bad === undefined ? null : `IGNORED: malformed data, not a text: ${asText(bad)}`;
 }
 
-const conformTextArea: ImportConformFn = async (value, json, ctx) => {
+const conformTextArea: ImportConformFn = async (value, cell, ctx) => {
+	const json = textCellOf(cell, ctx);
 	const normalizeMixed = (items: unknown[]): unknown[] => {
 		const out: unknown[] = [];
 		for (const item of items) {
@@ -1220,9 +1210,7 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 		const decoded = json.decoded;
 		const unreadable = unreadableTextRefusal(decoded);
 		if (unreadable !== null) return fail(ctx, unreadable, value);
-		if (Array.isArray(decoded)) {
-			return ok(normalizeMixed(decoded), numeralWarnings(decoded, value, ctx));
-		}
+		if (Array.isArray(decoded)) return ok(normalizeMixed(decoded));
 		if (isLangKeyed(decoded)) {
 			const out: Record<string, unknown> = {};
 			for (const [lang, langValue] of Object.entries(decoded)) {

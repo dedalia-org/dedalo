@@ -51,3 +51,10 @@
 - **Gate reconciliation:** `import_create_door_native` links through test3's portal `test80`
   again (the "created AND linked" control restored; `authz_door_fixture` grants it at 2 to CONTROL
   and TEXT_ONLY), and pins the text_area link as a reported failure.
+
+**Addendum 2026-12-24 (RDA-899).** The save door's refusal of an item that holds its content in
+none of its model's value fields (`request.invalid_data`, nothing written) now covers
+`component_number` (`value`) and `component_date` (`start`, `end`, `period`, `hour`) too: these
+two models have no emptiness rule, so `[{"number":5}]` or `[{"value":"1990"}]` was stored as an
+item that says nothing. An item with nothing but its identity (the client emptying a slot) is
+served as before. Gate: `test/unit/value_shape_native.test.ts` (B1).

@@ -96,6 +96,9 @@ export function isFieldlessValueItem(rule: DataItemEmptinessRule, item: unknown)
 	return holdsNoneOf(RULE_VALUE_FIELDS[rule], item);
 }
 
+/** Where a date item holds its value (concepts/dd_date_time.ts addTimeToDateItem; a bare `hour` is the time mode). */
+export const DATE_ITEM_FIELDS = ['start', 'end', 'period', 'hour'] as const;
+
 /**
  * The same question over a named field list, for a model that is not
  * class-translatable and so declares no rule (number, date — RDA-899).

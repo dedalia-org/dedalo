@@ -100,7 +100,9 @@ import {
 	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
 import {
+	DATE_ITEM_FIELDS,
 	dataItemEmptinessOf,
+	holdsNoneOf,
 	isEmptyComponentData,
 	isFieldlessValueItem,
 } from '../../resolve/data_item_emptiness.ts';
@@ -923,19 +925,41 @@ function siblingIdsByPosition(
  * positions.
  */
 /**
+ * The value fields of the models that declare no emptiness rule: `[{"number":5}]` in a
+ * number and `[{"value":"1990"}]` in a date were stored as items that say nothing (RDA-899).
+ */
+const UNSLICED_VALUE_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<
+	string,
+	readonly string[]
+>([
+	['component_number', ['value']],
+	['component_date', DATE_ITEM_FIELDS],
+]);
+
+/** "Does this item hold its content in no field `model` stores?", or null for a model that has no such law. */
+function fieldlessTestOf(model: string): ((item: unknown) => boolean) | null {
+	if (isLangSlicedModel(model)) {
+		const rule = dataItemEmptinessOf(model);
+		return (item) => isFieldlessValueItem(rule, item);
+	}
+	const fields = UNSLICED_VALUE_FIELDS.get(model);
+	return fields === undefined ? null : (item) => holdsNoneOf(fields, item);
+}
+
+/**
  * THE NO-FIELD REFUSAL (B3 review M2, owner ruling 2026-11-21): a value-carrying
- * change to a lang-sliced literal whose item holds its content in NONE of the
- * model's value fields (data_item_emptiness.ts isFieldlessValueItem) is refused,
- * never collapsed.
+ * change to a literal whose item holds its content in NONE of the model's value
+ * fields (fieldlessTestOf) is refused, never collapsed or stored as an item that
+ * says nothing.
  */
 function fieldlessValueRefusal(
 	model: string | null,
 	changedData: readonly ChangedDataItem[],
 ): string | null {
-	if (model === null || !isLangSlicedModel(model)) return null;
-	const rule = dataItemEmptinessOf(model);
+	const isFieldless = model === null ? null : fieldlessTestOf(model);
+	if (isFieldless === null) return null;
 	for (const [index, change] of changedData.entries()) {
-		const position = itemsOfChange(change).findIndex((item) => isFieldlessValueItem(rule, item));
+		const position = itemsOfChange(change).findIndex(isFieldless);
 		if (position !== -1) {
 			return `changed_data[${index}] (${change.action}) item ${position}: holds no field ${model} stores its value in`;
 		}
