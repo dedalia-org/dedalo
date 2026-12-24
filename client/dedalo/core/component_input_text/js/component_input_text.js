@@ -270,7 +270,6 @@ component_input_text.prototype.find_equal = async function(value) {
 
 	// load data
 		const api_response = await data_manager.request({
-			use_worker	: true,
 			body		: {
 				dd_api	: 'dd_core_api',
 				action	: 'read',

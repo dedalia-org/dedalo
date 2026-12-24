@@ -360,8 +360,7 @@ relation_list.prototype.build = async function(autoload=true){
 
 			tasks.push(
 				data_manager.request({
-					use_worker	: true,
-					body		: self.rqo
+					body : self.rqo
 				})
 				.then((api_response) => {
 					// a refused/failed read leaves an explicit empty state (never a count over nothing)
@@ -403,8 +402,7 @@ relation_list.prototype.build = async function(autoload=true){
 			// set the response to the self.total
 			tasks.push(
 				data_manager.request({
-					body		: rqo,
-					use_worker	: true
+					body : rqo
 				})
 				.then(function(response){
 					if(!request_failed(response)){

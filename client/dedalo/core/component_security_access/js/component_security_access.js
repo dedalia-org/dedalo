@@ -720,9 +720,6 @@ component_security_access.prototype.save_changes = async function() {
 * is never sent to the client; the server returns a structured diff object ready
 * for rendering.
 *
-* The request is dispatched through a web worker (`use_worker: true`) to avoid
-* blocking the main thread during I/O-heavy file parsing on large change sets.
-*
 * @param {string} filename - Name of the schema-changes file to parse (relative to
 *   the path known by `dd_area_maintenance_api`).
 * @returns {Promise<boolean|Object>} Resolves to `api_response.result`:
@@ -733,7 +730,6 @@ component_security_access.prototype.get_changes_data = async function(filename) 
 
 	// data_manager
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api	: 'dd_area_maintenance_api',
 			action	: 'parse_simple_schema_changes_files',

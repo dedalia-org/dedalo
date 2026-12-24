@@ -206,8 +206,7 @@ dd_grid.prototype.get_total = async function() {
 	const counted = JSON.stringify(rqo_count.sqo)
 
 	const api_count_response = await data_manager.request({
-		body		: rqo_count,
-		use_worker	: true
+		body : rqo_count
 	})
 
 	// API error case
