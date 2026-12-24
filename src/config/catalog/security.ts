@@ -527,8 +527,10 @@ SESSION_TTL_SECONDS=3600
 		typeLabel: 'int',
 		doc: `How many seconds before a session expires the client warns the user, so unsaved work
 can be committed (or the session extended — any request extends it) instead of the next
-click failing. Every authenticated response carries \`session_expires_in\`; the client
-warns once that value drops below this threshold.
+click failing. The client receives this value when the page loads, with the two limits of
+the session (\`dedalo_session_warning_seconds\`, \`dedalo_session_ttl_seconds\` and
+\`dedalo_session_absolute_expires_in\` of \`page_globals\`), and keeps the time itself: each
+answer of the server restarts its idle clock. No response carries a countdown.
 
 Default \`300\` (5 minutes). Set \`0\` to disable the warning: expiry then surfaces only
 through the re-login modal, which the client already raises on the \`auth.not_logged\` refusal (HTTP 401).

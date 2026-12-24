@@ -277,9 +277,9 @@ DEDALO_AV_FASTSTART_PATH="/usr/bin/qt-faststart"
 		typeLabel: 'int',
 		doc: `This parameter defines how many bytes of cut audiovisual fragments Dédalo keeps, per folder.
 
-Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a \`fragments\` folder beside the recording's web copy, so the next click on the same entry can be served again. These files are copies, not archival media: when a folder would hold more than this many bytes, the oldest fragments are deleted, and they are cut again the next time someone asks for them. The fragment just cut is always kept.
+Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a \`fragments\` folder beside the recording's web copy, where the browser downloads it from. Every click cuts the excerpt again, also when its file is still there. These files are copies, not archival media: when a folder would hold more than this many bytes, or more than 64 files (a fixed limit), the oldest fragments are deleted. The fragment just cut is always kept.
 
-Two gigabytes by default. Lower it on a small media volume; raise it when the same excerpts are downloaded again and again.
+Two gigabytes by default. Lower it on a small media volume. Raising it does not make a repeated download faster; it only leaves more time to finish the download of a long excerpt while others are being cut.
 
 \`\`\`bash
 DEDALO_AV_FRAGMENT_CACHE_BYTES=2147483648
@@ -761,9 +761,11 @@ DEDALO_IMAGE_FOLDER="/image"
 		type: 'number',
 		scope: 'operator',
 		default: 150,
-		heading: 'Image',
+		heading: 'PDF',
 		typeLabel: 'int',
-		doc: `This parameter defines the resolution in pixels per inch that will be used in the image compression to be apply when the images will be printed.
+		doc: `This parameter defines the density, in dots per inch, at which the first page of a PDF is rendered to make its cover image. In spite of its name, no image file uses it: the size and the resolution of an image version come from its quality.
+
+The cover is made while the person who uploaded the PDF waits. Twice the density is four times the pixels, so a higher value takes longer, and the cover of a large page can go over \`DEDALO_MAGICK_LIMIT_WIDTH\` or \`DEDALO_MAGICK_LIMIT_HEIGHT\`: the PDF is then stored without a cover.
 
 \`\`\`bash
 DEDALO_IMAGE_PRINT_DPI=150
@@ -1608,7 +1610,7 @@ The directory can be set to any path. The server needs read/write access to this
 
 The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action.
 
-On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at \`<media>/av\`. Do not use a symbolic link: the service may write only to its own directories, so every upload and every new version behind the link fails, although the files already there are still served. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as \`original\`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
+On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at \`<media>/av\`. Do not use a symbolic link: the service may write only to its own directories, so the server **refuses to start** while the media root, or a directory directly under it, is a link that leads out of them. The message names the link and where it leads: remove the link and mount that volume at the same place. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume, and there the link must belong to the account that owns the directory it leads to. The web server follows a link only when both have the same owner: a link made by \`root\` belongs to \`root\`, and every file behind it answers 403 (\`chown -h\` changes the owner of the link itself). A directory INSIDE it may not be a link (a quality such as \`original\`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
 
 A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
 

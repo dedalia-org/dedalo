@@ -401,9 +401,11 @@ Run the dry run first: it lists the same changes, media files included, and writ
 - a media file would take the name of another file, its new component is not a media component of the
   same type, or a media job is still running;
 - the records have files and the media folder is empty (its volume is not mounted);
-- a file to rename lies behind a link that leaves its media type folder, or a media folder cannot be read;
-- `move_to_portal`: a line of the file maps a component without a valid source or target. That whole entry is
-  not run.
+- a file to rename lies behind a link that leaves its media type folder, or a media folder cannot be read.
+
+`move_to_portal` runs each entry of the file on its own. An entry that maps a component without a valid source
+or target is not run, and the message names it; **the other entries are applied**. The dry run shows the same
+message: correct the file before you run it.
 
 `move_to_portal` leaves a single record as it was, and names it, when a value it would move has qualifiers
 (a dataframe) that the file does not map: add their mapping and run it again. When a field that stays has
@@ -504,9 +506,9 @@ first time takes the one its `register.json` declares.
     means when you edit a tool.
 
 !!! note "Some operations are closed by design"
-    A handful of registered methods refuse deliberately, with an explicit
-    `engine_denied` envelope naming the reason — they would write files outside
-    the engine's control. The refusal is loud and named; it is never a silent
+    A handful of registered methods refuse deliberately, with the error
+    `maintenance.widget_unavailable` (HTTP 503) naming the reason — this engine
+    has nothing for them to do. The refusal is loud and named; it is never a silent
     no-op.
 
 !!! warning "Extend a widget in its own module"

@@ -751,9 +751,11 @@ legitimately hours of work, and a deadline that killed it would be the fault, no
 
 Set it on an installation that knows its own ceiling — if nothing you hold should ever take more
 than two hours to convert, \`7200\` turns a stuck conversion into a reported one instead of a lane
-that stays busy for ever. Note that the cancellation reaches the job itself; a conversion program
-already running as a separate process finishes its own work, and the fact that it is still
-holding its lane is reported in the counters.
+that stays busy for ever. **An audio or video conversion that reaches the deadline is stopped at
+once**: nothing of it is published, the previous version stays, and starting it again gives it
+the same time. A value shorter than your longest master needs means that master never gets its
+web version. The other programs a media job starts (the image converters, the text recognition)
+run to their own end; while one does, its lane stays busy, and the counters say so.
 
 \`\`\`bash
 DEDALO_JOB_DEADLINE_MEDIA_S=0

@@ -1202,6 +1202,23 @@ test('RDA-598: a slot none of whose mains move is not moved; a collision loser k
 	expect(planTmRelocations(both, plan, stored).map((one) => one.source_tipo)).toEqual([SRC]);
 });
 
+test('RDA-1192: a refused entry of the file does not hold back the others — they are applied, and it is named', async () => {
+	await cleanExec();
+	const seeds = await seedExecRows(1);
+	try {
+		const bad = { source_tipo: 'qdp 497', target_tipo: EXEC_TGT };
+		const recorder = await executed([
+			{ ...EXEC_ITEM, components: [...EXEC_ITEM.components, bad] },
+			EXEC_ITEM,
+		]);
+		expect(recorder.errors.length).toBe(1);
+		expect(recorder.errors[0]).toContain(bad.source_tipo);
+		expect((await execSectionIds()).length).toBeGreaterThan(seeds.length);
+	} finally {
+		await cleanExec();
+	}
+}, 60_000);
+
 test('RDA-375: one bad component mapping among good ones refuses the item, by name — no partial target', async () => {
 	await cleanExec();
 	const seeds = await seedExecRows(1);

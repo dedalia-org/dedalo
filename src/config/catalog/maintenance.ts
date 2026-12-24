@@ -96,7 +96,7 @@ export const MAINTENANCE_KEYS = {
 		typeLabel: 'array',
 		doc: `This parameter defines the code servers this install offers releases from. Each entry is a JSON object with \`name\`, \`url\` and \`code\`; add entries to the array to offer mirror servers too.
 
-The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES the official Dédalo code server entry below, unless the install is declared air-gapped (\`--no-update-servers\`, or answering no to its update-server question), which writes \`[]\`. Unset or \`[]\` means no masters: the panel offers no code updates. When the installer writes \`.env\` over an existing one in the same private directory (an unfinished install, or a fresh install into a reused private directory) and is not air-gapped, it leaves a NON-EMPTY list already in the file untouched (mirrors you added survive); a \`[]\`, or a value that is not a valid JSON list, is replaced by the official entry. The list is read at boot, and so is the browser's \`connect-src\` that lets the update panel reach a master: restart the server after changing it.
+The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES the official Dédalo code server entry below, unless the install is declared air-gapped (\`--no-update-servers\`, or answering no to its update-server question), which writes \`[]\`. Unset or \`[]\` means no masters: the panel offers no code updates. When the installer writes \`.env\` over an existing one in the same private directory (an unfinished install, or a fresh install into a reused private directory) and is not air-gapped, it leaves a NON-EMPTY list already in the file untouched (mirrors you added survive); a \`[]\`, or a value that is not a valid JSON list, is replaced by the official entry. The list is read at boot: restart the server after changing it. The Dédalo server itself asks the code servers, never the browser, so it is this host that needs outbound access to them.
 
 \`url\` must be \`https://\`: an \`http://\` entry is ignored at startup (one log line), because the access \`code\` and the release archives would cross the network in clear. Plain http is accepted only for a master on this same machine (\`localhost\`, \`127.0.0.1\`, \`::1\`).
 
@@ -349,7 +349,7 @@ Each entry is a JSON object with \`name\`, \`url\` and \`code\`.
 **On an ontology server (\`IS_AN_ONTOLOGY_SERVER=true\`) this list is also the ONLY source of the access codes it accepts**: the \`code\` of every entry, whether or not the server pulls from it, plus the built-in \`localhost\` code of the *Local files* source. There is no separate server-code key (\`ONTOLOGY_SERVER_CODE\` is retired). An entry then has one of two roles:
 
 - **Code-only** (no \`tlds\`, or an empty one): it supplies an accepted code and nothing else. Nothing is pulled from it, the update panel does not offer it, and it is never refused. Set its \`url\` to the client's address (it must still be a valid \`https://\` one) and its \`code\` to the code that client presents.
-- **Provider** (with \`tlds\`): the server pulls exactly those TLDs from it (see *one source per TLD* below), and its code is accepted too. The server's own authored TLDs that no provider lists are never touched. With no provider at all, the server updates from its own export (*Local files*), as before.
+- **Provider** (with \`tlds\`): the automatic update takes exactly those TLDs from it (see *Several masters* below), and its code is accepted too. It never touches the server's own authored TLDs that no provider lists. The *Update ontology* panel does not follow \`tlds\`: it takes every ontology ticked in it. With no provider at all, the server updates from its own export (*Local files*), as before.
 
 A boot line names the code-only entries of an ontology server.
 
@@ -381,8 +381,9 @@ update downloads only from the address of the master picked in the panel. List e
 it: any ontology it offers. The automatic update that rides a code update takes the shared TLDs
 from the **first** entry, unless entries declare \`tlds\` — the shared TLDs this installation
 takes from that master (include \`matrix_dd\`, the shared value lists, in exactly one). Then only
-the declaring masters feed the automatic update, each for its list, and a TLD that no declaring
-master lists, or that two list, is refused. Entries without \`tlds\` stay available in the panel.
+the declaring masters feed the automatic update, each for its list. A TLD that two of them list is
+refused. An active TLD that none lists is **not updated**, and the run goes on: the server log and
+\`bun run update status\` name it (\`not updated: …\`). Entries without \`tlds\` stay available in the panel.
 
 \`\`\`bash
 ONTOLOGY_SERVERS=[{"name":"Dédalo","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w","tlds":["dd","rsc","ontology","ontologytype","hierarchy","lg","oh","matrix_dd"]},{"name":"Museum master","url":"https://ontology.museum.example/dedalo/core/api/v1/json/","code":"…","tlds":["mus"]}]

@@ -213,6 +213,12 @@ The value governs every connection to the main database: the engine's own, and t
 governs the semantic-search index, unless \`DEDALO_RAG_DB_SSLMODE\` gives that database a mode
 of its own.
 
+**With \`verify-ca\` or \`verify-full\`** those programs check the server's certificate
+themselves, and they do not read the authorities the engine knows: put the authority's
+certificate in \`~/.postgresql/root.crt\` of the account that runs Dédalo, or name the file in
+\`../private/.env\` with \`PGSSLROOTCERT=<file>\`. Without it every one of them fails, the
+nightly backup included ([The nightly backup](../backup.md#the-nightly-backup)).
+
 \`\`\`bash
 DB_SSLMODE=disable
 \`\`\``,

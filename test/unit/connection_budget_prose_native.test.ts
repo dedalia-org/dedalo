@@ -2,9 +2,9 @@
  * The documented CONNECTION BUDGET is the code's (review S3 of 0da7abe15f).
  *
  * `connectionsPerProcess` (src/core/db/connection_budget.ts) is the one formula;
- * the operator reads it in three places that cannot import it — the ops guide
- * (engineering/PRODUCTION.md §4) and the two pool keys' catalog text
- * (src/config/catalog/db.ts, rendered verbatim into config_db.md, which
+ * the operator reads it in places that cannot import it — the ops guide
+ * (engineering/PRODUCTION.md §4) and the catalog text of every key that does
+ * arithmetic on `DB_POOL_MAX` (rendered verbatim into the manual, which
  * config_docs_tripwire holds to the catalog). Every budget literal there is
  * judged here against the code: the formula's constant, the per-process total
  * with the catalog defaults, and the multi-process sums. A new connection class
@@ -86,6 +86,29 @@ describe('connection budget prose = connection_budget.ts', () => {
 			/a server and two runners — the installation uses at most (\d+) connections/,
 		);
 		expect(total?.[1]).toBe(String(3 * perProcess));
+	});
+
+	test('EVERY catalog text that does arithmetic on DB_POOL_MAX states this formula (RDA-1011)', () => {
+		const wrong: string[] = [];
+		const stating: string[] = [];
+		for (const [key, entry] of Object.entries(CONFIG_CATALOG)) {
+			const text = flat(('doc' in entry ? entry.doc : undefined) ?? '').replaceAll('`', '');
+			const sums = text.match(/DB_POOL_MAX(?= [×+*x] )|(?<=[×+*x] )DB_POOL_MAX/g) ?? [];
+			const right = formulaConstants(text).filter((found) => found === constant);
+			if (sums.length > 0) stating.push(key);
+			if (sums.length !== right.length) wrong.push(key);
+		}
+		expect({ stating: stating.sort(), wrong }).toEqual({
+			stating: ['DB_MAINTENANCE_POOL_MAX', 'DB_POOL_MAX', 'DEDALO_DIFFUSION_MAX_RUNNERS'],
+			wrong: [],
+		});
+	});
+
+	test('catalog DEDALO_DIFFUSION_MAX_RUNNERS: the totals with the defaults', () => {
+		const runners = catalogEntry('DEDALO_DIFFUSION_MAX_RUNNERS');
+		const text = flat(runners.doc ?? '');
+		const totals = [...text.matchAll(/\((\d+) with the defaults\)/g)].map((m) => Number(m[1]));
+		expect(totals).toEqual([perProcess, perProcess * (1 + Number(runners.default))]);
 	});
 
 	test('both entries say what the formula leaves out: the semantic index pool (RDA-1234)', () => {

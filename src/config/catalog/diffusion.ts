@@ -206,15 +206,15 @@ DEDALO_DIFFUSION_DB_USER="my_username"
 		default: undefined,
 		heading: 'Diffusion domain',
 		typeLabel: 'string',
-		doc: `This parameter would be set with the diffusion domain of our project publication, diffusion domain is the target domain or the part of diffusion ontology that will be used to get the tables and fields and the relation components in the back-end.
+		doc: `This parameter names the diffusion domain this installation publishes: the part of the diffusion ontology that says which sections are published, and to which databases, tables and fields.
 
-The definition for diffusion domain in the configuration file can set only one ontology diffusion_domain for our installation, it can have different diffusion groups or diffusion elements with different databases and tables.
+The value is the exact name of ONE \`diffusion_domain\` node, a direct child of the diffusion root (\`dd1190\`) of the ontology. It is not a tipo or a tld: \`oh1\` or \`oh\` works only if a domain has that very name. One installation has one domain; the domain can have several groups and elements, with different databases and tables.
 
 \`\`\`bash
 DEDALO_DIFFUSION_DOMAIN="default"
 \`\`\`
 
-> Any other 'section_tipo' are accepted and it can be other standard tlds used in the ontology like oh1 or ich1. If your institution has a specific tld space in the ontology, you can use your own tld into the DEDALO_DIFFUSION_DOMAIN.`,
+**A name that matches no domain publishes nothing**: no section offers the publication tool, and a deleted record that was public stays public, its withdrawal pending, until the name is corrected.`,
 	},
 	DEDALO_DIFFUSION_FILES_ROOT: {
 		type: 'string',
@@ -255,9 +255,10 @@ the scheduler will have in flight; further jobs simply wait in the queue. Defaul
 minimum \`1\`.
 
 Raise it on a machine with spare cores and database connections; each runner opens its
-own database pool, so the budget to respect is
-\`DB_POOL_MAX × (1 + DEDALO_DIFFUSION_MAX_RUNNERS)\` connections against the PostgreSQL
-server's \`max_connections\`.
+own database connections, as many as the server itself:
+\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4\` (18 with the defaults). Multiply that by
+\`1 + DEDALO_DIFFUSION_MAX_RUNNERS\` (54 with the defaults) and keep it below the PostgreSQL
+server's \`max_connections\`; with semantic search on, add what \`DB_POOL_MAX\` says it needs.
 
 \`\`\`bash
 DEDALO_DIFFUSION_MAX_RUNNERS=2

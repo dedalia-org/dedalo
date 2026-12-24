@@ -320,7 +320,9 @@ DEDALO_DATA_NOLAN="lg-nolan"
 
 DEDALO_APPLICATION_LANGS `object` (a JSON map of `lg-*` code → label)
 
-This parameter defines the languages that Dédalo will use for the data and user interface. Dédalo is a true multi-language application, any text field can be defined as translatable and this configuration define the languages that the installation will use to store and translate text data. When the user select one of those languages Dédalo will change the data showed or the user interface, so it will render all data with this new language.
+This parameter defines the languages of the user interface: the options of the interface language selector, each with the name shown for it. The texts of the interface and the names of the fields appear in the language the user selects.
+
+It does NOT open a language for the data. The languages the records are written in are `DEDALO_PROJECTS_DEFAULT_LANGS`: a language that is only in this list gives an interface in that language, and no value can be stored in it. One tool reads it too: the text recognition (OCR) of a PDF offers the languages of this list that have their recognition model installed.
 
 **Required** — the server refuses to boot without a non-empty value. The installer writes it from the working languages picked (`lg-eng` and `lg-spa` by default).
 
@@ -490,13 +492,13 @@ DEDALO_PROJECTS_DEFAULT_LANGS `array`
     the old line is kept and configures nothing. Set in the process environment (a systemd
     unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
 
-This parameter defines the languages that will use for export and publish data.
+This parameter defines the languages the installation catalogues in: the options of the data language selector, the languages a translatable field can be filled in, and the languages a text is looked for in when it is missing in the current one. They are also the languages of an export and, unless `DEDALO_DIFFUSION_LANGS` says otherwise, of the publication.
 
 **Required** — the server refuses to boot without it. The installer writes it from the working languages picked (`lg-eng`, `lg-spa` by default).
 
-This definition control the amount of languages that will be processed to export data or publish data in the publication process.
+**Removing a language closes it for cataloguing.** The texts already stored in it stay in the database, but the language leaves the selector, and a new value in it is refused (*the language is not one this installation declares*). Put the language back to open it again. The default data language (`DEDALO_DATA_LANG_DEFAULT`) and the declared equivalents (`DEDALO_LANG_EQUIVALENCES`) of a language that stays in the list are always open.
 
-When Dédalo export data or publish data, it check the languages of every field of every record to create a fixed version of the data with the language processed or his own correspondences of the main languages when the data is not available in the current language. This parameter reduce the amount languages used in those processes.
+To publish fewer languages than you catalogue in, do not shorten this list: set `DEDALO_DIFFUSION_LANGS`.
 
 ```bash
 DEDALO_PROJECTS_DEFAULT_LANGS=[ "lg-spa", "lg-cat", "lg-eng"]
@@ -876,9 +878,9 @@ DEDALO_AV_FRAGMENT_CACHE_BYTES `int`
 
 This parameter defines how many bytes of cut audiovisual fragments Dédalo keeps, per folder.
 
-Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a `fragments` folder beside the recording's web copy, so the next click on the same entry can be served again. These files are copies, not archival media: when a folder would hold more than this many bytes, the oldest fragments are deleted, and they are cut again the next time someone asks for them. The fragment just cut is always kept.
+Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a `fragments` folder beside the recording's web copy, where the browser downloads it from. Every click cuts the excerpt again, also when its file is still there. These files are copies, not archival media: when a folder would hold more than this many bytes, or more than 64 files (a fixed limit), the oldest fragments are deleted. The fragment just cut is always kept.
 
-Two gigabytes by default. Lower it on a small media volume; raise it when the same excerpts are downloaded again and again.
+Two gigabytes by default. Lower it on a small media volume. Raising it does not make a repeated download faster; it only leaves more time to finish the download of a long excerpt while others are being cut.
 
 ```bash
 DEDALO_AV_FRAGMENT_CACHE_BYTES=2147483648
@@ -1396,11 +1398,13 @@ DEDALO_IMAGE_FOLDER="/image"
 
 ---
 
-### Image
+### PDF
 
 DEDALO_IMAGE_PRINT_DPI `int`
 
-This parameter defines the resolution in pixels per inch that will be used in the image compression to be apply when the images will be printed.
+This parameter defines the density, in dots per inch, at which the first page of a PDF is rendered to make its cover image. In spite of its name, no image file uses it: the size and the resolution of an image version come from its quality.
+
+The cover is made while the person who uploaded the PDF waits. Twice the density is four times the pixels, so a higher value takes longer, and the cover of a large page can go over `DEDALO_MAGICK_LIMIT_WIDTH` or `DEDALO_MAGICK_LIMIT_HEIGHT`: the PDF is then stored without a cover.
 
 ```bash
 DEDALO_IMAGE_PRINT_DPI=150
@@ -2296,7 +2300,7 @@ The directory can be set to any path. The server needs read/write access to this
 
 The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (`image`, `av`…), which may be a volume of its own. Mount the volume and repeat the action.
 
-On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at `<media>/av`. Do not use a symbolic link: the service may write only to its own directories, so every upload and every new version behind the link fails, although the files already there are still served. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as `original`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
+On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at `<media>/av`. Do not use a symbolic link: the service may write only to its own directories, so the server **refuses to start** while the media root, or a directory directly under it, is a link that leads out of them. The message names the link and where it leads: remove the link and mount that volume at the same place. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume, and there the link must belong to the account that owns the directory it leads to. The web server follows a link only when both have the same owner: a link made by `root` belongs to `root`, and every file behind it answers 403 (`chown -h` changes the owner of the link itself). A directory INSIDE it may not be a link (a quality such as `original`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
 
 A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example `image`) and restart the server, which creates the rest.
 
@@ -2956,8 +2960,10 @@ SESSION_WARNING_SECONDS `int`
 
 How many seconds before a session expires the client warns the user, so unsaved work
 can be committed (or the session extended — any request extends it) instead of the next
-click failing. Every authenticated response carries `session_expires_in`; the client
-warns once that value drops below this threshold.
+click failing. The client receives this value when the page loads, with the two limits of
+the session (`dedalo_session_warning_seconds`, `dedalo_session_ttl_seconds` and
+`dedalo_session_absolute_expires_in` of `page_globals`), and keeps the time itself: each
+answer of the server restarts its idle clock. No response carries a countdown.
 
 Default `300` (5 minutes). Set `0` to disable the warning: expiry then surfaces only
 through the re-login modal, which the client already raises on the `auth.not_logged` refusal (HTTP 401).
@@ -4474,9 +4480,11 @@ legitimately hours of work, and a deadline that killed it would be the fault, no
 
 Set it on an installation that knows its own ceiling — if nothing you hold should ever take more
 than two hours to convert, `7200` turns a stuck conversion into a reported one instead of a lane
-that stays busy for ever. Note that the cancellation reaches the job itself; a conversion program
-already running as a separate process finishes its own work, and the fact that it is still
-holding its lane is reported in the counters.
+that stays busy for ever. **An audio or video conversion that reaches the deadline is stopped at
+once**: nothing of it is published, the previous version stays, and starting it again gives it
+the same time. A value shorter than your longest master needs means that master never gets its
+web version. The other programs a media job starts (the image converters, the text recognition)
+run to their own end; while one does, its lane stays busy, and the counters say so.
 
 ```bash
 DEDALO_JOB_DEADLINE_MEDIA_S=0
@@ -6442,7 +6450,7 @@ This parameter defines extra directories where Dédalo will look for tools, besi
 
 Tools kept outside the Dédalo directory survive an update of the code and can be versioned on their own, which is what an institution developing its own tools wants. Every entry is an object with a `path` (the directory on disk holding the tool packages) and a `url` (the address the web server publishes that directory at, because the browser loads the tool's own interface code from there). The url must be an address of THIS site — a full address pointing at another host is rejected — and serving the directory at that address is your job, not Dédalo's.
 
-The list is empty by default. The installation's own `tools/` directory is always searched first and always wins a name collision, so an additional root can never quietly replace a tool that ships with Dédalo; a root that does not exist, is not a directory, or sits in a system temporary directory is refused and reported at boot.
+The list is empty by default. The installation's own `tools/` directory is always searched first and always wins a name collision, so an additional root can never quietly replace a tool that ships with Dédalo; a root that does not exist, is not a directory, or sits in a system temporary directory is refused and reported at boot. A value that is not a JSON list configures no root, and an entry without a `path` or with a url of another site is left out: the server log names the key, the entry and the reason.
 
 ```bash
 DEDALO_ADDITIONAL_TOOLS=[{"path":"/srv/custom_tools","url":"/custom_tools"}]
@@ -6596,7 +6604,7 @@ CODE_SERVERS `array`
 
 This parameter defines the code servers this install offers releases from. Each entry is a JSON object with `name`, `url` and `code`; add entries to the array to offer mirror servers too.
 
-The installer (`sh install.sh`, or `bun run dedalo:install`) WRITES the official Dédalo code server entry below, unless the install is declared air-gapped (`--no-update-servers`, or answering no to its update-server question), which writes `[]`. Unset or `[]` means no masters: the panel offers no code updates. When the installer writes `.env` over an existing one in the same private directory (an unfinished install, or a fresh install into a reused private directory) and is not air-gapped, it leaves a NON-EMPTY list already in the file untouched (mirrors you added survive); a `[]`, or a value that is not a valid JSON list, is replaced by the official entry. The list is read at boot, and so is the browser's `connect-src` that lets the update panel reach a master: restart the server after changing it.
+The installer (`sh install.sh`, or `bun run dedalo:install`) WRITES the official Dédalo code server entry below, unless the install is declared air-gapped (`--no-update-servers`, or answering no to its update-server question), which writes `[]`. Unset or `[]` means no masters: the panel offers no code updates. When the installer writes `.env` over an existing one in the same private directory (an unfinished install, or a fresh install into a reused private directory) and is not air-gapped, it leaves a NON-EMPTY list already in the file untouched (mirrors you added survive); a `[]`, or a value that is not a valid JSON list, is replaced by the official entry. The list is read at boot: restart the server after changing it. The Dédalo server itself asks the code servers, never the browser, so it is this host that needs outbound access to them.
 
 `url` must be `https://`: an `http://` entry is ignored at startup (one log line), because the access `code` and the release archives would cross the network in clear. Plain http is accepted only for a master on this same machine (`localhost`, `127.0.0.1`, `::1`).
 
@@ -6835,7 +6843,7 @@ Each entry is a JSON object with `name`, `url` and `code`.
 **On an ontology server (`IS_AN_ONTOLOGY_SERVER=true`) this list is also the ONLY source of the access codes it accepts**: the `code` of every entry, whether or not the server pulls from it, plus the built-in `localhost` code of the *Local files* source. There is no separate server-code key (`ONTOLOGY_SERVER_CODE` is retired). An entry then has one of two roles:
 
 - **Code-only** (no `tlds`, or an empty one): it supplies an accepted code and nothing else. Nothing is pulled from it, the update panel does not offer it, and it is never refused. Set its `url` to the client's address (it must still be a valid `https://` one) and its `code` to the code that client presents.
-- **Provider** (with `tlds`): the server pulls exactly those TLDs from it (see *one source per TLD* below), and its code is accepted too. The server's own authored TLDs that no provider lists are never touched. With no provider at all, the server updates from its own export (*Local files*), as before.
+- **Provider** (with `tlds`): the automatic update takes exactly those TLDs from it (see *Several masters* below), and its code is accepted too. It never touches the server's own authored TLDs that no provider lists. The *Update ontology* panel does not follow `tlds`: it takes every ontology ticked in it. With no provider at all, the server updates from its own export (*Local files*), as before.
 
 A boot line names the code-only entries of an ontology server.
 
@@ -6867,8 +6875,9 @@ update downloads only from the address of the master picked in the panel. List e
 it: any ontology it offers. The automatic update that rides a code update takes the shared TLDs
 from the **first** entry, unless entries declare `tlds` — the shared TLDs this installation
 takes from that master (include `matrix_dd`, the shared value lists, in exactly one). Then only
-the declaring masters feed the automatic update, each for its list, and a TLD that no declaring
-master lists, or that two list, is refused. Entries without `tlds` stay available in the panel.
+the declaring masters feed the automatic update, each for its list. A TLD that two of them list is
+refused. An active TLD that none lists is **not updated**, and the run goes on: the server log and
+`bun run update status` name it (`not updated: …`). Entries without `tlds` stay available in the panel.
 
 ```bash
 ONTOLOGY_SERVERS=[{"name":"Dédalo","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w","tlds":["dd","rsc","ontology","ontologytype","hierarchy","lg","oh","matrix_dd"]},{"name":"Museum master","url":"https://ontology.museum.example/dedalo/core/api/v1/json/","code":"…","tlds":["mus"]}]
@@ -7081,15 +7090,15 @@ DEDALO_DIFFUSION_BATCH_ROWS=200
 
 DEDALO_DIFFUSION_DOMAIN `string`
 
-This parameter would be set with the diffusion domain of our project publication, diffusion domain is the target domain or the part of diffusion ontology that will be used to get the tables and fields and the relation components in the back-end.
+This parameter names the diffusion domain this installation publishes: the part of the diffusion ontology that says which sections are published, and to which databases, tables and fields.
 
-The definition for diffusion domain in the configuration file can set only one ontology diffusion_domain for our installation, it can have different diffusion groups or diffusion elements with different databases and tables.
+The value is the exact name of ONE `diffusion_domain` node, a direct child of the diffusion root (`dd1190`) of the ontology. It is not a tipo or a tld: `oh1` or `oh` works only if a domain has that very name. One installation has one domain; the domain can have several groups and elements, with different databases and tables.
 
 ```bash
 DEDALO_DIFFUSION_DOMAIN="default"
 ```
 
-> Any other 'section_tipo' are accepted and it can be other standard tlds used in the ontology like oh1 or ich1. If your institution has a specific tld space in the ontology, you can use your own tld into the DEDALO_DIFFUSION_DOMAIN.
+**A name that matches no domain publishes nothing**: no section offers the publication tool, and a deleted record that was public stays public, its withdrawal pending, until the name is corrected.
 
 *Default: (unset)*
 
@@ -7134,9 +7143,10 @@ the scheduler will have in flight; further jobs simply wait in the queue. Defaul
 minimum `1`.
 
 Raise it on a machine with spare cores and database connections; each runner opens its
-own database pool, so the budget to respect is
-`DB_POOL_MAX × (1 + DEDALO_DIFFUSION_MAX_RUNNERS)` connections against the PostgreSQL
-server's `max_connections`.
+own database connections, as many as the server itself:
+`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` (18 with the defaults). Multiply that by
+`1 + DEDALO_DIFFUSION_MAX_RUNNERS` (54 with the defaults) and keep it below the PostgreSQL
+server's `max_connections`; with semantic search on, add what `DB_POOL_MAX` says it needs.
 
 ```bash
 DEDALO_DIFFUSION_MAX_RUNNERS=2

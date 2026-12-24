@@ -168,7 +168,7 @@ Each refusal above keeps its own code and its sentence. `rate.limited` means tha
 !!! note
     The gate is section **read** (level ≥ 1) even though the action writes a file. The output is a derivative of bytes the caller may already stream in the player, and the button lives on every index row a consultation user can open — raising the bar would silently remove the capability from the users it exists for. A long clip really can take an hour, so the handler imposes no budget of its own; the producer's inactivity cap is what distinguishes slow from wedged.
 
-    The cut files are a bounded cache: a quality folder's `fragments/` holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (2 GiB by default) and 64 cuts; the oldest go first, and are cut again on their next download.
+    Every request cuts the file again, also when the same cut is still there. The folder is bounded: a quality folder's `fragments/` holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (2 GiB by default) and 64 cuts; the oldest are deleted first.
 
 ### Example request
 

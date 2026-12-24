@@ -132,7 +132,9 @@ DEDALO_DATA_NOLAN="lg-nolan"
 		heading: 'Defining application languages',
 		typeLabel: 'object',
 		typeSuffix: '(a JSON map of `lg-*` code → label)',
-		doc: `This parameter defines the languages that Dédalo will use for the data and user interface. Dédalo is a true multi-language application, any text field can be defined as translatable and this configuration define the languages that the installation will use to store and translate text data. When the user select one of those languages Dédalo will change the data showed or the user interface, so it will render all data with this new language.
+		doc: `This parameter defines the languages of the user interface: the options of the interface language selector, each with the name shown for it. The texts of the interface and the names of the fields appear in the language the user selects.
+
+It does NOT open a language for the data. The languages the records are written in are \`DEDALO_PROJECTS_DEFAULT_LANGS\`: a language that is only in this list gives an interface in that language, and no value can be stored in it. One tool reads it too: the text recognition (OCR) of a PDF offers the languages of this list that have their recognition model installed.
 
 **Required** — the server refuses to boot without a non-empty value. The installer writes it from the working languages picked (\`lg-eng\` and \`lg-spa\` by default).
 
@@ -305,13 +307,13 @@ DEDALO_STRUCTURE_LANG="lg-spa"
     the old line is kept and configures nothing. Set in the process environment (a systemd
     unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
 
-This parameter defines the languages that will use for export and publish data.
+This parameter defines the languages the installation catalogues in: the options of the data language selector, the languages a translatable field can be filled in, and the languages a text is looked for in when it is missing in the current one. They are also the languages of an export and, unless \`DEDALO_DIFFUSION_LANGS\` says otherwise, of the publication.
 
 **Required** — the server refuses to boot without it. The installer writes it from the working languages picked (\`lg-eng\`, \`lg-spa\` by default).
 
-This definition control the amount of languages that will be processed to export data or publish data in the publication process.
+**Removing a language closes it for cataloguing.** The texts already stored in it stay in the database, but the language leaves the selector, and a new value in it is refused (*the language is not one this installation declares*). Put the language back to open it again. The default data language (\`DEDALO_DATA_LANG_DEFAULT\`) and the declared equivalents (\`DEDALO_LANG_EQUIVALENCES\`) of a language that stays in the list are always open.
 
-When Dédalo export data or publish data, it check the languages of every field of every record to create a fixed version of the data with the language processed or his own correspondences of the main languages when the data is not available in the current language. This parameter reduce the amount languages used in those processes.
+To publish fewer languages than you catalogue in, do not shorten this list: set \`DEDALO_DIFFUSION_LANGS\`.
 
 \`\`\`bash
 DEDALO_PROJECTS_DEFAULT_LANGS=[ "lg-spa", "lg-cat", "lg-eng"]

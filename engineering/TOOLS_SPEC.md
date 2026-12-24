@@ -43,6 +43,7 @@ interface ToolServerModule {
   isAvailable?: (ctx) => boolean | Promise<boolean>;  // toolbar availability (PHP is_available)
   onRegister?: () => Promise<void>;            // lifecycle hooks — NEVER inside apiActions
   onRemove?: () => Promise<void>;
+  onAccountRevoked?: (userId: number) => Promise<number>; // stop the account's work in the tool's own service
 }
 interface ToolActionSpec {
   // declarative gate — see "Choosing a permission kind" below for record/tipo/record_tipo
@@ -140,8 +141,8 @@ source (this paragraph and the code block are checked, not trusted).
    additionally enforces `backgroundRunnable`;
 9. the action must DECLARE ITS JOB LANE in the module's `backgroundLanes`
    (PERF-11). Background actions no longer share one process-wide concurrency
-   cap: each spends a per-class budget (`media | transcription | rag |
-   maintenance`, `src/core/media/jobs.ts`), so an ingest queue cannot starve an
+   cap: each spends a per-class budget (the lanes of `JOB_LANES`,
+   `src/core/media/jobs.ts`), so an ingest queue cannot starve an
    operator's code update. The lane is DECLARED, never inferred from the tool or
    action name — a prefix rule silently files a new action into whatever lane its
    name resembles — and an undeclared one is refused with its own closed-registry
