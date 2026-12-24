@@ -45,6 +45,7 @@
 import { pipeline, env } from '/dedalo/lib/transformers/dist/transformers.js';
 // The block loop + marker repair + the pre-load refusals (testable without the model):
 // ../../js/block_runner.js.
+import { supports_langs } from '../../js/browser_models.js';
 import { needs_webgpu_message, run_blocks, run_precondition, stopped_at_token_limit, too_large_message } from '../../js/block_runner.js';
 
 // RC-01 (2026-07-28 audit): PIN the onnxruntime-web runtime to THIS install.
@@ -74,48 +75,48 @@ env.useBrowserCache		= true;	// a second translation must not re-download
 
 /**
  * NLLB / FLORES-200 language codes, keyed by the ISO 639-1 code dedalo_to_locale emits.
- * Covers every language Dédalo ships labels for. (v6)
+ * One entry per language of the nllb model's `langs` list (browser_models.js).
  * @type {Object<string,string>}
  */
 const NLLB_LANGS = {
-	en : 'eng_Latn',
-	es : 'spa_Latn',
-	fr : 'fra_Latn',
-	it : 'ita_Latn',
-	pt : 'por_Latn',
-	ca : 'cat_Latn',
-	de : 'deu_Latn',
-	ne : 'npi_Deva',
-	ar : 'arb_Arab',
-	el : 'ell_Grek',
-	eu : 'eus_Latn'
+	af : 'afr_Latn', ak : 'aka_Latn', am : 'amh_Ethi', ar : 'arb_Arab', as : 'asm_Beng',
+	az : 'azj_Latn', ba : 'bak_Cyrl', be : 'bel_Cyrl', bg : 'bul_Cyrl', bm : 'bam_Latn',
+	bn : 'ben_Beng', bs : 'bos_Latn', ca : 'cat_Latn', cs : 'ces_Latn', cy : 'cym_Latn',
+	da : 'dan_Latn', de : 'deu_Latn', dz : 'dzo_Tibt', el : 'ell_Grek', en : 'eng_Latn',
+	eo : 'epo_Latn', es : 'spa_Latn', et : 'est_Latn', eu : 'eus_Latn', fa : 'pes_Arab',
+	fi : 'fin_Latn', fo : 'fao_Latn', fr : 'fra_Latn', ga : 'gle_Latn', gd : 'gla_Latn',
+	gl : 'glg_Latn', gu : 'guj_Gujr', ha : 'hau_Latn', he : 'heb_Hebr', hi : 'hin_Deva',
+	hr : 'hrv_Latn', ht : 'hat_Latn', hu : 'hun_Latn', hy : 'hye_Armn', id : 'ind_Latn',
+	is : 'isl_Latn', it : 'ita_Latn', ja : 'jpn_Jpan', jv : 'jav_Latn', ka : 'kat_Geor',
+	kk : 'kaz_Cyrl', km : 'khm_Khmr', kn : 'kan_Knda', ko : 'kor_Hang', ku : 'kmr_Latn',
+	ky : 'kir_Cyrl', lb : 'ltz_Latn', li : 'lim_Latn', lo : 'lao_Laoo', lt : 'lit_Latn',
+	lv : 'lvs_Latn', mk : 'mkd_Cyrl', ml : 'mal_Mlym', mn : 'khk_Cyrl', mr : 'mar_Deva',
+	mt : 'mlt_Latn', my : 'mya_Mymr', nb : 'nob_Latn', ne : 'npi_Deva', nl : 'nld_Latn',
+	nn : 'nno_Latn', oc : 'oci_Latn', om : 'gaz_Latn', or : 'ory_Orya', pa : 'pan_Guru',
+	pl : 'pol_Latn', ps : 'pbt_Arab', pt : 'por_Latn', ro : 'ron_Latn', ru : 'rus_Cyrl',
+	sa : 'san_Deva', sc : 'srd_Latn', sd : 'snd_Arab', si : 'sin_Sinh', sk : 'slk_Latn',
+	sl : 'slv_Latn', so : 'som_Latn', sq : 'als_Latn', sr : 'srp_Cyrl', su : 'sun_Latn',
+	sv : 'swe_Latn', ta : 'tam_Taml', te : 'tel_Telu', tg : 'tgk_Cyrl', th : 'tha_Thai',
+	ti : 'tir_Ethi', tk : 'tuk_Latn', tl : 'tgl_Latn', tr : 'tur_Latn', tt : 'tat_Cyrl',
+	ug : 'uig_Arab', uk : 'ukr_Cyrl', ur : 'urd_Arab', uz : 'uzn_Latn', vi : 'vie_Latn',
+	yi : 'ydd_Hebr', zh : 'zho_Hans'
 };
 
 /**
- * English language names for the instruct model's system prompt — 'Spanish → Basque' is far
- * clearer to a general LLM than 'es → eu'. Falls back to the raw code. (v6)
- * @type {Object<string,string>}
+ * The English name of a language for the instruct model's system prompt — 'Spanish → Basque'
+ * is far clearer to a general LLM than 'es → eu'. Falls back to the raw code. (v6)
+ * @param {string} code - ISO 639-1
+ * @returns {string}
  */
-const LANG_NAMES = {
-	en : 'English', es : 'Spanish', fr : 'French', it : 'Italian', pt : 'Portuguese',
-	ca : 'Catalan', de : 'German', ne : 'Nepali', ar : 'Arabic', el : 'Greek', eu : 'Basque'
-};
+const lang_name = (code) => new Intl.DisplayNames(['en'], { type : 'language' }).of(code) || code;
 
 /**
  * MADLAD target-language codes (it encodes only the TARGET, as a <2xx> prefix; the source is
- * auto-detected). Every value was verified present in the model's vocabulary. (v6)
- * @type {Object<string,string>}
+ * auto-detected): the ISO code itself, but for the languages it names otherwise. (v6)
+ * @param {string} code - ISO 639-1, one of the madlad model's `langs`
+ * @returns {string}
  */
-const MADLAD_TARGETS = {
-	en : '<2en>', es : '<2es>', fr : '<2fr>', it : '<2it>', pt : '<2pt>', ca : '<2ca>',
-	de : '<2de>', ne : '<2ne>', ar : '<2ar>', el : '<2el>', eu : '<2eu>'
-};
-
-/**
- * ISO 639-1 codes Dédalo can emit (the keys of NLLB_LANGS).
- * @type {Set<string>}
- */
-const KNOWN_LANGS = new Set(Object.keys(NLLB_LANGS));
+const madlad_target = (code) => `<2${{ nb : 'no', tl : 'fil' }[code] || code}>`;
 
 /**
  * QWEN_SYSTEM_PROMPT
@@ -129,8 +130,8 @@ const KNOWN_LANGS = new Set(Object.keys(NLLB_LANGS));
  */
 const qwen_system_prompt = function(src, tgt) {
 
-	const source = LANG_NAMES[src] || src;
-	const target = LANG_NAMES[tgt] || tgt;
+	const source = lang_name(src);
+	const target = lang_name(tgt);
 
 	return [
 		`You are a professional translator. Translate the user's text from ${source} to ${target}.`,
@@ -185,7 +186,7 @@ const SHAPE_HANDLERS = {
 	},
 
 	seq2seq_prefix : async function(translator, text, src, tgt, generation) {
-		const output = await translator(`${MADLAD_TARGETS[tgt]} ${text}`, generation);
+		const output = await translator(`${madlad_target(tgt)} ${text}`, generation);
 		return output[0].generated_text;
 	},
 
@@ -194,32 +195,6 @@ const SHAPE_HANDLERS = {
 		const output = await translator(text, generation);
 		return output[0].translation_text;
 	}
-};
-
-/**
- * SUPPORTS_LANGS
- * Does a model cover this pair, judged from its `langs` value alone? (v6)
- *   'all'   — every language Dédalo emits;
- *   'pairs' — any distinct pair of known languages is PLAUSIBLE; whether the model exists is
- *             settled by the load (a 404 → 'unsupported_pair');
- *   Array   — an explicit ISO allow-list.
- * @param {'all'|'pairs'|string[]} langs
- * @param {string} src
- * @param {string} tgt
- * @returns {boolean}
- */
-const supports_langs = function(langs, src, tgt) {
-
-	if (langs==='all') {
-		return KNOWN_LANGS.has(src) && KNOWN_LANGS.has(tgt);
-	}
-	if (langs==='pairs') {
-		return src!==tgt && KNOWN_LANGS.has(src) && KNOWN_LANGS.has(tgt);
-	}
-	if (Array.isArray(langs)) {
-		return langs.includes(src) && langs.includes(tgt);
-	}
-	return false;
 };
 
 /**
@@ -460,7 +435,7 @@ async function translate_run(data) {
 	}
 
 	// refuse a pair the model KNOWS it cannot do, before touching the network
-	if (!supports_langs(model.langs, source_lang_code, target_lang_code)) {
+	if (!supports_langs(model, source_lang_code, target_lang_code)) {
 		soft_error(post, 'unsupported_pair', `The '${engine_name}' model does not support ${source_lang_code} → ${target_lang_code}.`);
 		return;
 	}

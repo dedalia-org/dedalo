@@ -45,6 +45,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { basename, join, resolve } from 'node:path';
+import { BROWSER_MODELS } from '../../tools/tool_lang/js/browser_models.js';
 import { resolveClientModuleOverride } from '../helpers/client_module_overrides.ts';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 import {
@@ -98,7 +99,7 @@ else {
 			build.onLoad({ filter: /.*/, namespace: 'tool-lang-model-stub' }, () => ({
 				contents:
 					'export const env = {};\n' +
-					'export const pipeline = async (task, model_id) => async (text) => [{ translation_text: await globalThis.zz_model(model_id, text) }];\n',
+					'export const pipeline = async (task, model_id) => async (input) => { const text = await globalThis.zz_model(model_id, input); return [{ translation_text: text, generated_text: text }]; };\n',
 				loader: 'js',
 			}));
 			build.onLoad({ filter: /.*/, namespace: 'tool-lang-identity-stub' }, () => ({
@@ -2685,6 +2686,7 @@ else {
 			target_entries: Entry[] = [],
 			render_class = 'text',
 			owner = create_scope({ label: 'zz_driver' }),
+			run: { source: string; model?: object } = { source: 'spa' },
 		) {
 			const saves: { id: unknown; value: Entry }[][] = [];
 			const target = {
@@ -2701,7 +2703,7 @@ else {
 			const done = B.translate_component_browser({
 				source_component: { data: { entries: values } },
 				target_component: target,
-				source_lang: 'lg-spa',
+				source_lang: `lg-${run.source}`,
 				target_lang: `lg-${lang}`,
 				device: 'wasm',
 				model: {
@@ -2711,9 +2713,10 @@ else {
 					shape: 'seq2seq_pair',
 					dtype: 'q8',
 					langs: 'pairs',
+					...run.model,
 				},
 				status_container: status,
-				json_langs: ['spa:es', 'eng:en', 'fra:fr'].map((pair) => ({
+				json_langs: ['spa:es', 'eng:en', 'fra:fr', 'zho:zh', 'bre:br', 'nob:nb'].map((pair) => ({
 					dd_lang: `lg-${pair.split(':')[0]}`,
 					locale: pair.split(':')[1],
 				})),
@@ -2731,6 +2734,30 @@ else {
 		}
 		const translate_to = (model_id: string, text: string) => `${model_id.slice(3)}:${text}`;
 		const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+		test('each model takes the languages of its own list, not the interface ones (RDA-1228)', async () => {
+			const asked: string[] = [];
+			page.zz_model = async (_model_id: string, input: string) => {
+				asked.push(input);
+				return `${input.split('> ').at(-1)}`;
+			};
+			const madlad = BROWSER_MODELS.find((model) => model.name === 'madlad');
+			const to = async (source: string, target: string, model: object) => {
+				const { done } = start(target, [{ id: 1, value: '青铜器' }], [], 'text', undefined, {
+					source,
+					model: { ...madlad, requires_webgpu: false, ...model },
+				});
+				return ((await done).value as { result?: boolean })?.result;
+			};
+			expect(await to('zho', 'eng', {})).toBe(true);
+			expect(await to('zho', 'nob', {})).toBe(true);
+			// what a configuration stored before the lists says
+			expect(await to('zho', 'eng', { langs: 'all' })).toBe(true);
+			expect(asked).toEqual(['<2en> 青铜器', '<2no> 青铜器', '<2en> 青铜器']);
+			// qwen's own table does not name Breton
+			expect(await to('zho', 'bre', { name: 'qwen', langs: 'all' })).toBe(false);
+			expect(asked.length).toBe(3);
+		});
 
 		test('two languages asked for at once: each saves its own text (RDA-919)', async () => {
 			page.zz_model = async (model_id: string, text: string) => {

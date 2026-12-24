@@ -1117,6 +1117,39 @@ describe('browser_models.js — the one code copy of the register.json model cat
 		expect(browser?.models).toEqual(structuredClone([...BROWSER_MODELS]));
 	});
 
+	test('every model names its languages: codes a Dédalo language has, and the interface ones among them (RDA-1228)', () => {
+		const rows = JSON.parse(
+			readFileSync(
+				resolve(import.meta.dir, '../../client/dedalo/core/common/js/lang.json'),
+				'utf8',
+			),
+		) as { locale: string }[];
+		const emitted = new Set(rows.map((row) => row.locale.split('-')[0]));
+		const listed = BROWSER_MODELS.filter((model) => model.langs !== 'pairs');
+		expect(listed.length).toBe(4);
+		for (const model of listed) {
+			const langs = model.langs as string[];
+			expect(Array.isArray(langs), model.name).toBe(true);
+			expect(langs.filter((code) => !emitted.has(code))).toEqual([]);
+			for (const code of [
+				'en',
+				'es',
+				'fr',
+				'it',
+				'pt',
+				'ca',
+				'de',
+				'ne',
+				'ar',
+				'el',
+				'eu',
+				'zh',
+				'ja',
+			])
+				expect(langs, model.name).toContain(code);
+		}
+	});
+
 	test('offered_by_default is a STRICT boolean: absent or true offers, anything else does not', () => {
 		const base = BROWSER_MODELS[0]!;
 		expect(is_offered({ ...base, offered_by_default: true })).toBe(true);

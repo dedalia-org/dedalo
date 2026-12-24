@@ -372,7 +372,7 @@ const get_content_data_edit = async function(self) {
 
 		// copy_to_target button
 		// manual shortcut: copies the entire source value array to the target component
-		// and saves each item individually (one save call per array entry), then refreshes
+		// in ONE save call that carries every entry, then refreshes
 		// the target component UI. Requires user confirmation when the target already has data.
 			const copy_to_target = ui.create_dom_element({
 				element_type	: 'button',
@@ -751,7 +751,7 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 					console.error('automatic_translation_browser error:', error)
 				})
 			}else{
-				// server engine: dispatch to the PHP API (e.g. babel, Google Translate);
+				// server engine: dispatch to the server API (e.g. babel);
 				// the status message is injected into automatic_translation_container by
 				// automatic_translation_server() → ui.show_message()
 				self.automatic_translation_server(translator_name, source_lang, target_lang, automatic_translation_container)

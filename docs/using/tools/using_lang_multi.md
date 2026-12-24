@@ -42,7 +42,7 @@ The tool is attached to individual **text fields** and shows as a button inline 
 | Per-column translate | The translate button in a column's own button bar: translates the source into that one language only. |
 | Overwrite / Skip non-empty | When targets already have content: overwrite them all, or only fill the empty ones. |
 
-Which engines appear depends on how your installation is configured; the engine list is shared with the single-field translator. *Google translator* may be listed, but it is not available yet: choosing it is refused.
+Which engines appear depends on how your installation is configured; the engine list is shared with the single-field translator.
 
 ## Tips and gotchas
 

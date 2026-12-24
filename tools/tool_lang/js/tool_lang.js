@@ -22,7 +22,7 @@
 /**
 * TOOL_LANG
 * Tool to translate the content of a single text component from one Dédalo language
-* to another, supporting both server-side (Babel/Google Translate) and fully
+* to another, supporting both server-side (Babel) and fully
 * client-side (a browser model — the one the operator picks among those the installation
 * offers, Qwen3 by default — via a WebGPU/WASM Web Worker) translation modes.
 *

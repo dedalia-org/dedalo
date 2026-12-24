@@ -8,7 +8,8 @@
 // input_text tipo, so it now names the generic `test52`.
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { readTranslationCatalog } from '../../scripts/lib/ai_model_register.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { pinnedRevision } from '../../src/core/model_store/model_pins.ts';
@@ -121,6 +122,24 @@ describe('translation helpers', () => {
 		expect(resolveTranslationProvider('babel').provider).not.toBeNull();
 		expect(resolveTranslationProvider('browser_transformer').provider).toBeNull();
 		expect(resolveTranslationProvider('google_translation').error).toContain('not implemented');
+	});
+	test('every server engine the register offers can translate: none is always refused (RDA-1231)', () => {
+		const { misc } = JSON.parse(
+			readFileSync(resolve(import.meta.dir, '../../tools/tool_lang/register.json'), 'utf8'),
+		) as {
+			misc: Record<
+				string,
+				{ value: { translator_engine: { value: { name: string; type: string }[] } } }[]
+			>;
+		};
+		for (const slot of ['dd999', 'dd1633']) {
+			const servers = (misc[slot]?.[0]?.value.translator_engine.value ?? []).filter(
+				(engine) => engine.type === 'server',
+			);
+			expect(servers.length).toBeGreaterThan(0);
+			for (const { name } of servers)
+				expect(resolveTranslationProvider(name).provider, `${slot} ${name}`).not.toBeNull();
+		}
 	});
 	test('resolveTranslatorConfig finds the engine entry by name', () => {
 		const toolConfig = {

@@ -161,7 +161,9 @@ describe.if(hasPhpCredentials())(
 					// the frozen list predates the contract. Assert the frozen side IS
 					// the pre-change shape and the TS side IS the WC shape (engine
 					// name/type order pinned; `models` is per-install config, absent
-					// from the register default), then compare the rest.
+					// from the register default), then compare the rest. google_translation
+					// left the default list on 2026-12-24 (owner ruling, the entry's
+					// addendum): the engine always refused it.
 					type Engine = { name?: unknown; type?: unknown; label?: unknown; models?: unknown };
 					const slot = (ctx: Record<string, unknown>): { value: Engine[] } =>
 						(ctx.config as { translator_engine: { value: Engine[] } }).translator_engine;
@@ -173,8 +175,14 @@ describe.if(hasPhpCredentials())(
 					] as Engine[]);
 					expect(tsEngines.map((e) => [e.name, e.type])).toEqual([
 						['babel', 'server'],
-						['google_translation', 'server'],
 						['browser_transformer', 'browser'],
+					]);
+					// Babel keeps the frozen label; every browser model says which languages
+					// it covers (RDA-1228: 'all' offered pairs the model cannot do).
+					expect(tsEngines[0]?.label).toBe(phpEngines[0]?.label);
+					const models = (tsEngines[1]?.models ?? []) as { langs?: unknown }[];
+					expect(models.filter((m) => !Array.isArray(m.langs)).map((m) => m.langs)).toEqual([
+						'pairs',
 					]);
 					for (const engine of tsEngines) {
 						expect(typeof engine.label).toBe('string');
