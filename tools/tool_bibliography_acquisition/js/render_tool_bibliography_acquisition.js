@@ -264,14 +264,25 @@ const get_content_data = (self) => {
 		parent: html_upload_row,
 	});
 	let selected_html = null;
+	// Whether the chosen file was already previewed: a URL typed after that is the
+	// next source to read, and the old file must not answer for it (RDA-909).
+	let html_previewed = false;
+	url_input.addEventListener('input', () => {
+		if (!html_previewed) return;
+		selected_html = null;
+		html_previewed = false;
+		html_file_input.value = '';
+	});
 	html_file_input.addEventListener('change', () => {
 		const file = html_file_input.files && html_file_input.files[0];
-		if (!file) {
-			selected_html = null;
-			return;
-		}
+		// never the PREVIOUS file while this one loads
+		selected_html = null;
+		html_previewed = false;
+		if (!file) return;
 		const reader = new FileReader();
 		reader.onload = () => {
+			// a later choice replaced this one while it was read
+			if (html_file_input.files[0] !== file) return;
 			selected_html = typeof reader.result === 'string' ? reader.result : null;
 		};
 		reader.onerror = () => {
@@ -1250,6 +1261,7 @@ const get_content_data = (self) => {
 						result_container.appendChild(render_error(response.error));
 						return;
 					}
+					html_previewed = true;
 					const data = response_data(response);
 					const publications = Array.isArray(data.publications) ? data.publications : [];
 					result_container.appendChild(

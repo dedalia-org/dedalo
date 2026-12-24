@@ -61,12 +61,17 @@ it, its button opens in a **modal** (not a separate window).
    field — the URL field is still required, since it tells the tool which parser to use and is part
    of the Auction's dedup key. The tool tries to read the page's own URL out of the saved file
    (`<link rel="canonical">`, `og:url`, or `<base href>`) and fills the field for you when it finds
-   one.
+   one, and again when you choose another file; an address you typed yourself is never changed. The
+   page must be the one the URL names: Preview refuses a page saved from another sale or another
+   lot, so its lots are never linked to the wrong Auction. A saved file is **one page**: for a sale
+   of several pages, save and import each of them.
 4. **Click Preview.** A pasted URL runs as a background job (live fetch, possibly several pages); an
    uploaded HTML file is parsed instantly, nothing fetched. Either way you get:
    - the detected **Auction** (house and number), and whether it will **link** to an existing
      record or a **new** one will be created. Every lot of one sale links to the same Auction;
-   - a message when the listing has more pages than the tool reads, with how many were left out;
+   - a message when the listing has more pages than were read, with how many were left out: the
+     pages past the tool's limit for a pasted URL, all the other pages for a saved file (when the
+     page itself says how many there are);
    - when there is an auction house name, a **Company** picker — search for the real Entity record
      it should link to, or create a new one. It runs an automatic search as soon as the list
      appears, and preselects an exact name match when it finds one. Only your latest search

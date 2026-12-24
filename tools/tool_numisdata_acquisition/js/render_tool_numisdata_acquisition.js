@@ -383,22 +383,41 @@ const get_content_data = (self) => {
 		parent: html_upload_row,
 	});
 	let selected_html = null;
+	// The URL this tool wrote into the field from a saved page, and whether that
+	// page was already previewed (RDA-909: the first page's URL stayed in the
+	// field and the second page was imported under it).
+	let filled_url = '';
+	let html_previewed = false;
+	// Writes the page's own URL; '' when it gives none. A URL the operator typed
+	// is left alone — the server refuses a page that is not the one it names.
+	const fill_url = (detected_url) => {
+		const typed = url_input.value.trim();
+		if (typed !== '' && typed !== filled_url) return;
+		filled_url = detected_url || '';
+		url_input.value = filled_url;
+	};
+	const drop_html = () => {
+		selected_html = null;
+		html_previewed = false;
+		html_file_input.value = '';
+	};
+	// A URL typed after the page was previewed is the next page to read: the old
+	// file must not answer for it.
+	url_input.addEventListener('input', () => {
+		if (html_previewed) drop_html();
+	});
 	html_file_input.addEventListener('change', () => {
 		const file = html_file_input.files && html_file_input.files[0];
-		if (!file) {
-			selected_html = null;
-			return;
-		}
+		// never the PREVIOUS page while this one loads
+		selected_html = null;
+		html_previewed = false;
+		if (!file) return;
 		const reader = new FileReader();
 		reader.onload = () => {
+			// a later choice replaced this one while it was read
+			if (html_file_input.files[0] !== file) return;
 			selected_html = typeof reader.result === 'string' ? reader.result : null;
-			// Only fills an EMPTY url_input — never overwrites what's already typed.
-			if (selected_html && url_input.value.trim() === '') {
-				const detected_url = detect_url_from_html(selected_html);
-				if (detected_url) {
-					url_input.value = detected_url;
-				}
-			}
+			if (selected_html) fill_url(detect_url_from_html(selected_html));
 		};
 		reader.onerror = () => {
 			selected_html = null;
@@ -1526,6 +1545,7 @@ const get_content_data = (self) => {
 						result_container.appendChild(render_error(response.error));
 						return;
 					}
+					html_previewed = true;
 					const data = response_data(response);
 					const lots = Array.isArray(data.lots) ? data.lots : [];
 					result_container.appendChild(
@@ -1534,6 +1554,7 @@ const get_content_data = (self) => {
 							data.auction_status || null,
 							lots,
 							data.lots_truncated_by || 0,
+							data.pages_left_out || 0,
 						),
 					);
 				})

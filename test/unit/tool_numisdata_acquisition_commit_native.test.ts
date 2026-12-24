@@ -841,6 +841,92 @@ describe('RDA-071: one sale is one Auction, from its listing page and from its l
 	}, 60000);
 });
 
+describe('RDA-909: a saved page is imported under its own sale, or refused', () => {
+	const urlOf = (sale: string) => `https://www.numisbids.com/sale/${sale}`;
+	/** A page of `sale` with one lot; `head` its own address, `rest` its pager. */
+	const pageOf = (sale: string, head = '', rest = '') =>
+		`<html><head>${head}</head><body><div class="salestatus"><div class="text"><span class="name">Zz House</span><b>Zz ${sale}</b> 9 Jul 2024</div></div><div class="browse"><div class="browsetext-top"><div class="left"><div class="lot"><a href="${urlOf(sale)}/lot/1">Lot 1</a></div></div></div><div class="browsetext"><div class="summary"><a>Denarius</a></div></div><button class="watchlot" data-lotid="${sale}1"></button></div>${rest}</body></html>`;
+	const canonical = (url: string) => `<link rel="canonical" href="${url}">`;
+	const refusal = (url: string, html: string) =>
+		act('preview_html', { url, html }).then(
+			() => null,
+			(error: unknown) => toErrorBody(toDedaloError(error)).code,
+		);
+	interface Preview {
+		auction: Record<string, unknown>;
+		lots: Record<string, unknown>[];
+		pages_left_out: number;
+	}
+
+	test('(m) the page of one sale under the URL of another is refused, by its lots or by its own address', async () => {
+		expect(await refusal(urlOf('9401'), pageOf('9402'))).toBe('request.invalid_options');
+		const lotless = (url: string) => `<html><head>${canonical(url)}</head><body></body></html>`;
+		expect(await refusal(urlOf('9401'), lotless(urlOf('9402')))).toBe('request.invalid_options');
+		expect(await refusal(`${urlOf('9401')}/lot/1`, lotless(`${urlOf('9401')}/lot/2`))).toBe(
+			'request.invalid_options',
+		);
+		expect(
+			await refusal(urlOf('9401'), lotless('https://www.biddr.com/auctions/zz/browse?a=9401')),
+		).toBe('request.invalid_options');
+	});
+
+	test('(n) the page of the URL is read, whatever tracking its own address carries', async () => {
+		for (const head of ['', canonical(`${urlOf('9401')}?pg=1`), canonical('https://zz.example/')]) {
+			expect(await refusal(urlOf('9401'), pageOf('9401', head))).toBeNull();
+		}
+		expect(
+			await refusal(`${urlOf('9401')}/lot/1`, pageOf('9401', canonical(urlOf('9401')))),
+		).toBeNull();
+	});
+
+	test('(n2) aureo: padding, sessions and languages name one auction; another number is refused', async () => {
+		const page = (id: string) =>
+			`<div class="card lot-item"><div class="row my-0 small"><div class="col-4">Lot 1</div><div class="col-4"></div><div class="col-4"></div></div><div class="item-thumb"><a data-auction="${id}" data-numcatalog="1"></a></div></div>`;
+		const aureo = (path: string, id: string) => refusal(`https://www.aureo.com/${path}`, page(id));
+		expect(await aureo('en/subasta/466', '0466')).toBeNull();
+		expect(await aureo('en/subasta/0200', '0200-1')).toBeNull();
+		expect(await aureo('es/subasta/0200-2', '0200-1')).toBeNull();
+		expect(await aureo('en/subasta/0466', '0467')).toBe('request.invalid_options');
+		expect(await aureo('es/subasta/0466', '0467')).toBe('request.invalid_options');
+	});
+
+	test('(o) commit: a lot of another sale is refused whole; the batch goes on', async () => {
+		const own = await act<Preview>('preview_html', { url: urlOf('9401'), html: pageOf('9401') });
+		const other = await act<Preview>('preview_html', { url: urlOf('9402'), html: pageOf('9402') });
+		const [foreign, kept] = await commit({
+			auction: own.auction,
+			lots: [...other.lots, ...own.lots],
+		});
+		expect([(foreign?.error as { code?: string } | null)?.code, foreign?.section_id]).toEqual([
+			'request.invalid_options',
+			null,
+		]);
+		expect([kept?.error, kept?.skipped]).toEqual([null, false]);
+		const [again] = await commit({ auction: other.auction, lots: other.lots });
+		expect([again?.error, again?.skipped]).toEqual([null, false]);
+		expect(again?.auction_section_id).not.toBe(kept?.auction_section_id as number);
+	}, 120000);
+
+	test('(p) one saved page of a longer listing says how many pages it is not (RDA-1420)', async () => {
+		const leftOut = async (url: string, html: string) =>
+			(await act<Preview>('preview_html', { url, html })).pages_left_out;
+		expect(await leftOut(urlOf('9401'), pageOf('9401', '', 'Page 1 of 21'))).toBe(20);
+		expect(await leftOut(urlOf('9401'), pageOf('9401'))).toBe(0);
+		expect(
+			await leftOut(
+				'https://www.biddr.com/auctions/zz/browse?a=9403',
+				'<select class="pagination-1"><option>1</option><option>7</option></select>',
+			),
+		).toBe(6);
+		const jesusvico = '<h1>Subasta</h1><a href="?page=3">3</a>';
+		expect(await leftOut('https://www.jesusvico.com/en/subastas/I9404', jesusvico)).toBe(2);
+		expect(await leftOut('https://www.jesusvico.com/en/lot/I9404-1-1/5-1-zz', jesusvico)).toBe(0);
+		const aureo =
+			'<a id="viewall" data-from="1" data-to="9"><span class="badge badge-light">1</span></a>';
+		expect(await leftOut('https://www.aureo.com/es/subasta/9405', aureo)).toBe(1);
+	});
+});
+
 describe('RDA-335: a saved page is read, or refused with a sentence, for every source', () => {
 	for (const url of [
 		'https://www.jesusvico.com/en/subastas/I9072',

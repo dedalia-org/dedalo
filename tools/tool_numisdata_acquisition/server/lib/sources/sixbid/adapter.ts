@@ -48,6 +48,10 @@ export const sixbidAdapter: SourceAdapter = {
 		);
 	},
 
+	saleOfUrl: (rawUrl) => parseSixbidUrl(rawUrl)?.auctionId ?? null,
+	// Its saved pages are refused (sixbidJson): nothing here states a page count.
+	otherPages: () => 0,
+
 	acquire() {
 		throw new DedaloError('tool.unsupported_target', {
 			publicMessage:

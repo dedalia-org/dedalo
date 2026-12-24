@@ -48,6 +48,18 @@ export function parseAureoAuctionId(rawUrl: string): string | null {
 	}
 }
 
+/**
+ * The auction NUMBER an aureo.com address names, in any language of the site. "0466" and "466" are
+ * one auction, and so are the sessions "0200-1" and "0200-2": a listing of the auction holds the
+ * lots of all of them, and they share one Auction record (its number comes from the page).
+ */
+export function aureoSaleOfUrl(rawUrl: string): string | null {
+	const url = URL.parse(rawUrl);
+	if (url === null || !/(^|\.)aureo\.com$/i.test(url.hostname)) return null;
+	const number = url.pathname.match(/^\/[a-z]{2}\/subasta\/(\d{1,12})(?:-\d{1,12})?\/?$/i)?.[1];
+	return number === undefined ? null : String(Number(number));
+}
+
 /** GET against a public aureo.com page, through the harvesting door. */
 async function fetchAureoPage(
 	url: string,
@@ -138,19 +150,28 @@ async function fetchAureoAuctionRange(
 	if (from === undefined || to === undefined) {
 		throw unsupportedPageError();
 	}
-	const badgeCount = page.html
-		.slice(viewAllIdx, viewAllIdx + 400)
-		.match(/badge-light">(\d+)</)?.[1];
-	return {
-		from,
-		to,
-		totalLots: badgeCount !== undefined ? Number.parseInt(badgeCount, 10) : null,
-	};
+	return { from, to, totalLots: totalLotsBadge(page.html, viewAllIdx) };
 }
 
 /** True once a loaditems.php response has no "LOAD MORE LOTS" button - the last page for that query. */
 function hasMorePages(html: string): boolean {
 	return /loadmore/.test(html);
+}
+
+/**
+ * The lot pages a saved auction page does not hold: its "view all" badge states the auction's lot
+ * total (the page grows as its reader loads more lots, so its own lots are counted, not its pages).
+ */
+export function aureoOtherPages(html: string, lotCount: number): number {
+	const viewAllIdx = html.indexOf('id="viewall"');
+	const total = viewAllIdx === -1 ? null : totalLotsBadge(html, viewAllIdx);
+	return Math.ceil(Math.max(0, (total ?? 0) - lotCount) / LOTS_PER_PAGE);
+}
+
+/** The lot total of the "view all" control starting at `viewAllIdx`, or null when it states none. */
+function totalLotsBadge(html: string, viewAllIdx: number): number | null {
+	const badge = html.slice(viewAllIdx, viewAllIdx + 400).match(/badge-light">(\d+)</)?.[1];
+	return badge === undefined ? null : Number.parseInt(badge, 10);
 }
 
 function baseAureoParams(auctionId: string, from: string, to: string): Record<string, string> {

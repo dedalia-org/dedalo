@@ -57,6 +57,7 @@ import {
 } from '../../../src/core/tools/module.ts';
 import { saleOfLotUrl } from './lib/acquisition/keys.ts';
 import { acquireDedupLock } from './lib/acquisition/lock.ts';
+import { isLotUrl, isPageOfAnotherSale, namesAnotherSale } from './lib/acquisition/page_sale.ts';
 import { acquisitionHarvestDeps, acquisitionTargets as T } from './lib/domain/targets.ts';
 import { findCatalogueCode, findMetrologyStart } from './lib/extraction/parser-utils.ts';
 import { aureoAdapter } from './lib/sources/aureo/adapter.ts';
@@ -247,7 +248,11 @@ function assertPreviewHtmlSize(html: string): void {
  * never written to disk.
  *
  * Single-page only — no live fetch here to drive a pagination walk, so a
- * multi-page sale needs one preview_html call per page.
+ * multi-page sale needs one preview_html call per page: `pages_left_out` is
+ * how many others the page says its listing has.
+ *
+ * The page must be the one `url` names (page_sale.ts): the sale is read from
+ * the URL and the lots from the page.
  */
 async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
@@ -275,6 +280,13 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const page: RawSource = { html, finalUrl: url, httpStatus: 200, contentType: 'text/html' };
 	const auction = adapter.parseAuction(page, url);
 	const foundLots = adapter.parseLots(page, url);
+	if (isPageOfAnotherSale(adapter, ADAPTERS, url, html, foundLots)) {
+		throw new DedaloError('request.invalid_options', {
+			message: `preview_html: the page is not the one ${url} names.`,
+			publicMessage:
+				'The saved page is not from the sale of this URL. Paste the address of the saved page, or choose the file saved from this URL.',
+		});
+	}
 	const lots = foundLots.slice(0, MAX_LOTS);
 
 	const auctionHouse = auction.auctionHouse?.trim() ?? '';
@@ -290,6 +302,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 			lots,
 			auction_status: auctionStatus,
 			lots_truncated_by: foundLots.length - lots.length,
+			pages_left_out: isLotUrl(adapter, url) ? 0 : adapter.otherPages(page, foundLots.length),
 		},
 		{ requestId: toolRequestId(context) },
 	);
@@ -1868,8 +1881,10 @@ function ambiguousLotUrlKeys(
 
 /** Each lot's canonical URL key for this batch (index-aligned with `lots`; null = no URL key):
  * canonicalLotUrlKey, minus the keys ambiguousLotUrlKeys finds. */
-function batchLotUrlKeys(lots: readonly unknown[], sourceDomain: string): (string | null)[] {
-	const adapter = ADAPTERS.find((candidate) => candidate.sourceDomain === sourceDomain);
+function batchLotUrlKeys(
+	lots: readonly unknown[],
+	adapter: SourceAdapter | undefined,
+): (string | null)[] {
 	const keys = lots.map((lot) =>
 		lot !== null && typeof lot === 'object'
 			? canonicalLotUrlKey(adapter, lot as Record<string, unknown>)
@@ -1885,6 +1900,60 @@ function batchLotUrlKeys(lots: readonly unknown[], sourceDomain: string): (strin
 	});
 	const ambiguous = ambiguousLotUrlKeys(keyed);
 	return keys.map((key) => (key !== null && !ambiguous.has(key) ? key : null));
+}
+
+/**
+ * A lot whose own address names another sale than the batch's is refused whole, before anything is
+ * written (RDA-909): created here it would be linked to the wrong Auction, and created without one
+ * it would be skipped as "already imported" when its own sale is. A search batch names no sale: its
+ * lots carry their own (searchLotSale).
+ */
+function assertLotOfBatchSale(
+	adapter: SourceAdapter | undefined,
+	batchUrl: unknown,
+	lot: Record<string, unknown>,
+): void {
+	if (adapter === undefined || typeof batchUrl !== 'string') return;
+	if (!namesAnotherSale(adapter, batchUrl, lot.sourceUrl)) return;
+	throw new DedaloError('request.invalid_options', {
+		message: `commit_lots: lot ${String(lot.sourceUrl)} is not of the sale ${batchUrl}.`,
+		publicMessage: 'This lot belongs to another sale. Preview that sale and import it from there.',
+	});
+}
+
+/**
+ * The client's picker resolution for the batch's OWN auction house (search
+ * → confirm existing / create new — never a bare string). A missing or
+ * malformed selection falls back to the same auto-resolve-by-name the
+ * biddr/sixbid per-lot override uses, rather than hard-failing a commit
+ * whose picker search hadn't finished — still a real relation either way.
+ */
+async function batchCompanySelection(
+	context: CommitContext,
+	auctionHouse: string,
+): Promise<CompanySelection> {
+	const rawSelection = context.options.company_selection;
+	const s =
+		rawSelection !== null && typeof rawSelection === 'object'
+			? (rawSelection as Record<string, unknown>)
+			: null;
+	const candidateEntityId = await readableCompanyEntityId(
+		T().entitySection,
+		s?.section_id,
+		context.principal,
+	);
+	if (candidateEntityId !== null) {
+		return { sectionId: candidateEntityId };
+	}
+	if (s !== null && s.create === true && typeof s.name === 'string' && s.name.trim() !== '') {
+		return { create: true, name: s.name.trim() };
+	}
+	if (auctionHouse !== '') {
+		return resolveCompanySelectionByName(auctionHouse, context);
+	}
+	// No company info in the batch's own auction at all — commitOneLot's
+	// `effectiveAuctionHouse !== ''` guard means this value is never read.
+	return { create: true, name: '' };
 }
 
 /**
@@ -1922,42 +1991,11 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 		typeof a?.title === 'string' && a.title.trim() !== '' ? a.title.trim() : null;
 	const auctionSourceDomain = typeof a?.sourceDomain === 'string' ? a.sourceDomain : '';
 
-	// The client's picker resolution for the batch's OWN auction house (search
-	// → confirm existing / create new — never a bare string). A missing or
-	// malformed selection falls back to the same auto-resolve-by-name the
-	// biddr/sixbid per-lot override uses, rather than hard-failing a commit
-	// whose picker search hadn't finished — still a real relation either way.
-	const rawSelection = context.options.company_selection;
-	const s =
-		rawSelection !== null && typeof rawSelection === 'object'
-			? (rawSelection as Record<string, unknown>)
-			: null;
-	const candidateEntityId = await readableCompanyEntityId(
-		T().entitySection,
-		s?.section_id,
-		context.principal,
-	);
-	let companySelection: CompanySelection;
-	if (candidateEntityId !== null) {
-		companySelection = { sectionId: candidateEntityId };
-	} else if (
-		s !== null &&
-		s.create === true &&
-		typeof s.name === 'string' &&
-		s.name.trim() !== ''
-	) {
-		companySelection = { create: true, name: s.name.trim() };
-	} else if (auctionHouse !== '') {
-		companySelection = await resolveCompanySelectionByName(auctionHouse, context);
-	} else {
-		// No company info in the batch's own auction at all — commitOneLot's
-		// `effectiveAuctionHouse !== ''` guard means this value is never read.
-		companySelection = { create: true, name: '' };
-	}
-
+	const companySelection = await batchCompanySelection(context, auctionHouse);
 	const auctionCache = new Map<string, ResolvedAuction>();
 	const catalogueIndex = await loadCatalogueIndex(context);
-	const lotUrlKeys = batchLotUrlKeys(lots, auctionSourceDomain);
+	const adapter = ADAPTERS.find((candidate) => candidate.sourceDomain === auctionSourceDomain);
+	const lotUrlKeys = batchLotUrlKeys(lots, adapter);
 	const results: CommitOneLotResult[] = [];
 	let counter = 0;
 	let stopped = false;
@@ -2000,6 +2038,7 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 				// every lot already committed goes unreported and gets duplicated on
 				// retry (review item C1).
 				try {
+					assertLotOfBatchSale(adapter, a?.sourceUrl, l);
 					results.push(
 						await commitOneLot(
 							run,

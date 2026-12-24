@@ -42,3 +42,21 @@
   (`auction_section_id: null`).
 - **Records already stored:** unchanged; an Auction whose code is a title is not matched any more.
 - **Gate reconciliation:** `tool_numisdata_acquisition_commit_native.test.ts` (l).
+
+## Addendum 2026-12-24 (RDA-909, RDA-1420) — a saved page is the page its URL names, and says when it is not the whole sale
+
+- **Shape before:** `preview_html` read the sale from `url` and the lots from `html` without comparing
+  them, so the page of sale B sent with the URL of sale A gave lots of B under the Auction of A. It
+  answered no `pages_left_out`: page 1 of 21 read as the whole sale.
+- **Shape after:** `preview_html` refuses (`request.invalid_options`) a page whose own address
+  (canonical link, `og:url`) is another source's, another sale's or another lot's, or whose lots all
+  name another sale. A page that names no sale is read as before. It answers `pages_left_out`: the
+  other pages the page states its listing has (0 when it states none, and for a lot's page).
+  `commit_lots` refuses, lot by lot (`results[].error`, nothing written), a lot whose own URL names
+  another sale than `auction.sourceUrl`; the rest of the batch goes on. An aureo auction is one sale whatever
+  the zero padding, the session (`0200-1`) or the language of its address.
+- **Records already stored:** unchanged.
+- **Client:** choosing a file replaces a URL the tool itself filled in; the notice is drawn for a
+  saved page too.
+- **Gate reconciliation:** `tool_numisdata_acquisition_commit_native.test.ts` (m–p),
+  `client/dedalo/test/client/js/test_tool_numisdata_acquisition.js`.

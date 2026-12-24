@@ -78,14 +78,22 @@ Key behaviours to know:
    networks) or that serves a bot-challenge page instead of the real one. Takes `options.url` **and**
    `options.html` — HTML the operator's own browser already retrieved, parsed in memory and never
    written to disk. Single-page only (no live fetch here to drive a pagination walk — a multi-page
-   auction needs one call per page). Still validates the URL is `https://` even though nothing is
+   auction needs one call per page): `pages_left_out` is how many OTHER pages the page itself states
+   (`SourceAdapter.otherPages`; 0 when it states none, and for a lot's page). The sale is read from
+   `url` and the house, title and lots from the page, so the two must agree
+   (`server/lib/acquisition/page_sale.ts`): a page whose own address (canonical link, `og:url`) is
+   another source's, another sale's or another lot's, or whose lots all name another sale, is refused
+   (`request.invalid_options`); a page that names no sale is read. For aureo the sale is the auction
+   number: `0466` and `466`, and the sessions `0200-1` and `0200-2`, are one. Still validates the URL is `https://` even though nothing is
    fetched, and runs the same `checkExistingAuctionStatus` lookup as `preview_url`.
 3. **`commit_lots(context)`.** Reads `options.lots` (the curated array from a preview response,
    `MAX_LOTS`-capped, refusing a larger batch outright rather than silently trimming a write action),
    `options.auction` (the batch's `ExtractedAuction`, unmodified from preview), and
    `options.company_selection` (the operator's picker choice — `{section_id}` for an existing Entity
    or `{create: true, name}` for a new one; a missing/malformed selection falls back to an automatic
-   exact-name match-or-create). For each kept lot, `commitOneLot`:
+   exact-name match-or-create). A lot whose own URL names another sale than `auction.sourceUrl` is
+   refused before anything of it is written (its `results[].error`); the rest of the batch goes on.
+   For each other kept lot, `commitOneLot`:
    - resolves the lot's **effective** auction info — the batch's own auction, UNLESS the lot carries
      its own `category` field shaped `"<House>, <Auction title>"` (Biddr/sixbid search-batch results
      only, detected by the sentinel `auctionHouse === 'Multiple auction houses'` the two search
@@ -191,7 +199,8 @@ a separate window like the import tools).
 `get_content_data` (`render_tool_numisdata_acquisition.js`) builds a URL input + Preview button, an
 HTML-file upload fallback (read client-side via `FileReader`, never written to disk; it also tries to
 auto-detect the saved page's own URL from `<link rel="canonical">`, `og:url`, or `<base href>` and
-fills the URL field when it's still empty), and a result container. Clicking **Preview**:
+fills the URL field when it is empty or still holds the URL of the file chosen before — never over one
+the operator typed; typing a URL after a file was previewed drops that file), and a result container. Clicking **Preview**:
 
 - with no uploaded file, dispatches `preview_url` as a background job and drives it through
   `stream_background_job` — `data_manager.request_stream` + `render_stream` against
