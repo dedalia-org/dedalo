@@ -27,9 +27,6 @@ Use it when: you are ordering and grouping numismatic objects and marking origin
   - `numisdata157` (discard/status component) — an `update` to `{ section_id: 1, section_tipo: 'numisdata341' }` for an original, or `{ section_id: 2, section_tipo: 'numisdata341' }` for a copy (section_id `1`/`2` of `numisdata341` are the original/copy code values).
   - `numisdata55` (equivalents, `component_relation_related`) — one `insert` per selected copy on each **original**. The stored links are never replaced (the mosaic does not show them; the save door leaves out a copy already linked), and with no copy selected nothing is written here.
 
-!!! note "Developer caveats in the current client"
-    One known issue is flagged in the source and left as-is: a persistent `window_bur_` vs `window_blur_` event-name typo means one portal-refresh subscription never fires. It does not break the primary drop/order/original-copy flow.
-
 ## Actions & options
 
 `tool_numisdata_order_coins` has **no API actions** — it is UI-only.
