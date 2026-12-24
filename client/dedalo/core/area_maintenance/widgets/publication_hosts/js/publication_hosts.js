@@ -67,7 +67,7 @@ export const PUBLICATION_HOST_ACTIONS = Object.freeze([
  * ACTION_TIMEOUT_MS
  * The client deadline for every action, apply_rules, push_apis and reconcile_media_copy
  * included. A first push of a
- * release can run far longer (v2 deps build, up to 15 min per agent install),
+ * release can run far longer (v2 deps build, up to 25 min per agent install),
  * but the server never holds the request that long: Bun cuts a silent
  * connection at SERVER_IDLE_TIMEOUT_S (at most 255 s), so push_apis answers
  * within min(60 s, half that) — `running: true` when the round goes on

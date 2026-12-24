@@ -7,7 +7,10 @@
  * unit was stopped at 300 s below its own worst case (385 s).
  */
 import { describe, expect, test } from 'bun:test';
-import { RULES_WAIT_MAX_MS } from '../../client/dedalo/core/area_maintenance/widgets/publication_hosts/js/push_wait.js';
+import {
+	PUSH_WAIT_MAX_MS,
+	RULES_WAIT_MAX_MS,
+} from '../../client/dedalo/core/area_maintenance/widgets/publication_hosts/js/push_wait.js';
 import {
 	ACTIVE_CHECK_TIMEOUT_MS,
 	COMMAND_TIMEOUT_MS,
@@ -26,6 +29,7 @@ import {
 	mediaBodyMs,
 } from '../../publication/host_agent/src/util/body.ts';
 import { AGENT_TIMEOUTS_MS } from '../../src/core/publication_host/agent_client.ts';
+import { V2_DEPS_INSTALL_TIMEOUT_MS } from '../../src/core/publication_host/api_bundles.ts';
 import {
 	AGENT_MEDIA_FILE_MAX_BYTES,
 	MAX_TIMEOUT_MS,
@@ -71,9 +75,9 @@ describe('applying media rules: every caller waits longer than what it waits for
 	});
 
 	// RDA-435: the agent stops waiting for a body exactly when its sender has given up — sooner refuses a
-	// slow upload that would have arrived, later holds the API's lock for nobody.
+	// slow upload that would have arrived, later holds the API's lock for nobody. A bundle is the one
+	// body with long work after it: see the install below.
 	test('agent’s wait for a body = the engine’s deadline to send it', () => {
-		expect(BUNDLE_BODY_MS).toBe(AGENT_TIMEOUTS_MS.install);
 		const { rules, rules_map, media } = AGENT_TIMEOUTS_MS;
 		expect(JSON_BODY_MS).toBe(Math.min(rules, rules_map, media));
 		for (const size of [0, 1, 5 * 1024 ** 3, AGENT_MEDIA_FILE_MAX_BYTES]) {
@@ -89,12 +93,25 @@ describe('applying media rules: every caller waits longer than what it waits for
 
 	// RDA-838: the target is proved in scratch, then the live unit is restarted and, when it is not
 	// healthy, restarted again on the release put back.
+	const scratchCommands = 4; // list the leftovers, stop one, start, stop
+	const WORST_SWAP_MS =
+		(scratchCommands + 2) * COMMAND_TIMEOUT_MS +
+		INSTALL_TIMING_MS.scratchHealthMs +
+		2 * INSTALL_TIMING_MS.restartHealthMs;
 	test('engine > agent on a rollback: scratch, then two restarts, each proved healthy', () => {
-		const scratchCommands = 4; // list the leftovers, stop one, start, stop
-		const healthChecks = INSTALL_TIMING_MS.scratchHealthMs + 2 * INSTALL_TIMING_MS.restartHealthMs;
-		const worst = (scratchCommands + 2) * COMMAND_TIMEOUT_MS + healthChecks;
-		expect(AGENT_TIMEOUTS_MS.rollback).toBeGreaterThan(worst);
+		expect(AGENT_TIMEOUTS_MS.rollback).toBeGreaterThan(WORST_SWAP_MS);
 		expect(RULES_WAIT_MAX_MS).toBeGreaterThan(AGENT_TIMEOUTS_MS.rollback);
+	});
+
+	// RDA-1603: the engine's deadline is one, from connect to the answer. A bundle that arrives just
+	// within the agent's limit is still installed after it.
+	test('engine > agent on an install: the slowest upload, then the work of a rollback', () => {
+		expect(INSTALL_TIMING_MS.bodyMs).toBe(BUNDLE_BODY_MS);
+		expect(AGENT_TIMEOUTS_MS.install).toBeGreaterThan(BUNDLE_BODY_MS + WORST_SWAP_MS);
+		expect(AGENT_TIMEOUTS_MS.install).toBeLessThanOrEqual(MAX_TIMEOUT_MS);
+		expect(PUSH_WAIT_MAX_MS).toBeGreaterThanOrEqual(
+			V2_DEPS_INSTALL_TIMEOUT_MS + AGENT_TIMEOUTS_MS.install,
+		);
 	});
 
 	test('panel > engine: an nginx apply is the map, then the include', () => {

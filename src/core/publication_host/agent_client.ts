@@ -92,7 +92,9 @@ export const AGENT_TIMEOUTS_MS = Object.freeze({
 	// The target is tried on the side first, then up to two restarts are proved healthy
 	// (host_agent releases/install.ts INSTALL_TIMING_MS). Gate: the same.
 	rollback: 600_000,
-	install: 900_000,
+	// The bundle's whole upload (host_agent util/body.ts BUNDLE_BODY_MS, 15 min), then the work of a
+	// rollback: a deadline equal to the upload's failed a push that then went live (RDA-1603). Gate: the same.
+	install: 1_500_000,
 	media: 60_000,
 });
 

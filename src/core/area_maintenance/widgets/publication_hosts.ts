@@ -389,7 +389,7 @@ export const PUSH_ANSWER_CAP_MS = 60_000;
 /**
  * push_apis's bounded wait: half the server's idle timeout (SERVER_IDLE_TIMEOUT_S, at most
  * 255 s — Bun cuts a silent connection there), never above PUSH_ANSWER_CAP_MS. A first push
- * of a release can build the v2 deps (up to 10 min) and stream to every host (up to 15 min
+ * of a release can build the v2 deps (up to 10 min) and stream to every host (up to 25 min
  * per install): that round outlives any request, so it is answered `running` and finishes
  * detached — its outcome lands in the runtime file each row's last push reads.
  */

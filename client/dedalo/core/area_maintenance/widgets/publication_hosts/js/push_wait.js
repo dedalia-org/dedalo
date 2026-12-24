@@ -26,8 +26,8 @@
 
 /** Between two reads of the widget value. */
 export const PUSH_POLL_MS = 5 * 1000;
-/** After this the wait stops and says so: a v2 dependency build is bounded at 10 min, an agent install at 15. */
-export const PUSH_WAIT_MAX_MS = 30 * 60 * 1000;
+/** After this the wait stops and says so: a v2 dependency build is bounded at 10 min, an agent install at 25. */
+export const PUSH_WAIT_MAX_MS = 40 * 60 * 1000;
 /** The same for a host round: above the engine's own waits (nginx map then include; a rollback). */
 export const RULES_WAIT_MAX_MS = 40 * 60 * 1000;
 

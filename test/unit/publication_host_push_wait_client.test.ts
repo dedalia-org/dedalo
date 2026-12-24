@@ -205,8 +205,8 @@ describe('wait_for_push: polls until the server says the push ended', () => {
 		const waited = await wait_for_push(w.self, { sleep: w.sleep, poll_ms: 10, max_ms: 40 });
 		expect(waited).toEqual({ ended: false, value: null, elapsed_ms: 40 });
 		expect(w.asked()).toBe(4);
-		// the default bound covers a dependency build (10 min) plus an agent install (15 min)
-		expect(PUSH_WAIT_MAX_MS).toBeGreaterThanOrEqual(25 * 60 * 1000);
+		// the default bound covers a dependency build plus an agent install: publication_host_timeout_nesting
+		expect(PUSH_WAIT_MAX_MS).toBeGreaterThanOrEqual(35 * 60 * 1000);
 	});
 
 	test('MUTATION: a server that does not say whether a push runs is not waited on, and not read as ended', async () => {

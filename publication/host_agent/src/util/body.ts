@@ -48,9 +48,10 @@ export async function readCapped(req: Request, cap: number): Promise<Uint8Array>
 }
 
 /**
- * How long a sender may take, each the ENGINE's own deadline (the root gate publication_host_timeout_nesting
- * holds them equal): a release bundle (agent_client.ts AGENT_TIMEOUTS_MS.install) and a media file of `size`
- * bytes (transport.ts mediaPutDeadlineMs: 30 min plus the file at its slowest sized link).
+ * How long a sender may take (the root gate publication_host_timeout_nesting holds each to the ENGINE's own
+ * deadline): a release bundle — below agent_client.ts AGENT_TIMEOUTS_MS.install by the work that follows the
+ * upload (RDA-1603) — and a media file of `size` bytes, equal to transport.ts mediaPutDeadlineMs (30 min plus
+ * the file at its slowest sized link).
  */
 export const BUNDLE_BODY_MS = 900_000;
 /** A JSON body (rules, the nginx map, media delete and mark; 2 MiB at most): the shortest of the engine's deadlines for those calls (AGENT_TIMEOUTS_MS.media). */
