@@ -13,7 +13,8 @@
  *   1. the stale-lock release runs on PHP's ONE door for it — `case 'search'`,
  *      i.e. `source.action ?? 'search'` (dd_core_api.php :2050/:2322): a read
  *      with any other action (the old 'get_value', any unrouted one) leaves
- *      the reader's locks alone; `search` and an absent action release them;
+ *      the reader's locks alone; `search` and an absent action release them,
+ *      except on a Time Machine list (RDA-879);
  *   2. the client's NEW request shape (component get_data, model
  *      component_input_text, on dd800/dd796) answers the label string the
  *      client extracts — and releases no lock.
@@ -150,6 +151,33 @@ describe('RCD-42 TM bulk label read + read-door lock release', () => {
 		const items = (result.body as { data: { data: Record<string, unknown>[] } }).data.data;
 		expect(items[0]).toMatchObject({ tipo: 'dd796', section_tipo: 'dd800', section_id: bulkId });
 		expect(extractLabel(result.body)).toBe(LABEL);
+		expect(await lockStillHeld()).toBe(true);
+	});
+
+	test('a Time Machine list (the inspector, beside the open form) releases no lock (RDA-879)', async () => {
+		await holdLock();
+		const result = await routeSectionRead(
+			{
+				action: 'read',
+				source: {
+					typo: 'source',
+					action: 'search',
+					model: 'section',
+					tipo: 'dd15',
+					section_tipo: 'dd15',
+					mode: 'tm',
+				},
+				sqo: {
+					mode: 'tm',
+					section_tipo: ['dd15'],
+					filter_by_locators: [{ section_tipo: 'test2', section_id: TRIPLE.section_id }],
+					limit: 1,
+					offset: 0,
+				},
+			} as unknown as Rqo,
+			OWNER,
+		);
+		expect(result.status).toBe(200);
 		expect(await lockStillHeld()).toBe(true);
 	});
 

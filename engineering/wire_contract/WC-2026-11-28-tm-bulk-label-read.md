@@ -43,3 +43,10 @@ No frozen fixture carries `get_value` on a read source; no fixture edit. Gates:
 keep the lock; the new request answers the label and keeps it; `search` and an absent action
 release it) and `client/dedalo/test/client/js/test_tool_time_machine.js` (`get_bulk_process_label`
 request shape + extractor).
+
+## Addendum 2026-12-24 — a Time Machine list releases no lock (RDA-879)
+
+A `search` read frees every edit lock of its reader. The inspector reads its history lists that way, beside the open
+form and again after every save, so the holder lost the lock of the field being edited and another user could take it.
+A read with `sqo.mode: 'tm'` no longer releases anything. Every other `search` read still does. Gate:
+`tm_bulk_label_read_native`.

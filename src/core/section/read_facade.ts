@@ -627,13 +627,13 @@ async function getDataRecordGateAdmits(
 /**
  * PHP's stale-lock release (`case 'search'`, dd_core_api:2322): a read whose
  * `source.action ?? 'search'` is `search` frees every edit lock its reader
- * holds. Best-effort — a lock subsystem hiccup must never fail a read.
+ * holds. Never on a Time Machine read (sqo.mode 'tm'): the inspector lists the
+ * history beside the open form, again after every save, so the release took the
+ * lock of the field being edited (RDA-879). Best-effort — a lock subsystem hiccup
+ * must never fail a read.
  */
-async function releaseStaleLocksOnSearchRead(
-	source: NonNullable<Rqo['source']>,
-	principal: Principal,
-): Promise<void> {
-	if ((source.action ?? 'search') !== 'search') return;
+async function releaseStaleLocksOnSearchRead(rqo: Rqo, principal: Principal): Promise<void> {
+	if ((rqo.source?.action ?? 'search') !== 'search' || rqo.sqo?.mode === 'tm') return;
 	try {
 		const { forceUnlockAllComponents } = await import('./locks.ts');
 		await forceUnlockAllComponents(principal.userId);
@@ -800,7 +800,7 @@ export async function routeSectionRead(
 	// RCD-42, a TM label probe with action 'get_value' released every lock
 	// the admin held in other tabs.
 	// Gate: tm_bulk_label_read_native.
-	await releaseStaleLocksOnSearchRead(source, principal);
+	await releaseStaleLocksOnSearchRead(rqo, principal);
 
 	// Pass the principal so the per-record projects filter applies
 	// (non-admins never over-see records on a gated section, §7.4).
