@@ -15,7 +15,7 @@ Two areas — `area_thesaurus` (thesauri, main section `hierarchy1`) and `area_o
 ## Shared foundation (also used by dedalo-ontology-ts)
 `src/core/db/postgres.ts`:
 - `withTransaction(work)` — AsyncLocalStorage ambient transaction via a Proxy over the pool. Every `sql` call inside (directly or in any awaited helper) routes to ONE reserved connection, so in-tx reads see in-tx writes like PHP's per-request connection. A throw rolls back. Nesting JOINS the ambient tx (no nested BEGIN).
-- `acquireNodeLock(sectionTipo, sectionId)` — `pg_advisory_xact_lock(hashtext('<tipo>_<id>'))` (the key PHP `matrix_db_manager::acquire_node_lock` used — any second client locking the same key serializes). Throws outside a tx.
+- `acquireNodeLock(sectionTipo, sectionId)` — `pg_advisory_xact_lock(17580009, hashtext('<tipo>_<id>'))` (a second client that must wait for the engine takes the same TWO-integer key; the one-argument form is a different lock). Throws outside a tx.
 - `src/core/ontology/tld.ts` (safeTld `/^[a-z]{2,}$/`, getTldFromTipo, getSectionIdFromTipo, mapTldToTargetSectionTipo=`tld+'0'`, buildTipo, isMainTipo), `ontology_tipos.ts` (all constants — dd47/dd48/dd96/dd64, HIERARCHY_*/ONTOLOGY_*), `cache_invalidation.ts` (zero-import registry hub; register your caches, ontology writes fan out to them).
 
 ## Architecture — `src/core/ts_object/`

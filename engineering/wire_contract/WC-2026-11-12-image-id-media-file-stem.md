@@ -455,3 +455,10 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
 - **Data already written:** two records that already share one address keep their values; the next
   save of the stem or of the folder on either one, or an upload to it, is refused.
 - **Gate:** `media_stem_address_native` A6 (RDA-597), `media_ingest_properties_native`.
+
+## Addendum 2026-12-24 — the claim locks are two-integer keys
+
+The two claim locks quoted above in their one-argument form are taken as
+`pg_advisory_xact_lock(17580010, hashtext('claim:…'))` since SEC7-098 (`src/core/db/locks.ts`
+`acquireValueClaimLock`); the text inside `hashtext` is the same. PostgreSQL keeps the two forms
+apart: a session that takes the one-argument key does not wait for the engine.

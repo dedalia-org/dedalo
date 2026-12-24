@@ -9,7 +9,7 @@
  * to the artifact's instant; the stores beside it (the media tree, the
  * publication marker store, observer mirror slots, the vector index, the
  * `dd_ontology` projection, the hierarchy provisioning) were NOT rolled back.
- * Every registered reconcile is therefore worth RUNNING — but only two are
+ * Every registered reconcile is therefore worth RUNNING — but only three are
  * safe to APPLY unattended:
  *
  *  - `counters_media` is raise-only and idempotent: the allocator's floor cannot
@@ -17,6 +17,8 @@
  *    "only the disk remembers"), and raising a counter never destroys anything.
  *  - `media_index` is a pure derivation (`pub/` recomputed from `dbs/`), the
  *    same auto-apply the boot scheduler already performs.
+ *  - `media_copy` makes the copy-mode publication hosts follow that `pub/`; it applies
+ *    only once `media_index` did (DEPENDENCIES below).
  *
  * The rest report DRIFT and hold: a `files_info` SHRINK, an observer-mirror
  * recompute, a destructive ontology re-projection, a hierarchy `ensure` are an

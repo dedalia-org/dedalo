@@ -82,6 +82,7 @@ import {
 	type RagRecordEvent,
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
+import { DEDALO_DATA_VERSION, formatVersion } from '../../src/core/update/version.ts';
 import { childDriver, repoModule } from '../helpers/child_driver.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -246,7 +247,8 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 	});
 
 	test('manifest: engine version, sections with table + counts, ontology digest, per-file digests, media, not_archived', async () => {
-		expect(manifest.engine_version).toMatch(/^\d+\.\d+\.\d+/);
+		// the DATA version, never the release identity (engineering/ARCHIVE_FORMAT.md)
+		expect(manifest.engine_version).toBe(formatVersion(DEDALO_DATA_VERSION));
 		expect(
 			manifest.sections.map((x) => [
 				x.section_tipo,

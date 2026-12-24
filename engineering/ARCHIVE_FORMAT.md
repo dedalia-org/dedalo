@@ -39,7 +39,7 @@ an owner-only destination). Gate: `raw_roundtrip_native` RCZ-231.
 | key | meaning |
 |---|---|
 | `format` / `format_version` | `dedalo-archive` / `1`. A reader refuses any other. |
-| `created_at`, `engine_version` | ISO instant; the `DEDALO_VERSION` that wrote it. |
+| `created_at`, `engine_version` | ISO instant; the **data version** of the engine that wrote it (`DEDALO_DATA_VERSION`, `src/core/update/version.ts`): three numbers, such as `7.0.0`. It is not the release: every prerelease, developer build and code-only patch over the same data version writes the same value. |
 | `ontology.file`, `.sha256` | the ontology file and the digest of its bytes. |
 | `ontology.digest` | sha256 over the **canonical JSON** (keys sorted at every depth, no whitespace) of the `subtree` rows sorted by `tipo` — the identity of the structure, independent of serializer. |
 | `ontology.subtree_count`, `.referenced_count` | row counts. |
