@@ -429,7 +429,8 @@ describe('SEC7-118: a download that stalls, or cannot be written, ends and lets 
 });
 
 /**
- * The rest of SEC7-121..129 is proved where it behaves: 121 agent_change_plan; 122
+ * The rest of SEC7-121..129 is proved where it behaves: 121 agent_change_plan and, the order
+ * of its checks, mcp_link_type_native; 122
  * rag_image_context_acl_native (the active image model alone); 123 agent_egress_tripwire
  * (hitIsPublic) and rag_ask; 128 identify_by_image; 129 identify_scope_native; the values
  * the two endpoint-egress keys accept, config_boolean_refusal_native.
