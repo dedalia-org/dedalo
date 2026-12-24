@@ -25,6 +25,7 @@ import type { CatalogEntry, ComputedDefault } from './catalog_types.ts';
 import { readEnv, requireEnv } from './env.ts';
 import { UNCONFIGURED } from './install_state.ts';
 import { trimEndChars } from './linear_text.ts';
+import { OFFICIAL_UPDATE_SERVER, retiredUpdateHost } from './update_hosts.ts';
 
 /**
  * Does an empty value mean "unset"?
@@ -473,9 +474,6 @@ export function isSecureUpdateSource(url: string, allowHttp: boolean): boolean {
 	return allowHttp || ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
 }
 
-/** The retired official host (replaced by master7/beta7, no alias). */
-export const RETIRED_UPDATE_HOST = 'v7.master.dedalo.dev';
-
 /** Docs anchors a stale-host line points at, by list key. */
 const STALE_HOST_DOCS: Readonly<Record<string, string>> = Object.freeze({
 	CODE_SERVERS: 'docs/administration/configuration/config.md#defining-server-code-provider',
@@ -483,23 +481,20 @@ const STALE_HOST_DOCS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
- * ONE actionable line per list when any entry still names the retired host. The
+ * ONE actionable line per list when any entry still names a retired official host
+ * (update_hosts.ts: the v6 master, v7's first address). The
  * entry is NOT rewritten or dropped: the operator edits `../private/.env`.
  */
 export function warnRetiredUpdateHost(
 	key: string,
 	servers: readonly { readonly url: string }[],
 ): void {
-	const stale = servers.some((entry) => {
-		try {
-			return new URL(entry.url).hostname === RETIRED_UPDATE_HOST;
-		} catch {
-			return false;
-		}
-	});
-	if (!stale) return;
+	const stale = servers
+		.map((entry) => retiredUpdateHost(entry.url))
+		.filter((host) => host !== null);
+	if (stale.length === 0) return;
 	console.error(
-		`[config] ${key}: an entry still points at ${RETIRED_UPDATE_HOST}, which is retired — edit ${key} in ../private/.env to https://master7.dedalo.dev/dedalo/core/api/v1/json/ (release) or https://beta7.dedalo.dev/dedalo/core/api/v1/json/ (opt-in beta, own access code) and restart. See ${STALE_HOST_DOCS[key] ?? 'docs/administration/configuration/config.md'}.`,
+		`[config] ${key}: an entry still points at ${[...new Set(stale)].join(' and ')}, which is retired for v7 installations — edit ${key} in ../private/.env to ${OFFICIAL_UPDATE_SERVER.url} (release) or https://beta7.dedalo.dev/dedalo/core/api/v1/json/ (opt-in beta, own access code) and restart. See ${STALE_HOST_DOCS[key] ?? 'docs/administration/configuration/config.md'}.`,
 	);
 }
 

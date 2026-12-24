@@ -32,7 +32,12 @@ import {
 	parseEnvFile,
 } from '../../src/config/env.ts';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
-import { extractDefines } from '../../src/config/php_defines.ts';
+import { type DefineRecord, extractDefines } from '../../src/config/php_defines.ts';
+import { updateServerNotices } from '../../src/config/update_hosts.ts';
+import {
+	OFFICIAL_CODE_SERVER,
+	OFFICIAL_ONTOLOGY_SERVER,
+} from '../../src/core/install/install_plan.ts';
 
 const FIXTURE_DIR = join(import.meta.dir, '..', 'fixtures', 'v6_config');
 
@@ -275,6 +280,46 @@ define('DEDALO_BACKUP_PATH_DB', DEDALO_BACKUP_PATH . '/db/');`;
 		// the stock v6 root is dirname(): runtime, reported NOT MIGRATABLE, never guessed
 		const stock = extracted.records.get('DEDALO_BACKUP_PATH_DB');
 		expect(stock?.kind).toBe('runtime');
+	});
+
+	test('RDA-911: an update list naming the v6 official server is written with the v7 one; a mirror passes', () => {
+		// the stock config: both keys name master.dedalo.dev, which offers no v7 release
+		for (const [key, official] of [
+			['CODE_SERVERS', OFFICIAL_CODE_SERVER],
+			['ONTOLOGY_SERVERS', OFFICIAL_ONTOLOGY_SERVER],
+		] as const) {
+			const rule = V6_MIGRATION[key];
+			const stock = extracted.records.get(key)?.value as { url: string }[];
+			expect(stock.map((entry) => new URL(entry.url).hostname)).toEqual(['master.dedalo.dev']);
+			expect(rule?.transform?.(stock)).toEqual([official]);
+		}
+		const mirror = {
+			name: 'Mirror',
+			url: 'https://mirror.example.org/api/v1/json/',
+			code: 'own-code',
+		};
+		const v6 = {
+			name: 'Own name',
+			url: 'https://master.dedalo.dev/x',
+			code: 'own-code',
+			tlds: ['dd'],
+		};
+		expect(V6_MIGRATION.CODE_SERVERS?.transform?.([mirror, v6])).toEqual([
+			mirror,
+			{ ...v6, url: OFFICIAL_CODE_SERVER.url, code: OFFICIAL_CODE_SERVER.code },
+		]);
+		const record = { kind: 'literal', value: [mirror, v6] } as DefineRecord;
+		const notices = updateServerNotices(
+			new Map<string, Pick<DefineRecord, 'kind' | 'value'>>([
+				['CODE_SERVERS', record],
+				['ONTOLOGY_SERVERS', { kind: 'runtime', value: null }],
+			]),
+		);
+		expect(notices.length).toBe(1);
+		expect(planV6Migration(new Map([['CODE_SERVERS', record]])).notices).toEqual(notices);
+		expect(notices[0]).toContain(`(${OFFICIAL_CODE_SERVER.url}): 1.`);
+		expect(notices[0]).toContain('carried unchanged: 1.');
+		expect(notices[0], 'the report prints no v6 value').not.toContain('mirror.example.org');
 	});
 
 	test('the MariaDB connection moves to the DEDALO_DIFFUSION_DB_* family', () => {

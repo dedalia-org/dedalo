@@ -142,6 +142,11 @@ DEDALO_APPLICATION_LANGS={"lg-eng":"English","lg-spa":"Castellano"}
 Simple lists also accept a comma list (`dd,rsc,oh`), which is easier to read. Maps
 and lists-of-objects (`ONTOLOGY_SERVERS`, `MENU_SKIP_TIPOS`) must be JSON.
 
+`CODE_SERVERS` and `ONTOLOGY_SERVERS` keep their names, but the official server is
+another one: v6 installations update from `master.dedalo.dev`, v7 ones from
+`master7.dedalo.dev`. The config migration converts an entry that names the v6 server
+and carries any other server unchanged.
+
 `API_WEB_USER_CODE_MULTIPLE` (the publication server API v1 databases and codes
 behind the maintenance panel's "Open Swagger UI" buttons) keeps its name and is
 written as a JSON list of objects:

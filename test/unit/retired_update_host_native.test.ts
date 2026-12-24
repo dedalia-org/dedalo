@@ -1,5 +1,6 @@
 /**
- * RETIRED UPDATE HOST: v7.master.dedalo.dev was replaced by master7/beta7 (no alias).
+ * RETIRED UPDATE HOSTS: v7.master.dedalo.dev was replaced by master7/beta7 (no alias), and
+ * master.dedalo.dev updates v6 installations only (RDA-911).
  * A CODE_SERVERS / ONTOLOGY_SERVERS entry still naming it logs ONE actionable line
  * per list at boot (src/config/readers.ts warnRetiredUpdateHost) and is kept as-is.
  */
@@ -47,6 +48,13 @@ describe('warnRetiredUpdateHost', () => {
 		const { errors } = captureErrors(() => warnRetiredUpdateHost('CODE_SERVERS', [{ url: OLD }]));
 		expect(errors).toHaveLength(1);
 		expect(errors[0]).toContain('#defining-server-code-provider');
+	});
+
+	test('RDA-911: the v6 master, which a migrated config used to carry, is named too', () => {
+		const v6 = 'https://master.dedalo.dev/dedalo/core/api/v1/json/';
+		const { errors } = captureErrors(() => warnRetiredUpdateHost('CODE_SERVERS', [{ url: v6 }]));
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain('points at master.dedalo.dev,');
 	});
 
 	test('silent for the new hosts, lookalikes and unparsable urls (non-vacuous: the old one fires)', () => {

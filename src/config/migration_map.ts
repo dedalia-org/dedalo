@@ -32,6 +32,7 @@
 import { EXCLUDED_ELEMENTS_LOCATION, parseElementTipoList } from './element_tipo_list.ts';
 import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS } from './env.ts';
 import { trimEndChars } from './linear_text.ts';
+import { asUpdateServers } from './update_hosts.ts';
 
 export type MigrationClass = 'SAME' | 'ALIAS' | 'RENAMED' | 'RESHAPED' | 'DROPPED' | 'TOOL_CONFIG';
 
@@ -151,15 +152,13 @@ const SAME_KEYS: readonly string[] = [
 	// ops / backup (DEDALO_BACKUP_PATH changed meaning: RESHAPED/DROPPED below)
 	'DEDALO_BACKUP_TIME_RANGE',
 	'UPDATE_LOG_FILE',
-	// ontology io + code update
-	'ONTOLOGY_SERVERS',
+	// ontology io + code update (CODE_SERVERS / ONTOLOGY_SERVERS are RESHAPED below — RDA-911)
 	// RETIRED in v7 (v6 deprecated it too): carried so a v6 .env parses, never read.
 	// The codes an ontology server accepts are the `code` of its ONTOLOGY_SERVERS entries.
 	'ONTOLOGY_SERVER_CODE',
 	'IS_AN_ONTOLOGY_SERVER',
 	'ONTOLOGY_DATA_IO_DIR',
 	'STRUCTURE_FROM_SERVER',
-	'CODE_SERVERS',
 	'IS_A_CODE_SERVER',
 	'DEDALO_CODE_FILES_DIR',
 	'DEDALO_CODE_SERVER_GIT_DIR',
@@ -260,6 +259,9 @@ const asZeroWhenFalse = (value: unknown): unknown =>
  * be a security bug, not a migration.
  */
 const RESHAPED: Readonly<Record<string, MigrationRule>> = {
+	// RDA-911: v6 and v7 update from different official servers; custom servers pass unchanged.
+	CODE_SERVERS: { cls: 'RESHAPED', target: 'CODE_SERVERS', transform: asUpdateServers },
+	ONTOLOGY_SERVERS: { cls: 'RESHAPED', target: 'ONTOLOGY_SERVERS', transform: asUpdateServers },
 	// The MariaDB (diffusion) connection moved to its own DEDALO_DIFFUSION_DB_* family:
 	// in v7 the Bun engine — not PHP — owns MariaDB.
 	MYSQL_DEDALO_HOSTNAME_CONN: { cls: 'RESHAPED', target: 'DEDALO_DIFFUSION_DB_HOST' },

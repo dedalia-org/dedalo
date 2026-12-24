@@ -33,6 +33,7 @@ import {
 	V6_MIGRATION,
 } from '../../src/config/migration_map.ts';
 import type { DefineRecord } from '../../src/config/php_defines.ts';
+import { updateServerNotices } from '../../src/config/update_hosts.ts';
 import { writeAllSync } from '../../src/core/files/durable.ts';
 
 /** One key the migration writes: the v7 key, its VALUE (unquoted — the writer quotes), where it came from. */
@@ -148,6 +149,7 @@ export function planV6Migration(records: ReadonlyMap<string, DefineRecord>): V6M
 	const notices: string[] = [];
 	const mediaNotice = legacyMediaProtectionNotice(records);
 	if (mediaNotice !== null) notices.push(mediaNotice);
+	notices.push(...updateServerNotices(records));
 
 	return {
 		planned,
