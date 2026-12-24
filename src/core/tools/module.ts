@@ -456,6 +456,14 @@ export interface ToolServerModule {
 	 * never fatal — a tool never stops the archive from serving.
 	 */
 	onBoot?: () => ToolBootHandle | undefined;
+	/**
+	 * An account lost its access (security/revocation.ts, RDA-915) — framework-called, after
+	 * the write committed: stop what the account left running in a service of the TOOL'S OWN
+	 * (tool_sitebuilder's agent turns) and answer how many. A background job of the engine is
+	 * NOT it: the revocation stops those itself. Called in every process that writes, so it
+	 * may not rely on `onBoot`. A throw is reported and marks the revocation `failed`.
+	 */
+	onAccountRevoked?: (userId: number) => Promise<number>;
 }
 
 /** One tool-served HTTP GET route (see `ToolServerModule.httpRoutes`). */
@@ -510,5 +518,6 @@ export const LIFECYCLE_KEYS: readonly string[] = [
 	'onRegister',
 	'onRemove',
 	'onBoot',
+	'onAccountRevoked',
 	'httpRoutes',
 ];

@@ -34,10 +34,14 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import * as realConfigModule from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { registerAccountRunCanceller } from '../../src/core/diffusion_bridge/account_runs.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { revokeAccountAccess } from '../../src/core/security/revocation.ts';
 import { instanceFingerprint } from '../../src/core/site_builder/pairing.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { registerAccountWorkStopper } from '../../src/core/tools/account_work.ts';
 import type { ToolActionContext, ToolServerModule } from '../../src/core/tools/module.ts';
+import { registerAccountRunStop } from '../../src/write_process_boot.ts';
 import {
 	ensureSessionOwnerTable,
 	readSessionOwner,
@@ -80,6 +84,10 @@ let requestCount = 0;
 const startedAs: { id: string; owner: number | null }[] = [];
 /** What the daemon does with the next start; null: answers with an id of its own (an older daemon). */
 let startAnswer: ((id: string) => Response | Promise<Response>) | null = null;
+/** What the daemon does with a stop; null: accepts it. */
+let stopAnswer: ((path: string) => Response | Promise<Response>) | null = null;
+/** What the daemon's list says of FOREIGN_SESSION. */
+let foreignState = 'running';
 const INSTANCE = 'authz-instance';
 const siteBuilder = {
 	url: '',
@@ -128,7 +136,7 @@ beforeAll(async () => {
 				return Response.json({
 					data: [
 						{ session_id: OWNER_SESSION, state: 'idle' },
-						{ session_id: FOREIGN_SESSION, state: 'running' },
+						{ session_id: FOREIGN_SESSION, state: foreignState },
 						// A session id that also exists in the ledger under ANOTHER daemon's
 						// instance, with this caller's own user_id on it. It is in the daemon's
 						// answer so the engine's filter is actually asked about it — without it,
@@ -138,6 +146,7 @@ beforeAll(async () => {
 					],
 				});
 			}
+			if (path.endsWith('/stop') && stopAnswer !== null) return stopAnswer(path);
 			if (path.endsWith('/events')) {
 				return new Response('data: {"seq":0}\n\n', {
 					headers: { 'Content-Type': 'text/event-stream' },
@@ -512,5 +521,79 @@ describe('P2-8(b) — session ownership', () => {
 			own: [false, false, false],
 			other: false,
 		});
+	});
+});
+
+/**
+ * RDA-915: a revoked account's running agent turns are stopped IN THE DAEMON, through the
+ * seam every write process registers at boot. The daemon above lists FOREIGN_SESSION as the
+ * one at work; OWNER_SESSION and the colliding id are idle.
+ */
+describe('a revocation stops the agent turns of the account (RDA-915)', () => {
+	const STOP_FOREIGN = `/v1/sessions/${FOREIGN_SESSION}/stop`;
+	let asked: string[] = [];
+
+	/** Revoke as the write doors do; what the daemon was asked to stop, and the outcome. */
+	async function revoke(userId: number, answer: () => Response | Promise<Response>) {
+		asked = [];
+		stopAnswer = (path) => {
+			asked.push(path);
+			return answer();
+		};
+		registerAccountRunStop();
+		try {
+			const outcome = revokeAccountAccess(userId, 'gate: agent turns', { callerAudits: true });
+			return { jobs: await outcome.jobs, failed: outcome.failed, asked };
+		} finally {
+			stopAnswer = null;
+			registerAccountRunCanceller(null);
+			registerAccountWorkStopper(null);
+		}
+	}
+
+	test('the running session of the account is stopped; an idle one and another account are left', async () => {
+		const accepted = () => Response.json({ stopped: true });
+		expect(await revoke(OTHER_DEV.userId, accepted)).toEqual({
+			jobs: 1,
+			failed: false,
+			asked: [STOP_FOREIGN],
+		});
+		expect(await revoke(DEV.userId, accepted)).toEqual({ jobs: 0, failed: false, asked: [] });
+	});
+
+	test('a turn still being started (not_running) is asked again until it stops', async () => {
+		let answers = 0;
+		const outcome = await revoke(OTHER_DEV.userId, () => {
+			answers += 1;
+			return answers < 3
+				? Response.json({ reason: 'not_running' }, { status: 409 })
+				: Response.json({ stopped: true });
+		});
+		expect(outcome).toEqual({
+			jobs: 1,
+			failed: false,
+			asked: [STOP_FOREIGN, STOP_FOREIGN, STOP_FOREIGN],
+		});
+	});
+
+	test('a stop that outlasts the wait for its answer is looked up, not asked twice nor called failed', async () => {
+		const timeoutMs = siteBuilder.timeoutMs;
+		siteBuilder.timeoutMs = 200;
+		try {
+			const outcome = await revoke(OTHER_DEV.userId, async () => {
+				await Bun.sleep(400);
+				foreignState = 'interrupted';
+				return Response.json({ stopped: true });
+			});
+			expect(outcome).toEqual({ jobs: 1, failed: false, asked: [STOP_FOREIGN] });
+		} finally {
+			siteBuilder.timeoutMs = timeoutMs;
+			foreignState = 'running';
+		}
+	});
+
+	test('a daemon that refuses the stop makes the revocation say failed', async () => {
+		const outcome = await revoke(OTHER_DEV.userId, () => new Response('', { status: 500 }));
+		expect(outcome).toMatchObject({ failed: true, asked: [STOP_FOREIGN] });
 	});
 });

@@ -69,13 +69,14 @@
  * it was launched with for its whole life, so a bulk change of a revoked account went on
  * with its authority. The revocation now stops EVERY queued or running job of the account
  * through the jobs' own cooperative cancel: the job manager (media/jobs.ts stopJobsOfUser —
- * tools, importers, transcodes, exports, maintenance) and the publication queue
- * (diffusion_bridge/account_runs.ts). A person's OWN password change does the same, although
+ * tools, importers, transcodes, exports, maintenance), the publication queue
+ * (diffusion_bridge/account_runs.ts) and what a tool runs in a service of its own, the agent
+ * turns of the site builder (tools/account_work.ts → ToolServerModule.onAccountRevoked). A person's OWN password change does the same, although
  * their acting session is kept, and a job that itself writes its owner's account stops too.
  * What a job committed stays; it ends at its next checkpoint, not mid-write. A job running
  * in ANOTHER process sharing the processes dir stops at that process's next beat (a minute).
- * Two things are left (engineering/PRODUCTION.md §14): a request already past the boundary
- * that submits its job AFTER the stop, and an agent turn of the site-builder daemon.
+ * One thing is left (engineering/PRODUCTION.md §14): a request already past the boundary
+ * that submits its job AFTER the stop.
  *
  * Gates: test/unit/account_revocation_native.test.ts (transitions × survivals, the lane,
  * the order), test/unit/revocation_activity_native.test.ts (one leg per job family), test/unit/dd128_write_census_tripwire.test.ts (the REACH census: every
@@ -87,6 +88,7 @@ import { cancelAccountRuns } from '../diffusion_bridge/account_runs.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { emit } from '../log/emit.ts';
 import { mediaJobs } from '../media/jobs.ts';
+import { stopAccountToolWork } from '../tools/account_work.ts';
 import { currentPrincipal, currentRequestContext, currentSession } from './request_context.ts';
 import { accountRevocationSuppressedBy } from './revocation_scope.ts';
 import { endUserSessionsDetail } from './session_media.ts';
@@ -243,7 +245,7 @@ const NO_JOBS: Promise<number> = Promise.resolve(0);
 /**
  * Stop every background job of the account, one family after the other; the families are
  * the stores a job can live in. The job manager answers in this same step; a publication
- * run is cancelled in the database.
+ * run is cancelled in the database; a tool's own service is asked last, over its transport.
  */
 async function stopAccountJobs(
 	userId: number,
@@ -251,7 +253,11 @@ async function stopAccountJobs(
 	outcome: AccountRevocation,
 ): Promise<number> {
 	let stopped = 0;
-	for (const stop of [() => mediaJobs.stopJobsOfUser(userId), () => cancelAccountRuns(userId)]) {
+	for (const stop of [
+		() => mediaJobs.stopJobsOfUser(userId),
+		() => cancelAccountRuns(userId),
+		() => stopAccountToolWork(userId),
+	]) {
 		const count = await stopJobFamily(userId, stop);
 		if (count === null) outcome.failed = true;
 		stopped += count ?? 0;

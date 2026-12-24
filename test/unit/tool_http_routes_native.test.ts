@@ -135,6 +135,9 @@ describe('A. the loader refuses unsafe routes', () => {
 		).toContain('handle must be a function');
 		expect(refusal(moduleWith({ httpRoutes: {} as never }))).toContain('must be an array');
 		expect(refusal(moduleWith({ onBoot: 'x' as never }))).toContain('onBoot must be a function');
+		expect(refusal(moduleWith({ onAccountRevoked: 'x' as never }))).toContain(
+			'onAccountRevoked must be a function',
+		);
 	});
 
 	test('a route must CLASSIFY its read posture — never absent, never open, never unnamed', () => {
@@ -167,7 +170,7 @@ describe('A. the loader refuses unsafe routes', () => {
 	});
 
 	test('onBoot / httpRoutes may not hide inside apiActions', () => {
-		for (const key of ['onBoot', 'httpRoutes']) {
+		for (const key of ['onBoot', 'onAccountRevoked', 'httpRoutes']) {
 			expect(
 				refusal({ tool: { name: 'tool_zzroute', apiActions: { [key]: { handler: handle } } } }),
 			).toContain(`lifecycle hook '${key}'`);

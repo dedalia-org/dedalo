@@ -54,6 +54,7 @@ import {
 	isConfigured,
 	PAIRING_FIELD,
 } from './daemon_client.ts';
+import { stopTurnsOfAccount } from './revoked_turns.ts';
 import {
 	assertSessionOwner,
 	forgetSession,
@@ -777,4 +778,6 @@ export const tool: ToolServerModule = {
 	// topology the provisioner now makes primary: a socket-paired install, whose rendered
 	// engine fragment sets DEDALO_SITE_BUILDER_SOCKET and no URL at all.
 	isAvailable: () => resolveSiteBuilderTransport(config.siteBuilder) !== null,
+	// The daemon outlives the account's sessions: a revocation stops its running turns.
+	onAccountRevoked: stopTurnsOfAccount,
 };

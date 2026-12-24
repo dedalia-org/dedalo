@@ -133,7 +133,7 @@ describe('docs/development/tools/server_contract.md — the contract page a tool
 	/** `backgroundLanes` was missing: an action written from the page was always refused (RDA-1229). */
 	test('every member of the server module, the action and the handler context is on the page', () => {
 		for (const [name, floor] of [
-			['ToolServerModule', 10],
+			['ToolServerModule', 11],
 			['GatedToolActionSpec', 6],
 			['ExemptToolActionSpec', 6],
 			['ToolActionContext', 9],

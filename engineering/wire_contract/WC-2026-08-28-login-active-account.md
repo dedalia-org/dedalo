@@ -227,9 +227,9 @@ whole life, so the revocation stops every queued or running job of the account t
 jobs' own cooperative cancel. No frame changes: the job ends `stopped` (a publication run
 `cancelled`), as after the user's own Stop. A person's OWN password change stops their jobs
 too, although the acting session is kept. The revocation's `LOG OUT` activity row carries
-`jobs_stopped`. What is not reached: a job submitted, by a request already past the dispatch
-boundary, after the stop; and an agent turn running in the site-builder daemon, which a global
-administrator stops from its tool.
+`jobs_stopped`; it counts the running agent turns of the account's own site-builder sessions
+too, which are stopped in the daemon. What is not reached: a job submitted, by a request
+already past the dispatch boundary, after the stop.
 
 > **OPERATOR PROCEDURE for a compromised account.** Change its password (or deactivate it,
 > dd131 = No). This ends every live session, unlinks every media marker, burns every pending

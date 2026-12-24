@@ -201,10 +201,12 @@ function validateReadOnlyDeclaration(
 	}
 }
 
-/** The optional `onBoot` hook and `httpRoutes` facet. */
+/** The optional `onBoot` / `onAccountRevoked` hooks and `httpRoutes` facet. */
 function validateBootAndRoutes(module: ToolServerModule): void {
-	if (module.onBoot !== undefined && typeof module.onBoot !== 'function') {
-		throw invalidToolModule('tool.onBoot must be a function');
+	for (const hook of ['onBoot', 'onAccountRevoked'] as const) {
+		if (module[hook] !== undefined && typeof module[hook] !== 'function') {
+			throw invalidToolModule(`tool.${hook} must be a function`);
+		}
 	}
 	if (module.httpRoutes === undefined) return;
 	if (!Array.isArray(module.httpRoutes)) {
@@ -449,6 +451,23 @@ export async function startToolBootHooks(): Promise<(() => void)[]> {
 		if (stop !== null) stops.push(stop);
 	}
 	return stops;
+}
+
+/**
+ * Run every loaded tool's `onAccountRevoked` (module.ts) and add up what they stopped. Every
+ * tool is asked, whatever became of another; the first failure is thrown after that.
+ */
+export async function stopToolWorkOfAccount(userId: number): Promise<number> {
+	const hooks = [...(await loadToolModules()).values()].flatMap(
+		({ module }) => module.onAccountRevoked ?? [],
+	);
+	const outcomes = await Promise.allSettled(hooks.map(async (stop) => await stop(userId)));
+	let stopped = 0;
+	for (const outcome of outcomes) {
+		if (outcome.status === 'rejected') throw outcome.reason;
+		stopped += outcome.value;
+	}
+	return stopped;
 }
 
 function runToolBootHook(name: string, onBoot: () => unknown): (() => void) | null {

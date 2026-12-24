@@ -44,6 +44,11 @@ import {
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	registerAccountWorkStopper,
+	stopAccountToolWork,
+} from '../../src/core/tools/account_work.ts';
+import * as toolLoader from '../../src/core/tools/loader.ts';
 import * as ownedRunsFacade from '../../src/diffusion/api/owned_runs.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 
@@ -54,6 +59,7 @@ const WRITE_SIDE = [
 	'src/core/diffusion_bridge/diffusion_delete.ts#registerNativeDiffusionSqlDelete',
 	'src/core/diffusion_bridge/diffusion_delete.ts#registerNativeMediaIndex',
 	'src/core/diffusion_bridge/account_runs.ts#registerAccountRunCanceller',
+	'src/core/tools/account_work.ts#registerAccountWorkStopper',
 ];
 
 const SECTION = 'test3';
@@ -107,6 +113,7 @@ afterAll(async () => {
 		RECORD,
 	]);
 	registerAccountRunCanceller(null);
+	registerAccountWorkStopper(null);
 	registerRagRecordHook(priorHook);
 	registerMediaIngestHook(null);
 	resetNativeMediaIndexForTests();
@@ -150,6 +157,11 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
 		filled['src/core/diffusion_bridge/account_runs.ts#registerAccountRunCanceller'] =
 			(await cancelAccountRuns(RECORD)) === 7;
 		ownedRuns.mockRestore();
+		// what it left running in a tool's own service: the slot asks the loaded tools
+		const toolWork = spyOn(toolLoader, 'stopToolWorkOfAccount').mockResolvedValue(3);
+		filled['src/core/tools/account_work.ts#registerAccountWorkStopper'] =
+			(await stopAccountToolWork(RECORD)) === 3;
+		toolWork.mockRestore();
 		// RAG save/delete hook: a record event lands a marker
 		await fireRagRecordEvent({ kind: 'index', sectionTipo: SECTION, sectionId: RECORD });
 		filled['src/core/section_record/save_event.ts#registerRagRecordHook'] =

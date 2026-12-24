@@ -106,7 +106,7 @@ async function main(argv: readonly string[]): Promise<number> {
 	const { endRootSessions, resetRootPassword } = await import(
 		'../src/core/security/root_password_reset.ts'
 	);
-	// Root's publication runs are cancelled too (RDA-915); the server stops its other jobs.
+	// Root's publication runs and site-builder turns are stopped too (RDA-915); the server stops its other jobs.
 	(await import('../src/write_process_boot.ts')).registerAccountRunStop();
 	if (argv.includes('--end-sessions')) {
 		const outcome = await endRootSessions(cliActor());

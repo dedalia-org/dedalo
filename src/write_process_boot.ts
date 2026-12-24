@@ -24,6 +24,7 @@
 
 import { isRagEnabled } from './ai/api/settings.ts';
 import { registerAccountRunCanceller } from './core/diffusion_bridge/account_runs.ts';
+import { registerAccountWorkStopper } from './core/tools/account_work.ts';
 
 /** Register every write-side hook this process's writes fire into. */
 export async function registerWriteProcessHooks(): Promise<void> {
@@ -35,7 +36,8 @@ export async function registerWriteProcessHooks(): Promise<void> {
 }
 
 /**
- * A revoked account's publication runs are cancelled (security/revocation.ts, RDA-915).
+ * A revoked account's publication runs are cancelled, and what it left running in a tool's
+ * own service is stopped (security/revocation.ts, RDA-915).
  * Exported for `bun run root:password`, which revokes root without serving anything.
  */
 export function registerAccountRunStop(): void {
@@ -43,6 +45,11 @@ export function registerAccountRunStop(): void {
 		// lazy:boundary core reaches the diffusion facade only lazily, never its internals
 		const { cancelRunsOfOwner } = await import('./diffusion/api/owned_runs.ts');
 		return await cancelRunsOfOwner(userId);
+	});
+	registerAccountWorkStopper(async (userId) => {
+		// lazy:boundary the tool modules load only when an access is revoked
+		const { stopToolWorkOfAccount } = await import('./core/tools/loader.ts');
+		return await stopToolWorkOfAccount(userId);
 	});
 }
 

@@ -28,6 +28,7 @@ import {
 import { runWithoutAccountRevocation } from '../../src/core/security/revocation_scope.ts';
 import * as sessionMedia from '../../src/core/security/session_media.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { registerAccountWorkStopper } from '../../src/core/tools/account_work.ts';
 import {
 	deleteJobsForTests,
 	enqueueDiffusionJob,
@@ -162,6 +163,7 @@ describe.if(DB_READY)('revocation → the background jobs of the account stop (R
 
 	afterAll(async () => {
 		registerAccountRunCanceller(null);
+		registerAccountWorkStopper(null);
 		await deleteJobsForTests(runs);
 	});
 
