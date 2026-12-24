@@ -85,8 +85,8 @@ than fetching.
 
 `install_plan_parity_tripwire` holds the front ends to this: the same answers
 through CLI argv, as a record and as an answers file yield the same plan, a spawned
-`--plan` equals the in-process plan, and two persisted `.env` files differ only in
-the generated secret. For the ontologies it also builds a local fixture source and
+`--plan` equals the in-process plan, and two persisted `.env` files are
+identical apart from the private directory's path (no secret is generated). For the ontologies it also builds a local fixture source and
 checks that the spawned `--list-ontologies` prints exactly
 `describeOntologyCatalog` of it, and that the `ACTIVE_ONTOLOGY_TLDS` written
 maps back (`ontologyRequestFromActive`) to the very request the plan stages.
@@ -99,7 +99,7 @@ maps back (`ontologyRequestFromActive`) to the very request the plan stages.
 | `install_dev_dependencies` | `dev_dependencies.ts` | developer route only: `bun install --frozen-lockfile --ignore-scripts` over the bootstrap's `--production` tree, as the tree's owner (root in another user's tree refuses); spawns nothing when every devDependency is at its `bun.lock` version (also its `verify`); the package manager gets no install secret |
 | `dev_tls_certificate` | `dev_tls.ts` (names: `dev_certificate.ts`) | developer + local CA: `deploy/dedalo-tls-rotate.sh --mode local-ca --reload none` (or `--mode renew` over an authority already there for the same names) into `<private>/tls`, as the tree's owner; the generator gets no install secret; an authority for other names is refused in the preflight (`dev_listener_check.ts`). `verify` = the chain on disk (signatures, names, expiry, key pair, 0600 keys); `undo` = the directory, only when this install created it (`created.dev_tls_dir`); while `dedalo-trust.json` still lists entries (the trust undo, which runs first, was refused) it keeps that record and the authority, so `bun run tls:untrust` can still remove them |
 | `dev_trust_ca` | `dev_trust.ts` | macOS login keychain (`security add-trusted-cert`, no root), Linux anchors + update through ONE `sudo` (none as root), Firefox NSS via `certutil`; measures trust before asking (no second prompt); a refusal is a done step with a "not trusted yet" warning, never a failure. Every entry it adds is recorded in `<private>/tls/dedalo-trust.json`: `undo` removes this install's, `bun run tls:untrust` (`scripts/dev_tls.ts`) all of them. `add-trusted-cert` imports before it asks, so a cancelled macOS dialog deletes the import again (recorded instead when the keychain refuses the delete). Under `DEDALO_TEST_TRUST_STORE_OFF` the doors change no store, or drive the scratch store a gate sets with `useScratchTrustEnvironment`. No `verify` |
-| `persist_config` | `config_persist.ts` | atomic `.env` write (0600, backup-on-overwrite, preserve-or-generate secrets) + state |
+| `persist_config` | `config_persist.ts` | atomic `.env` write (0600, backup-on-overwrite; the keys the plan does not own are kept verbatim, no secret is generated) + state |
 | `check_directories` | `directories.ts` | private/sessions/cache/media/backups, write+unlink probe |
 | (catalog, before the plan) | `ontology_catalog.ts` | `resolveOntologyCatalog` — the caller resolves the catalog of the selected source (the official/configured server, a local `--ontology-source`, or the offline view) and hands it to the plan |
 | `stage_ontologies` | `ontology_install.ts` | copy/download + gunzip + COPY-sanity of every chosen file into the staging dir, `staged.json` with sha256s; the DB is never touched. The request is the plan's `ontologyRequest` |
@@ -351,7 +351,8 @@ restart crash-loops.
 - pg client binaries resolve via `pg_bin.ts` (config `DEDALO_PG_BIN_PATH`, then
   Homebrew `postgresql@NN` newest-first, then PATH — a client older than the
   server refuses to connect); `pg_exec.ts` runs psql against an explicit
-  connection descriptor (posted creds for the browser probe; the CLI path).
+  connection descriptor: the answers' credentials for the installer's probes and
+  steps, the configuration's own (`connFromConfig`) for the server's maintenance.
 
 ## Core hierarchies (Languages)
 
@@ -571,7 +572,7 @@ appends every raw stdin byte to a file) are cleared by `scripts/install.ts`
 before the UI loads.
 
 **The pin.** `@opentui/core` is pinned EXACTLY in `package.json`
-`dependencies` (the latest stable at the time, 0.6.1): the package is pre-1.0,
+`dependencies` (the version is there, not here): the package is pre-1.0,
 so a minor release may change the API. Dependabot proposes bumps; a bump is
 taken with the TUI gates green. The lock carries the native build of every
 target (darwin arm64/x64, linux arm64/x64, glibc and musl).

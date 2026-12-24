@@ -207,9 +207,10 @@ curl --fail https://dedalo.example.org/health
 curl -I https://dedalo.example.org/dedalo/core/page/
 
 # A media file honours Range (206 — proof that nothing is in the byte path). With the gate on,
-# an unpublished file is 404 to an anonymous request: send your session cookie (copy it from
-# the browser after logging in).
-curl -I -H 'Range: bytes=0-99' -H 'Cookie: <your session cookie>' https://dedalo.example.org/dedalo/media/image/thumb/<a-real-file>.jpg
+# an unpublished file is 404 to an anonymous request: send the media cookie. It is not the
+# session cookie. After logging in, copy the value of dedalo_media_auth from the browser's
+# developer tools (Application > Cookies).
+curl -I -H 'Range: bytes=0-99' -H 'Cookie: dedalo_media_auth=<value>' https://dedalo.example.org/dedalo/media/image/thumb/<a-real-file>.jpg
 
 # A name no site declares reaches no instance (nginx's catch-all refuses the handshake; Apache answers 421).
 curl -sk -o /dev/null -w '%{http_code}\n' --resolve unknown.invalid:443:127.0.0.1 https://unknown.invalid/
@@ -406,13 +407,7 @@ server {
     nginx: [emerg] pcre2_compile() failed: missing closing parenthesis in "^/dedalo/media/(?:…"
     ```
 
-    Files generated before 2026-07-12 were written unquoted, and the file is only rewritten when its embedded `# config-hash:` line stops matching the current configuration. If you see this error, wrap that one regex in double quotes; quoting does not change the hash, so the edit survives:
-
-    ```nginx title="fix"
-    location ~ "^/dedalo/media/(?:av/404|…)…$" {
-    ```
-
-    If you copy the rules into a hand-written config, keep the quotes.
+    This release never writes it unquoted, so the error means that nginx reads an old or hand-edited copy. Do not edit the rules: the engine compares each generated file whole and rewrites any difference at its next boot or login. Start the engine once, refresh root's copy with `dedalo-media-rules.sh` ([the command](production.md#changing-the-media-access-mode)), and the script tests and reloads nginx.
 
 ### Apache
 
@@ -426,7 +421,7 @@ Read the backend before you change it: in `mod_proxy` and `mod_alias` the first 
 
 - The proxy secret: the `Include` of the secret file before the first route of the backend, and the host site's `Include` of its own side. Without them any account on the host reaches the instance through its port.
 - `AllowOverride None` on every directory, with the media gate an `Include` of root's copy. A `.htaccess` the instance writes into its media tree is never read, so it can neither open the gate nor switch CGI or symbolic links back on.
-- `Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch` on the media and client trees.
+- `Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch` on the media and client trees (nginx: `disable_symlinks if_not_owner`). A media folder linked to another disk is served only when the link belongs to the account its target belongs to: a link root made answers 403 ([Backup of media files](../administration/backup.md#backup-of-media-files)).
 - The `ProxyPassMatch` line that sends the app page and every HTML document to the engine, for its `Content-Security-Policy`.
 
 Serving audiovisual fragments by time range needs an extra Apache module; nginx has the equivalent built in. See [H.264 streaming module](install_h264_module.md).

@@ -18,7 +18,8 @@
  *  - the restore sidecar pins it (area_maintenance/restore_sidecar_identity.ts).
  * The words an operator is told to type (screen_text.ts databasePrerequisite,
  * the refusals below) carry CREATE_DATABASE_ENCODING_CLAUSE, so a database made
- * exactly as the screen says is one the doors accept.
+ * exactly as the screen says is one the doors accept. So do the manual's `createdb`
+ * lines, the vector database's included (docs/administration/ai/rag_cookbook.md).
  *
  * AND ITS LETTERS FOLD (RDA-187, owner ruling 2026-12-23). UTF8 alone is not enough: a
  * UTF8 database whose character classification is `C` (what a cluster initialised under

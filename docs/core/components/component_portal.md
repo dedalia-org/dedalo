@@ -142,7 +142,7 @@ Node definition (shape):
 }
 ```
 
-The behaviour of a portal is driven almost entirely by its `properties.source` block, which carries the **request_config** that defines the target section(s) and the columns to `show` / `choose` / `search`. A realistic `properties` block for a "Birth town" portal pointing at one geographic section and showing the term with its ancestor chain:
+The behaviour of a portal is driven almost entirely by its `properties.source` block, which carries the **request_config** that defines the target section(s) and the columns to `show` / `choose` / `search`. The released `properties` of this "Birth town" portal: it links terms of the place thesauri (hierarchy type 2), shows each one's *Term* (`hierarchy25`) with its ancestor chain, and also offers its *Model* (`hierarchy27`) in the picker:
 
 ```json
 {
@@ -150,11 +150,11 @@ The behaviour of a portal is driven almost entirely by its `properties.source` b
         "mode": "autocomplete",
         "request_config": [{
             "sqo": {
-                "section_tipo": [{ "value": ["rsc197"], "source": "section" }]
+                "section_tipo": [{ "value": [2], "source": "hierarchy_types" }]
             },
             "show": {
                 "ddo_map": [{
-                    "tipo": "rsc91",
+                    "tipo": "hierarchy25",
                     "parent": "self",
                     "section_tipo": "self",
                     "value_with_parents": true
@@ -163,10 +163,14 @@ The behaviour of a portal is driven almost entirely by its `properties.source` b
             },
             "choose": {
                 "ddo_map": [{
-                    "tipo": "rsc91",
+                    "tipo": "hierarchy25",
                     "parent": "self",
                     "section_tipo": "self",
                     "value_with_parents": true
+                }, {
+                    "tipo": "hierarchy27",
+                    "parent": "self",
+                    "section_tipo": "self"
                 }],
                 "sqo_config": { "limit": 30 },
                 "fields_separator": " | "

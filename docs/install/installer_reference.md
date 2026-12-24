@@ -22,7 +22,7 @@ There is no browser installer: a server on a box that is not installed refuses t
     The CLI, the interactive installer and an answers file all build the **same install plan**
     (`src/core/install/install_plan.ts`): the same defaults, the same list of
     `.env` keys, the same ordered steps. A given set of answers produces the same
-    `.env` (apart from the generated secret) through every front end — a gate
+    `.env` through every front end — a gate
     (`install_plan_parity_tripwire`) holds them to it. The defaults below are
     therefore THE defaults, not the CLI's.
 
@@ -1643,10 +1643,9 @@ owns are these:
 | Database | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_SOCKET` |
 | Entity / locale | `ENTITY`, `DEDALO_ENTITY_LABEL`, `DEDALO_TIMEZONE`, `DEDALO_LOCALE` |
 | Languages | `DEDALO_APPLICATION_LANGS`, `DEDALO_PROJECTS_DEFAULT_LANGS`, `DEDALO_APPLICATION_LANGS_DEFAULT`, `DEDALO_DATA_LANG_DEFAULT`, `DEDALO_APPLICATION_LANG`, `DEDALO_DATA_LANG`, `DEDALO_STRUCTURE_LANG` |
-| Secret | one generated secret, printed once |
-| Update servers | `ONTOLOGY_SERVERS`, `CODE_SERVERS` — the official master by default, `[]` with `--no-update-servers` |
+| Update servers | `ONTOLOGY_SERVERS`, `CODE_SERVERS` — the official master by default, `[]` with `--no-update-servers`; `DEDALO_GEOIP_AUTO_UPDATE` — `false` with `--no-update-servers` (no request to other servers), otherwise written only to undo that `false` |
 | Ontologies | `ACTIVE_ONTOLOGY_TLDS` — the core, the chosen domain ontologies and the ontologies they declare (minus declined optional ones), in install order; rewritten on every run |
-| Serving / media *(each only when it has a value: on production, docker and trial the [route defaults](#route-defaults) give `MEDIA_PATH` and `SERVER_UNIX_SOCKET` one; on developer only `--media-path` / `--socket` do)* | `MEDIA_PATH`, `SERVER_UNIX_SOCKET`, `DEDALO_MEDIA_ACCESS_MODE`, `DEDALO_PG_BIN_PATH`, `DEDALO_BACKUP_DIR` (production: `<backup dir>/db`, the directory the backup units write) |
+| Serving / media *(each only when it has a value: on production, docker and trial the [route defaults](#route-defaults) give `MEDIA_PATH` and `SERVER_UNIX_SOCKET` one; on developer `SERVER_UNIX_SOCKET` always has one, and a socket the file already names is kept, while `MEDIA_PATH` needs `--media-path`)* | `MEDIA_PATH`, `SERVER_UNIX_SOCKET`, `DEDALO_MEDIA_ACCESS_MODE`, `DEDALO_PG_BIN_PATH`, `DEDALO_BACKUP_DIR` (production: `<backup dir>/db`, the directory the backup units write) |
 | Diffusion *(only with `--diffusion`)* | `DEDALO_DIFFUSION_NATIVE`, `DEDALO_DIFFUSION_DB_*` |
 | Outbound email *(only with `--mailer`, or the installer's optional *Mail* screen)* | `DEDALO_SMTP_HOST`, `DEDALO_SMTP_PORT`, `DEDALO_SMTP_SECURE`, `DEDALO_SMTP_USER`, `DEDALO_SMTP_PASS`, `DEDALO_SMTP_FROM`, `DEDALO_SMTP_FROM_NAME` |
 | Public address *(only when a host is given or derived — see [The public address](#the-public-address))* | `DEDALO_HOST`, `DEDALO_PROTOCOL` |
@@ -1670,13 +1669,17 @@ offered an update. To change your mind later, replace the `[]` values of
 the server, which reads the list at boot.
 
 The server makes one other request to the internet on its own: on its first
-start, and monthly after that, it downloads the free DB-IP country database
+start, and again when its copy is more than 30 days old (it checks at start and once a
+day), it downloads the free DB-IP country database
 (`https://download.db-ip.com`) into `<private>/geoip/`, which the Activity
 section uses to show a country flag beside an IP address. Offline, it starts
 anyway and shows no flags. The air-gapped answer also writes
 `DEDALO_GEOIP_AUTO_UPDATE=false`, so an air-gapped install never tries (a later run that answers the official servers over that `.env` writes it back to `true`); to have
-flags there, copy a `dbip-country-lite-*.mmdb` file into `<private>/geoip/`
-yourself ([`DEDALO_GEOIP_*`](../administration/configuration/config.md#enable-local-ip-to-country-resolution)). With the
+flags there, copy the database to `<private>/geoip/dbip-country-lite.mmdb`
+yourself, under exactly that name (the published file carries its month: rename
+it). When you replace an earlier copy, delete
+`dbip-country-lite.mmdb.sha256` beside it, or the server sets your file aside as
+damaged. Then restart the server ([`DEDALO_GEOIP_*`](../administration/configuration/config.md#enable-local-ip-to-country-resolution)). With the
 official servers, set `DEDALO_GEOIP_AUTO_UPDATE=false` yourself to make no
 download.
 

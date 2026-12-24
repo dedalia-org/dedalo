@@ -41,6 +41,8 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Glob } from 'bun';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
 import { liveProcessEnv } from '../../src/config/env.ts';
 import {
@@ -117,6 +119,27 @@ describe('A. the encoding policy (pure)', () => {
 			"ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0",
 		);
 		expect(NOTICE_TEXT.databasePrerequisite).toContain(CREATE_DATABASE_ENCODING_CLAUSE);
+	});
+
+	test('every `createdb` of the manual makes such a database, the vector one included (RDA-1745)', () => {
+		const root = join(import.meta.dir, '../..');
+		// The v6 page rehearses a restore on the v6 host, whose PostgreSQL may have no
+		// builtin locale provider: a throw-away database, never a Dédalo v7 one.
+		const pages = [...new Glob('docs/**/*.md').scanSync({ cwd: root })].filter(
+			(page) => page !== 'docs/install/migrating_from_v6.md',
+		);
+		const commands = pages.flatMap((page) =>
+			readFileSync(join(root, page), 'utf8')
+				.split('\n')
+				.filter((line) => /^\s*(sudo -u \S+ )?createdb\s/.test(line))
+				.map((line) => `${page}: ${line.trim()}`),
+		);
+		const clause = /createdb -E UTF8 --locale-provider=builtin --locale=C\.UTF-8 -T template0 /;
+		expect(commands.length).toBeGreaterThan(1);
+		expect(commands.filter((line) => !clause.test(line))).toEqual([]);
+		expect(commands.some((line) => line.endsWith(` ${CONFIG_CATALOG.RAG_DB_NAME?.default}`))).toBe(
+			true,
+		);
 	});
 });
 
