@@ -26,8 +26,8 @@
  *   - NOT A URL. See `assertNoTcpListenerDeclared()` — there is no TCP listener to name,
  *     and that absence is tripwired rather than assumed.
  *
- * APPEND-ONLY MANNERS. This renders a FRAGMENT the operator (or the engine's own
- * installer) appends. The provisioner NEVER edits the engine's `.env` in place, and this
+ * APPEND-ONLY MANNERS. This renders a FRAGMENT the operator appends with the engine's
+ * `scripts/site_builder_pair.ts`, run as the engine user (RDA-871). The provisioner NEVER edits the engine's `.env` in place, and this
  * daemon must not be able to read that file at all — `engine.private_dir` is declared for
  * exactly two reasons, and asserting it lies outside every root this daemon owns is one of
  * them. The one manual step in the pairing is deliberate: it is the step that crosses the
@@ -287,6 +287,26 @@ export const engineFragmentRenderer: Renderer = {
   },
 };
 
+/** `text` as ONE word of the shell command the header prints; a plain path stays as it is. */
+function shellWord(text: string): string {
+  if (/^[A-Za-z0-9_/.:@%+=,-]+$/.test(text)) return text;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * THE PAIRING COMMAND, on one line. Root only READS the credential and pipes it in; the engine's
+ * own account appends, because it can rewrite its checkout and root must never run code out of it
+ * (`scripts/site_builder_pair.ts` refuses root). The account's name is the one fact no declaration
+ * states, so it is the one placeholder.
+ */
+function pairCommand(layout: InstanceLayout, tokenFile: string): string {
+  return (
+    `sudo cat ${shellWord(tokenFile)} | sudo -u <engine user> ${shellWord(layout.daemon.bun)} ` +
+    `run --cwd ${shellWord(layout.daemon.checkoutDir)} scripts/site_builder_pair.ts ` +
+    `${shellWord(layout.engineFragment)} --token-stdin`
+  );
+}
+
 /**
  * The bytes, below the stamp. A pure function of the layout, in a fixed order: nothing
  * here iterates a declared collection, so there is no set to sort and no way for two
@@ -321,11 +341,14 @@ function fragmentBody(layout: InstanceLayout): string {
       'engine, one site builder. There is no tenant map on either side — this daemon serves',
       'one instance, and the engine has one address.',
       '',
-      'HOW TO USE IT. Append it to the engine’s private environment file, then replace the',
-      'token placeholder below, then restart the engine:',
+      'HOW TO USE IT. Run this one line, then restart the engine. <engine user> is the account',
+      'the engine runs as, never root: that account can rewrite its checkout, and root would run',
+      'what it wrote. Root only reads the token and pipes it in:',
       '',
-      `  sudo sh -c 'cat ${layout.engineFragment} >> ${engineEnvFile}'`,
+      `  ${pairCommand(layout, tokenFile)}`,
       '',
+      'The script appends the lines below, with the token’s real value, to',
+      `  ${engineEnvFile}`,
       'That file is APPEND-ONLY and takes documented keys only. Appending is the operator’s',
       'move and the only manual step in the pairing, deliberately: it is the step that',
       'crosses the isolation boundary, and this daemon must not be able to read — let alone',
@@ -373,13 +396,13 @@ function fragmentBody(layout: InstanceLayout): string {
       'written here would exist in two places, and rotating it would become a two-file',
       'operation with nothing able to notice the stale copy.',
       '',
-      'Read the real value as root and paste it over the placeholder:',
+      'The pairing command above reads the real value as root and puts it in the placeholder’s',
+      'place; nobody types or pastes it. This is the file it reads:',
       '',
       `  sudo cat ${tokenFile}`,
       '',
-      'The placeholder is not empty and not plausible on purpose: left in place it produces a',
-      'refusal that names itself, instead of an unauthenticated pairing that fails with',
-      'nothing to search for.',
+      'The placeholder is not empty and not plausible on purpose: the pairing script refuses to',
+      'append it, and a line that reached the engine all the same names itself.',
     ),
     assignment(ENGINE_KEYS.token, TOKEN_PLACEHOLDER, 'the token placeholder'),
 

@@ -562,6 +562,21 @@ describe('the pairing fragment has ONE spelling on both sides', () => {
 			expect(run.out).not.toContain('zz-secret-value');
 		});
 
+		test('the fragment the provisioner renders prints the command the script accepts', () => {
+			const example =
+				'publication/site_builder/deploy/examples/rendered/etc/dedalo_sites/instances/example/engine.env.fragment';
+			const inHeader = command.exec(read(example));
+			const token = '/etc/dedalo_sites/instances/example/secrets/SERVICE_TOKEN';
+			expect(inHeader?.[1]).toBe(token);
+			// The refusal names the credential by reading the fragment's own `sudo cat` line.
+			const refused = pair([join(REPO_ROOT, example)]);
+			expect(refused.code).toBe(1);
+			expect(command.exec(refused.out.replace(/\\\n\s*/g, ''))?.[1]).toBe(token);
+			const paired = pair([join(REPO_ROOT, example), '--token-stdin'], 'zz-secret-value\n');
+			expect(paired.code, paired.out).toBe(0);
+			expect(paired.env).toContain('DEDALO_SITE_BUILDER_TOKEN="zz-secret-value"');
+		});
+
 		test('every refusal over the credential names the piped command, and nothing is written', () => {
 			const cases: [string[], boolean][] = [
 				[[fragment], false],

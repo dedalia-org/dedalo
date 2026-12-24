@@ -156,7 +156,7 @@ never restates.**
 | `serving.prod.tls.mode` | yes | `letsencrypt`, `files` or `none`. Required including the choice not to terminate here: an absent block would have to mean either "no TLS" or "TLS elsewhere". |
 | `serving.prod.tls.certificate` / `key` | with `files` | Paths. Refused when the mode would ignore them. |
 | `serving.prod.tls.account_email` | with `letsencrypt` | The ACME address that receives expiry warnings. A constrained string (§2.4). |
-| `serving.aliases` | no | Extra hostname → the SLUG that owns it. A map and not a list, because an alias with no target cannot become a vhost. |
+| `serving.aliases` | no | Extra hostname → the SLUG that owns it. A map and not a list, because an alias with no target cannot become a vhost. Rendered as a port-80 redirect only: the declaration states no certificate for an alias. |
 | `agent.driver` | yes | Default driver for this instance's sites. Only one that can run confined (`src/drivers/confinable.ts`; today `claude_code`): every host is rendered `systemd_scope`. |
 | `agent.bins` | yes for the selected driver | Driver → ABSOLUTE path. Never a bare command name: PATH is shared between instances. |
 | `agent.provider_hosts` | for an opencode/pi driver | The model provider's API HOSTNAMES a turn may reach through the egress gate (rendered as `AGENT_PROVIDER_HOSTS`). Claude Code's host is derived. Never an IP literal, `localhost`, a local special-use name or a wildcard: loopback and LAN providers are unreachable by design. |
@@ -1200,11 +1200,13 @@ name after it.
    refusal naming each file with the by-hand retirement, never a retirement, and
    `--purge-published` does not get past it.
 2. **It archives; it never deletes.** Every tree with a museum's bytes in it — each site's
-   webspace with both release stores, the workspaces root, the agent's HOME, the audit trail —
-   is RENAMED beside itself as `<path>.retired-<utc>`, one instant for the whole run. A rename
-   is atomic, keeps ownership and modes, and is undone with `mv` by a human. An archive whose
+   webspace with both release stores, the workspaces root, the audit trail (and the retired shared
+   agent HOME, where an unmigrated host still has one) — is RENAMED beside itself as
+   `<path>.retired-<utc>`, one instant for the whole run. A rename is atomic, keeps ownership and modes, and is undone with `mv` by a human. An archive whose
    destination is not in the same directory, or is the original itself, is refused by the
-   plan's own coherence check rather than executed.
+   plan's own coherence check rather than executed. The live agent state root (`<stateDir>/agents`:
+   every site identity's HOME, transcripts included) carries no instance marker, so it is a
+   reported `left` step, moved aside by hand.
 3. **It disables before it deletes, and a failed configtest STOPS it.** Every vhost's
    enabling link is unlinked first (proved ours by its TARGET, since a symlink carries no
    stamp) and only then the vhost itself: the other order leaves a dangling include, and the

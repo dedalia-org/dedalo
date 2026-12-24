@@ -257,6 +257,30 @@ describe('no secret value reaches this file', () => {
     for (const value of Object.values(received)) expect(value).not.toBe(tokenFile);
   });
 
+  test('the header pairs with ONE command: root reads the token, the engine user appends (RDA-871)', () => {
+    const manifest = exampleManifest({
+      engine: {
+        private_dir: '/srv/other/private',
+        group: 'dedalo-other',
+        checkout_dir: "/srv/it's here/master_dedalo",
+        bun_bin: '/srv/other/.bun/bin/bun',
+      },
+    });
+    const layout = derive(manifest);
+    const token = layout.secretPath(SERVICE_TOKEN_KEY);
+    const commands = renderFragment(manifest, layout)
+      .body.split('\n')
+      .map(line => line.replace(/^#\s*/, ''))
+      .filter(line => line.startsWith('sudo '));
+
+    expect(commands).toEqual([
+      `sudo cat ${token} | sudo -u <engine user> /srv/other/.bun/bin/bun run --cwd ` +
+        `'/srv/it'\\''s here/master_dedalo' scripts/site_builder_pair.ts ${layout.engineFragment} --token-stdin`,
+      // alone on its line: scripts/site_builder_pair.ts reads the credential's path from it
+      `sudo cat ${token}`,
+    ]);
+  });
+
   test('falls back to the provisioner-owned credential path when none is declared', () => {
     const manifest = exampleManifest();
     const layout = derive(manifest);

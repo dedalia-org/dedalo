@@ -275,16 +275,15 @@ socket request proves it).
 
 ```bash
 bun run provision render <instance>    # print every artifact; writes nothing, no root needed
-bun run provision check  <instance>    # as root: plan only; exit 0 (1 on drift with --exit-code), 3 when refused
-bun run provision apply  <instance>    # as root: converge; writes only what drifted
+bun run provision check  <instance>    # development only; root runs its kept install.sh. Plan only; exit 0 (1 on drift with --exit-code), 3 when refused
+bun run provision apply  <instance>    # development only; root runs its kept install.sh. Converge; writes only what drifted
 ```
 
 The arguments are positional. The same command runs from the repo root as
 `bun run hostagent:provision <verb> <instance>`. Exit codes: 0 ok (`check` also when it lists changes), 1 drift (`check --exit-code`),
 2 usage, 3 refused, 4 failed, 5 busy (`check` only: init or apply holds the instance lock;
 nothing was checked). `apply` takes the instance lock exclusive and `check` shared, before
-reading the declaration (`src/provision/lock.ts`). On a host, root has no `bun`: run them with the declared `bun_bin`
-from `agent_dir` (the operator page, step 4).
+reading the declaration (`src/provision/lock.ts`).
 
 On an installed host, root's entry for `apply` and `check` is the kept installer (owner ruling
 2026-12-17, Q8; `check` the same entry, one for every host): `sh <INIT_BASE>/<instance>/kept/install.sh
