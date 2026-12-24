@@ -46,6 +46,7 @@
 	import {render_area_graph} from './render_area_graph.js'
 	import {ts_object} from '../../ts_object/js/ts_object.js'
 	import {response_data} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 
 
 
@@ -114,7 +115,7 @@ export const area_graph = function() {
 *     then toggles its collapsed/expanded state.
 *   - 'render_<id>'               Fired after the area's DOM is mounted; re-opens
 *     the search panel if it was open in the previous session (state persisted in
-*     IndexedDB via data_manager.get_local_db_data).
+*     IndexedDB via data_manager.peek_local_db_data).
 *
 * Side effects:
 *   - Parses the URL's `initiator` parameter (JSON) and stores it in self.linker
@@ -157,12 +158,11 @@ area_graph.prototype.init = async function(options) {
 			// open_search_panel. local DDBB table status
 			const status_id			= `open_search_panel_${self.tipo}_${self.mode}`
 			const collapsed_table	= 'status'
-			data_manager.get_local_db_data(status_id, collapsed_table, true)
+			data_manager.peek_local_db_data(status_id, collapsed_table)
 			.then(async function(ui_status){
-				// (!) Note that ui_status only exists when element is open
-				const is_open = typeof ui_status==='undefined' || ui_status.value===false
-					? false
-					: true
+				// (!) ui_status only exists when the element is open; `false` is a browser
+				// without local DB, or a failed read (RDA-1359): nothing to open
+				const is_open = !!ui_status && ui_status.value!==false
 				if (is_open===true && self.search_container.children.length===0) {
 					// add_to_container(self.search_container, self.filter)
 					await ui.load_item_with_spinner({
@@ -286,6 +286,10 @@ area_graph.prototype.build = async function(autoload=true) {
 					true, // bool delete_dependencies
 					false // bool remove_dom
 				)
+				// destroyed during that teardown: nothing left to fill
+				if (has_ended(self)) {
+					return false
+				}
 
 			// set the result to the datum
 				self.datum = datum
@@ -326,6 +330,9 @@ area_graph.prototype.build = async function(autoload=true) {
 
 			// rqo regenerate
 				await generate_rqo()
+				if (has_ended(self)) {
+					return false
+				}
 				console.log("AREA self.rqo after load:", clone(self.rqo));
 		}//end if (autoload===true)
 
@@ -353,7 +360,7 @@ area_graph.prototype.build = async function(autoload=true) {
 		if (!self.filter) {
 			// keyed, registered instance. id_variant separates this area search
 			// from a section search sharing section_tipo/mode/lang.
-			self.filter = await get_instance({
+			const filter = await get_instance({
 				model			: 'search',
 				section_tipo	: self.section_tipo,
 				mode			: self.mode,
@@ -361,6 +368,12 @@ area_graph.prototype.build = async function(autoload=true) {
 				id_variant		: self.model,
 				caller			: self
 			})
+			// the area ended while its filter was made: nobody else would destroy it
+			if (has_ended(self)) {
+				await filter.destroy(true, true, true)
+				return false
+			}
+			self.filter = filter
 		}
 
 	// debug

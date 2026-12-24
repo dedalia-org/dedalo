@@ -127,6 +127,28 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 			assert.isNull(view._decide_plan)
 		})
 
+		it('the card of an applied plan says how it ended, and the report what was there already (RDA-1455)', async function() {
+			for (const [report, key] of [
+				[{applied: [{op_id: 'op1'}], skipped: [], created: {}, found: {op1: 7}}, 'applied'],
+				[{applied: [{op_id: 'op1'}], failed: {op_id: 'op2', error: {code: 'zz.code'}}, skipped: [], created: {op1: 8}, found: {}}, 'partly_applied'],
+				[{error: {code: 'zz.code'}}, 'apply_failed'],
+				[{unknown: true, error: {code: 'zz.code'}}, 'plan_unknown']
+			]) {
+				const view = new chat_render()
+				view._messages = document.createElement('div')
+				const decided = view.confirm_plan({summary: 'Fix typo', ops: [], plan_hash: 'h'})
+				view._messages.querySelector('.assistant_plan_apply').click()
+				assert.strictEqual(await decided, true)
+				view.add_apply_report(report)
+				const card = view._messages.querySelector('.assistant_plan_card')
+				assert.strictEqual(card.classList.contains('is_applying'), false, key)
+				assert.include(card.textContent, view.report_title(report).text, key)
+				if (report.found?.op1) {
+					assert.include(view._messages.textContent, t('found', 'already existed') + ' #7')
+				}
+			}
+		})
+
 		it('a cited record is a link that opens it', function() {
 			const view = new chat_render()
 			view._messages = document.createElement('div')
@@ -233,6 +255,44 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 		})
 	})
 
+	// RDA-1263: the first open takes several requests; a second activation meanwhile
+	// built a second chat and left an empty panel in the page
+	it('menu assistant button: activations during the first open start no second one', async function() {
+		const {get_instance}	= await import('../../../core/common/js/instances.js')
+		const {data_manager}	= await import('../../../core/common/js/data_manager.js')
+		const saved_capabilities	= page_globals.ai_capabilities
+		const original_request		= data_manager.request
+		page_globals.ai_capabilities = Object.assign({}, saved_capabilities, {assistant : true})
+		const menu_instance = await get_instance({model : 'menu', lang : page_globals.dedalo_application_lang, id_variant : 'assistant_twice'})
+		Object.assign(menu_instance, {data : {username : 'zz', tree_datalist : []}, context : {}, status : 'built'})
+		const held = []
+		data_manager.request = ({body}) => new Promise((resolve) => {
+			if (body.action==='user_tools') held.push(resolve)
+		})
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+		try {
+			const button = (await menu_instance.render()).querySelector('.ai_assistant_button')
+			button.click()
+			button.click()
+			button.dispatchEvent(new KeyboardEvent('keydown', {key : 'Enter'}))
+			await settle()
+			assert.strictEqual(held.length, 1, 'one open')
+			// the user may not use the tool: nothing opens, and the button answers again
+			held[0]({ok : true, data : []})
+			await settle()
+			button.click()
+			await settle()
+			assert.strictEqual(held.length, 2, 'a finished open does not lock the button')
+			held[1]({ok : true, data : []})
+			await settle()
+			assert.isNull(document.querySelector('.assistant_container'))
+		} finally {
+			page_globals.ai_capabilities = saved_capabilities
+			data_manager.request = original_request
+			await menu_instance.destroy(true, true, true)
+		}
+	})
+
 	// RCY-023: an attachment travels through the multipart upload and the JSON
 	// request names it — `{key_dir, tmp_name}`, never the bytes inline.
 	describe('image attachment: uploaded, then sent by reference', function() {
@@ -244,7 +304,8 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 			const chips = []
 			const notices = []
 			controller._chat_render = {
-				add_attachment_chip	: (name) => chips.push(name),
+				add_attachment_chip		: (name) => { chips.push(name); return {} },
+				set_attachment_ready	: () => {},
 				add_system_message	: (text) => notices.push(text)
 			}
 			// a real 1x1 PNG

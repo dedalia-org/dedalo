@@ -380,7 +380,7 @@ ts_object.prototype.rekey = function() {
 	// migrate the persisted expand state to the new id
 	const new_state_id	= open_state_id(self)
 	self.open_state_id	= new_state_id
-	data_manager.get_local_db_data(old_state_id, 'status')
+	data_manager.peek_local_db_data(old_state_id, 'status')
 	.then((status) => {
 		if (status?.value) {
 			data_manager.delete_local_db_data(old_state_id, 'status')
@@ -583,7 +583,6 @@ ts_object.prototype.get_node_data = async function() {
 		}
 
 		const api_response = await data_manager.request({
-			use_worker	: false,
 			body		: rqo
 		})
 		// debug
@@ -738,7 +737,6 @@ ts_object.prototype.get_children_data = async function(options) {
 			}
 
 			const api_response = await data_manager.request({
-				use_worker	: false,
 				body		: rqo
 			})
 			// debug

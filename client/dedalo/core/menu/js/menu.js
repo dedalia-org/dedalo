@@ -541,9 +541,6 @@ menu.prototype.update_section_label = function(options) {
 * own caches and reload with the new language — only when the server stored the
 * change (a refusal, ok:false, publishes nothing: no cache is stale).
 *
-* The request is routed through a web worker (`use_worker: true`) to keep the
-* main thread responsive during the network call.
-*
 * @param {Object} options - Language-change options
 * @param {string} options.lang_type - The lang preference key to update, e.g.
 *   'dedalo_data_lang' (content language) or 'dedalo_application_lang' (UI language)
@@ -558,7 +555,6 @@ menu.prototype.change_lang = async function(options) {
 
 	// api call
 		const api_response = await data_manager.request({
-			use_worker	: true,
 			body		: {
 				action	: 'change_lang',
 				dd_api	: 'dd_utils_api',

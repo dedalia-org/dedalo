@@ -248,7 +248,6 @@ const get_content_data = function(self) {
 						// branch owes is to NOT reload — a reload would wipe that notice
 						// off the screen along with the selection that did not persist.
 						const api_response = await data_manager.request({
-							use_worker	: false,
 							body		: {
 								action	: 'change_lang',
 								dd_api	: 'dd_utils_api',

@@ -46,6 +46,7 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {render_area_maintenance, build_form} from './render_area_maintenance.js'
 	import {request_failed, response_data, response_extension} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 
 
 
@@ -271,7 +272,11 @@ area_maintenance.prototype.build = async function(autoload=true) {
 					: null
 
 			// rqo build
-				self.rqo = await self.build_rqo_show(self.request_config_object, 'get_data')
+				const rqo = await self.build_rqo_show(self.request_config_object, 'get_data')
+				if (has_ended(self)) {
+					return false
+				}
+				self.rqo = rqo
 		}//end if (autoload===true)
 
 	// label: use context label when available; fall back to a hardcoded default
@@ -354,9 +359,7 @@ area_maintenance.prototype.init_form = function(widget_object) {
 * Fetches the current computed value for this widget from the server.
 *
 * Called by individual widget instances (e.g. system_info, update_data_version)
-* to retrieve their data payload.  The request is routed through a dedicated
-* web worker (`use_worker: true`) because some widgets run long maintenance
-* operations that would block the main thread.
+* to retrieve their data payload.
 *
 * The server-side handler is `dd_area_maintenance_api::get_widget_value`, which
 * dispatches to the widget class identified by `source.model` (= `this.id`).
@@ -385,7 +388,6 @@ area_maintenance.prototype.get_value = async function () {
 
 	// get files list updated
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'get_widget_value',

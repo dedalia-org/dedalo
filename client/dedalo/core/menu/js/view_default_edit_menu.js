@@ -51,6 +51,7 @@
 	import * as menu_tree from './render_menu_tree.js'
 	import * as menu_mobile from './render_menu_mobile.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {check_unsaved_data} from '../../component_common/js/component_common.js'
 	import {toggle_theme} from '../../page/js/theme.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
 
@@ -329,8 +330,14 @@ const get_content_data_edit = function(self) {
 		})
 		quit_button.tabIndex = 0
 		quit_button.setAttribute('role', 'button')
-		const quit_click_handler = (e) => {
+		const quit_click_handler = async (e) => {
 			e.stopPropagation()
+			// save, or ask, while the session can still store the pending edits: after
+			// the quit request every save is refused (RDA-1449). login.quit() itself
+			// stays unconditional: a code update has to end the session
+			if (!await check_unsaved_data()) {
+				return
+			}
 			// login quit
 			login.quit({
 				caller : self
@@ -544,24 +551,23 @@ const get_content_data_edit = function(self) {
 		})
 		// assistant panel state (persists across section navigations).
 		// Closure variables shared across every click invocation for this menu render:
-		//   assistant_instance  — the ai_assistant class instance (holds chat state)
 		//   assistant_container — the .assistant_container HTMLElement (created once)
 		//   assistant_visible   — tracks visibility to implement toggle behaviour
-			let assistant_instance	= null
+		//   assistant_opening   — its first open is in progress (several requests): another
+		//                         activation meanwhile would build a second panel (RDA-1263)
 			let assistant_container	= null
 			let assistant_visible	= false
+			let assistant_opening	= false
 		const ai_assistant_click_handler = async (e) => {
 			e.stopPropagation()
+			if (assistant_opening) {
+				return
+			}
 			try {
-				// find the current inspector_container in the page (edit mode)
-				// inspector_container is re-queried on every click because section navigation
-				// replaces the DOM element; we cannot cache a reference across navigations.
-					const inspector_container = document.getElementById('inspector_container')
-					const is_standalone = !inspector_container
 				// toggle off: hide the panel
 					if (assistant_visible) {
 						if (assistant_container) assistant_container.classList.remove('show')
-						if (inspector_container) inspector_container.classList.remove('has_assistant')
+						document.getElementById('inspector_container')?.classList.remove('has_assistant')
 						ai_assistant_button.classList.remove('active')
 						assistant_visible = false
 						return
@@ -569,68 +575,21 @@ const get_content_data_edit = function(self) {
 				// first time: create the panel and init the assistant
 				// guard: assistant_container===null means the tool has never been opened
 					if (!assistant_container) {
-						// check user has permission to use the tool.
-						// 'user_tools' returns only the tools the logged-in user may access.
-						// If tool_assistant is absent from the result the button silently does nothing.
-							const api_response = await data_manager.request({
-								body : {
-									action	: 'user_tools',
-									dd_api	: 'dd_tools_api',
-									options	: {
-										ar_requested_tools : ['tool_assistant']
-									}
-								}
-							})
-							const tools_context = response_data(api_response)
-							if (!Array.isArray(tools_context)) return
-							const tool_context = tools_context.find(t => t.name === 'tool_assistant')
-							if (!tool_context) return
-
-						// build the tool instance to get assistant_config.
-						// tool_instance.build(true) populates tool_instance.assistant_config
-						// with the server-side configuration for this user/entity.
-							const { get_instance } = await import('../../common/js/instances.js')
-							const instance_options = Object.assign({ caller : self }, tool_context)
-							const tool_instance = await get_instance(instance_options)
-							await tool_instance.build(true)
-
-						// create assistant_container
-						// in edit mode: inside inspector_container; in list mode: standalone fixed panel
-							const container_parent = inspector_container || document.body
-							const container_class = is_standalone
-								? 'assistant_container standalone'
-								: 'assistant_container'
-							assistant_container = ui.create_dom_element({
-								element_type	: 'div',
-								class_name		: container_class,
-								parent			: container_parent
-							})
-						// prevent mousedown from propagating to document so the active component is not deactivated
-							assistant_container.addEventListener('mousedown', (e) => {
-								e.stopPropagation()
-							})
-
-						// init ai_assistant and build chat UI.
-						// Both imports are dynamic to avoid bundling tool_assistant into the main
-						// menu chunk; they only download when the user first opens the panel.
-							const { ai_assistant } = await import('../../../tools/tool_assistant/js/ai_assistant.js')
-							assistant_instance = new ai_assistant({
-								tool_config	: tool_instance.assistant_config || {},
-								tool_self	: tool_instance
-							})
-						// the panel is this menu render's (P2-24): the next render, or the menu's
-						// destroy, ends the chat's document listener, the controller (its
-						// subscriptions, stream, label resolver) and the panel it built
-							const pass		= render_scope_of(self, event_manager)
-							const controller	= assistant_instance
-							const panel		= assistant_container
-							pass.add(() => {
-								controller.destroy()
-								panel.remove()
-							})
-							const chat_ui = await assistant_instance.build_chat_ui(pass)
-							assistant_container.appendChild(chat_ui)
+						assistant_opening = true
+						ai_assistant_button.classList.add('loading')
+						try {
+							assistant_container = await create_assistant_panel(self)
+						} finally {
+							assistant_opening = false
+							ai_assistant_button.classList.remove('loading')
+						}
+						if (!assistant_container) return
 					}
+				// find the current inspector_container in the page (edit mode)
+				// inspector_container is re-queried on every click because section navigation
+				// replaces the DOM element; we cannot cache a reference across navigations.
+					const inspector_container = document.getElementById('inspector_container')
+					const is_standalone = !inspector_container
 				// re-attach / re-parent the container if needed
 				// (section navigation recreates inspector_container, or mode changed list↔edit)
 				// Three conditions that require a move:
@@ -964,10 +923,11 @@ export const data_lang_options = function(globals, prefix) {
 *     'dedalo_application_lang' (UI strings) or 'dedalo_data_lang' (record data)
 *   @param {string} options.lang_value - BCP-47-style language code, e.g. 'lg-spa'
 *   @param {Object} options.self       - Menu instance with a change_lang() method
-*   @param {HTMLSelectElement} [options.select] - the selector that changed; reset on a refusal
+*   @param {HTMLSelectElement} [options.select] - the selector that changed; reset when nothing was stored
 *   @param {Function} [options.reload] - the reload (default window.location.reload(false));
 *     a seam for the client suite, which must not reload its own frame
-* @returns {Promise<boolean>} true when the change was stored (and the reload fired), false when refused
+* @returns {Promise<boolean>} true when the change was stored (and the reload fired), false when
+*   refused, or when the user kept the page to save pending edits
 */
 export const change_lang = async function(options) {
 
@@ -977,6 +937,20 @@ export const change_lang = async function(options) {
 		const self			= options.self
 		const select		= options.select || null
 		const reload		= options.reload || (() => window.location.reload(false))
+
+	// the selector shows what the session HOLDS, not the choice that was not stored
+		const reset_select = () => {
+			if (select && typeof page_globals[lang_type] === 'string') {
+				select.value = page_globals[lang_type]
+			}
+		}
+
+	// pending edits. Saved, or asked for, BEFORE the language is stored: the reload
+	// would drop them, and the browser's own prompt comes too late to undo the change
+		if (!await check_unsaved_data()) {
+			reset_select()
+			return false
+		}
 
 	// set page style as loading
 		const main = document.getElementById('main')
@@ -995,12 +969,19 @@ export const change_lang = async function(options) {
 			if (main) {
 				main.classList.remove('loading')
 			}
-			// the selector shows what the session HOLDS, not the refused choice
-			if (select && typeof page_globals[lang_type] === 'string') {
-				select.value = page_globals[lang_type]
-			}
+			reset_select()
 			return false
 		}
+
+	// the reload can be cancelled in the browser's own prompt (an edit made meanwhile):
+	// '.loading' takes every click of the page, so it goes (RDA-1483). Only then: while
+	// a slow reload is on its way, an edit would be lost with no prompt. The timer does
+	// not run while the prompt is open; page.js has set returnValue before this listener
+		render_scope_of(self, event_manager).listen(window, 'beforeunload', (e) => {
+			if (e.defaultPrevented || e.returnValue) {
+				setTimeout(() => main?.classList.remove('loading'), 1000)
+			}
+		}, {once : true})
 
 	// reload window after the change
 		reload()
@@ -1008,6 +989,83 @@ export const change_lang = async function(options) {
 
 	return true
 }//end change_lang
+
+
+
+/**
+* CREATE_ASSISTANT_PANEL
+* First open of the AI assistant from the menu: checks that the user may use the tool,
+* builds it and its chat, and returns the panel in the page, still hidden.
+* 'user_tools' returns only the tools the logged-in user may access; if tool_assistant
+* is absent the button silently does nothing.
+* @param {Object} self - menu instance
+* @returns {Promise<HTMLElement|null>} the .assistant_container, or null when there is none to show
+*/
+const create_assistant_panel = async function(self) {
+
+	// the panel is this menu render's (P2-24): the next render, or the menu's
+	// destroy, ends the chat's document listener, the controller (its
+	// subscriptions, stream, label resolver) and the panel it built.
+	// Taken before the first wait: a menu rendered again meanwhile owns its own
+	const pass = render_scope_of(self, event_manager)
+
+	const api_response = await data_manager.request({
+		body : {
+			action	: 'user_tools',
+			dd_api	: 'dd_tools_api',
+			options	: {
+				ar_requested_tools : ['tool_assistant']
+			}
+		}
+	})
+	const tools_context = response_data(api_response)
+	const tool_context = Array.isArray(tools_context)
+		? tools_context.find(t => t.name === 'tool_assistant')
+		: null
+	if (!tool_context) {
+		return null
+	}
+
+	// build the tool instance to get assistant_config.
+	// tool_instance.build(true) populates tool_instance.assistant_config
+	// with the server-side configuration for this user/entity.
+	const { get_instance } = await import('../../common/js/instances.js')
+	const tool_instance = await get_instance(Object.assign({ caller : self }, tool_context))
+	await tool_instance.build(true)
+
+	// in edit mode: inside inspector_container; in list mode: standalone fixed panel
+	const inspector_container = document.getElementById('inspector_container')
+	const panel = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: inspector_container ? 'assistant_container' : 'assistant_container standalone',
+		parent			: inspector_container || document.body
+	})
+	// prevent mousedown from propagating to document so the active component is not deactivated
+	pass.listen(panel, 'mousedown', (e) => e.stopPropagation())
+
+	// init ai_assistant and build chat UI.
+	// Both imports are dynamic to avoid bundling tool_assistant into the main
+	// menu chunk; they only download when the user first opens the panel.
+	const { ai_assistant } = await import('../../../tools/tool_assistant/js/ai_assistant.js')
+	const controller = new ai_assistant({
+		tool_config	: tool_instance.assistant_config || {},
+		tool_self	: tool_instance
+	})
+	pass.add(() => {
+		controller.destroy()
+		panel.remove()
+	})
+	try {
+		panel.appendChild(await controller.build_chat_ui(pass))
+	} catch (error) {
+		panel.remove() // never an empty panel in the page
+		throw error
+	}
+
+
+	// the menu was rendered again meanwhile: its pass already removed this panel
+	return pass.is_current() ? panel : null
+}//end create_assistant_panel
 
 
 

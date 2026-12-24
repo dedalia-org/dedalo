@@ -215,6 +215,7 @@ else {
 		// modules (login, menu tree, theme) out of the process.
 		for (const leaf of [
 			join(CORE, 'login', 'js', 'login.js'),
+			join(CORE, 'component_common', 'js', 'component_common.js'),
 			join(MENU, 'render_menu.js'),
 			join(MENU, 'render_menu_tree.js'),
 			join(MENU, 'render_menu_mobile.js'),

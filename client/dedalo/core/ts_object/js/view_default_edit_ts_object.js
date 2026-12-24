@@ -1082,7 +1082,7 @@ export const render_link_children = function (self) {
 		if (self.mode!=='search') {
 			dd_request_idle_callback(
 				() => {
-					data_manager.get_local_db_data(local_db_id, 'status')
+					data_manager.peek_local_db_data(local_db_id, 'status')
 					.then((status) => {
 						if (!status?.value) {
 							return

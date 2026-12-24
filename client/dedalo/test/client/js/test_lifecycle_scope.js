@@ -432,6 +432,126 @@ describe('LIFECYCLE SCOPE (lifecycle.js)', function () {
 		}
 	});
 
+	// RDA-1705: the check inside the read is not enough. Each step the area loaders wait
+	// for AFTER the answer is held in turn, the area is destroyed there, and it must stay
+	// destroyed: a late 'built' brought it back to be rendered. The answer is a stand-in.
+	describe('an area destroyed in a build step after its read', () => {
+		const original_request = data_manager.request;
+		const original_read = data_manager.get_local_db_data;
+
+		const answer = (tipo) => ({
+			ok: true,
+			data: {
+				context: [
+					{
+						tipo,
+						section_tipo: tipo,
+						model: 'area',
+						label: 'zz area',
+						request_config: [{ api_engine: 'dedalo', type: 'main', sqo: {}, show: { ddo_map: [] } }],
+					},
+				],
+				data: [{ tipo, section_tipo: tipo, value: [], typologies: [] }],
+			},
+		});
+
+		/** Replace `holder[name]` by a version that waits; `reached` resolves at the first call. */
+		const hold = (holder, name) => {
+			const original = holder[name];
+			let release;
+			let on_reached;
+			const released = new Promise((resolve) => (release = resolve));
+			const reached = new Promise((resolve) => (on_reached = resolve));
+			holder[name] = async function (...args) {
+				on_reached();
+				await released;
+				return original.apply(this, args);
+			};
+			return { reached, release, restore: () => (holder[name] = original) };
+		};
+
+		const make_area = (model) =>
+			get_instance({
+				model,
+				tipo: 'test3',
+				section_tipo: 'test3',
+				mode: 'list',
+				lang: 'lg-eng',
+				id_variant: 'lifecycle_scope_' + Math.random(),
+				caller: { model: 'page', set_document_title: () => {} },
+			});
+
+		for (const model of ['area', 'area_graph', 'area_thesaurus', 'section', 'component_portal']) {
+			it(`${model}: destroyed during its dependency teardown`, async () => {
+				data_manager.request = async () => answer('test3');
+				const instance = await make_area(model);
+				const destroy = instance.destroy;
+				let held;
+				try {
+					assert.strictEqual(await instance.build(true), true, 'control: the stand-in builds');
+					// only the teardown waits: the destroy of the test runs at once
+					held = hold(instance, 'destroy');
+					const rebuilt = instance.build(true);
+					await held.reached;
+					await destroy.call(instance, true, true, true);
+					held.release();
+					assert.strictEqual(await rebuilt, false);
+				} finally {
+					held?.release();
+					data_manager.request = original_request;
+				}
+				assert.strictEqual(instance.status, 'destroyed', 'nothing brings it back');
+				assert.isNull(instance.datum, 'nothing is written into it');
+			});
+		}
+
+		for (const model of ['area', 'area_maintenance']) {
+			it(`${model}: destroyed while its last request object is built`, async () => {
+				data_manager.request = async () => answer('test3');
+				const instance = await make_area(model);
+				let held;
+				try {
+					assert.strictEqual(await instance.build(true), true, 'control: the stand-in builds');
+					// a rebuild keeps its rqo, so the one call left is the one after the read
+					held = hold(instance, 'build_rqo_show');
+					const rebuilt = instance.build(true);
+					await held.reached;
+					await instance.destroy(true, true, true);
+					held.release();
+					assert.strictEqual(await rebuilt, false);
+				} finally {
+					held?.release();
+					data_manager.request = original_request;
+				}
+				assert.strictEqual(instance.status, 'destroyed', 'nothing brings it back');
+			});
+		}
+
+		it('area_thesaurus: destroyed during the last local read; its navigation ends quietly', async () => {
+			data_manager.request = async () => answer('test3');
+			const instance = await make_area('area_thesaurus');
+			let held;
+			try {
+				await instance.build(true);
+				instance.status = 'rendered';
+				instance.node = document.createElement('div');
+				instance.node.content_data = document.createElement('div');
+				held = hold(data_manager, 'get_local_db_data');
+				const navigated = instance.navigate({});
+				await held.reached;
+				await instance.destroy(true, true, true);
+				held.release();
+				await navigated; // red before: a TypeError on the node destroy() had cleared
+				assert.strictEqual(await instance.navigate({}), false, 'a queued navigation does nothing');
+			} finally {
+				held?.release();
+				data_manager.request = original_request;
+				data_manager.get_local_db_data = original_read;
+			}
+			assert.strictEqual(instance.status, 'destroyed');
+		});
+	});
+
 	describe('the two lifetimes on a common instance (common.js)', () => {
 		const options = () => ({
 			model: 'component_input_text',
