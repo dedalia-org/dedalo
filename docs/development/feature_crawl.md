@@ -121,7 +121,7 @@ flowchart LR
 | **Checks per page** | Errors, components, inspector, tools, accessibility, keyboard, phone width. |
 | **Then** | The permission oracle (direct-URL refusals) and the user journeys. |
 | **Verdict** | Red on any finding not listed in the shrink-only ratchet. |
-| **Size** | ~790 pages and ~9,600 checks per full run (floors: 774 pages, 9,351 checks). |
+| **Size** | ~790 pages and ~9,600 checks per full run, with a floor for each in `engineering/crawl_inventory.json`. |
 
 ## How a run flows
 
@@ -233,11 +233,14 @@ history. This clean-up is **strict**: if a row it expected to delete is already 
 the run reports a `fixture:teardown:sweep` finding. Something else touched the cast
 during the show, and you want to know.
 
-!!! info "Why fixed ids and a raw insert?"
-    Fixed ids make the clean-up exact: it deletes these eight rows and nothing else. The
-    rows are inserted directly rather than through the application, because they are the
-    *starting situation*, not something under test. Everything the crawl *does test*
-    then goes through the real application in the browser.
+!!! info "Why fixed ids, and which door writes them?"
+    Fixed ids make the clean-up exact: it deletes these eight rows and nothing else. They
+    are written through the engine's explicit-id door (`insertMatrixRecordWithExplicitId`),
+    which raises each section's counter to the id it writes. **Never add a row with a raw
+    `INSERT`:** the counter would stay below it, and the sweep of created records (below)
+    would delete it in the middle of the run. That failure shows only on a fresh database.
+    The rows are the *starting situation*, not something under test. Everything the crawl
+    *does test* goes through the real application in the browser.
 
 ### Layer 3 — the props: what journeys write
 
@@ -249,6 +252,7 @@ Most of the crawl only looks. The **journeys** act, and some of them write:
 | `create_record_in_own_project` | Creates a new record in `test1001`, then deletes it | Sweep of records created during the run (below) |
 | `admin_grant_propagates` | Grants, then revokes, a permission on the editor profile | The journey revokes it; the profile is deleted with the cast |
 | `restore_component_value` | Restores an earlier value on a cast record | Deleted with the cast |
+| `portal_reorder` | Creates a `test3` record and three records linked to it, then reorders the links | Sweep of records created during the run (below) |
 
 **The sweep of created records.** When the application creates a record, the record's
 number comes from a counter that only goes up. Before a journey creates anything, the
@@ -403,6 +407,9 @@ checks the result **on the server**, not on the screen. Journeys are data in
 | `tool_export_csv_respects_projects` | A CSV export holds no record from another project. |
 | `admin_grant_propagates` | A grant, then a revoke, is visible on the user's very next request (no stale cache). |
 | `activity_and_tm_attribution` | Activity and Time Machine record the action under the right user. |
+| `root_opens_own_account_panel` | Root's username opens their own account panel, each field at the level the panel promises. |
+| `portal_reorder` | Linked records are reordered by drag, and by tapping on a phone; the new order is the stored one. |
+| `write_refusal` | A save the server refuses shows an error, keeps the unsaved state and changes nothing stored. |
 
 A journey shape, in short:
 
@@ -442,9 +449,8 @@ flowchart LR
 
 - `KNOWN_FAILING` (`test/helpers/feature_crawl_ratchet.ts`) holds each tolerated finding
   with its reason. It is **shrink-only**: an entry that no longer fails turns the run red
-  until it is removed. Today it holds one entry (`tool_identify` has no identify profile
-  on the suite DB).
-- `INTERMITTENT` holds real races that do not reproduce every run. Today it is empty.
+  until it is removed. When it is empty, nothing is tolerated.
+- `INTERMITTENT` holds real races that do not reproduce every run.
 - `--strict` ignores both lists.
 
 `--out <dir>` writes `crawl_report.json`, a self-contained `crawl_report.html` grouped by
@@ -458,7 +464,8 @@ samples below are real output from this repository's suite database.
 #### Terminal: a green full run
 
 This run, from 2026-10-29, was run with `--update`. Each finding prints as `known` (tolerated by the ratchet) or `FAIL` (red),
-with its detail on the next line. Then come the totals, pages per posture rule, and what
+with its detail on the next line. The two `known` lines are one entry
+that the ratchet held that day; read today's list in the file. Then come the totals, pages per posture rule, and what
 `--update` banked. The exit code is `0`.
 
 ```text
@@ -553,10 +560,14 @@ report layout. The real page lists all of a run's findings.
 
 Accessibility, keyboard and phone-width debt is too large to list page by page, so it is
 counted: how many pages break each rule. The budget lives in
-`engineering/crawl_posture_budget.json`. A rule over budget, or a new rule, is red.
+`engineering/crawl_posture_budget.json`. A rule over budget is red. A rule that is not in
+the file has no budget: one page that breaks it is red.
+
+This was the debt the budget started from, on 2026-10-29. Most of it is paid: only the
+rules still in the file have any room.
 
 ```mermaid
-pie showData title Pages over each posture rule (budget, ~790 pages)
+pie showData title Starting debt, 2026-10-29: pages over each posture rule (~790 pages)
     "a11y:select-name" : 715
     "a11y:aria-valid-attr" : 105
     "a11y:button-name" : 65
@@ -571,8 +582,7 @@ rule no page breaks any more. A budget only rises by a hand edit whose commit sa
 ### Coverage floors
 
 A crawl that quietly stopped reaching a menu branch would still be green, so a full run
-must also reach the floors in `engineering/crawl_inventory.json` (774 pages, 9,351
-checks). `--update` raises them after a green full run, less a small slack (2 % pages,
+must also reach the page and check floors in `engineering/crawl_inventory.json`. `--update` raises them after a green full run, less a small slack (2 % pages,
 3 % checks) because lazily rendered components make the check count drift between
 identical runs.
 
@@ -629,8 +639,8 @@ Know the limits before trusting a green run.
 | Speed | A page that loads in 59 s passes. Load time is not gated. |
 | Full accessibility | Only axe violations of **critical** impact count; serious and lower are ignored. |
 | Full keyboard use | The check only proves Tab reaches *a* control, not that tab order reaches every action. |
-| Most tool operations | Every offered tool is **opened**; only 7 tools have their main action run (`TOOL_OPERATED` in `test/helpers/tool_operation_cases.ts`). The other 32 are listed with a reason in `TOOL_OPERATION_PENDING`. |
-| 19 journeys | Written down but not built yet, each with a reason, in `JOURNEYS_PENDING`: search and sort, media upload, relations editing, thesaurus moves, concurrent edits, publishing, server-down handling, and more. |
+| Most tool operations | Every offered tool is **opened**; only the tools of `TOOL_OPERATED` (`test/helpers/tool_operation_cases.ts`) have their main action run. The others are listed with a reason in `TOOL_OPERATION_PENDING`. |
+| The pending journeys | Written down but not built yet, each with a reason, in `JOURNEYS_PENDING`: search and sort, media upload, relations editing, thesaurus moves, concurrent edits, publishing, server-down handling, and more. |
 | Hosted CI | It needs a browser and the suite database, so it runs locally or in the self-hosted tier (`engineering/CI.md`). |
 | Running beside other suites | `bun test`, `bun run test:client` and the crawl share one lock; a second run is refused. |
 
