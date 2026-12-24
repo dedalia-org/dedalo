@@ -616,13 +616,13 @@ See [importing data](../../using/importing_data.md) and [exporting data](../../u
 
 ## Relation ordering (the order is a dataframe)
 
-The sibling sort order of `component_relation_parent` children is itself a dataframe, paired by `id_key` like everything else — there are no exceptions to the contract.
+The sibling sort order of `component_relation_parent` children is itself a dataframe, but its value is a number and not a frame locator, so the pairing id sits in the item's own `id`.
 
 - **What stores it.** A section that participates in ordered hierarchies declares an order component (`section_map → thesaurus → order`, a `component_number`). A child's position under one parent is a single value item of that order component.
-- **The pairing key.** The order value pairs by `id_key` = the **id of the child's parent-link locator** (the entry in the child's `component_relation_parent` that points at this parent). A different parent means a different parent-link locator, a different `id`, and therefore an independent order. Stored shape: `{ value, id_key }` (the old `{ value, section_tipo_key, section_id_key }` is retired).
-- **Inline helpers.** `src/core/relations/dataframe.ts` exposes the id_key-keyed accessors `getInlineDataByIdKey()`, `addInlineValueByIdKey()`, `removeInlineByIdKey()`, `getInlineValueByIdKey()`, `updateInlineValueByIdKey()`.
+- **The pairing key.** The order value's `id` is the **id of the child's parent-link locator** (the entry in the child's `component_relation_parent` that points at this parent). A different parent means a different parent-link locator, a different `id`, and therefore an independent order. Stored shape: `{ value, id }` (the old `{ value, section_tipo_key, section_id_key }` is retired). Only frame **locators** carry a separate `id_key` field; no value item has one.
+- **Inline helpers.** `src/core/relations/dataframe.ts` exposes the accessors that find a value item by that `id`: `getInlineDataByIdKey()`, `addInlineValueByIdKey()`, `removeInlineByIdKey()`, `getInlineValueByIdKey()`, `updateInlineValueByIdKey()`.
 - **Writing.** Adding a parent link pre-allocates the parent locator's `id` before the order value is stamped, so the order can pair before the save mints ids; removing a parent resolves the id from the stored locator. Sorting and sibling-order recalculation resolve each child's parent-link id via `resolveParentLinkIdKey()` (`src/core/relations/children.ts`).
-- **Reading (list order).** Because `id_key` differs per child, the order cannot be a single constant JSONB predicate. `resolveParentLinkIdKey()` resolves each child's `id_key` + order value, and the children engine (`src/core/relations/children.ts`) applies the order as a stable ascending in-process sort (children without an order value sink last) — rather than pushing a precomputed `array_position(...)` ordering into SQL, so paging a very large sibling set costs a full-child-list read.
+- **Reading (list order).** Because the pairing id differs per child, the order cannot be a single constant JSONB predicate. `resolveParentLinkIdKey()` resolves each child's parent-link `id` and with it the order value, and the children engine (`src/core/relations/children.ts`) applies the order as a stable ascending in-process sort (children without an order value sink last) — rather than pushing a precomputed `array_position(...)` ordering into SQL, so paging a very large sibling set costs a full-child-list read.
 
 ## Notes
 

@@ -48,7 +48,7 @@
     `component_filter_master` is a **related** component. It does not store literal text: its data is an array of [locators](../locator.md) pointing at *project* records. In client context `component_filter_master.js` is a thin alias: `export const component_filter_master = component_filter`, so it reuses the entire `component_filter` UI (the same checkbox tree, the same render/view files).
 
 !!! info "Server implementation"
-    The descriptor `src/core/components/component_filter_master/descriptor.ts` registers `resolveData: 'filter'` (`src/core/relations/models/portal.ts`) — the same resolver as `component_filter`, sharing the authorized-projects datalist logic in `src/core/relations/filter_projects.ts` (`getUserAuthorizedProjects()`, `getFilterDatalist()`, `getFilterListValue()`). The datalist is **caller-scoped**: a global admin gets every project record, a non-admin exactly the projects this component declares for it (its `dd170` membership), and an unauthenticated call none. See the *dedalo-relations-ts* skill.
+    The descriptor `src/core/components/component_filter_master/descriptor.ts` registers `resolveData: 'filter'` (`src/core/relations/models/portal.ts`) — the same resolver as `component_filter`, sharing the authorized-projects datalist logic in `src/core/relations/filter_projects.ts` (`getUserAuthorizedProjects()`, `getFilterDatalist()`, `getFilterListValue()`). The datalist is **caller-scoped**: a global admin gets every project record, a non-admin exactly the projects this component declares for it (its `dd170` membership), and an unauthenticated call none. For everyone, global admins included, it is then narrowed to the projects the caller's own [record allow-list](component_filter_records.md) (`dd478`) names, when it has an entry for `dd153`. See the *dedalo-relations-ts* skill.
 
 !!! info "About `default_tools`"
     The toolbar is assembled from the model + ontology, never hardcoded. The verified instance (User section `dd170`) exposes `tool_propagate_component_data` and `tool_time_machine` in `context.tools`. Because the component is **non-translatable** (`lang` is forced to `lg-nolan`), it never receives `tool_lang` / `tool_lang_multi`.
@@ -173,7 +173,7 @@ Realistic `properties` block (the live instance ships an empty `properties` plus
 - **`request_config`** — RQO context (null on the live instance; the target is resolved from constants, not from an RQO).
 - **`view`** — the render view to use (see [Render views & modes](#render-views-modes)).
 
-[component_filter](component_filter.md) documents an optional per-node default-data mechanism (`properties.data_default`); that mechanism has no confirmed implementation in this checkout, and in practice the master instance relies on the global-admin / first-authorized-project fallbacks rather than per-node defaults.
+The project a new record is born in is not a property of the node: see [Default-project seeding](component_filter.md#default-project-seeding).
 
 !!! warning "Verify in ontology before relying on a property"
     Any custom key seen on a `component_filter_master` node in a specific installation should be verified in the ontology — the core distribution defines none.
@@ -207,8 +207,8 @@ Modes:
 [{"type":"dd675","section_id":1,"section_tipo":"dd153","from_component_tipo":"dd170"}]
 ```
 
-!!! warning "Gap: bare section_id shorthand not implemented"
-    Because the target section is a single fixed section (`dd153`), a plain `section_id` (or comma-separated list of ids such as `1,5,8`) conformed into locators with `type = dd675` and `from_component_tipo = dd170` would be a natural shorthand — but the generic import engine has no such shorthand today; only the JSON locator array round-trips (see [component_check_box](component_check_box.md) for the same gap verified against the shared import engine).
+The cell can also hold project numbers as plain text, `1` or `1,5,8`, in a column headed
+`dd170_dd153`.
 
 An empty cell clears the existing data (result `null`). See [importing data](../../using/importing_data.md#related-data).
 
@@ -218,7 +218,7 @@ An empty cell clears the existing data (result `null`). See [importing data](../
 
 - **Cache invalidation follows membership.** The authorized-projects cache (`src/core/relations/filter_projects.ts`) is keyed by the caller's *membership set* plus the data language, never by the user. Saving `component_filter_master` on a user record (`dd128`) evicts that user's membership cache (`src/core/security/permissions.ts`), and the next datalist read lands on the entry for the new set — the revoked project disappears and a granted one appears at once. A write to the Projects section (`dd153`) itself and the ontology-cache hub clear the whole cache (`clearFilterProjectsCache()`).
 - **Propagation disabled.** Unlike `component_filter` — which can cascade a record's project assignment to child portals — changing a user's master membership must **not** propagate as a cascading data change.
-- **Security guard (design).** A non-global-admin user should not be able to remove projects they do not have access to: any current locator outside the user's own project set should be preserved on save. Global admins see/assign every project; a non-admin's datalist offers only its own projects.
+- **Security guard (design).** A non-global-admin user should not be able to remove projects they do not have access to: any current locator outside the user's own project set should be preserved on save. A global admin sees and assigns every project, a non-admin only its own; the caller's own [record allow-list](component_filter_records.md) (`dd478`) narrows both when it has an entry for `dd153`. Adding a project outside that set is refused (`project_not_member`).
 - **Default tools.** The live instance exposes `tool_propagate_component_data` and `tool_time_machine`; tools are read-only context.
 - **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`; 0 none / 1 read / 2 read+write / 3 admin); the live instance is set to `3`. Read users (level 1) get the read-only tree; toggling requires level >= 2.
 - **Related components:** [component_filter](component_filter.md), [component_portal](component_portal.md), [component_select](component_select.md), [component_check_box](component_check_box.md), [component_relation_parent](component_relation_parent.md), [component_input_text](component_input_text.md).
