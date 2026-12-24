@@ -491,6 +491,7 @@ const ids = {
 	days: 0,
 	daysManual: 0,
 	daysStartOnly: 0,
+	daysEndOnly: 0,
 	heirA: 0,
 	heirB: 0,
 	grant: 0,
@@ -549,6 +550,10 @@ beforeAll(async () => {
 	});
 	ids.daysStartOnly = await record(DAYS, {
 		date: { [DAYS_RANGE]: [{ id: 1, start: { year: 2020, month: 1, day: 1 } }] },
+	});
+
+	ids.daysEndOnly = await record(DAYS, {
+		date: { [DAYS_RANGE]: [{ id: 1, end: { year: 2020, month: 3, day: 1 } }] },
 	});
 
 	// C5 / C6 grant hosts
@@ -673,9 +678,10 @@ describe('C2 summarize type date', () => {
 });
 
 describe('C3 range_to_days / C4 days_correction_manually', () => {
-	test('a two-month range is 60 days; a range without end is 1', async () => {
+	test('a two-month range is 60 days; a range without its end or its start is 1 (RDA-1776)', async () => {
 		expect(await totalOf(DAYS, ids.days, DAYS_COUNT)).toBe(60);
 		expect(await totalOf(DAYS, ids.daysStartOnly, DAYS_COUNT)).toBe(1);
+		expect(await totalOf(DAYS, ids.daysEndOnly, DAYS_COUNT)).toBe(1);
 	});
 
 	test('the manual day count wins when set', async () => {
