@@ -9,9 +9,9 @@
  * for ever (the last year only), and on a migrated one the raw tail grew from the
  * migration date onward, each widget open re-aggregating it.
  *
- * WHAT IT DOES. Every night at NIGHTLY_HOUR on DEDALO_TIMEZONE's wall clock — the clock
- * that stamps matrix_activity and that the fill calls "today" by (user_stats.ts
- * statsToday), so the pass runs when yesterday is over on the clock that matters — and
+ * WHAT IT DOES. Every night at NIGHTLY_HOUR on DEDALO_TIMEZONE's wall clock (the quiet
+ * hour of the people who use it; which day is over is decided by the clock that stamps
+ * matrix_activity, activity_clock.ts activityToday, whatever the hour) and
  * once shortly after boot (a night missed while the server was down is caught up at
  * the next start), it submits ONE background job on the MAINTENANCE lane: for every
  * user with activity since their last saved day, updateUserActivityStats saves the
@@ -41,7 +41,7 @@ import { runUserStatsCatchUp } from './user_stats.ts';
 /** The job kind (the pfile's name prefix and the process list's label). */
 export const USER_STATS_CATCHUP_JOB_KIND = 'user_stats_catchup';
 
-/** The DEDALO_TIMEZONE hour the nightly pass runs at — after midnight, so "yesterday" is over. */
+/** The DEDALO_TIMEZONE hour the nightly pass runs at: a quiet one. The fill decides which day is over. */
 export const NIGHTLY_HOUR = 3;
 const DAILY_MS = 24 * 60 * 60 * 1000;
 /** Let the server finish booting before the first pass touches the database. */

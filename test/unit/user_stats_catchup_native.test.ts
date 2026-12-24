@@ -20,14 +20,17 @@
  *     while one is live; its worker is the pass (stopped between users).
  *  4. THE SCHEDULE: the boot pass and the NIGHTLY pass submit through the timers;
  *     the server arms it under DEDALO_USER_STATS_SCHEDULER_ENABLED and disarms it.
+ *  5. ONE CLOCK (RDA-1789): a row logged through the ENGINE (logActivity, the column's own
+ *     DEFAULT now()) belongs to the fill's "today", whatever zone the database session is in.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { logActivity } from '../../src/core/api/handlers/activity_log.ts';
+import { activityToday } from '../../src/core/area_maintenance/activity_clock.ts';
 import {
 	runUserStatsCatchUp,
-	statsToday,
 	updateUserActivityStats,
 	usersWithActivityToAggregate,
 } from '../../src/core/area_maintenance/user_stats.ts';
@@ -41,7 +44,7 @@ import {
 	USER_STATS_CATCHUP_JOB_KIND,
 } from '../../src/core/area_maintenance/user_stats_scheduler.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import type { JobRecord, JobWorker } from '../../src/core/media/jobs.ts';
 import { CREATED_BY_USER } from '../../src/core/section/record/create_record.ts';
 import { SUPERUSER_ID } from '../../src/core/security/superuser.ts';
@@ -217,8 +220,8 @@ describe('1. the population: users with activity after their last saved day, bef
 	});
 
 	test('"today" is the STAMPING zone’s day, never the host’s: a day still in progress there is never picked', async () => {
-		expect(statsToday(SPLIT_INSTANT, 'Pacific/Kiritimati')).toBe('2019-03-11');
-		expect(statsToday(SPLIT_INSTANT, 'Pacific/Pago_Pago')).toBe('2019-03-09');
+		expect(await activityToday(SPLIT_INSTANT, 'Pacific/Kiritimati')).toBe('2019-03-11');
+		expect(await activityToday(SPLIT_INSTANT, 'Pacific/Pago_Pago')).toBe('2019-03-09');
 		const pickedIn = async (zone: string) =>
 			(await usersWithActivityToAggregate(SPLIT_INSTANT, zone)).filter((id) =>
 				SCRATCH_USERS.includes(id),
@@ -415,4 +418,41 @@ describe('4. the schedule: the boot pass and the nightly pass submit; the server
 		expect(schedulers).toMatch(armed);
 		expect(server).toMatch(disarmed);
 	});
+});
+
+/** Thrown to roll a leg's transaction back: nothing it wrote may stay. */
+class RollBack extends Error {}
+
+describe('5. the clock that stamps a row is the clock that closes its day (RDA-1789)', () => {
+	// The two zones are 25 hours apart: at ANY instant their calendar days differ, so a "today"
+	// taken from one fixed clock (this host's, DEDALO_TIMEZONE's) reds one of the two.
+	test.each(['Pacific/Kiritimati', 'Pacific/Pago_Pago'])(
+		'database session in %s: an action logged now is of today, and today is not saved',
+		async (zone) => {
+			const seen = { stamped: 'no row was logged', today: '', answer: '' };
+			const run = withTransaction(async () => {
+				await sql.unsafe(`SET LOCAL TimeZone = '${zone}'`, []);
+				await logActivity({
+					what: 'LOG IN',
+					tipo: 'dd229',
+					userId: SILENT,
+					host: 'localhost',
+					data: {},
+				});
+				const rows = (await sql.unsafe(
+					`SELECT to_char("timestamp", 'YYYY-MM-DD') AS stamped FROM matrix_activity
+					  WHERE section_tipo = 'dd542' AND relation->'dd543'->0->>'section_id' = $1`,
+					[String(SILENT)],
+				)) as { stamped: string }[];
+				const outcome = await updateUserActivityStats(SILENT);
+				if (rows[0] !== undefined) seen.stamped = rows[0].stamped;
+				seen.today = await activityToday();
+				seen.answer = outcome.msg;
+				throw new RollBack();
+			});
+			await expect(run).rejects.toBeInstanceOf(RollBack);
+			expect(seen.stamped).toBe(seen.today);
+			expect(seen.answer, "today's rows are not a finished day").toBe('No activity records found');
+		},
+	);
 });

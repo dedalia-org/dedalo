@@ -12,6 +12,7 @@
  */
 
 import { config } from '../../config/config.ts';
+import { activityToday } from '../area_maintenance/activity_clock.ts';
 import { AREA_CHILD_INCLUDE_MODELS, DASHBOARD_CHILD_EXCLUDE_MODELS } from '../concepts/area.ts';
 import { ACTIVITY_SECTION_TIPO } from '../concepts/section.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
@@ -112,28 +113,6 @@ async function resolveUsername(userId: number, principal?: Principal): Promise<s
 		.filter((item) => item?.lang === DATA_NOLAN)
 		.map((item) => (typeof item?.value === 'string' ? item.value : ''))
 		.join(' ');
-}
-
-/**
- * Date-window helpers — DEDALO_TIMEZONE wall-clock, NOT host/runner local
- * (PHP DateTime->format('Y-m-d') under date_default_timezone_set). The old
- * `new Date().getFullYear()/getMonth()/getDate()` derivation used the
- * PROCESS timezone: `bun test` forces TZ=UTC, so between 00:00 and 02:00
- * CEST the TS window lagged PHP's by one day and the area_dashboard
- * differential went red with zero code change. Deriving via Intl in
- * config.timezone matches PHP on any runner TZ (matrix_activity timestamps
- * are stamped in the same zone — db_timestamp.ts, S1-03).
- */
-const zonedDateFormatter = new Intl.DateTimeFormat('en-CA', {
-	timeZone: config.timezone,
-	year: 'numeric',
-	month: '2-digit',
-	day: '2-digit',
-});
-
-/** Today's 'YYYY-MM-DD' in DEDALO_TIMEZONE (en-CA locale formats ISO-style). */
-function zonedToday(): string {
-	return zonedDateFormatter.format(new Date());
 }
 
 /** Pure calendar-day arithmetic on a 'YYYY-MM-DD' string (DST-immune). */
@@ -334,7 +313,8 @@ export async function metricActivity(
 ): Promise<ActivityPayload | null> {
 	if (childSections.length === 0) return null;
 
-	const dateToStr = zonedToday();
+	// matrix_activity is cut by the day of the clock that stamps it (activity_clock.ts).
+	const dateToStr = await activityToday();
 	const dateFromStr = addDays(dateToStr, -rangeDays);
 
 	const rows = await readActivityAggregate(
