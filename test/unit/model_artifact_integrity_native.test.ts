@@ -118,6 +118,7 @@ import {
 	serveModelRequest,
 } from '../../src/core/model_store/model_store.ts';
 import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
+import { MMDB_BYTES } from '../helpers/mmdb_fixture.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>
 	createHash('sha256').update(bytes).digest('hex');
@@ -894,7 +895,7 @@ describe('(g) the repo pin file covers the catalog', () => {
 describe('(h) the geoip database carries a rest-integrity sidecar', () => {
 	test('written at download; a mismatch is quarantined and reported absent', async () => {
 		const dir = join(scratch, 'geoip');
-		const bytes = 'MMDB-FIXTURE-BYTES';
+		const bytes = MMDB_BYTES;
 		const result = await downloadCountryDb(dir, 'https://mirror.test/db.gz', {
 			streamToFile: async (_url, dest) => {
 				writeFileSync(dest, 'gz');
@@ -911,7 +912,9 @@ describe('(h) the geoip database carries a rest-integrity sidecar', () => {
 		expect(await verifyCountryDb(mmdb)).toBe('ok');
 		expect((await verifiedCacheState(mmdb)).present).toBe(true);
 
-		writeFileSync(mmdb, 'MMDB-FIXTURE-BYTEZ'); // same length, one byte off
+		const altered = Buffer.from(bytes);
+		altered[0] = (altered[0] ?? 0) ^ 1; // same length, one byte off, still a database
+		writeFileSync(mmdb, altered);
 		expect(await verifyCountryDb(mmdb)).toBe('mismatch');
 		const reconciled = await verifiedCacheState(mmdb);
 		expect(reconciled.present).toBe(false);
@@ -922,9 +925,22 @@ describe('(h) the geoip database carries a rest-integrity sidecar', () => {
 	test('a cache with no sidecar (pre-sidecar install) loads as-is and says so', async () => {
 		const dir = join(scratch, 'geoip_legacy');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, DB_BASENAME), 'LEGACY');
+		writeFileSync(join(dir, DB_BASENAME), MMDB_BYTES);
 		expect(await verifyCountryDb(join(dir, DB_BASENAME))).toBe('unpinned');
 		expect((await verifiedCacheState(join(dir, DB_BASENAME))).present).toBe(true);
+	});
+
+	test('RDA-1710: a cache that is no database is set aside whatever its sidecar says, so the next download is not held for 30 days', async () => {
+		const dir = join(scratch, 'geoip_not_a_database');
+		mkdirSync(dir, { recursive: true });
+		const mmdb = join(dir, DB_BASENAME);
+		writeFileSync(mmdb, '1.0.0.0,1.0.0.255,AU\n');
+		writeFileSync(sidecarPath(mmdb), `${sha256('1.0.0.0,1.0.0.255,AU\n')}  ${DB_BASENAME}\n`);
+		expect(await verifyCountryDb(mmdb)).toBe('ok');
+		expect((await verifiedCacheState(mmdb)).present).toBe(false);
+		expect(existsSync(mmdb)).toBe(false);
+		expect(existsSync(sidecarPath(mmdb))).toBe(false);
+		expect(quarantined(dir).some((name) => name.includes(DB_BASENAME))).toBe(true);
 	});
 });
 

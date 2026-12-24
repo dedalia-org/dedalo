@@ -16,6 +16,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -38,6 +39,7 @@ import {
 	sweepStaleScratch,
 	validateDownloadUrl,
 } from '../../src/core/geoip/download.ts';
+import { MMDB_BYTES } from '../helpers/mmdb_fixture.ts';
 
 const SCRATCH = mkdtempSync(join(tmpdir(), 'dd-geoip-dl-'));
 /** The scratch-name token the downloadCountryDb gates pin (deps.scratchToken). */
@@ -351,7 +353,7 @@ describe('downloadCountryDb', () => {
 			// rest-integrity sidecar (P1-25) is hashed from it, so a stub that
 			// writes nothing is now caught as the lie it is.
 			gunzipWithCaps: async (_src, dest) => {
-				writeFileSync(dest, 'MMDB-BYTES');
+				writeFileSync(dest, MMDB_BYTES);
 				return 10;
 			},
 		});
@@ -359,7 +361,7 @@ describe('downloadCountryDb', () => {
 		expect(calls).toBe(2);
 		// …and the sidecar beside it carries that file's sha256.
 		expect(readFileSync(sidecarPath(join(dir, DB_BASENAME)), 'utf8').split(/\s+/)[0]).toBe(
-			createHash('sha256').update('MMDB-BYTES').digest('hex'),
+			createHash('sha256').update(MMDB_BYTES).digest('hex'),
 		);
 	});
 
@@ -377,7 +379,7 @@ describe('downloadCountryDb', () => {
 			gunzipWithCaps: async (src, dest) => {
 				seenDest.push(dest);
 				expect(src).toBe(join(dir, downloadScratchName('gz', TOKEN)));
-				writeFileSync(dest, 'MMDB-BYTES');
+				writeFileSync(dest, MMDB_BYTES);
 				mmdbDuringDecompress = existsSync(join(dir, DB_BASENAME));
 				return 10;
 			},
@@ -390,7 +392,7 @@ describe('downloadCountryDb', () => {
 			join(dir, `${DB_BASENAME}.${TOKEN}.part`),
 		]);
 		expect(mmdbDuringDecompress).toBe(false);
-		expect(readFileSync(join(dir, DB_BASENAME), 'utf8')).toBe('MMDB-BYTES');
+		expect(readFileSync(join(dir, DB_BASENAME)).equals(MMDB_BYTES)).toBe(true);
 		expect(existsSync(join(dir, downloadScratchName('gz', TOKEN)))).toBe(false);
 		expect(existsSync(join(dir, downloadScratchName('part', TOKEN)))).toBe(false);
 	});
@@ -449,6 +451,36 @@ describe('downloadCountryDb', () => {
 		expect(thrownMessage(result)).toBe('corrupt gzip');
 		expect(readFileSync(join(dir, DB_BASENAME), 'utf8')).toBe('OTHER-PROCESS-DB');
 		expect(existsSync(join(dir, downloadScratchName('part', TOKEN)))).toBe(false);
+	});
+
+	test('RDA-1710: a file that is no country database is refused and the working copy stays', async () => {
+		const dir = join(SCRATCH, 'not_a_database');
+		mkdirSync(dir, { recursive: true });
+		const shared = join(dir, DB_BASENAME);
+		writeFileSync(shared, MMDB_BYTES);
+		// a real database of another kind: the fixture with its declared type changed
+		const asn = Buffer.from(MMDB_BYTES);
+		asn.write('GeoLite2-ASNs', asn.lastIndexOf('GeoLite2-City'), 'latin1');
+		for (const [bytes, reason] of [
+			[Buffer.from('1.0.0.0,1.0.0.255,AU\n'.repeat(50)), /./],
+			[asn, /not a country database: its type is 'GeoLite2-ASNs'/],
+		] as const) {
+			const result = await downloadCountryDb(dir, 'https://mirror.test/db.csv.gz', {
+				scratchToken: TOKEN,
+				streamToFile: async (_url, dest) => {
+					writeFileSync(dest, 'GZ');
+					return 2;
+				},
+				gunzipWithCaps: async (_src, dest) => {
+					writeFileSync(dest, bytes);
+					return bytes.length;
+				},
+			});
+			expect(result.ok).toBe(false);
+			expect(thrownMessage(result)).toMatch(reason);
+			expect(readFileSync(shared).equals(MMDB_BYTES)).toBe(true);
+			expect(readdirSync(dir)).toEqual([DB_BASENAME]);
+		}
 	});
 
 	test('D11 (wired 2026-08-09): a hard failure does NOT consume the second candidate', async () => {

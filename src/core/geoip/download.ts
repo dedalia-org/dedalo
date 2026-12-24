@@ -56,6 +56,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { readEnv } from '../../config/env.ts';
 import { closeSink, gunzipCapped } from '../files/gunzip_capped.ts';
 import { quarantineFile, SHA256_HEX, sha256File } from '../files/integrity.ts';
+import { assertCountryDatabase } from './reader.ts';
 
 const DOWNLOAD_TIMEOUT_MS = 600_000; // total per-file deadline
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000; // per-read idle guard
@@ -471,6 +472,9 @@ async function attemptCandidate(
 	try {
 		await fetchFile(url, gzPath, pinToDbip);
 		await decompress(gzPath, partPath);
+		// Judged BEFORE it replaces the working copy: a file that is no country database (a
+		// mirror's CSV edition) would be published as fresh, and block the next download.
+		assertCountryDatabase(partPath);
 		await publishDownload(paths);
 		safeRemove(gzPath);
 		return { ok: true };

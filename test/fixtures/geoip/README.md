@@ -1,7 +1,8 @@
 # GeoIP test fixture — MaxMind's official test database
 
-Third-party TEST DATA, not code. Loaded only by `test/unit/geoip_resolve.test.ts`
-through the `loadReader(path)` seam, never through `config.geoip.dir` (the
+Third-party TEST DATA, not code. Loaded by `test/unit/geoip_resolve.test.ts`
+through the `loadReader(path)` seam and, as the bytes of a good download, by the
+download gates (`test/helpers/mmdb_fixture.ts`), never through `config.geoip.dir` (the
 installation's downloaded DB-IP database). Nothing under `src/`, `client/` or
 `tools/` may load it, and the image build context excludes `test/`.
 

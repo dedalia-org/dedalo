@@ -29,7 +29,7 @@ import {
 	quarantineCountryDb,
 	verifyCountryDb,
 } from './download.ts';
-import { loadReader } from './reader.ts';
+import { isUnreadableDatabase, loadReader } from './reader.ts';
 
 /** Refresh the database when the cached file is older than this (DB-IP publishes monthly). */
 const REFRESH_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
@@ -84,7 +84,8 @@ export function decideGeoipAction(input: {
 /**
  * What the cache holds, AFTER its rest-integrity check (P1-25): a database whose
  * bytes no longer hash to the sidecar written at download is quarantined and
- * reported ABSENT, so the policy re-downloads instead of loading it. A cache
+ * reported ABSENT, so the policy re-downloads instead of loading it. So is one
+ * whose bytes are no database, whatever its sidecar says (RDA-1710). A cache
  * with no sidecar (pre-2026-09-04) loads as-is and is pinned by its next
  * refresh — stated, not hidden. Exported for its gate; pure but for the disk.
  */
@@ -100,6 +101,15 @@ export async function verifiedCacheState(
 		return { present: false, mtimeMs: null, verdict };
 	}
 	const present = verdict !== 'absent' && existsSync(dbPath);
+	if (present && isUnreadableDatabase(dbPath)) {
+		reportDegraded(
+			'geoip',
+			'cache_no_database',
+			new Error(`${dbPath} is not a country database — quarantined, will re-download`),
+		);
+		quarantineCountryDb(dbPath);
+		return { present: false, mtimeMs: null, verdict };
+	}
 	let mtimeMs: number | null = null;
 	if (present) {
 		try {
