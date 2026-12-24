@@ -28,11 +28,14 @@
  * defaults, which is what its engine runs with. The fixed files in deploy/
  * carry the catalog defaults (DEFAULT_BODY_CAPS); the gate holds them to that.
  * NOT FOLLOWED, REPORTED: (1) a key raised AFTER the install is not followed
- * by the site already written; (2) the docker stack's generated site renders
+ * by the site already written; (2) the docker installer renders
  * DEFAULT_BODY_CAPS — its engine .env lives in the `private` volume, which the
- * host installer does not read. In both, the record below (PROXY_LIMITS_KEY)
- * still says what the web server was given, so check_config reports the
- * mismatch and names proxyLimitBytes(<new cap>) for the operator to set.
+ * host does not read. In both, the record below (PROXY_LIMITS_KEY) still says
+ * what the web server was given, so check_config reports the mismatch and names
+ * proxyLimitBytes(<new cap>) for the operator to set. On the docker stack that
+ * record IS the setting: the operator writes it in .dedalo.env and the site is
+ * rendered from it again (bodyCapsOfLimits; dedalo-image-update.sh --site, and
+ * every image update — RDA-883).
  *
  * The derivation itself (proxyBodyLimits, the record form) is core/api/proxy_body_limits.ts,
  * re-exported here: the engine reads it too, and host/** is off its import closure.
@@ -51,8 +54,10 @@ import {
 	CAP_KEYS,
 	DEFAULT_BODY_CAPS,
 	type EngineBodyCaps,
+	MIB,
 	nginxSize,
 	type ProxyBodyLimits,
+	proxyLimitBytes,
 } from '../../../api/proxy_body_limits.ts';
 
 // The derivation lives in core/api/proxy_body_limits.ts (the engine reads it too); the
@@ -98,6 +103,22 @@ export function bodyCapsFromEnvText(text: string | null): EngineBodyCaps {
 		jsonAuthBytes: effectiveCap(values, 'jsonAuthBytes'),
 		uploadBytes: effectiveCap(values, 'uploadBytes'),
 	};
+}
+
+/** The largest cap whose proxy limit is `limit`; null when no cap has that limit. */
+function capOfLimit(limit: number): number | null {
+	const cap = Math.min(Math.floor((limit * 8) / 9), limit - MIB);
+	return cap > 0 && proxyLimitBytes(cap) === limit ? cap : null;
+}
+
+/**
+ * Caps that render exactly `limits` — the docker stack's site from its record
+ * (`DEDALO_PROXY_BODY_LIMITS`). Null: a limit no cap gives (not whole MiB, under 2 MiB).
+ */
+export function bodyCapsOfLimits(limits: ProxyBodyLimits): EngineBodyCaps | null {
+	const jsonAuthBytes = capOfLimit(limits.apiBytes);
+	const uploadBytes = capOfLimit(limits.uploadBytes);
+	return jsonAuthBytes === null || uploadBytes === null ? null : { jsonAuthBytes, uploadBytes };
 }
 
 /** The API paths the engine accepts a body on (JSON or multipart) — the proxy's split. */

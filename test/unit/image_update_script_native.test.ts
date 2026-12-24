@@ -42,6 +42,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
 	chmodSync,
 	copyFileSync,
@@ -207,6 +208,9 @@ if [ "$1" = compose ]; then
 			# release without it; signal_on_ancillary = sent ONCE to the update script while the
 			# phase runs; ancillary_code = its exit code
 			case "$*" in
+				"nginx cat /usr/local/bin/dedalo-media-rules.sh")
+					# the file its mount pinned at its start: nginx_script, else the checkout's
+					cat "$S/nginx_script" 2>/dev/null || cat deploy/dedalo-media-rules.sh; exit ;;
 				"dedalo test -f scripts/ops/ancillary_phase.ts") [ ! -e "$S/no_ancillary_program" ]; exit ;;
 				"dedalo bun scripts/ops/ancillary_phase.ts"*)
 					if [ -e "$S/signal_on_ancillary" ]; then
@@ -240,8 +244,11 @@ if [ "$1" = compose ]; then
 			# engine recreation: it does not move the health probe index
 			# nginx recreated with a new site (RCZ-030): nginx_up_fail fails it ONCE,
 			# nginx_up_fail_always every time (review 4 #0: the rollback's recreate too)
-			case " $* " in *" --force-recreate nginx "*) : > "$S/running_nginx"; echo -new > "$S/recreated_nginx"; [ -e "$S/nginx_up_fail_always" ] && exit 1; [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
-			case " $* " in *" --no-deps "*) [ -e "$S/service_up_fail" ] && exit 1; exit 0 ;; esac
+			case " $* " in *" --force-recreate nginx "*) : > "$S/running_nginx"; echo -new > "$S/recreated_nginx"; cp deploy/dedalo-media-rules.sh "$S/nginx_script"; [ -e "$S/nginx_up_fail_always" ] && exit 1; [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
+			case " $* " in *" --no-deps "*) [ -e "$S/service_up_fail" ] && exit 1
+				# a moved nginx pin recreates it too, on the checkout's copy script of now
+				[ "$(last_arg "$@")" = nginx ] && [ -e "$S/nginx_pin_moved" ] && cp deploy/dedalo-media-rules.sh "$S/nginx_script"
+				exit 0 ;; esac
 			n=$(( $(cat "$S/up_count" 2>/dev/null || echo 0) + 1 ))
 			echo "$n" > "$S/up_count"
 			# signal_on_up_<n>: a signal name sent to the update script (the lock holder)
@@ -322,6 +329,8 @@ case "$1" in
 		# the copy script handed to the new image: old_copy_script = of another release
 		case "$*" in *media_rules_script_check.ts)
 			cat > "$S/copy_script_stdin"
+			# from_rules: a line only the copy script of the version before the update holds
+			case "$*" in *":7.0.0 run "*) [ ! -e "$S/from_rules" ] || grep -qF "$(cat "$S/from_rules")" "$S/copy_script_stdin"; exit ;; esac
 			[ -e "$S/old_copy_script" ] && { echo 'media_rules_script_check: the script holds the media rules of another release' >&2; exit 1; }
 			exit 0 ;;
 		esac
@@ -417,6 +426,8 @@ case "$1" in
 	fetch) : > "$S/fetched"; exit 0 ;;
 	cat-file) [ -e "$S/release_stack" ] || [ -e "\${3#*:}" ] || exit 128 ;;
 	show)
+		# the copy script FROM's tag holds (from_script); none = a clone without that tag
+		case "$2" in v7.0.0:deploy/dedalo-media-rules.sh) cat "$S/from_script" 2>/dev/null || exit 128; exit 0 ;; esac
 		# <ref>:<file> — the release's stack file ($STUB_STATE/release_stack), else the working one
 		if [ -e "$S/release_stack" ]; then cat "$S/release_stack"; else cat "\${2#*:}"; fi ;;
 	archive)
@@ -720,7 +731,9 @@ interface Result {
 
 function runUpdate(stack: Stack, args: string[]): Result {
 	const outcomeFile = join(stack.state, 'outcome.json');
-	const run = stack.drill.run([...args, '--outcome-file', outcomeFile], {
+	// --site writes no outcome: it takes no such option
+	const outcome = args.includes('--site') ? [] : ['--outcome-file', outcomeFile];
+	const run = stack.drill.run([...args, ...outcome], {
 		script: join(stack.dir, 'deploy', 'dedalo-image-update.sh'),
 		cwd: stack.dir,
 		env: { STUB_STATE: stack.state, ENGINE_BUN: process.execPath },
@@ -2673,7 +2686,11 @@ function imageBehind(calls: readonly string[], tag: string, start: string | null
 		const last = args.at(-1) as string;
 		if (verb === 'tag') names.set(last, names.get(args[0] as string) ?? (args[0] as string));
 		if (verb === 'pull') names.set(last, 'NEW');
-		if (verb === 'build') names.set(args[args.indexOf('-t') + 1] as string, 'NEW');
+		if (verb === 'build') {
+			const flag = args.findIndex((arg) => arg === '--tag' || arg === '-t');
+			if (flag === -1) throw new Error(`a build whose tag this model cannot read: ${call}`);
+			names.set(args[flag + 1] as string, 'NEW');
+		}
 		if (verb === 'rmi') names.delete(last);
 	}
 	return names.get(tag) ?? null;
@@ -2729,6 +2746,45 @@ describe('a run that did not re-pin leaves no tag on an image nobody checked', (
 			expectStackHygiene(stack, result);
 		});
 	}
+
+	// build mode MOVES the pinned tag too: the same promise, whatever ends the run (RDA-1601)
+	const LOCAL = 'localhost/dedalo:7.0.0';
+	const builtOver = (state: Record<string, string>): Situation => ({
+		...(afterTheImage['a service pin that cannot be pulled'] as Situation),
+		mode: 'build',
+		image: 'localhost/dedalo',
+		state: {
+			...running({ postgres: `postgres:18.7@${D('5')}` }),
+			target_triple: '7.0.0',
+			...state,
+		},
+	});
+	const built = (calls: readonly string[]): boolean =>
+		calls.some((line) => line.startsWith(`docker build --tag ${LOCAL} `));
+
+	for (const [ending, state] of [
+		['a service pin that cannot be pulled', { service_pull_fail: '' }],
+		['SIGTERM during the build', { signal_on_build: 'TERM' }],
+	] as const) {
+		test(`the pinned version BUILT again, then ${ending}: failed, and the pinned tag names the running image`, () => {
+			const stack = makeStack(builtOver(state));
+			const result = runUpdate(stack, ['--version', '7.0.0', '--skip-version-check']);
+			expect(result.outcome?.status, result.stderr).toBe('failed');
+			expect(built(result.calls), result.calls.join('\n')).toBe(true);
+			expect(imageBehind(result.calls, LOCAL, IMAGE_ID)).toBe(IMAGE_ID);
+		});
+	}
+
+	test('the pinned version BUILT again and KILLED: --recover puts the pinned tag back on the running image', () => {
+		const stack = makeStack(builtOver({ signal_on_build: 'KILL' }));
+		const killed = runUpdate(stack, ['--version', '7.0.0', '--skip-version-check']);
+		expect(killed.outcome).toBeNull();
+		expect(built(killed.calls)).toBe(true);
+		expect(imageBehind(killed.calls, LOCAL, IMAGE_ID)).toBe('NEW');
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(imageBehind(recovered.calls, LOCAL, IMAGE_ID), recovered.stderr).toBe(IMAGE_ID);
+		expect(recovered.calls.some((line) => /^docker rmi .*:rollback-/.test(line))).toBe(true);
+	});
 
 	test('the pinned tag cannot be put back: the rollback tag stays, and the run says the command', () => {
 		const stack = makeStack({ state: { mktemp_fail_pin: '', retag_fails: '' } });
@@ -3156,6 +3212,9 @@ const STAMP = '# dedalo-install docker 0123456789abcdef';
 const OLD_SITE = `${STAMP}\nserver { listen 443; } # the install's\n`;
 const NEW_SITE = `${STAMP}\nserver { listen 443; disable_symlinks if_not_owner; } # this release's\n`;
 const RECORD = { plan: { plan_hash: 'sha256:p' }, state: { schema: 's' } };
+/** A site as the renderer writes it: the stamp, the sha256 of the rest, the rest. */
+const renderedSite = (body: string): string =>
+	`${STAMP}\n# render sha256 ${createHash('sha256').update(body).digest('hex')}\n${body}`;
 
 /** A docker-route stack serving the generated site, its install record beside it. */
 function siteStack(
@@ -3330,7 +3389,10 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		validSiteOutcome(result);
 		expect(siteAfter(stack)).toBe(NEW_SITE);
 		// the record, exactly as the installer kept it, is what the image rendered from
-		expect(JSON.parse(readFileSync(join(stack.state, 'render_stdin'), 'utf8'))).toEqual(RECORD);
+		expect(JSON.parse(readFileSync(join(stack.state, 'render_stdin'), 'utf8'))).toEqual({
+			...RECORD,
+			body_limits: '',
+		});
 		const order = [
 			at(result.calls, /^docker pull ghcr\.io\/dedalia-org\/dedalo:7\.0\.1$/),
 			at(result.calls, RENDER_CALL),
@@ -3377,6 +3439,89 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(result.stderr).toContain(
 			'docker run --rm -i --network none --entrypoint bun ghcr.io/dedalia-org/dedalo:7.0.1 run scripts/ops/stack_site_render.ts',
 		);
+	});
+
+	// RDA-883: the stamp survives an edit below it, so the text decides.
+	describe('an edit below the stamp', () => {
+		const ours = renderedSite('client_max_body_size 9m;\n');
+		const next = renderedSite('client_max_body_size 9m; # this release\n');
+		const kept = (stack: Stack): string | null => {
+			const path = join(stack.dir, `${SITE}.replaced`);
+			return existsSync(path) ? readFileSync(path, 'utf8') : null;
+		};
+
+		test('edited: kept byte for byte and named; nothing tested, nothing recreated', () => {
+			const edited = ours.replace('9m', '18m');
+			const stack = siteStack(edited, { render: next });
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome, result.stderr).toMatchObject({ status: 'green' });
+			expect(siteAfter(stack)).toBe(edited);
+			expect(result.stderr).toContain(`kept ${SITE}: it was edited`);
+			expect(at(result.calls, NGINX_RECREATE)).toBe(-1);
+		});
+
+		test('edited, and the render asked for by hand (--site): replaced, the edited one kept', () => {
+			const edited = ours.replace('9m', '18m');
+			const stack = siteStack(edited, { render: next, running_nginx: '' });
+			expect(runUpdate(stack, ['--site']).code).toBe(0);
+			expect([siteAfter(stack), kept(stack)]).toEqual([next, edited]);
+		});
+
+		test('as it was rendered: replaced, no copy left', () => {
+			const proven = siteStack(ours, { render: next });
+			expect(runUpdate(proven, ['--version', '7.0.1']).outcome).toMatchObject({ status: 'green' });
+			expect([siteAfter(proven), kept(proven)]).toEqual([next, null]);
+		});
+
+		test('from before the sha256 line: replaced, the old one kept and named', () => {
+			const earlier = siteStack(OLD_SITE, { render: next });
+			const result = runUpdate(earlier, ['--version', '7.0.1']);
+			expect([siteAfter(earlier), kept(earlier)]).toEqual([next, OLD_SITE]);
+			expect(result.stderr).toContain(`${SITE}.replaced`);
+			expect(result.stderr).toContain('DEDALO_PROXY_BODY_LIMITS');
+		});
+
+		/** A stack whose operator recorded the raised limits in .dedalo.env. */
+		const raised = (state: Record<string, string>): Stack => {
+			const stack = siteStack(ours, { running_nginx: '', ...state });
+			stack.envBefore += 'DEDALO_PROXY_BODY_LIMITS=api=18874368,upload=301989888\n';
+			writeFileSync(stack.envFile, stack.envBefore, { mode: 0o600 });
+			return stack;
+		};
+
+		test('--site: the installed version renders with the recorded limits, the engine and nginx are recreated, nothing re-pinned', () => {
+			const stack = raised({ render: next });
+			const result = runUpdate(stack, ['--site']);
+			expect(result.code, result.stderr).toBe(0);
+			expect(JSON.parse(readFileSync(join(stack.state, 'render_stdin'), 'utf8'))).toEqual({
+				...RECORD,
+				body_limits: 'api=18874368,upload=301989888',
+			});
+			expect(result.calls).toContain(
+				'docker run --rm -i --network none --entrypoint bun ghcr.io/dedalia-org/dedalo:7.0.0 run scripts/ops/stack_site_render.ts',
+			);
+			expect(siteAfter(stack)).toBe(next);
+			const engine = at(result.calls, /\] up -d --no-build --pull never dedalo$/);
+			expect(engine).toBeGreaterThan(-1);
+			expect(at(result.calls, NGINX_RECREATE)).toBeGreaterThan(engine);
+			expect(result.env).toBe(stack.envBefore);
+			expect(result.outcome).toBeNull();
+		});
+
+		test('--site: an nginx that does not stay up gets the previous site back', () => {
+			const stack = raised({ render: next, nginx_crashes: '' });
+			const result = runUpdate(stack, ['--site']);
+			expect(result.code).toBe(1);
+			expect(siteAfter(stack)).toBe(ours);
+			expect(result.calls.filter((line) => NGINX_RECREATE.test(line))).toHaveLength(2);
+		});
+
+		test('--site on a stack that serves a site of its own, or with another verb: refused', () => {
+			const simple = runUpdate(makeStack(), ['--site']);
+			expect(simple.code).toBe(1);
+			expect(simple.stderr).toContain('nothing to render');
+			expect(runUpdate(makeStack(), ['--site', '--ancillary']).code).toBe(2);
+		});
 	});
 
 	test('a site stamped by another record is kept too (rendered, compared, not replaced)', () => {
@@ -3453,6 +3598,158 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 			expect(siteAfter(stack)).toBe(OLD_SITE);
 		});
 	}
+
+	// RDA-877 / RDA-878: the running nginx holds the copy script as it was at its start, and a
+	// script knows one release's rules. Whatever ends the run, nginx holds the one of the engine.
+	describe('the copy script nginx runs is the one of the engine that ends the run', () => {
+		const SCRIPT = 'deploy/dedalo-media-rules.sh';
+		const FROM_MARK = '# zz the media rules of 7.0.0';
+		const FROM_SCRIPT = `#!/bin/sh\n${FROM_MARK}\n# --container\n`;
+		const COPIES = 'include /etc/nginx/dedalo/docker/media_protection.conf;\n';
+		const site = `${OLD_SITE}${COPIES}`;
+		const held = (stack: Stack): string => readFileSync(join(stack.state, 'nginx_script'), 'utf8');
+		const onDisk = (stack: Stack): string => readFileSync(join(stack.dir, SCRIPT), 'utf8');
+		/** Pull mode: the operator moved the checkout; nginx still holds 7.0.0's script. */
+		const moved = (state: Record<string, string>): Stack =>
+			siteStack(site, {
+				render: site,
+				running_nginx: '',
+				nginx_script: FROM_SCRIPT,
+				from_rules: FROM_MARK,
+				...state,
+			});
+		const recreations = (result: Result): number =>
+			result.calls.filter((line) => NGINX_RECREATE.test(line)).length;
+
+		for (const conf of ['nginx.docker.generated.conf', 'nginx.docker.conf']) {
+			test(`green, ${conf} unchanged: nginx recreated on the new script once the engine is healthy`, () => {
+				const stack = moved({});
+				stack.envBefore = stack.envBefore.replace('nginx.docker.generated.conf', conf);
+				writeFileSync(stack.envFile, stack.envBefore, { mode: 0o600 });
+				const result = runUpdate(stack, ['--version', '7.0.1']);
+				expect(result.outcome, result.stderr).toMatchObject({ status: 'green', detail: 'healthy' });
+				expect(held(stack)).toBe(onDisk(stack));
+				expect(recreations(result)).toBe(1);
+				expect(at(result.calls, NGINX_RECREATE)).toBeGreaterThan(
+					at(result.calls, / up -d --pull never dedalo backup$/),
+				);
+			});
+		}
+
+		test('green, a running nginx that already holds the new script: not touched', () => {
+			const stack = moved({});
+			rmSync(join(stack.state, 'nginx_script'));
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome, result.stderr).toMatchObject({ status: 'green' });
+			expect(recreations(result)).toBe(0);
+		});
+
+		for (const [name, state] of [
+			['the site unchanged', { health_1: 'unhealthy' }],
+			['the site replaced', { health_1: 'unhealthy', render: `${NEW_SITE}${COPIES}` }],
+			[
+				'nginx already on the new script, 7.0.0 in the clone',
+				{ render: `${NEW_SITE}${COPIES}`, nginx_crashes: '', from_script: FROM_SCRIPT },
+			],
+		] as const) {
+			test(`rolled back, ${name}: nginx and the checkout hold the script of 7.0.0 again`, () => {
+				const stack = moved(state);
+				const result = runUpdate(stack, ['--version', '7.0.1', '--health-timeout', '10']);
+				expect(result.outcome, result.stderr).toMatchObject({ status: 'rolled_back' });
+				validSiteOutcome(result);
+				expect(held(stack)).toBe(FROM_SCRIPT);
+				expect(onDisk(stack)).toBe(FROM_SCRIPT);
+				expect(statSync(join(stack.dir, SCRIPT)).mode & 0o777).toBe(0o755);
+				expect(result.stderr).toContain(`git checkout -- ${SCRIPT}`);
+				expect(siteAfter(stack)).toBe(site);
+				expect(tmpCopies(stack)).toEqual([]);
+			});
+		}
+
+		test('rolled back with no script of 7.0.0 to be found: the outcome says what visitors lose and the way out', () => {
+			const stack = moved({ render: `${NEW_SITE}${COPIES}`, nginx_crashes: '' });
+			const before = onDisk(stack);
+			const result = runUpdate(stack, ['--version', '7.0.1', '--health-timeout', '10']);
+			expect(result.outcome, result.stderr).toMatchObject({ status: 'rolled_back' });
+			expect(result.stderr).toContain('published media is hidden from visitors');
+			expect(result.stderr).toContain('git checkout v7.0.0');
+			expect(onDisk(stack)).toBe(before);
+		});
+
+		test('failed before the re-pin, after a moved nginx pin recreated it: the script of 7.0.0 is back too', () => {
+			const pin = `nginx:1.29@sha256:${'c'.repeat(64)}`;
+			const stack = moved({
+				image_nginx: `nginx:1.28@sha256:${'d'.repeat(64)}`,
+				nginx_pin_moved: '',
+				from_script: FROM_SCRIPT,
+				render_fail: '',
+			});
+			writeFileSync(
+				join(stack.dir, 'docker-compose.simple.yml'),
+				`services:\n  nginx:\n    image: ${pin}\n`,
+			);
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome, result.stderr).toMatchObject({
+				status: 'failed',
+				detail: 'site_render_failed',
+			});
+			expect(
+				at(result.calls, new RegExp(`^docker pull ${pin}$`)),
+				result.calls.join('\n'),
+			).toBeGreaterThan(-1);
+			expect(held(stack)).toBe(FROM_SCRIPT);
+			expect(onDisk(stack)).toBe(FROM_SCRIPT);
+			expect(result.env).toBe(stack.envBefore);
+		});
+
+		test('failed because the moved nginx pin cannot be pulled: nginx was not touched, nor the checkout', () => {
+			const stack = moved({
+				image_nginx: `nginx:1.28@sha256:${'d'.repeat(64)}`,
+				service_pull_fail: '',
+			});
+			writeFileSync(
+				join(stack.dir, 'docker-compose.simple.yml'),
+				`services:\n  nginx:\n    image: nginx:1.29@sha256:${'c'.repeat(64)}\n`,
+			);
+			const before = onDisk(stack);
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome, result.stderr).toMatchObject({
+				status: 'failed',
+				detail: 'service_pin_failed',
+			});
+			expect(recreations(result)).toBe(0);
+			expect(onDisk(stack)).toBe(before);
+		});
+
+		// a run KILLED between the new site and the re-pin: the engine is still 7.0.0's
+		const killedOverSite = (state: Record<string, string>): Stack => {
+			const stack = moved(state);
+			writeFileSync(join(stack.dir, SITE), `${NEW_SITE}${COPIES}`);
+			writeFileSync(join(stack.dir, `${SITE}.pre-update`), site);
+			return stack;
+		};
+
+		test('--recover after a kill over the new site: nginx starts once, on the script of 7.0.0', () => {
+			const stack = killedOverSite({});
+			const result = runUpdate(stack, ['--recover']);
+			expect(siteAfter(stack), result.stderr).toBe(site);
+			expect(held(stack)).toBe(FROM_SCRIPT);
+			expect(onDisk(stack)).toBe(FROM_SCRIPT);
+			expect(result.stderr).toContain(`git checkout -- ${SCRIPT}`);
+			expect(recreations(result)).toBe(1);
+		});
+
+		test('the next update over that leftover fails before the re-pin: the script of 7.0.0 is back', () => {
+			const stack = killedOverSite({ from_script: FROM_SCRIPT, render_fail: '' });
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome, result.stderr).toMatchObject({
+				status: 'failed',
+				detail: 'site_render_failed',
+			});
+			expect(held(stack)).toBe(FROM_SCRIPT);
+			expect(onDisk(stack)).toBe(FROM_SCRIPT);
+		});
+	});
 
 	// RDA-066: the copies are made whatever site is served, so an old script is refused there too.
 	test('an old copy script behind a site the update keeps, or the reference one: refused, nothing re-pinned', () => {

@@ -258,3 +258,15 @@ without the id reads it as `unknown_detail`, the status standing. The panel show
 warning with the command that runs the phase again (`--ancillary`). `green / healthy` now also means
 the phase finished. The script's exit code for `ancillary_failed` is 3. Gates:
 `image_update_script_native` (RDA-261), `update_run_ancillary_native`, client `test_update_code`.
+
+## Addendum 2026-12-24 — nginx holds the copy script of the engine that runs; an edited site is kept (RDA-877, RDA-878, RDA-883)
+
+Host behaviour only: `last_outcome` keeps its enums. After a healthy update nginx is also recreated
+when its container still holds the previous release's `deploy/dedalo-media-rules.sh` (a file mount is
+pinned at container start). A rollback, a run that failed after it recreated nginx, and `--recover`
+after a kill over the new site put the previous release's script back into the checkout (from the running nginx, else from the tag
+`v<from>`) and recreate nginx on it; when none is found, the message names the loss and the way out.
+The generated site carries the sha256 of its own text on line 2: an edited one is kept, one from
+before that line is replaced and kept as `….replaced`. Its body limits are the
+`DEDALO_PROXY_BODY_LIMITS` of `.dedalo.env`; `--site` renders and serves it again on the installed
+version. Gates: `image_update_script_native`, `install_stack_nginx_native`.

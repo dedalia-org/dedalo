@@ -29,6 +29,7 @@
  * mounts no certificate (C3-22). --abort removes only what this install wrote.
  */
 
+import { createHash } from 'node:crypto';
 import type { InstallAnswers } from '../../install_plan.ts';
 import type { VerifyResult } from '../../step_loop.ts';
 import type {
@@ -198,14 +199,29 @@ export function renderOverride(ctx: HostPlanCtx): string {
 /** The redirect the renderer writes (to https on the container's 443). */
 const REDIRECT = 'return 301 https://$host$request_uri;';
 
-/** The full stack's site: the production renderer, for the container's places. */
-export function renderStackNginx(ctx: HostPlanCtx): string {
-	return renderDockerSite(ctx.answers, ctx.paths, stampOf(ctx), [
-		stampOf(ctx),
-		"# The full stack's nginx site — WRITTEN BY THE INSTALLER (scripts/install.ts, docker route),",
-		'# mounted by docker-compose.yml through DEDALO_NGINX_CONF in .dedalo.env. Change the answers and',
-		'# re-run the installer rather than editing it: a resume compares it with its own render.',
-	]);
+/**
+ * The full stack's site: the production renderer, for the container's places. Its second
+ * line is the sha256 of everything below it: the stamp says which install the file belongs
+ * to, this line that nobody edited it since — so an image update never replaces an edited
+ * one (deploy/dedalo-image-update.sh site_origin, RDA-883).
+ */
+export function renderStackNginx(ctx: HostPlanCtx, bodyCaps = DEFAULT_BODY_CAPS): string {
+	const stamp = stampOf(ctx);
+	const body = renderDockerSite(
+		ctx.answers,
+		ctx.paths,
+		stamp,
+		[
+			"# The full stack's nginx site — WRITTEN BY THE INSTALLER (scripts/install.ts, docker route),",
+			'# mounted by docker-compose.yml through DEDALO_NGINX_CONF in .dedalo.env. Do not edit it: an',
+			'# image update renders it again, and keeps an edited one as it is, out of date. The request-body',
+			'# limits are DEDALO_PROXY_BODY_LIMITS in .dedalo.env; ./deploy/dedalo-image-update.sh --site',
+			'# renders the site with them.',
+		],
+		bodyCaps,
+	);
+	const digest = createHash('sha256').update(body).digest('hex');
+	return `${stamp}\n# render sha256 ${digest}\n${body}`;
 }
 
 /**
@@ -218,6 +234,7 @@ export function renderDockerSite(
 	paths: InstancePaths,
 	stamp: string,
 	header: readonly string[],
+	bodyCaps = DEFAULT_BODY_CAPS,
 ): string {
 	const site = renderNginxSite({
 		paths: {
@@ -252,8 +269,8 @@ export function renderDockerSite(
 			],
 		},
 		// The engine's .env is inside the private volume, which this installer does not
-		// read: the catalog defaults (body_limits.ts NAMED GAP).
-		bodyCaps: DEFAULT_BODY_CAPS,
+		// read: the catalog defaults, or the limits .dedalo.env records (site_rerender.ts).
+		bodyCaps,
 	});
 	return withDefaultPort80Drop(
 		withMapInclude(withHeader(header, site), CONTAINER_MEDIA_RULES.map).replace(

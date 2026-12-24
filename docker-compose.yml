@@ -143,7 +143,8 @@ services:
       # engine's default caps + headroom — src/core/install/host/web/body_limits.ts).
       # The engine's Check config card compares them with its live caps: raise
       # SERVER_MAX_JSON_BODY_AUTH_BYTES or SERVER_MAX_BODY_BYTES in /private/.env and it
-      # names the nginx limit to set; set it, then this record in .dedalo.env.
+      # names the nginx limits: set them here, in .dedalo.env, then run
+      # ./deploy/dedalo-image-update.sh --site (docs/install/docker.md, Configuration).
       DEDALO_PROXY_BODY_LIMITS: ${DEDALO_PROXY_BODY_LIMITS:-api=9437184,upload=301989888}
       # THE ENGINE PUBLISHES ITS OWN CLIENT. At every start it mirrors the client
       # tree of THIS image into the `client` volume and switches it atomically

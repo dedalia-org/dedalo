@@ -41,6 +41,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -213,6 +214,39 @@ describe('the site re-rendered from the install record (RCZ-030)', () => {
 					`https://${host}${suffix}/dedalo/`,
 				);
 			expect(site).toMatch(/listen 80 default_server;[\s\S]*?server_name _;\n\treturn 444;/);
+		}
+	});
+
+	// RDA-883: the limits the operator recorded reach the site; line 2 proves nobody edited it.
+	test('the recorded body limits are the ones rendered; a record no limit fits is refused', () => {
+		const ctx = stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>);
+		const caps = (limits: string): string[] =>
+			renderRecordedStackSite({ ...recordOf(ctx), body_limits: limits }, REPO_ROOT)
+				.split('\n')
+				.map((line) => line.trim())
+				.filter((line) => line.startsWith('client_max_body_size '));
+		const mib = (n: number): number => n * 1024 * 1024;
+		expect(caps('')).toEqual(caps(`api=${mib(9)},upload=${mib(288)}`));
+		for (const [api, upload] of [
+			[2, 3],
+			[9, 288],
+			[10, 289],
+			[37, 577],
+			[1000, 2048],
+		] as const)
+			expect([...new Set(caps(`api=${mib(api)},upload=${mib(upload)}`))]).toEqual([
+				`client_max_body_size ${api}m;`,
+				`client_max_body_size ${upload}m;`,
+			]);
+		for (const wrong of ['18m', 'api=9437185,upload=301989888', `api=${mib(1)},upload=${mib(9)}`])
+			expect(() => caps(wrong), wrong).toThrow(/DEDALO_PROXY_BODY_LIMITS/);
+	});
+
+	test('the second line is the sha256 of every line below it', () => {
+		for (const raw of DOCKER_PLANS) {
+			const [, second, ...rest] = renderStackNginx(stackPlanCtx(raw)).split('\n');
+			const digest = createHash('sha256').update(rest.join('\n')).digest('hex');
+			expect(second).toBe(`# render sha256 ${digest}`);
 		}
 	});
 

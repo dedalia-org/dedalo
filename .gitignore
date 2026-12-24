@@ -45,7 +45,7 @@ probe_*.ts
 /deploy/nginx.simple.generated.conf
 # What the terminal installer writes for the docker/trial routes (host/stack/files.ts):
 # the full stack's site and its compose override. Machine state, never source.
-/deploy/nginx.docker.generated.conf
+/deploy/nginx.docker.generated.conf*
 /compose.override.yaml
 
 # Media root. DEDALO_MEDIA_PATH derives to <repo>/media (PHP parity:

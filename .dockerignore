@@ -160,7 +160,7 @@ probe_*.ts
 .dedalo-install
 deploy/certs
 deploy/nginx.simple.generated.conf
-deploy/nginx.docker.generated.conf
+deploy/nginx.docker.generated.conf*
 compose.override.yaml
 media
 .vendor_fetch_tmp

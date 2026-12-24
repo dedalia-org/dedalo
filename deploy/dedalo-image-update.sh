@@ -20,6 +20,11 @@
 #       [--check]
 #   ./deploy/dedalo-image-update.sh --recover [--env-file .dedalo.env] [--outcome-file FILE]
 #   ./deploy/dedalo-image-update.sh --ancillary [--env-file .dedalo.env] [--health-timeout SECONDS]
+#   ./deploy/dedalo-image-update.sh --site [--env-file .dedalo.env] [--health-timeout SECONDS]
+#
+# --site updates nothing: it is step 7c on the INSTALLED version — the full stack's nginx
+# site rendered again, with the request-body limits .dedalo.env records now
+# (DEDALO_PROXY_BODY_LIMITS, RDA-883), tested and served.
 #
 # --check is a DRY RUN: it runs only the read-only steps below (1c judged and not written,
 # 2-4, 4b, the judgement of 4c, the backup service of 5 and the image check of 7), so it reports whether a real run would be accepted. It takes no lock
@@ -120,8 +125,10 @@
 #       renders it again from the install record (.dedalo-install/, fed on stdin to
 #       scripts/ops/stack_site_render.ts in a network-less one-off container — the
 #       checkout's code never renders: in pull mode it is the install-time release).
-#       A file whose first line is not the installer's stamp, or whose stamp is not
-#       this record's, is KEPT and named with the command that renders it by hand;
+#       A file whose first line is not the installer's stamp, whose stamp is not
+#       this record's, or whose text is not the one its second line's sha256 names (edited
+#       below the stamp, RDA-883), is KEPT and named with the command that renders it by
+#       hand; one from before that second line is replaced and kept as <site>.replaced;
 #       byte-identical is left untouched (no rewrite, no recreation). Otherwise the new
 #       site replaces it (the previous one kept as <site>.pre-update) and must pass
 #       `nginx -t` in a one-off nginx container, over the media-rule copies this
@@ -130,7 +137,9 @@
 #       the site needs and the record lacks — is the same outcome, before anything
 #       moved; a stack file or a copy script of another release is refused there too,
 #       with the command that updates the checkout — the copy script whatever site the
-#       stack serves, RDA-066). nginx is recreated with it once the engine is healthy (step 10); every
+#       stack serves, RDA-066). nginx is recreated with it once the engine is healthy (step 10), and
+#       also when the site did not change but the running nginx still holds the copy script of
+#       the previous release (a file mount is pinned at container start, RDA-877); every
 #       other outcome puts the previous site back (step 11, or the settlement);
 #    8. DEDALO_VERSION is re-pinned (the ONE key this script writes) — first the
 #       PIN MARKER is written (.dedalo-image-update.pin: from, to, the rollback
@@ -143,7 +152,8 @@
 #       deadline, or the engine process restarting (a crash is not a slow boot);
 #   11. green keeps only the newest rollback tag; red re-tags the rollback image
 #       as the old version, re-pins it (re-checks out the old ref in build mode),
-#       brings it back and waits again;
+#       brings it back and waits again; nginx then gets the copy script of the old
+#       release back too, or the outcome says what to do (RDA-878);
 #  11b. green, the pin confirmed: THE ANCILLARY PHASE, once, in the healthy new container
 #       and under this run's lock (RDA-261, owner decision 2026-12-23): the tools registry,
 #       the search stores and the media rules of the new release, by the engine's own
@@ -217,14 +227,14 @@ usage() {
 	printf 'Usage: %s --version <X.Y.Z|X.Y.Z-(alpha|beta|rc).N> [--env-file F] [--outcome-file F] [--request-id UUID]\n' "$0" >&2
 	printf '         [--no-backup] [--health-timeout SECONDS] [--skip-version-check] [--ref <git ref>] [--check]\n' >&2
 	printf '       %s --recover [--env-file F] [--outcome-file F]\n' "$0" >&2
-	printf '       %s --ancillary [--env-file F] [--health-timeout SECONDS]\n' "$0" >&2
+	printf '       %s --ancillary | --site [--env-file F] [--health-timeout SECONDS]\n' "$0" >&2
 	exit 2
 }
 
 # --- arguments ----------------------------------------------------------------
 
 TARGET='' ENV_FILE='.dedalo.env' OUTCOME_FILE='' REQUEST_ID='' NO_BACKUP='false'
-HEALTH_TIMEOUT='900' SKIP_VERSION_CHECK='false' GIT_REF='' CHECK_ONLY='false' RECOVER='false' ANCILLARY_ONLY='false'
+HEALTH_TIMEOUT='900' SKIP_VERSION_CHECK='false' GIT_REF='' CHECK_ONLY='false' RECOVER='false' ANCILLARY_ONLY='false' SITE_ONLY='false'
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 GIT_REF_RE='^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$'
 
@@ -241,6 +251,7 @@ parse_args() {
 			--check) CHECK_ONLY='true'; shift ;;
 			--recover) RECOVER='true'; shift ;;
 			--ancillary) ANCILLARY_ONLY='true'; shift ;;
+			--site) SITE_ONLY='true'; shift ;;
 			*) say "unknown argument: $1"; usage ;;
 		esac
 	done
@@ -260,7 +271,7 @@ parse_value() {
 
 check_args() {
 	if ! [[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]{0,5}$ ]]; then say 'the health timeout is a number of seconds'; usage; fi
-	if [ "$ANCILLARY_ONLY" = 'true' ]; then check_ancillary_args; return 0; fi
+	if [ "$ANCILLARY_ONLY$SITE_ONLY" != 'falsefalse' ]; then check_installed_args; return 0; fi
 	if [ "$RECOVER" = 'true' ]; then check_recover_args; return 0; fi
 	[ -n "$TARGET" ] || usage
 	if [ -n "$REQUEST_ID" ] && ! [[ "$REQUEST_ID" =~ $UUID_RE ]]; then say 'the request id is not a UUID'; usage; fi
@@ -269,10 +280,10 @@ check_args() {
 	if [ -n "$OUTCOME_FILE" ]; then OUTCOME_FILE="$(absolute_path "$OUTCOME_FILE")"; fi
 }
 
-# --ancillary runs the phase on the installed version: no update, so no outcome either.
-check_ancillary_args() {
-	if [ -n "$TARGET$REQUEST_ID$GIT_REF$OUTCOME_FILE" ] || [ "$CHECK_ONLY$RECOVER$NO_BACKUP$SKIP_VERSION_CHECK" != 'falsefalsefalsefalse' ]; then
-		say '--ancillary takes only --env-file and --health-timeout'
+# --ancillary and --site work on the installed version: no update, so no outcome either.
+check_installed_args() {
+	if [ "$ANCILLARY_ONLY$SITE_ONLY" = 'truetrue' ] || [ -n "$TARGET$REQUEST_ID$GIT_REF$OUTCOME_FILE" ] || [ "$CHECK_ONLY$RECOVER$NO_BACKUP$SKIP_VERSION_CHECK" != 'falsefalsefalsefalse' ]; then
+		say '--ancillary and --site (one of them) take only --env-file and --health-timeout'
 		usage
 	fi
 	ENV_FILE="$(absolute_path "$ENV_FILE")"
@@ -357,6 +368,7 @@ finish() {
 	# "interrupted before the re-pin" under a release that went green (review C2#11).
 	settle_checkout "$status"
 	settle_site "$status"
+	settle_nginx "$status"
 	settle_pin_marker "$status"
 	verdict="$(printf '%s' "$status" | tr '[:lower:]_' '[:upper:] ')"
 	say "$verdict ($detail): ${FROM:-?} -> $TARGET${IMAGE:+ ($IMAGE)}"
@@ -511,6 +523,8 @@ recover() {
 			fi
 		fi
 		[ -z "$CHECKOUT_REFUSAL" ] || finish refused interrupted "$CHECKOUT_REFUSAL"
+		# the killed run may have recreated nginx on the release's copy script (7b)
+		if [ "$found" = 'true' ]; then nginx_on_previous || say 'nginx could not be recreated on the copy script of this checkout: recreate the nginx service by hand'; fi
 		[ "$found" = 'true' ] || say 'no interrupted update to recover'
 		exit 0
 	fi
@@ -949,6 +963,7 @@ reconcile_service_pins() {
 		[ -n "$svc" ] || continue
 		say "reconciling the $svc pin: $running -> $pinned"
 		docker pull "$pinned" || finish failed service_pin_failed "could not pull $pinned for the $svc service — nothing re-pinned, the engine untouched"
+		if [ "$svc" = 'nginx' ]; then NGINX_TOUCHED='true'; fi
 		dc up -d --no-build --no-deps "$svc" || finish failed service_pin_failed "could not recreate the $svc service at $pinned — nothing re-pinned, the engine untouched; a service already recreated keeps that pin until \`up -d\` reconciles it with the stack file of the checkout"
 	done <<<"$SERVICE_RECONCILE"
 }
@@ -1333,10 +1348,36 @@ SITE_STAMP_RE='^# dedalo-install docker [0-9a-f]{16}$'
 # run's, e.g. on a `locked` refusal). SITE_REPLACED: this run put a new site in place.
 SITE_OWNED='false' SITE_REPLACED='false'
 
-# site_record — the install record as the renderer reads it: {"plan":…,"state":…}.
+# recorded_body_limits — DEDALO_PROXY_BODY_LIMITS as the renderer reads it (no byte that a
+# JSON string would need escaped: such a value is refused there, by its form).
+recorded_body_limits() {
+	local limits=''
+	limits="$(dedalo_env_get "$ENV_FILE" DEDALO_PROXY_BODY_LIMITS)"
+	printf '%s' "${limits//[^A-Za-z0-9=,]/?}"
+}
+
+# site_record — the install record and the recorded body limits, as the renderer reads
+# them: {"plan":…,"state":…,"body_limits":"…"}.
 site_record() {
 	printf '{"plan":' && cat "$SITE_RECORD/install.plan.json" &&
-		printf ',"state":' && cat "$SITE_RECORD/install.state.json" && printf '}'
+		printf ',"state":' && cat "$SITE_RECORD/install.state.json" &&
+		printf ',"body_limits":"%s"}' "$(recorded_body_limits)"
+}
+
+# site_origin FILE — whose text follows the stamp (which survives an edit below it, so it
+# proves nothing): `rendered` = what a renderer wrote, by the sha256 it put on line 2;
+# `edited`; or `unproven` — a site from before that line, or no sha256 tool here.
+SITE_HASH_RE='^# render sha256 [0-9a-f]{64}$'
+site_origin() {
+	local line='' sum=''
+	line="$(sed -n 2p "$1")"
+	if ! [[ "$line" =~ $SITE_HASH_RE ]] || ! sum="$(tail -n +3 "$1" | dedalo_sha256)"; then
+		echo unproven
+	elif [ "$line" = "# render sha256 $sum" ]; then
+		echo rendered
+	else
+		echo edited
+	fi
 }
 
 # new_image_ref — the new image; in pull mode its verified immutable digest (SEC7-055).
@@ -1356,8 +1397,8 @@ render_site() {
 
 # site_hand_command — the render an operator runs by hand (a kept, unstamped site).
 site_hand_command() {
-	printf "{ printf '{\"plan\":'; cat %s/install.plan.json; printf ',\"state\":'; cat %s/install.state.json; printf '}'; } | docker run --rm -i --network none --entrypoint bun %s run scripts/ops/stack_site_render.ts > %s.new — compare it with the site, move it into place, then recreate the nginx service" \
-		"$SITE_RECORD" "$SITE_RECORD" "$IMAGE:$TARGET" "$SITE_CONF"
+	printf "{ printf '{\"plan\":'; cat %s/install.plan.json; printf ',\"state\":'; cat %s/install.state.json; printf ',\"body_limits\":\"%s\"}'; } | docker run --rm -i --network none --entrypoint bun %s run scripts/ops/stack_site_render.ts > %s.new — compare it with the site, move it into place, then recreate the nginx service" \
+		"$SITE_RECORD" "$SITE_RECORD" "$(recorded_body_limits)" "$IMAGE:$TARGET" "$SITE_CONF"
 }
 
 # sync_site_paths PATH… — the files' data and the deploy directory's entries durable
@@ -1393,8 +1434,14 @@ restore_site() {
 # drop_site_prev — the previous copy gone, durably: before the pin marker's removal on
 # green (settle order), so a crash never leaves it without the marker over a site that
 # went green (review 3 #7 — reconcile_site would put it back).
+# A replaced site nobody can prove unedited is not deleted: it keeps a name of its own.
+SITE_KEPT="$SITE_CONF.replaced"
 drop_site_prev() {
 	[ -f "$SITE_PREV" ] || return 0
+	if [ "$(site_origin "$SITE_PREV")" != 'rendered' ] && ! cmp -s "$SITE_PREV" "$SITE_CONF"; then
+		mv -f "$SITE_PREV" "$SITE_KEPT"
+		say "the site this one replaced is kept as $SITE_KEPT: it was edited, or an earlier release wrote it and an edit in it cannot be told apart. If you edited it, compare the two; the request-body limits go in DEDALO_PROXY_BODY_LIMITS ($ENV_FILE), then --site"
+	fi
 	rm -f "$SITE_PREV"
 	sync deploy 2>/dev/null || sync
 }
@@ -1419,6 +1466,14 @@ restore_interrupted_site() {
 		say "could not copy $SITE_PREV back to $SITE_CONF"
 		return 1
 	}
+	# --recover ends on FROM's engine: nginx starts on FROM's copy script (RDA-878). An
+	# update that goes on needs the release's; it puts FROM's back if it fails (settle_nginx).
+	if [ "$RECOVER" = 'true' ]; then
+		rules_script_of_from
+		[ -z "$RULES_NOTE" ] || say "${RULES_NOTE#. }"
+	else
+		NGINX_TOUCHED='true'
+	fi
 	dc up -d --no-build --no-deps --force-recreate nginx || {
 		say "nginx could not be recreated with the previous $SITE_CONF"
 		return 1
@@ -1451,7 +1506,7 @@ settle_site() {
 # nginx would come up without the copies, or refuse the new engine's rules. Asked before
 # anything is replaced.
 media_rules_how() {
-	printf 'bring this checkout to the release (git fetch --tags && git checkout v%s) and run the update again — nothing re-pinned, the running stack unchanged' "$TARGET"
+	printf 'bring this checkout to the release (git fetch --tags && git checkout -- %s && git checkout v%s) and run the update again — nothing re-pinned, the running stack unchanged' "$RULES_SCRIPT" "$TARGET"
 }
 
 # nginx_copies_media_rules — the stack's nginx service makes the copies at its start.
@@ -1459,6 +1514,88 @@ nginx_copies_media_rules() {
 	local resolved=''
 	resolved="$(dc config 2>/dev/null)" || return 1
 	grep -q -- '--container ' <<<"$resolved"
+}
+
+# rules_script_known REF — status 0: the copy script on stdin knows the media rules of that
+# image (asked inside it; an image from before the question answers no).
+rules_script_known() {
+	docker run --rm -i --network none --entrypoint bun "$1" run scripts/ops/media_rules_script_check.ts
+}
+
+# --- the copy script nginx runs (RDA-877 / RDA-878) ------------------------------------
+# The nginx service mounts the script as ONE FILE: the container keeps the file as it was
+# at its start, whatever the checkout holds since. And a script knows one release's rules:
+# whichever engine ends this run, nginx must hold the script of THAT release, or it refuses
+# the engine's rules (published media hidden from visitors, a new mode never served).
+RULES_SCRIPT='deploy/dedalo-media-rules.sh'
+# NGINX_TOUCHED: this run recreated nginx (7b, 7c's leftover site, step 10) — on the checkout's
+# script then.
+NGINX_TOUCHED='false'
+# RULES_NOTE: what the outcome of a rollback says about the script ('' = nothing owed).
+RULES_NOTE=''
+
+# nginx_rules_script — the script the running nginx container holds, on stdout.
+nginx_rules_script() { dc exec -T nginx cat /usr/local/bin/dedalo-media-rules.sh </dev/null; }
+
+# nginx_script_stale — a running nginx that makes the copies holds another script than the
+# checkout's (or none: a container of an earlier stack file).
+nginx_script_stale() {
+	[ -n "$(running_container nginx)" ] || return 1
+	nginx_copies_media_rules || return 1
+	! nginx_rules_script 2>/dev/null | cmp -s - "$RULES_SCRIPT"
+}
+
+# site_includes_copies — the site nginx serves includes the script's copies (the one of a
+# release before them includes the engine's own files: nothing to know there).
+site_includes_copies() {
+	local conf=''
+	conf="$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)"
+	grep -q '/etc/nginx/dedalo/docker/' "deploy/${conf:-nginx.docker.conf}" 2>/dev/null
+}
+
+# put_rules_script_back — the script on stdin takes the copy script's name (whole,
+# executable) when it knows FROM's rules. Status 1: it does not, or could not be written.
+put_rules_script_back() {
+	local tmp='' status=1
+	tmp="$(mktemp "${SITE_TMP_PREFIX}XXXXXX")" || return 1
+	if cat >"$tmp" && grep -q -- '--container' "$tmp" &&
+		rules_script_known "$IMAGE:$FROM" <"$tmp" 2>/dev/null &&
+		chmod 755 "$tmp" && copy_into_place "$tmp" "$RULES_SCRIPT"; then
+		status=0
+	fi
+	rm -f "$tmp"
+	return "$status"
+}
+
+# rules_script_of_from — the checkout's copy script fits FROM's engine again. In build mode
+# the checkout is back already; in pull mode the operator moved it to the release, so the
+# script comes from the nginx that still holds it, else from FROM's tag.
+rules_script_of_from() {
+	nginx_copies_media_rules && site_includes_copies || return 0
+	if rules_script_known "$IMAGE:$FROM" <"$RULES_SCRIPT" 2>/dev/null; then return 0; fi
+	if nginx_rules_script 2>/dev/null | put_rules_script_back ||
+		git show "v$FROM:$RULES_SCRIPT" 2>/dev/null | put_rules_script_back; then
+		RULES_NOTE=". $RULES_SCRIPT is the one of $FROM again, so that nginx serves its media rules; the rest of this checkout is not. Before the next update: git checkout -- $RULES_SCRIPT"
+		return 0
+	fi
+	RULES_NOTE=". BUT $RULES_SCRIPT of this checkout does not know the media rules of $FROM: from the next start of nginx on, published media is hidden from visitors. Bring the checkout back to that release (git checkout v$FROM), then recreate the nginx service"
+}
+
+# nginx_on_previous [force] — nginx recreated when it must be: forced (the previous site
+# is back), recreated by this run, or holding another script than the checkout's.
+nginx_on_previous() {
+	if [ "${1-}" != 'force' ] && [ "$NGINX_TOUCHED" != 'true' ] && ! nginx_script_stale; then return 0; fi
+	dc up -d --no-build --no-deps --force-recreate nginx || return 1
+	NGINX_TOUCHED='false'
+}
+
+# settle_nginx STATUS — a run that FAILED before the re-pin after 7b recreated nginx: the
+# engine that runs is still FROM's, and so must the script be.
+settle_nginx() {
+	[ "$1" = 'failed' ] && [ "$NGINX_TOUCHED" = 'true' ] || return 0
+	rules_script_of_from
+	[ -z "$RULES_NOTE" ] || say "${RULES_NOTE#. }"
+	nginx_on_previous || say 'nginx could not be recreated after the failed update: recreate the nginx service by hand'
 }
 
 # check_media_rules_command — the generated site includes the copies: nginx must make them.
@@ -1473,9 +1610,8 @@ check_media_rules_command() {
 # next start of nginx on, published media would be hidden from visitors.
 check_media_rules_script() {
 	nginx_copies_media_rules || return 0
-	docker run --rm -i --network none --entrypoint bun "$(new_image_ref)" \
-		run scripts/ops/media_rules_script_check.ts <deploy/dedalo-media-rules.sh ||
-		finish failed site_render_failed "deploy/dedalo-media-rules.sh is not the one that knows the media rules of $IMAGE:$TARGET: $(media_rules_how)"
+	rules_script_known "$(new_image_ref)" <"$RULES_SCRIPT" ||
+		finish failed site_render_failed "$RULES_SCRIPT is not the one that knows the media rules of $IMAGE:$TARGET: $(media_rules_how)"
 }
 
 # site_accepted — `nginx -t` over the new site with the copies it includes: this
@@ -1520,6 +1656,12 @@ refresh_stack_site() {
 		say "$SITE_CONF: unchanged in $TARGET"
 		return 0
 	fi
+	# --site is the operator asking for the render: the edited file goes to $SITE_KEPT
+	if [ "$SITE_ONLY" != 'true' ] && [ "$(site_origin "$SITE_CONF")" = 'edited' ]; then
+		rm -f "$next"
+		say "kept $SITE_CONF: it was edited after it was rendered, so this update does not replace it. To have this release's site instead (yours is kept as $SITE_KEPT): ./deploy/dedalo-image-update.sh --site"
+		return 0
+	fi
 	# The previous site COPIED aside under its own name (copy_into_place: whole or absent),
 	# then the new one renamed over the name: the path always holds a whole file (review
 	# 2 #11/#12). The running nginx keeps the inode it opened (a bind mount follows it)
@@ -1539,16 +1681,17 @@ refresh_stack_site() {
 	say "rendered $SITE_CONF from $IMAGE:$TARGET (nginx -t passed); nginx is recreated with it once the engine is healthy"
 }
 
-# serve_site — step 10's last part: nginx recreated with the new site (status 1: red). A
-# Let's Encrypt stack's nginx also follows its override (reconcile_renewal's reason):
+# serve_site — step 10's last part: nginx recreated with the new site, or because it holds
+# the copy script of the previous release (RDA-877) (status 1: red). A Let's Encrypt stack's nginx also follows its override (reconcile_renewal's reason):
 # recreated only when its definition changed.
 serve_site() {
 	local how=(--force-recreate)
-	if [ "$SITE_REPLACED" != 'true' ]; then
+	if [ "$SITE_REPLACED" != 'true' ] && ! nginx_script_stale; then
 		renewal_override || return 0
 		how=()
 	fi
 	note_container nginx
+	NGINX_TOUCHED='true'
 	dc up -d --no-build --no-deps ${how[@]+"${how[@]}"} nginx && nginx_stays_up && return 0
 	HEALTH_DETAIL='site_render_failed'
 	say "nginx could not be recreated with $SITE_CONF, or did not stay up on it: the log of the nginx container says why"
@@ -1706,6 +1849,30 @@ ancillary_by_hand() {
 	exit 3
 }
 
+# site_by_hand — `--site`: step 7c alone, on the installed version. The engine first (its
+# DEDALO_PROXY_BODY_LIMITS is the stack file's), then nginx; a failure puts the previous
+# site back and serves it (finish: settle_site, settle_nginx).
+site_by_hand() {
+	TARGET="$FROM"
+	local served=''
+	served="$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)"
+	if [ "$served" != "${SITE_CONF#deploy/}" ]; then
+		say "nothing to render: this stack serves deploy/${served:-nginx.docker.conf}, not $SITE_CONF — change that file itself"
+		exit 1
+	fi
+	refresh_stack_site
+	if [ "$SITE_REPLACED" != 'true' ]; then
+		say "$SITE_CONF was not replaced (above: why)"
+		exit 0
+	fi
+	if ! dc up -d --no-build --pull never dedalo || ! engine_healthy || ! serve_site; then
+		finish failed site_render_failed "the site rendered again could not be served — the previous one is back"
+	fi
+	settle_site green
+	say "nginx serves $SITE_CONF, rendered again from the install record and $ENV_FILE"
+	exit 0
+}
+
 # --- 11. green, or back ---------------------------------------------------------
 
 prune_rollback_tags() {
@@ -1738,13 +1905,17 @@ roll_back() {
 	fi
 	note_container dedalo
 	if dc up -d --no-build --pull never dedalo backup && health_wait; then
+		# the copy script of FROM first: nginx starts on it (RDA-878)
+		rules_script_of_from
 		if [ "$site_back" = 'true' ]; then
-			dc up -d --no-build --no-deps --force-recreate nginx ||
+			nginx_on_previous force ||
 				finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated with the previous site — its copy ($(pwd)/$SITE_PREV) is kept: the host updater's next pass recreates nginx on it (--recover), or recreate the nginx service by hand"
 			# served: the copy goes (kept until here — --recover's rollback redoes it)
 			drop_site_prev
 		fi
-		finish rolled_back "$failure" "back on $FROM, healthy — the update FAILED; the database backup is ${BACKUP_PATH:-not taken}"
+		nginx_on_previous ||
+			finish rollback_failed "$failure" "back on $FROM, healthy, but nginx could not be recreated — recreate the nginx service by hand$RULES_NOTE"
+		finish rolled_back "$failure" "back on $FROM, healthy — the update FAILED; the database backup is ${BACKUP_PATH:-not taken}$RULES_NOTE"
 	fi
 	finish rollback_failed "$failure" "the rollback to $FROM is NOT healthy either — manual intervention required (backup: ${BACKUP_PATH:-not taken})"
 }
@@ -1773,6 +1944,7 @@ main() {
 	if [ "$RECOVER" = 'true' ]; then recover; fi
 	refuse_if_interrupted
 	if [ "$ANCILLARY_ONLY" = 'true' ]; then ancillary_by_hand; fi
+	if [ "$SITE_ONLY" = 'true' ]; then site_by_hand; fi
 	restore_interrupted_checkout
 	refresh_install_override
 	check_version
