@@ -490,7 +490,7 @@ Environment="DEDALO_PROXY_BODY_LIMITS=api=9437184,upload=301989888"
 EOF
 ```
 
-The same roots go into a small JSON file beside the drop-in, the **writable-roots manifest** the drop-in's last line names: at every boot the engine checks each path it is configured to write (`MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the private directory, the export artifacts…) against this list and refuses to start, naming the path, when one lies outside it — a path moved in `.env` to a place the unit does not allow would otherwise fail at its first write. systemd ignores the file (it reads only `.conf` there). The `refresh` line names the installer's re-render command, the `--refresh-units` verb ([Re-rendering the units](multi_instance.md#re-rendering-the-units)). The engine does not read the command from this file; it derives it from `instance`. The `planned` map holds the three places the install fixes (the same values as in `.env`): when one of them is moved in `.env`, the refusal says to set it back, because the web server and the backup units still use the planned place. `code_backup_root` is the directory the rollback and watchdog units are pinned to (`--backup-root`): a code update refuses to put its restore point anywhere else. On a hand install, edit the drop-in and this file together, then `sudo systemctl daemon-reload`.
+The same roots go into a small JSON file beside the drop-in, the **writable-roots manifest** the drop-in's last line names: at every boot the engine checks each path it is configured to write (`MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the private directory, the export artifacts…) against this list and refuses to start, naming the path, when one lies outside it — a path moved in `.env` to a place the unit does not allow would otherwise fail at its first write. systemd ignores the file (it reads only `.conf` there). The `refresh` line names the installer's re-render command, the `--refresh-units` verb. **That command is not for a hand install**: it renders from the record the installer keeps, which you do not have, and refuses. After an update that changed these files, write them again from this page of the new release, then `sudo systemctl daemon-reload` and restart the instance; the update's `host_units` check names the files that differ. Leave the line as it is: the engine does not read the command from this file. The `planned` map holds the three places the install fixes (the same values as in `.env`): when one of them is moved in `.env`, the refusal says to set it back, because the web server and the backup units still use the planned place. `code_backup_root` is the directory the rollback and watchdog units are pinned to (`--backup-root`): a code update refuses to put its restore point anywhere else. On a hand install, edit the drop-in and this file together, then `sudo systemctl daemon-reload`.
 
 ```shell
 render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-writable-roots.json" >/dev/null
@@ -518,7 +518,7 @@ render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-wri
 EOF
 ```
 
-Its `refresh` line is the command that re-renders the units; `install.sh` is a copy you downloaded, never the one inside the instance folder.
+Its `refresh` line is the installer's command and does not work on a hand install (see above): the units are updated from this page.
 
 The backup set: three stores — the database, the media and the private directory — each from the root-owned bin directory, all run as the service user, with the `.env` as their environment:
 
@@ -782,6 +782,7 @@ Add `--staging` to try the challenge against the staging authority first. Its ce
 
 ```shell
 TLS=/opt/dedalo/instances/$I/tls
+CACERT="--cacert $TLS/dedalo-local-ca.pem"      # only with a local CA: this host's curl does not trust it by itself
 sudo install -d -o root -g root -m 0755 "/opt/dedalo/instances/$I/tls"
 test -s "$TLS/fullchain.pem" -a -s "$TLS/dedalo-local-ca.pem" || \
   sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host "$NAME" \
@@ -1352,8 +1353,8 @@ sudo a2ensite "dedalo-$I"                             # Debian and Ubuntu only, 
 
 Two variations of these files:
 
-- **Your institution's certificate.** Put its two paths on the `ssl_certificate`/`ssl_certificate_key` lines (or `SSLCertificateFile`/`SSLCertificateKeyFile` on Apache), and delete the challenge lines from the plain-HTTP server: the `location ^~ /.well-known/acme-challenge/ { … }` block on nginx; the `Alias /.well-known/…` line, its `<Directory …>` block and the `RewriteCond` line on Apache.
-- **Ports other than 80 and 443.** Change the `listen` and `<VirtualHost>` ports, and add the HTTPS port to the redirect (`https://$host:8443$request_uri`). Apache also needs a `Listen` line in its global configuration.
+- **Your institution's certificate.** Put its two paths on the `ssl_certificate`/`ssl_certificate_key` lines (or `SSLCertificateFile`/`SSLCertificateKeyFile` on Apache), and delete the challenge lines from the plain-HTTP server: the `location ^~ /.well-known/acme-challenge/ { … }` block on nginx; the `Alias /.well-known/…` line, its `<Directory …>` block and the one line `RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/` on Apache (the other two `RewriteCond` lines stay).
+- **Ports other than 80 and 443.** Change the `listen` and `<VirtualHost>` ports, and add the HTTPS port to the redirect: `https://$host:8443$request_uri` on nginx, `https://%1:8443%{REQUEST_URI}` on Apache. Apache also needs a `Listen` line in its global configuration, and the chosen ports in the two name guards: `(:80)?` becomes `(:8080)?` and `(:443)?` becomes `(:8443)?`. A browser sends such a port with the name, so a guard left as printed answers every page with `421`. The plain-HTTP site of [`host_web_http`](#manual-host_web_http) takes the same changes, and the checks below name the port too: `https://$NAME:8443/…` and `--resolve "$NAME:8443:127.0.0.1"`.
 
 **The catch-all site (nginx).** A web server answers a name no site declares with its default site, which on a host with only Dédalo sites would be an instance. On nginx, one host-wide site, written once, takes that place for ports 80 and 443 and serves nothing ([The catch-all site](reverse_proxy.md#the-catch-all-site)). Skip it when this instance uses other ports, or when the file already exists (another instance wrote it). Apache needs no such file: each of its virtual hosts above refuses any `Host` but its own with `421`.
 
@@ -1383,7 +1384,7 @@ The file is the default site **by order**, never with `default_server`: `conf.d`
 
 Test and reload, as in [`host_web_http`](#manual-host_web_http). If the test fails, put the previous file back before you reload: never leave the web server with a configuration it would refuse.
 
-**Verify:** `sudo nginx -t` (or `sudo apachectl configtest`); `curl --fail "https://$NAME/health"`; `curl -sk -o /dev/null -w '%{http_code}\n' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not print `200` (nginx refuses the handshake and prints `000`; Apache answers `421`).
+**Verify:** `sudo nginx -t` (or `sudo apachectl configtest`); `curl --fail $CACERT "https://$NAME/health"` (`$CACERT` is set in [`host_tls`](#manual-host_tls) for a local CA only, and empty otherwise); `curl -sk -o /dev/null -w '%{http_code}\n' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not print `200` (nginx refuses the handshake and prints `000`; Apache answers `421`).
 
 ## `host_public_probe` — the instance through its public address {#manual-host_public_probe}
 
@@ -1394,14 +1395,14 @@ Check what an outside browser gets: `/health` answers `200` over HTTPS with a ve
 ```shell
 $RU /usr/bin/install -D -m 0640 /dev/null "$MEDIA/image/thumb/dd_install_probe_dd0_0.jpg"
 for path in /health /dedalo/media/.publication/auth/ /dedalo/media/image/thumb/dd_install_probe_dd0_0.jpg; do
-  /usr/bin/curl -sS -o /dev/null -w "%{http_code} $path\n" --max-time 20 \
+  /usr/bin/curl -sS -o /dev/null -w "%{http_code} $path\n" --max-time 20 $CACERT \
     --resolve "$NAME:443:127.0.0.1" "https://$NAME$path"
 done
 # 200 /health · 404 /dedalo/media/.publication/auth/ · 404 /dedalo/media/image/thumb/dd_install_probe_dd0_0.jpg
 $RU /usr/bin/rm -f "$MEDIA/image/thumb/dd_install_probe_dd0_0.jpg"
 ```
 
-Give the reload a few seconds; the installer retries for up to 90 seconds. Add `--insecure` only for a staging certificate. When a check fails, see [Troubleshooting › The public probe fails](troubleshooting.md#the-public-probe-fails). Then check the same from another machine: `curl --fail "https://$NAME/health"`.
+Give the reload a few seconds; the installer retries for up to 90 seconds. With a local CA, `$CACERT` names its file, as set in [`host_tls`](#manual-host_tls); without it every line prints `000`. Add `--insecure` only for a staging certificate. When a check fails, see [Troubleshooting › The public probe fails](troubleshooting.md#the-public-probe-fails). Then check the same from another machine: `curl --fail "https://$NAME/health"`.
 
 ## `host_backup_verify` — the first backup, verified {#manual-host_backup_verify}
 

@@ -45,6 +45,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | `no Bun build for CPU '…'` | neither x86_64 nor aarch64 | use a supported CPU |
 | `--release-sha256 takes the 64 hex digits of the release's sha256, not '<value>'` | the address of the `.sha256` file (or a file name) was given instead of the digest | pass the digits: `curl -fsSL <archive url>.sha256 \| cut -c1-64` — see [Get Dédalo](index.md#get-dedalo) |
 | a `--release` whose sha256 does not match `--release-sha256` | the archive is not the one you meant, or it was damaged in transit | fetch it again and compare the sha256 against the one the release publishes; there is no "accept anyway" |
+| `download failed: <url> timed out (…)` | the server, or a proxy on the way, accepted the connection and then sent nothing, or the link is very slow | run it again (nothing of a broken download is kept), or bring the file yourself: `--release <file>`, `--offline-bun <zip>` |
 | the Bun zip does not match the release's hash table, or Bun's `SHASUMS256.txt` disagrees | a damaged or substituted download | remove the cached zip (under `/var/lib/dedalo-install/bun/` as root, `~/.cache/dedalo-install/bun/` otherwise) and run again; behind a proxy, `--offline-bun <zip> [<SHASUMS256.txt>]` or `--mirror <https base url>` |
 
 ### An unsupported system
@@ -149,7 +150,9 @@ sudo nginx -t                                                                   
 curl --fail --resolve <address>:443:127.0.0.1 https://<address>/health                 # the site, locally
 ```
 
-The probe's own sentence says what curl met: `the certificate chain is not trusted by this host` (curl's error 60) is [a certificate from your own CA](#a-certificate-from-your-own-certificate-authority). An answer of `421` (Apache) means the request named a `Host` the site does not declare: each virtual host answers only its own address, and every other name — an IP address, another name of this machine — gets `421`. Use the address you gave the installer.
+With a local certificate authority, add `--cacert /opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem` to the last line: the authority is not in this host's own trust store, and the installer's probe names the file in the same way.
+
+The probe's own sentence says what curl met: `the certificate chain is not trusted by this host` (curl's error 60) is [a certificate from your own CA](#a-certificate-from-your-own-certificate-authority). An answer of `421` (Apache) means the request named a `Host` the site does not declare: each virtual host answers only its own address, and every other name — an IP address, another name of this machine — gets `421`. Use the address you gave the installer. On a site written by hand for other ports than 80 and 443, it also means that the name guards still carry the old ports ([Install by hand](manual_install.md#manual-host_web_site)).
 
 A green socket and a red site means the web server cannot reach the socket (its user must be in the service group, `ded_<i>` by default; on the RHEL family the engine must run in `dedalo_engine_t`: `ps -o label= -p $(systemctl show -p MainPID --value dedalo-ts@<i>)`). A media answer other than `404` means the gate is not loaded — see [Media](#media). Then `--resume`.
 
@@ -1025,7 +1028,7 @@ SESSION_WARNING_SECONDS=300
 ```
 
 Users should be **warned** before this happens: `SESSION_WARNING_SECONDS`
-(default `300`) puts a notice on screen that many minutes ahead. If nobody is
+(default `300`) puts a notice on screen that many **seconds** ahead (`300` is 5 minutes). If nobody is
 seeing it, check it is not set to `0`, and that the browser is not running a
 stale cached copy of the client (a hard reload settles it).
 
@@ -1045,11 +1048,12 @@ readable only by the engine's group (gid `1000`) — and nginx's workers are not
 it. The shipped compose files add the `nginx` user to that group in the nginx
 service's `command:`; a stack whose command was replaced, or one relying on
 `group_add` (which never reaches the workers), loses it. Restore the two
-`addgroup` calls and recreate the service:
+`addgroup` calls and recreate the service (`ddc` is the shell function of
+[Day-to-day operation](docker.md#day-to-day-operation)):
 
 ```bash
-docker compose up -d --no-deps --force-recreate nginx
-docker compose exec nginx sh -c 'grep Groups /proc/$(pgrep -f "worker process" | head -1)/status'   # must list 1000
+ddc up -d --no-deps --force-recreate nginx
+ddc exec nginx sh -c 'grep Groups /proc/$(pgrep -f "worker process" | head -1)/status'   # must list 1000
 ```
 
 Do not `chmod -R o+r` the media tree: it makes media world-readable, and the next

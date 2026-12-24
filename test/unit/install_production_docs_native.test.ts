@@ -34,6 +34,9 @@
  *      check, and per system a trust row whose every `command` and *menu item*
  *      is in the told line for that system — and no told system lacks a row.
  *
+ *  D19 (RDA-1131) installer_reference.md's sample answer of `--list-ontologies`
+ *      is the release's own catalog as the flag prints it, whole.
+ *
  * Proven red by reverting each page fix. DB-free, pure reads.
  */
 
@@ -51,6 +54,10 @@ import { GPASSWD_NOT_A_MEMBER } from '../../src/core/install/host/production/web
 import { updateEntry } from '../../src/core/install/host/registry.ts';
 import { backupStores } from '../../src/core/install/host/systemd/render.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import {
+	describeOntologyCatalog,
+	vendoredOntologyCatalog,
+} from '../../src/core/install/ontology_choice.ts';
 import { buildScreens } from '../../src/core/install/screen_model.ts';
 import { docsPages } from '../helpers/docs_corpus.ts';
 import {
@@ -493,5 +500,17 @@ describe("D18: production.md's Done section says what host_tls tells for a local
 			expect(spans.length, system).toBeGreaterThan(0);
 			for (const span of spans) expect(clause, `${system}: ${span}`).toContain(span);
 		}
+	});
+});
+
+describe('D19 — the documented catalog answer is the release’s (RDA-1131)', () => {
+	test('installer_reference.md: the --list-ontologies --no-update-servers sample', () => {
+		const sample = /--list-ontologies --no-update-servers\n```\n+```json\n(\{.*\})\n```/.exec(
+			REFERENCE,
+		);
+		// install_main.ts listOntologies: the view of the catalog, then its load errors (none here).
+		expect(sample?.[1]).toBe(
+			JSON.stringify({ ...describeOntologyCatalog(vendoredOntologyCatalog()), errors: [] }),
+		);
 	});
 });

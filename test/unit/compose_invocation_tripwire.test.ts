@@ -291,6 +291,22 @@ function carriesEnvFile(file: string, text: string): boolean {
 	return file === HOST_LIB && text.includes('"${compose_argv[@]}"');
 }
 
+/**
+ * The stack commands of one page that name no environment file, whatever stack they are for
+ * (RDA-1189: `docker compose exec nginx …`, with no stack file at all, was outside the census).
+ */
+const STACK_VERB = /docker compose (?:[^`]*\s)?(?:up|down|stop|start|restart|exec|run|logs|ps)\b/;
+function bareStackCommands(source: string): string[] {
+	return (
+		logicalLines(source)
+			.flatMap((entry) => entry.text.split(/&&|\|\||;/))
+			.filter((text) => STACK_VERB.test(text) && !text.includes(`--env-file ${ENV_FILE}`))
+			// a sentence that elides the arguments is not a command to copy
+			.filter((text) => !text.includes('docker compose …'))
+			.map((text) => text.trim())
+	);
+}
+
 describe('a TLS install cannot lose its TLS', () => {
 	const targets = [...docsInstallFiles(), ...deployAndScriptFiles()];
 
@@ -301,6 +317,16 @@ describe('a TLS install cannot lose its TLS', () => {
 		// The installer's own: every plan's stack steps run compose many times.
 		for (const raw of STACK_PLANS)
 			expect(composeInvocations(stackPlanCtx(raw)).length, String(raw.route)).toBeGreaterThan(5);
+	});
+
+	test('no install page prints a stack command without its environment file (RDA-1189)', () => {
+		expect(bareStackCommands("docker compose exec nginx sh -c 'id'")).toHaveLength(1);
+		const offenders = docsInstallFiles().flatMap((file) =>
+			bareStackCommands(readFileSync(join(REPO_ROOT, file), 'utf8')).map(
+				(text) => `${file}: ${text}`,
+			),
+		);
+		expect(offenders).toEqual([]);
 	});
 
 	test('install.sh (the bootstrap) drives no compose at all — the installer does', () => {

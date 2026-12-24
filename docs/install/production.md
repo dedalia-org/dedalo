@@ -380,7 +380,7 @@ On nginx the media rules the engine generates are not included from the media tr
 
 On nginx, the first instance on ports 80 and 443 also writes the host-wide [catch-all site](reverse_proxy.md#the-catch-all-site), `/etc/nginx/conf.d/dedalo-00-default.conf`. It answers every name no site declares, so `https://<another name of this server>/` never reaches an instance. It is the default by order, never with `default_server`, so a `default_server` of yours (Debian's own `default` site on port 80) stays the default for its port. Later instances use it as it is, except one that claims an IP address, which rewrites it with its claim ([Reaching an instance by IP address](reverse_proxy.md#reaching-an-instance-by-ip-address)); `--abort` removes it with the last instance. On Apache, each site's virtual hosts refuse any `Host` but their own with `421` instead.
 
-- **Verify:** `sudo nginx -t` (or `sudo apachectl -t`); `curl --fail https://<address>/health`; `curl -sk -o /dev/null -w '%{http_code}' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not answer `200` (nginx refuses the handshake, Apache answers `421`).
+- **Verify:** `sudo nginx -t` (or `sudo apachectl -t`); `curl --fail https://<address>/health` (with a local CA, add `--cacert /opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem`); `curl -sk -o /dev/null -w '%{http_code}' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not answer `200` (nginx refuses the handshake, Apache answers `421`).
 - **Repair:** `--resume`. `--abort` removes the site file, the rule copies and the web user's group membership.
 
 ### `host_public_probe` — the instance through its public address
@@ -517,7 +517,7 @@ A missing or ungranted target database is a loud configuration error, not someth
 Walk the whole path once, in order. Each line is a real failure mode if it does not pass.
 
 - [ ] `sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"`.
-- [ ] `curl --fail https://<address>/health` → the same `200`, **through the web server**.
+- [ ] `curl --fail https://<address>/health` → the same `200`, **through the web server** (with a local CA, add `--cacert /opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem`).
 - [ ] `https://<address>/dedalo/core/page/` serves the login form over TLS.
 - [ ] Log in as the admin user. The menu renders.
 - [ ] Create a record in a section, save it, reload — the value persists.

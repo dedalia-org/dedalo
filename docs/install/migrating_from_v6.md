@@ -484,7 +484,7 @@ Once this has run and [§7](#7-verify) passes, the v6 config copy on the v7 host
     old rows.
 
 !!! warning "The first boot can take minutes before it serves"
-    The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It is loudly logged. Until it finishes, relation searches refuse with a maintenance message rather than returning wrong results.
+    The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It runs before the server listens: until it ends no page opens and `/health` does not answer, and the boot log ends it with `[boot] search stores provisioned`. Wait for that line; do not restart the server.
 
 !!! note "A red health check after the first boot"
     A failed boot migration run turns `/health` red (503, `"boot_schema": "failed"`), and so does a database whose data version is ahead of the code or was never migrated from v6. The server keeps answering, and the boot log names the cause.
@@ -514,7 +514,7 @@ Expected: HTTP 200 with `db` reporting `ok`. If you run on a TCP port instead of
 | Log in with a pre-migration account | it works — if it does not, the password migration did not run |
 | Open a record with images | thumbnails render |
 | Run a text search | results |
-| Run a search on a related section | results — not a maintenance message; if you get one, the search-store backfill is still running |
+| Run a search on a related section | results — not a maintenance message; if you get one, the search-store backfill **failed** at boot, and waiting does not help: see [the symptom table](#symptom-cause-fix-after-you-migrate-v7-host-phase-d-onward) |
 | Open a thesaurus | the tree has terms |
 | Maintenance → update data version | the version in the database reads **7.0.0** |
 | Maintenance → `dataframe_control`, press *run check* | `OK. Integrity scan done. Orphans found: 0` |
@@ -703,6 +703,7 @@ Most trouble is found by the deep preflight, **before** the migration. The rule 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | The server log says `[boot] DATABASE NOT MIGRATED`, `/health` answers 503 with `"data_version": {"state": "unreachable"}`, and the *Update data* panel says the database is a Dédalo v6 database | the v7 engine was started on a database still at a 6.x data version: Phase A never ran on it. No *Update data* of v7 starts from a v6 database | v7 ran no migration on it and the watchdog does not restart it, but the fix is not on v7's side: the v7 database is the copy restored in [Phase B](#4-phase-b-move-the-database-and-the-media), so running Phase A on v6 alone changes nothing here. Stop the v7 server; run [Phase A](#3-phase-a-transform-the-data-on-v6) on the v6 install; dump it again; drop and re-create the **empty** v7 database ([Install by hand › `host_database`](manual_install.md#manual-host_database)); restore the new dump into it as in Phase B; then start v7 |
+| A search on a related section answers a maintenance message | the backfill of the search stores failed at boot, and the server started without them | read the `[boot] search stores` lines of the server log for the reason. Then, in Maintenance → Database info, press **Recreate database assets** and after it **Backfill search stores** |
 | Nobody can log in, and the server log says `[boot] LEGACY PASSWORDS` | the passwords were not migrated | [migrate the passwords](#62-migrate-the-passwords) |
 | A component shows the wrong or no value | the row failed to reformat and was carried past the stamp | search the log for the record. A re-run is refused after the stamp: enter the value again on v7, reading it from the pre-migration backup, or [redo Phase A from that backup](#34-after-the-run-what-to-check) |
 | Widget with a subsidiary form shows nothing / duplicated rows | dataframe frames left legacy or orphaned | [dataframe frames](#92-dataframe-frames-v7) |
@@ -793,7 +794,15 @@ Repairing it by restructuring — moving a section to another tipo, moving value
 
 Importing a hierarchy lands its terms but does not make them reachable: until it is activated, its ontology does not exist, the tree shows nothing and portals resolve an empty target. Activate it from the `add_hierarchy` panel — see [install new hierarchies](../administration/install_new_hierarchies.md). Re-activating an already-installed hierarchy is skipped, and never overwrites identity metadata you have edited.
 
-If activation refuses with *not registered (no valid typology)*, the registry record for that hierarchy is incomplete — fix it in the ontology, then activate.
+When activation is refused, the message says what is missing. Nothing was written: correct it, then activate again.
+
+| The message says | Correct |
+| --- | --- |
+| *its language lg1/… (hierarchy.json lang.section_id) is not a record of this installation* | create that language record in the Languages thesaurus. The hierarchy has no registry record yet, so there is none to repair |
+| *its typology hierarchy13/… (hierarchy.json typology_id) is not a record of this installation* | create that typology record. Here too the hierarchy has no registry record yet |
+| *the hierarchy has no valid TLD (hierarchy6)* | the TLD field of the hierarchy's own record |
+| *the hierarchy has no typology (hierarchy9)* | the typology field of the hierarchy's own record |
+| *the source section '…' (hierarchy109) is not a section* | the real section field of the hierarchy's own record: it must name a section, or be empty |
 
 ### 9.7 Counters and sequences (v7)
 

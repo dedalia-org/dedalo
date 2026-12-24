@@ -1220,6 +1220,11 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 		reason:
 			"a site written by hand (reverse_proxy.md): the same script installed root-owned under /usr/local/sbin, rendering root's copy for the single-instance layout",
 	},
+	{
+		argv: '/usr/local/sbin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/dedalo --media-dir media --require-source --reload /usr/sbin/nginx nginx',
+		reason:
+			'the same host after an update (upgrading.md, RDA-1029): the new release script renders the copy again, then nginx is tested and reloaded',
+	},
 ];
 
 /** The instance variable written as the placeholder the allowlists spell (`$I`, `${I}` → `<i>`). */
@@ -2483,26 +2488,26 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 		'src/core/install/screen_text.ts › NOTICE_TEXT › bootstrapMention#2': 'text',
 		'src/core/install/screen_text.ts › entryCommand › routeInstallerCommand#1': 'wrapper',
 		'src/core/update/run/host_units.ts › legacyRefreshCommand › unitsRefreshCommand#1': 'wrapper',
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#1': {
+		'src/core/update/run/host_units.ts › plannedState › refresh#1': {
 			needle: '--instance zzupd --refresh-units',
 			reason: "the `differs` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#2': {
+		'src/core/update/run/host_units.ts › plannedState › refresh#2': {
 			needle: '--instance zzupd --refresh-units',
 			reason:
 				"the `manifest_predates_plan` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': {
+		'src/core/update/run/host_units.ts › plannedState › refresh#3': {
 			needle: '--instance zzupd --refresh-units',
 			reason:
 				"the `current` state's refresh: an object field verify.ts never offers (OFFERED_HOST_UNITS has no `current`), the same unitsRefreshCommand value (c) judges in every offered state",
 		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#4': {
+		'src/core/update/run/host_units.ts › plannedState › refresh#4': {
 			needle: '--instance zzupd --refresh-units',
 			reason:
 				"the `media_rules_stale` state's refresh (staleServedCopies, RCX-087): (c) judges the offer verify.ts builds from it",
 		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › unitsRefreshCommand#1': 'binding',
+		'src/core/update/run/host_units.ts › plannedState › unitsRefreshCommand#1': 'binding',
 		'src/core/update/run/host_units.ts › unmanifestedState › legacyRefreshCommand#1': {
 			needle: '--instance zzupd --refresh-units',
 			reason: "the `legacy` state's refresh: (c) judges the offer verify.ts builds from it",

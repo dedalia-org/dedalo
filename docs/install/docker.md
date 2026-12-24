@@ -788,7 +788,7 @@ rm -rf node_modules                                          # the installer's p
 ```shell
 ddc ps                                                   # postgres, dedalo, backup healthy; nginx Up
 ddc exec dedalo curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/health
-curl --fail https://<address>/health                     # through nginx
+curl --fail https://<address>/health                     # through nginx (local CA: add --cacert deploy/certs/dedalo-local-ca.pem)
 curl -I https://<address>/dedalo/media/.publication/auth/   # 404: the marker store is never served
 ddc exec nginx nginx -T 2>/dev/null | grep -n -E '^\s*include .*/media_protection'
 ```

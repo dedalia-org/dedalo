@@ -70,11 +70,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { HostPlanCtx } from '../../src/core/install/host/contract.ts';
+import type { ExecCommand, HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS, osRowById } from '../../src/core/install/host/os_support.ts';
 import { localCaCertificate } from '../../src/core/install/host/production/address_claims.ts';
 import { webServerClash } from '../../src/core/install/host/production/preflight.ts';
+import { publicProbes } from '../../src/core/install/host/production/public_probe.ts';
 import {
 	modulePath,
 	selinuxCommands,
@@ -116,7 +117,7 @@ import {
 import { readReleaseIdentityOf } from '../../src/core/update/build_stamp.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { docsPages } from '../helpers/docs_corpus.ts';
-import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
+import { INSTANCE, productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const MANUAL = readFileSync(join(REPO_ROOT, 'docs/install/manual_install.md'), 'utf8');
@@ -403,6 +404,36 @@ function renderApacheBackendFor(name: string): string {
 	).replaceAll(`127.0.0.1:${PAGE_PORT}`, '127.0.0.1:@@BACKEND_PORT@@');
 }
 
+/** One of the page's "Two variations of these files" bullets, by its bold title. */
+function variation(title: string): string {
+	const bullet = MANUAL.split('\n').find((line) => line.startsWith(`- **${title}**`));
+	if (bullet === undefined) throw new Error(`no variation '${title}'`);
+	return bullet;
+}
+
+/** The two Apache sites for other answers, in the page's form. */
+function apachePageSites(overrides: Partial<InstallAnswers>, acme: boolean): string[] {
+	const answers = placeholderAnswers(overrides);
+	const cert = { fullchain: '<fullchain>', key: '<key>' };
+	return [null, cert].map((stage) =>
+		apachePageForm(
+			renderApacheSite(
+				{
+					paths: instancePaths(answers, '@@PIN@@', '@@GROUP@@'),
+					answers,
+					stamp: MANUAL_STAMP,
+					cert: stage,
+					acme,
+					logDir: '@@LOG_DIR@@',
+					mediaRules: PAGE_APACHE_RULES,
+					bodyCaps: DEFAULT_BODY_CAPS,
+				},
+				PAGE_BACKEND,
+			),
+		),
+	);
+}
+
 /** The page form of an Apache render over the placeholders: the name guard carries `@@SERVER_NAME_RE@@` (leg 4 proves it), the backend port `@@BACKEND_PORT@@`. */
 function apachePageForm(text: string): string {
 	return text
@@ -582,6 +613,75 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 			expect(new Set(sites).size).toBe(1);
 		}
 		expect(MANUAL).not.toMatch(/MEDIA ACCESS CONTROL IS OFF|Without the media gate/);
+	});
+
+	test('Apache on other ports: the page names every change the render makes (RDA-1494)', () => {
+		const said = variation('Ports other than 80 and 443.');
+		// [as printed, as the bullet writes it, as the render has it for 8080 and 8443]
+		const changes = [
+			['*:80>', '`<VirtualHost>` ports', '*:8080>'],
+			['*:443>', '`<VirtualHost>` ports', '*:8443>'],
+			['(:80)?$', '`(:80)?` becomes `(:8080)?`', '(:8080)?$'],
+			['(:443)?$', '`(:443)?` becomes `(:8443)?`', '(:8443)?$'],
+			[
+				'https://%1%{REQUEST_URI}',
+				'`https://%1:8443%{REQUEST_URI}`',
+				'https://%1:8443%{REQUEST_URI}',
+			],
+		] as const;
+		const applied = (site: string): string =>
+			changes
+				.filter(([, words]) => said.includes(words))
+				.reduce((text, [printed, , chosen]) => text.replaceAll(printed, chosen), site);
+		const printed = apachePageSites({}, true);
+		const rendered = apachePageSites({ http_port: '8080', https_port: '8443' }, true);
+		// … but for the installer's own comment about the `Listen` lines, which the bullet says.
+		expect(said).toContain('`Listen` line');
+		expect(printed.map(applied)).toEqual(
+			rendered.map((site) => site.replace(/^# Listen 8080 \/ 8443: .*\n/m, '')),
+		);
+	});
+
+	test("Apache with the institution's certificate: the page names exactly the lines the render drops (RDA-1494)", () => {
+		const said = variation("Your institution's certificate.");
+		const condition = /`(RewriteCond [^`]*)`/.exec(said)?.[1] ?? '';
+		expect(condition).not.toBe('');
+		const [printed, rendered] = [true, false].map((acme) => apachePageSites({}, acme)[1] as string);
+		const dropped = (printed as string)
+			.replace(/^\tAlias \/\.well-known\/.*\n/m, '')
+			.replace(/^\t<Directory .*>\n\t\tRequire all granted\n\t<\/Directory>\n/m, '')
+			.split('\n')
+			.filter((line) => line.trim() !== condition)
+			.join('\n');
+		expect(dropped).toBe(rendered as string);
+	});
+
+	test("with a local CA the page's curl trusts what the installer's probe trusts (RDA-1495)", () => {
+		const trustOf = (tls: 'local_ca' | 'letsencrypt'): string[] => {
+			const { argv } = (
+				publicProbes(productionPlanCtx({ os: 'debian13', web: 'nginx', tls }), null)[0] as {
+					command: ExecCommand;
+				}
+			).command;
+			const at = argv.indexOf('--cacert');
+			return at === -1 ? [] : argv.slice(at, at + 2);
+		};
+		const line = /^CACERT=.*$/m.exec(MANUAL)?.[0] ?? '';
+		const page = Bun.spawnSync(
+			['sh', '-c', `TLS=/opt/dedalo/instances/${INSTANCE}/tls\n${line}\nprintf '%s\\n' $CACERT`],
+			{ stdout: 'pipe' },
+		);
+		expect(page.stdout.toString().trim().split('\n')).toEqual(trustOf('local_ca'));
+		// Let's Encrypt and the institution's files: nothing, as the page's empty variable.
+		expect(trustOf('letsencrypt')).toEqual([]);
+		// every verified request of the page to the site carries it
+		const requests = [
+			...MANUAL.matchAll(/^.*curl (?:--fail|-sS)[^\n]*(?:\\\n[^\n]*)?https:\/\/\$NAME.*$/gm),
+		]
+			.map(([text]) => text)
+			.filter((text) => !text.includes('from another machine: `curl'));
+		expect(requests).toHaveLength(2);
+		expect(requests.filter((text) => !text.includes('$CACERT'))).toEqual([]);
 	});
 
 	test("4. the page's own render of its Apache sites, for a DOTTED name, is the installer's render", () => {
