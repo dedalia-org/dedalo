@@ -141,7 +141,9 @@ from them on read:
 The counters tell you *that* the server is slow. Which SQL is to blame is the
 **slow-query log**: the engine times every statement on all three lanes
 (`src/core/db/query_tap.ts`) and writes one warn line per statement that takes
-`DEDALO_SLOW_QUERY_MS` or longer — on by default at `5000` since 7.0:
+`DEDALO_SLOW_QUERY_MS` or longer — on by default at `5000` since 7.0. The
+statements of the RAG vector store are timed too; their text starts with
+`[vector store]`:
 
 ```text
 [db] slow query 7312ms (threshold 5000ms, lane transaction): SELECT …

@@ -55,6 +55,22 @@ import { currentDataLang } from '../../core/resolve/request_lang.ts';
 import { boundedRowLimit } from '../bounds.ts';
 import { assertTestRagDatabase, testRagDatabaseName } from './test_rag_db.ts';
 import type { Candidate, EmbeddingRow, RecordLocator } from './types.ts';
+import {
+	boundVectorPool,
+	type VectorPool,
+	type VectorPoolLimits,
+	type VectorStatements,
+} from './vector_pool.ts';
+
+/** PostgreSQL's `sslmode` words, which Bun.sql takes for `tls` (DB_SSLMODE's catalog type). */
+type RagTlsMode = 'disable' | 'allow' | 'prefer' | 'require' | 'verify-ca' | 'verify-full';
+
+/** The vector pool's bounds: four connections, the matrix pools' two timeouts. */
+const RAG_POOL_LIMITS: VectorPoolLimits = {
+	max: 4,
+	acquireTimeoutMs: config.ops.dbAcquireTimeoutMs,
+	statementTimeoutMs: config.ops.dbStatementTimeoutMs,
+};
 
 /**
  * Separate RAG database (never the matrix DB — vectors are rebuildable).
@@ -62,7 +78,7 @@ import type { Candidate, EmbeddingRow, RecordLocator } from './types.ts';
  * (DEDALO_RAG_DB_HOSTNAME_CONN / PORT / USERNAME / PASSWORD / SOCKET_CONN)
  * override them when the pgvector database lives on a DIFFERENT server.
  */
-function buildRagSqlOptions(): ConstructorParameters<typeof SQL>[0] {
+function buildRagSqlOptions(limits: VectorPoolLimits): ConstructorParameters<typeof SQL>[0] {
 	// The test seam outranks both operator spellings — ONE key that repoints the
 	// pool AND arms the marker refusal (src/ai/rag/test_rag_db.ts). It is read
 	// HERE, in the one place the vector database is decided, so a process cannot
@@ -81,8 +97,23 @@ function buildRagSqlOptions(): ConstructorParameters<typeof SQL>[0] {
 	}
 	const user = (readEnv('DEDALO_RAG_DB_USERNAME_CONN') ?? config.db.user) as string;
 	const password = (readEnv('DEDALO_RAG_DB_PASSWORD_CONN') ?? config.db.password) as string;
-	const commonOptions = { database, username: user, password: password || undefined, max: 4 };
+	const commonOptions = {
+		database,
+		username: user,
+		password: password || undefined,
+		// ALWAYS explicit, as on the matrix pools (core/db/pool.ts): without `tls` Bun
+		// reads the ambient PGSSLMODE, and DB_SSLMODE would not cover the record text
+		// this pool carries (RDA-872).
+		tls: config.db.sslMode as RagTlsMode,
+		max: limits.max,
+		...startupCeiling(limits.statementTimeoutMs),
+	};
 	return { ...commonOptions, ...bunSqlTransportOptions(resolvePgTransport(ragEndpoint())) };
+}
+
+/** The request ceiling, in the startup packet (RDA-1427; vector_pool.ts); 0 = no ceiling. */
+function startupCeiling(ms: number): { connection?: { statement_timeout: string } } {
+	return ms > 0 ? { connection: { statement_timeout: String(ms) } } : {};
 }
 
 /**
@@ -103,12 +134,17 @@ export function ragEndpoint(): PgEndpointInput {
 }
 
 /** Lazily built RAG pool (holds connections only — no request state; ended by closeRagPool). */
-let cachedRagPool: SQL | null = null;
+let cachedRagPool: VectorPool | null = null;
 
 /** Return the shared RAG pool, constructing it lazily on first use (Q2.4). */
-function ragPool(): SQL {
-	if (cachedRagPool === null) cachedRagPool = new SQL(buildRagSqlOptions());
+function ragPool(): VectorPool {
+	if (cachedRagPool === null) cachedRagPool = openRagPool(RAG_POOL_LIMITS);
 	return cachedRagPool;
+}
+
+/** A pool on the vector database, behind its bounds (vector_pool.ts). */
+function openRagPool(limits: VectorPoolLimits): VectorPool {
+	return boundVectorPool(new SQL(buildRagSqlOptions(limits)), limits);
 }
 
 /** A retrieval hit before ACL gating. */
@@ -198,7 +234,7 @@ export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
  * asked again with index scans off: an exact scan, over rows the filter leaves few of
  * (the scope's btree still serves it as a bitmap). Exported for its gate.
  */
-async function denseRows<T>(transaction: Pick<SQL, 'unsafe'>, query: BuiltQuery): Promise<T[]> {
+async function denseRows<T>(transaction: VectorStatements, query: BuiltQuery): Promise<T[]> {
 	const rows = (await transaction.unsafe(query.text, query.params)) as T[];
 	if (rows.length >= query.limit) return rows;
 	// Sort and sequential scan on: a server tuned with either off would keep the index.
@@ -216,7 +252,7 @@ async function denseRows<T>(transaction: Pick<SQL, 'unsafe'>, query: BuiltQuery)
  * expression would raise, classified `internal.unexpected` (audit P3-22).
  */
 async function assertRegisteredDimension(
-	transaction: Pick<SQL, 'unsafe'>,
+	transaction: VectorStatements,
 	vector: { model: string; dimension: number },
 ): Promise<void> {
 	const rows = (await transaction.unsafe(
@@ -464,7 +500,7 @@ const RAG_SCHEMA_LOCK_TIMEOUT = '5s';
 const DIMENSION_MISMATCH_STATE = 'DRD01';
 
 /** The schema a vector database is stamped with; null before any stamp (or any table). */
-async function stampedSchema(db: Pick<SQL, 'unsafe'>): Promise<string | null> {
+async function stampedSchema(db: VectorStatements): Promise<string | null> {
 	const present = (await db.unsafe(
 		"SELECT to_regclass('rag_schema_meta') IS NOT NULL AS present",
 	)) as Array<{ present: boolean }>;
@@ -490,16 +526,19 @@ export async function ensureRagSchema(): Promise<void> {
 	await assertTestRagDatabase(ragPool(), 'ensureRagSchema');
 	if ((await stampedSchema(ragPool())) === RAG_SCHEMA_SHA256) return;
 	const ddl = await Bun.file(RAG_SCHEMA_FILE).text();
-	await ragPool().begin(async (transaction) => {
-		// Bounded: a contended upgrade (another upgrader, or the parent index DDL queued
-		// behind a long writer) fails fast as a retryable write failure, never a stall.
-		await transaction.unsafe(`SET LOCAL lock_timeout = '${RAG_SCHEMA_LOCK_TIMEOUT}'`);
-		await transaction.unsafe("SELECT pg_advisory_xact_lock(hashtext('rag_schema'))");
-		if ((await stampedSchema(transaction)) === RAG_SCHEMA_SHA256) return;
-		// One simple-protocol batch: the file carries dollar-quoted function bodies.
-		await transaction.unsafe(ddl);
-		await transaction.unsafe('UPDATE rag_schema_meta SET sha256 = $1', [RAG_SCHEMA_SHA256]);
-	});
+	await ragPool().begin(
+		async (transaction) => {
+			// Bounded: a contended upgrade (another upgrader, or the parent index DDL queued
+			// behind a long writer) fails fast as a retryable write failure, never a stall.
+			await transaction.unsafe(`SET LOCAL lock_timeout = '${RAG_SCHEMA_LOCK_TIMEOUT}'`);
+			await transaction.unsafe("SELECT pg_advisory_xact_lock(hashtext('rag_schema'))");
+			if ((await stampedSchema(transaction)) === RAG_SCHEMA_SHA256) return;
+			// One simple-protocol batch: the file carries dollar-quoted function bodies.
+			await transaction.unsafe(ddl);
+			await transaction.unsafe('UPDATE rag_schema_meta SET sha256 = $1', [RAG_SCHEMA_SHA256]);
+		},
+		{ unbounded: true },
+	);
 }
 
 /**
@@ -516,7 +555,7 @@ function partitionFailure(error: unknown, model: string, dimension: number): unk
 
 /** One `rag_create_model_partition` call, its dimension refusal typed. */
 async function provisionPartition(
-	db: Pick<SQL, 'unsafe'>,
+	db: VectorStatements,
 	model: string,
 	dimension: number,
 ): Promise<void> {
@@ -532,7 +571,9 @@ export async function ensureModelPartitionTyped(model: string, dimension: number
 	// WRITE DOOR (partition DDL, via the stored procedure).
 	await assertTestRagDatabase(ragPool(), 'ensureModelPartitionTyped');
 	await ensureRagSchema();
-	await provisionPartition(ragPool(), model, dimension);
+	await ragPool().begin((transaction) => provisionPartition(transaction, model, dimension), {
+		unbounded: true,
+	});
 }
 
 /**
@@ -548,16 +589,19 @@ export async function upsertEmbeddingRows(rows: EmbeddingRow[]): Promise<void> {
 	await assertTestRagDatabase(ragPool(), 'upsertEmbeddingRows');
 	await ensureRagSchema();
 	const ensured = new Set<string>();
-	await ragPool().begin(async (transaction) => {
-		for (const row of rows) {
-			const key = `${row.model}|${row.dimension}`;
-			if (!ensured.has(key)) {
-				await provisionPartition(transaction, row.model, row.dimension);
-				ensured.add(key);
+	await ragPool().begin(
+		async (transaction) => {
+			for (const row of rows) {
+				const key = `${row.model}|${row.dimension}`;
+				if (!ensured.has(key)) {
+					await provisionPartition(transaction, row.model, row.dimension);
+					ensured.add(key);
+				}
+				await transaction.unsafe(UPSERT_ROW_SQL, upsertRowParams(row));
 			}
-			await transaction.unsafe(UPSERT_ROW_SQL, upsertRowParams(row));
-		}
-	});
+		},
+		{ unbounded: true },
+	);
 }
 
 /**
@@ -978,7 +1022,7 @@ export async function listSectionIds(sectionTipo: string): Promise<number[]> {
 		? ' UNION SELECT section_id FROM rag_record_empty WHERE section_tipo = $1'
 		: '';
 	// `integer` column — the address arrives typed (WC-2026-08-10-section-id-int-canonical).
-	const rows = (await ragPool().unsafe(
+	const rows = (await ragPool().unbounded(
 		`SELECT DISTINCT section_id FROM rag_embeddings WHERE section_tipo = $1${empties}`,
 		[sectionTipo],
 	)) as { section_id: number }[];
@@ -993,7 +1037,7 @@ export async function listIndexedTextIds(sectionTipo: string, model: string): Pr
 	const empties = (await hasEmptyRecordTable())
 		? ' UNION SELECT section_id FROM rag_record_empty WHERE section_tipo = $1 AND model = $2'
 		: '';
-	const rows = (await ragPool().unsafe(
+	const rows = (await ragPool().unbounded(
 		`SELECT DISTINCT section_id FROM rag_embeddings
 		 WHERE section_tipo = $1 AND model = $2 AND modality = 'text'${empties}`,
 		[sectionTipo, model],
@@ -1012,7 +1056,7 @@ export async function listDependentRecords(
 ): Promise<RecordLocator[]> {
 	// An older vector database has no `depends_on` there until its next write.
 	await ensureRagSchema();
-	const rows = (await ragPool().unsafe(
+	const rows = (await ragPool().unbounded(
 		`SELECT section_tipo, section_id FROM (
 			SELECT section_tipo, section_id FROM rag_embeddings
 			 WHERE (chunk_meta -> 'depends_on') @> $1::text::jsonb
@@ -1047,4 +1091,4 @@ export async function closeRagPool(): Promise<void> {
 	await pool.end();
 }
 
-export const __test = { ragPool, denseRows };
+export const __test = { ragPool, openRagPool, denseRows };

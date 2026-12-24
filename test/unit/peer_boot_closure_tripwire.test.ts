@@ -931,6 +931,8 @@ describe('the boot warm plan (Q2.6): what the warm-up evaluates beside core', ()
 		'src/ai/rag/read_failure.ts',
 		'src/ai/rag/retrieval.ts',
 		'src/ai/rag/test_rag_db.ts',
+		// The bounds of the lazily built pool: opens nothing by itself.
+		'src/ai/rag/vector_pool.ts',
 		'src/ai/rag/vector_store.ts',
 		'src/ai/usage_tokens.ts',
 	];

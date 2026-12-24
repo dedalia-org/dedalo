@@ -2449,7 +2449,8 @@ export const ERROR_REGISTRY = {
 	// a statement a referenced_by leaf rendered into, door `referenced_by_search`);
 	// and by diffusion/export/selection_cursor.ts (a 25P04 materializing the export
 	// selection on its reserved connection — re-stated with the search door's
-	// coordinates when the selection carries the leaf). The raiser set is pinned by
+	// coordinates when the selection carries the leaf). ai/rag/vector_pool.ts raises
+	// both codes for the vector store's own pool. The raiser set is pinned by
 	// test/unit/error_taxonomy_tripwire.test.ts (C3).
 	'db.statement_timeout': {
 		category: 'unavailable',

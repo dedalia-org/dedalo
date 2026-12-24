@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import type { EmbeddingRow } from '../../src/ai/rag/types.ts';
 import {
 	deleteRecord,
@@ -9,7 +9,10 @@ import {
 	listSectionIds,
 	setRecordEmpty,
 	upsertEmbeddingRows,
+	__test as vectorStoreTest,
 } from '../../src/ai/rag/vector_store.ts';
+import { config } from '../../src/config/config.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
 
 /**
@@ -150,5 +153,99 @@ describe('vector store (dedalo7_rag pgvector)', () => {
 		expect((await diffHashes(locator, TEST_MODEL)).size).toBe(2);
 		await deleteRecord(locator);
 		expect((await diffHashes(locator, TEST_MODEL)).size).toBe(0);
+	});
+});
+
+/** The code of the typed error `work` ends in, or what it returned. */
+async function outcomeOf(work: Promise<unknown>): Promise<unknown> {
+	return await work.then(
+		() => 'completed',
+		(error: { code?: string }) => error.code,
+	);
+}
+
+describe('the vector pool keeps the database bounds of the matrix pools', () => {
+	const { openRagPool, ragPool } = vectorStoreTest;
+
+	test('TLS mode is DB_SSLMODE, never the ambient PGSSLMODE (RDA-872)', async () => {
+		// Bun's numbering of the modes; the ambient value is the other end of the scale.
+		const modes = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'];
+		const configured = modes.indexOf(config.db.sslMode);
+		// A TCP route (never connected to): Bun negotiates no TLS over a unix socket.
+		const ambient = {
+			PGSSLMODE: configured === 4 ? 'disable' : 'verify-full',
+			DEDALO_RAG_DB_HOSTNAME_CONN: 'db.example.org',
+		};
+		const before = Object.keys(ambient).map((key) => [key, process.env[key]] as const);
+		Object.assign(process.env, ambient);
+		const pool = openRagPool({ max: 1, acquireTimeoutMs: 0, statementTimeoutMs: 0 });
+		try {
+			expect(pool.options.hostname).toBe('db.example.org');
+			expect(pool.options.sslMode).toBe(configured);
+		} finally {
+			for (const [key, value] of before) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await pool.end();
+		}
+	});
+
+	test('a statement past the ceiling is db.statement_timeout; index work is exempt (RDA-1427)', async () => {
+		const pool = openRagPool({ max: 1, acquireTimeoutMs: 0, statementTimeoutMs: 150 });
+		const slow = 'SELECT pg_sleep(0.6)';
+		try {
+			expect(await outcomeOf(pool.unsafe(slow))).toBe('db.statement_timeout');
+			expect(await outcomeOf(pool.begin((transaction) => transaction.unsafe(slow)))).toBe(
+				'db.statement_timeout',
+			);
+			expect(await outcomeOf(pool.unbounded(slow))).toBe('completed');
+			// the lifted ceiling was the transaction's own: the connection is bounded again
+			expect(await outcomeOf(pool.unsafe(slow))).toBe('db.statement_timeout');
+		} finally {
+			await pool.end();
+		}
+		const [live] = (await ragPool().unsafe(
+			"SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'",
+		)) as { ms: number }[];
+		expect(live?.ms).toBe(config.ops.dbStatementTimeoutMs);
+	});
+
+	test('a caller waits for a connection no longer than the acquire bound (RDA-1427)', async () => {
+		const pool = openRagPool({ max: 1, acquireTimeoutMs: 80, statementTimeoutMs: 0 });
+		try {
+			const held = pool.unsafe('SELECT pg_sleep(0.5)');
+			expect(await outcomeOf(pool.unsafe('SELECT 1'))).toBe('db.pool_exhausted');
+			expect(await outcomeOf(pool.begin((transaction) => transaction.unsafe('SELECT 1')))).toBe(
+				'db.pool_exhausted',
+			);
+			await held;
+			// a refused waiter left the queue: the freed slot is usable, more than once
+			expect(await outcomeOf(pool.unsafe('SELECT 1'))).toBe('completed');
+			expect(await outcomeOf(pool.unsafe('SELECT 1'))).toBe('completed');
+		} finally {
+			await pool.end();
+		}
+	});
+
+	test('its statements are timed: the tap counts them and a slow one is logged (RDA-1427)', async () => {
+		const { report } = await runWithQueryTap('vector pool', async () => {
+			await ragPool().unsafe('SELECT 1');
+			await ragPool().begin((transaction) => transaction.unsafe('SELECT 1'));
+		});
+		expect(report.byLane).toMatchObject({ pooled: 1, transaction: 1 });
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		const clock = spyOn(performance, 'now');
+		let now = 0;
+		// every reading is an hour after the last: any observed statement is a slow one
+		clock.mockImplementation(() => (now += 3_600_000));
+		try {
+			await ragPool().unsafe('SELECT 1 AS zzslow');
+			const lines = warn.mock.calls.map((call) => String(call[0]));
+			expect(lines.join('\n')).toMatch(/\[db\] slow query .*\[vector store\] SELECT 1 AS zzslow/);
+		} finally {
+			clock.mockRestore();
+			warn.mockRestore();
+		}
 	});
 });

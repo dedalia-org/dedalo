@@ -811,6 +811,7 @@ describe('C. vocabulary totality', () => {
 		// The registry row names its raisers; a new door that mints the code (its
 		// own budget) must be added here AND to that note, never silently.
 		const RAISERS = [
+			'src/ai/rag/vector_pool.ts',
 			'src/core/db/statement_policy.ts',
 			'src/core/search/relation_targets.ts',
 			'src/core/search/search_statement.ts',
