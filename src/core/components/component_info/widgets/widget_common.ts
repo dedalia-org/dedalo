@@ -16,7 +16,7 @@ import { compareLocators, type Locator } from '../../../concepts/locator.ts';
 import { isMatrixTable, type MatrixRecord } from '../../../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../../../db/record_memo.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../../../ontology/resolver.ts';
 import type { Principal } from '../../../security/permissions.ts';
 
 /** One emitted widget data item (shape is widget-specific; keys ordered as PHP inserts them). */
@@ -280,7 +280,7 @@ export async function readWidgetRecord(
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<MatrixRecord | null> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return null;
 	// A VIRTUAL section whose declared matrix_table is not a readable record
 	// store (dd15 Time Machine -> matrix_time_machine, flat columns, rejected by

@@ -46,3 +46,17 @@ tree's portal term is judged by the record the locator names, as the cell is.
 Unchanged: a target record that is gone stays blank; an implicit child on a section the reader has no grant on
 stays silent; an export drops the target (its frontier accounts for it). Gates: `relation_forward_cell_bounded_native`,
 `sec7_s3_wave1_authz_read_native`.
+
+## Addendum 2026-12-24 — the oral history widgets follow the law (RDA-941)
+
+`descriptors` and `media_icons` read the linked recordings, and the terms indexed in them, without asking for the
+reader's record scope. Now (`widgets/widget_common.ts` `linkedRecordAccess`):
+
+- a recording the reader may not open is ONE row of the `descriptors` grid, holding `restricted`, and is not read;
+  `media_icons` keeps its id and shows `restricted` for the time code;
+- a term the reader may not open keeps its row, with `restricted` for its text;
+- the `indexation` total counts the rows of the grid;
+- publication and export drop a withheld recording or term with no mark (`media_icons` keeps the row, with its
+  id and no time code).
+
+Gate: `info_widget_native` ("a tape or a term outside the reader's record scope is withheld").

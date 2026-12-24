@@ -51,19 +51,17 @@ async function computeDescriptors(ipo: unknown[], context: WidgetContext): Promi
 
 			// per-locator instance grids: rows merge; the LAST instance's outer
 			// object carries the merged rows (PHP keeps its row_count — quirk).
-			const arComponentData: unknown[] = [];
 			const mergedRows: unknown[] = [];
 			let lastGrid: Record<string, unknown> | null = null;
 			for (const locator of arLocator) {
 				const hostSection = String(locator.section_tipo ?? '');
 				const hostId = locator.section_id as number | string;
-				const items = await readWidgetComponentData(hostSection, hostId, componentTipo);
-				arComponentData.push(...items);
 				const { grid, rows } = await buildPortalGridValue(
 					componentTipo,
 					hostSection,
 					hostId,
 					context.lang,
+					context,
 				);
 				mergedRows.push(...rows);
 				lastGrid = grid;
@@ -74,7 +72,8 @@ async function computeDescriptors(ipo: unknown[], context: WidgetContext): Promi
 			const lastLocator = arLocator[arLocator.length - 1] ?? null;
 			for (const dataMap of output) {
 				const id = dataMap.id ?? '';
-				const value = id === 'indexation' ? arComponentData.length : lastGrid;
+				// one row per term link the reader is told of (a withheld tape says so in one)
+				const value = id === 'indexation' ? mergedRows.length : lastGrid;
 				data.push({
 					widget: 'descriptors',
 					key,

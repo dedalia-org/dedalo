@@ -21,6 +21,7 @@
  */
 
 import { getModelByTipo, getNode } from '../../../../ontology/resolver.ts';
+import { type LinkedRecordAccess, linkedRecordAccess } from '../../../../relations/datalist.ts';
 import { currentApplicationLang } from '../../../../resolve/request_lang.ts';
 import {
 	type InfoWidgetDescriptor,
@@ -71,6 +72,16 @@ async function resolveTc(
 	return measured ?? undefined;
 }
 
+/** The tc cell of a recording the reader may see; the withheld label of any other (RDA-941). */
+async function shownTc(
+	access: LinkedRecordAccess,
+	avTipo: string | undefined,
+	mediaSection: string,
+	mediaId: number | string,
+): Promise<unknown> {
+	return access.shown ? resolveTc(avTipo, mediaSection, mediaId) : (access.label ?? undefined);
+}
+
 async function computeMediaIcons(ipo: unknown[], context: WidgetContext): Promise<WidgetItem[]> {
 	const data: WidgetItem[] = [];
 	const { getUserTools, getSuperuserUserTools } = await import('../../../../tools/registry.ts');
@@ -110,6 +121,7 @@ async function computeMediaIcons(ipo: unknown[], context: WidgetContext): Promis
 			for (const locator of arLocator) {
 				const mediaSection = String(locator.section_tipo ?? '');
 				const mediaId = locator.section_id as number | string;
+				const access = await linkedRecordAccess(context, mediaSection, mediaId);
 
 				const row: Record<string, unknown> = {};
 				for (const dataMap of output) {
@@ -126,7 +138,7 @@ async function computeMediaIcons(ipo: unknown[], context: WidgetContext): Promis
 							break;
 						case 'tc': {
 							// unknown duration: the value stays UNSET (client renders '')
-							const tc = await resolveTc(avTipo, mediaSection, mediaId);
+							const tc = await shownTc(access, avTipo, mediaSection, mediaId);
 							if (tc !== undefined) cell.value = tc;
 							break;
 						}

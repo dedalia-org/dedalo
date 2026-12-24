@@ -1228,6 +1228,72 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 		});
 	}, 60000);
 
+	test('media_icons + descriptors: a tape or a term outside the reader’s record scope is withheld (RDA-941)', async () => {
+		// interview → tape → terms 187 and 3. The reader is a global admin bound by a
+		// dd478 list; a publication (includeAsync) drops what the edit form marks.
+		const readerBoundTo = async (lists: Record<string, number[]>) => {
+			const stored = Object.entries(lists).map(([tipo, value], i) => ({ id: i + 1, tipo, value }));
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = COALESCE(misc, '{}'::jsonb) || $2::text::jsonb
+				 WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_ADMIN_USER_ID, encodeForJsonb({ dd478: stored })],
+			);
+			clearUserFilterRecordsCache();
+			clearAclIdentityCaches();
+			return await resolvePrincipal(ACL_ADMIN_USER_ID);
+		};
+		const shown = async (principal: Principal | undefined, published = false) => {
+			const items = ((await computeInfoWidgets(MEDIA_ICONS, {
+				sectionTipo: INTERVIEW,
+				sectionId: IW.interview,
+				mode: published ? 'diffusion' : 'edit',
+				lang: 'lg-spa',
+				...(principal === undefined ? {} : { principal }),
+				...(published ? { includeAsync: true as const } : {}),
+			})) ?? []) as Record<string, unknown>[];
+			const terms = items.find((item) => item.widget_id === 'terms')?.value as
+				| { value: { value: { value: string[] }[] }[] }
+				| undefined;
+			return {
+				tc: items
+					.filter((item) => item.widget === 'media_icons')
+					.map((item) => (item.tc as { value?: unknown }).value ?? null),
+				count: items.find((item) => item.widget_id === 'indexation')?.value,
+				terms: (terms?.value ?? []).map((row) => row.value.flatMap((cell) => cell.value).join()),
+			};
+		};
+		await assertTestDatabase('info_widget_native linked record scope');
+		await installAclIdentityFixture();
+		try {
+			const whole = await shown(undefined);
+			expect(whole.count).toBe(2);
+			expect(whole.tc).toEqual(['00:42:07']);
+			expect(whole.terms.length).toBe(2);
+			expect(whole.terms.every((label) => label !== '')).toBe(true);
+			const [first] = whole.terms;
+			const { getLabels } = await import('../../src/core/labels/catalog.ts');
+			const { currentApplicationLang } = await import('../../src/core/resolve/request_lang.ts');
+			const restricted = (await getLabels(currentApplicationLang())).restricted as string;
+			expect(restricted).toBeTruthy();
+			expect(await shown(await readerBoundTo({}))).toEqual(whole);
+			// one term withheld: the row says so, its label does not leave
+			const oneTerm = await readerBoundTo({ [PERIOD]: [187] });
+			expect(await shown(oneTerm)).toEqual({ ...whole, terms: [first, restricted] } as never);
+			expect(await shown(oneTerm, true)).toEqual({ ...whole, count: 1, terms: [first] } as never);
+			// the tape withheld: no duration, no terms, not even how many
+			const noTape = await readerBoundTo({ [TAPE]: [IW.tapeSlow] });
+			expect(await shown(noTape)).toEqual({
+				tc: [restricted],
+				count: 1,
+				terms: [restricted],
+			});
+			expect(await shown(noTape, true)).toEqual({ tc: [null], count: 0, terms: [] });
+		} finally {
+			await removeAclIdentityFixture();
+			clearUserFilterRecordsCache();
+		}
+	}, 60000);
+
 	test('user_activity: async widget skipped at read (entries [])', async () => {
 		await expectCaseGolden('user_activity', USERS, IW.userActivity, USER_ACTIVITY_INFO);
 	}, 30000);
