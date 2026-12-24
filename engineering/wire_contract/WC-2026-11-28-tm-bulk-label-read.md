@@ -44,9 +44,7 @@ keep the lock; the new request answers the label and keeps it; `search` and an a
 release it) and `client/dedalo/test/client/js/test_tool_time_machine.js` (`get_bulk_process_label`
 request shape + extractor).
 
-## Addendum 2026-12-24 — a Time Machine list releases no lock (RDA-879)
+## Addendum 2026-12-24 — no read releases a lock
 
-A `search` read frees every edit lock of its reader. The inspector reads its history lists that way, beside the open
-form and again after every save, so the holder lost the lock of the field being edited and another user could take it.
-A read with `sqo.mode: 'tm'` no longer releases anything. Every other `search` read still does. Gate:
-`tm_bulk_label_read_native`.
+The lock half of this entry is superseded by WC-2026-12-24-reads-release-no-lock: a `search` read releases nothing
+either. The label request is unchanged.

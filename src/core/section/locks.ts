@@ -297,10 +297,10 @@ export async function getLockStatus(event: {
 
 /**
  * Release EVERY component lock held by one user (SECTION_SPEC §10, PHP
- * force_unlock_all_components, lock_components.php:399). PHP calls this on every
- * section read: navigating to a list means the user is no longer editing, so
- * their stale edit locks are dropped proactively (belt-and-braces over the TTL
- * expiry + blur release). Touches only this user's TS-owned rows — never other
+ * force_unlock_all_components, lock_components.php:399) — the lock_components
+ * maintenance widget's "unlock this user". No READ calls it, as PHP did: the same
+ * reader lists records in one tab and edits in another
+ * (WC-2026-12-24-reads-release-no-lock). Touches only this user's TS-owned rows — never other
  * users' locks nor the legacy PHP registry. Returns the number of locks freed.
  */
 export async function forceUnlockAllComponents(userId: number): Promise<number> {

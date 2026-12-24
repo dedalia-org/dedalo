@@ -1,6 +1,6 @@
 /**
- * RCD-42 — the Time Machine bulk-process LABEL read, and the read door's
- * stale-lock release (2026-11-28).
+ * RCD-42 — the Time Machine bulk-process LABEL read (2026-11-28); and no read
+ * releases an edit lock (owner ruling E-3, WC-2026-12-24-reads-release-no-lock).
  *
  * tool_time_machine's get_bulk_process_label used to send a component source
  * with `action: 'get_value'` and no model: no route, not a component get_data,
@@ -10,11 +10,8 @@
  * other tabs.
  *
  * PINNED:
- *   1. the stale-lock release runs on PHP's ONE door for it — `case 'search'`,
- *      i.e. `source.action ?? 'search'` (dd_core_api.php :2050/:2322): a read
- *      with any other action (the old 'get_value', any unrouted one) leaves
- *      the reader's locks alone; `search` and an absent action release them,
- *      except on a Time Machine list (RDA-879);
+ *   1. a read that reaches the generic section read — `search`, no action, an
+ *      unrouted one, a Time Machine list — leaves the reader's locks alone;
  *   2. the client's NEW request shape (component get_data, model
  *      component_input_text, on dd800/dd796) answers the label string the
  *      client extracts — and releases no lock.
@@ -98,7 +95,7 @@ afterAll(async () => {
 	if (bulkId > 0) await sweepBulkRuns([bulkId]);
 });
 
-describe('RCD-42 TM bulk label read + read-door lock release', () => {
+describe('RCD-42 TM bulk label read + read-door locks', () => {
 	test('the OLD get_value source (no route, no model) releases no lock', async () => {
 		await holdLock();
 		await routeSectionRead(
@@ -121,8 +118,7 @@ describe('RCD-42 TM bulk label read + read-door lock release', () => {
 	test('ANY other unrouted action reaching the generic read releases no lock', async () => {
 		// get_data never reaches the generic read (component door or empty shell),
 		// so what falls through besides search is an unrouted action: a list read
-		// with a section sqo, served 200 — only the action differs from the
-		// search control below. PHP releases ONLY in `case 'search'`.
+		// with a section sqo, served 200.
 		await holdLock();
 		const result = await routeSectionRead(
 			{
@@ -181,42 +177,27 @@ describe('RCD-42 TM bulk label read + read-door lock release', () => {
 		expect(await lockStillHeld()).toBe(true);
 	});
 
-	test('CONTROL: a search read releases the reader’s locks', async () => {
-		await holdLock();
-		await routeSectionRead(
-			{
-				action: 'read',
-				source: {
-					typo: 'source',
-					action: 'search',
-					model: 'section',
-					tipo: 'test2',
-					section_tipo: 'test2',
-					mode: 'list',
-				},
-				sqo: { section_tipo: ['test2'], limit: 1, offset: 0 },
-			} as unknown as Rqo,
-			OWNER,
-		);
-		expect(await lockStillHeld()).toBe(false);
-	});
-
-	test('CONTROL: an absent action (PHP default search) releases the reader’s locks', async () => {
-		await holdLock();
-		await routeSectionRead(
-			{
-				action: 'read',
-				source: {
-					typo: 'source',
-					model: 'section',
-					tipo: 'test2',
-					section_tipo: 'test2',
-					mode: 'list',
-				},
-				sqo: { section_tipo: ['test2'], limit: 1, offset: 0 },
-			} as unknown as Rqo,
-			OWNER,
-		);
-		expect(await lockStillHeld()).toBe(false);
-	});
+	test.each([['search'], [undefined]])(
+		'a section list read (action %p) releases no lock (E-3)',
+		async (action) => {
+			await holdLock();
+			const result = await routeSectionRead(
+				{
+					action: 'read',
+					source: {
+						typo: 'source',
+						...(action === undefined ? {} : { action }),
+						model: 'section',
+						tipo: 'test2',
+						section_tipo: 'test2',
+						mode: 'list',
+					},
+					sqo: { section_tipo: ['test2'], limit: 1, offset: 0 },
+				} as unknown as Rqo,
+				OWNER,
+			);
+			expect(result.status).toBe(200);
+			expect(await lockStillHeld()).toBe(true);
+		},
+	);
 });
