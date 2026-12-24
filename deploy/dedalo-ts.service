@@ -1,7 +1,7 @@
 # Dédalo TS server — reference systemd unit (audit S2-38, DEC-17 item 3).
 #
 # THREE PLACEHOLDERS, one rule (the layout is defined by ROLE, not by a path —
-# engineering/PRODUCTION.md §2.2, docs/install/manual_host.md renders them):
+# engineering/PRODUCTION.md §2.2, docs/install/manual_install.md renders them):
 #   DEDALO_USER    the service user
 #   INSTANCE_DIR   the instance directory, OWNED BY DEDALO_USER: the code
 #                  (INSTANCE_DIR/master_dedalo, the WorkingDirectory), ../private

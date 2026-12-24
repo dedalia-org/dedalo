@@ -417,6 +417,21 @@ services:
         # the stores that RECORDED a status, so a step that never ran at all is
         # invisible and a partial run reports success (see dedalo-backup-step.sh).
         export DEDALO_BACKUP_EXPECTED_STORES="matrix_db media private"
+        # EVERY RUN LEAVES A VERDICT, even when the scripts cannot start (RDA-1487).
+        # Only dedalo-backup-step.sh writes one, and these three are files of the
+        # host's checkout with the host's owner and mode: cloned under umask 027 or
+        # 077 this user cannot run them, no store was ever copied, and the probe
+        # below stayed green. Said at the start, not a day later.
+        no_verdict() {
+          echo "dedalo-backup: $$1" >&2
+          test -e /backups/BACKUP_FAILED ||
+            echo "$$(date '+%Y-%m-%d %H:%M:%S%z') dedalo-backup: $$1" > /backups/BACKUP_FAILED
+        }
+        for name in backup-step db-backup tree-backup; do
+          script="dedalo-$$name.sh"
+          { test -r "$$D/$$script" && test -x "$$D/$$script"; } ||
+            no_verdict "this container cannot run deploy/$$script, so NOTHING is backed up. In the checkout on the host: chmod a+rx deploy/$$script, then run this service again (up -d --force-recreate backup)"
+        done
         sleep 3600 & wait $${!}
         while :; do
           rm -rf "$$DEDALO_BACKUP_STATUS_DIR"
@@ -435,6 +450,8 @@ services:
             "$$D/dedalo-tree-backup.sh" --label private --source /private/ \
             --dest /backups/private --keep "$$DEDALO_BACKUP_KEEP" \
             --exclude /export_artifacts
+          test "$$?" -eq 0 ||
+            no_verdict "the run ended without a verdict: its last step could not start"
           sleep 86400 & wait $${!}
         done
     healthcheck:

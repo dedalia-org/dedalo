@@ -580,3 +580,36 @@ describe('the host library always hands compose the env file', () => {
 		expect(argv).toBeNull();
 	});
 });
+
+describe('the stack files’ own headers give commands that work (RDA-1373)', () => {
+	const headers = ['docker-compose.yml', 'docker-compose.simple.yml'].map((file) => ({
+		file,
+		lines: readFileSync(join(REPO_ROOT, file), 'utf8')
+			.split('\n')
+			.slice(0, 40)
+			.filter((line) => line.startsWith('#'))
+			.map((line) => line.replace(/^#\s*/, '')),
+	}));
+
+	test('they install with the installer, never with its engine program by hand', () => {
+		for (const { file, lines } of headers) {
+			expect(
+				lines.some((line) => /^(sh |\.\/)install\.sh\b/.test(line)),
+				file,
+			).toBe(true);
+			// `scripts/install.ts --route docker` inside a container is a HOST run: refused
+			expect(
+				lines.filter((line) => line.includes('scripts/install.ts')),
+				file,
+			).toEqual([]);
+		}
+	});
+
+	test('every compose command of a header names the env file', () => {
+		const commands = headers.flatMap(({ lines }) =>
+			lines.filter((line) => line.startsWith('docker compose ')),
+		);
+		expect(commands.length).toBeGreaterThanOrEqual(2);
+		expect(commands.filter((line) => !line.includes('--env-file .dedalo.env'))).toEqual([]);
+	});
+});

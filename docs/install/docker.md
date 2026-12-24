@@ -195,7 +195,7 @@ The engine's own configuration is not in `.dedalo.env`: it is `/private/.env`, i
 
 | Step | What it does | Verify by hand |
 | --- | --- | --- |
-| `stack_preflight` | refuses, before anything is pulled or written: Docker or Compose v2 missing, a daemon this user cannot reach, under 8 GiB free, a Dédalo instance already here (the `dedalo_private` volume), stack files of an earlier install (`.dedalo.env`, `compose.override.yaml`), an image version that is not the installer's, an official image without `cosign`, an official image the registry does not publish for this release, or any official image for a development build (see [which official image the installer asks for](#which-official-image-the-installer-asks-for)), an institution certificate that does not check out | the refusal names each problem |
+| `stack_preflight` | refuses, before anything is pulled or written: Docker or Compose v2 missing, a daemon this user cannot reach, under 8 GiB free, a Dédalo instance already here (the `dedalo_private` volume), stack files of an earlier install (`.dedalo.env`, `compose.override.yaml`), an image version that is not the installer's, an official image without `cosign`, an official image the registry does not publish for this release, or any official image for a development build (see [which official image the installer asks for](#which-official-image-the-installer-asks-for)), an institution certificate that does not check out, or backup scripts the containers could not run | the refusal names each problem |
 | `stack_image` | pulls the image and verifies its `cosign` signature and its version label — or builds it here with `--image-source build` through [the local builder](#a-local-build), printing each build step as it starts (a first build takes about 2 to 6 minutes on 2 CPUs, longer on a slow network or disk). The verified digest is pinned: a re-pull between the check and the run is refused | `docker image ls <image>` |
 | `stack_tls` | Let's Encrypt (certbot in its own container, `--standalone` on port 80, before nginx exists), a local CA (`deploy/dedalo-tls-rotate.sh --mode local-ca`), or your files copied into `deploy/certs` | `ls deploy/certs`, or `docker volume ls \| grep letsencrypt` |
 | `stack_files` | writes `.dedalo.env`, `compose.override.yaml` and the generated nginx site | the three files exist; `.dedalo.env` is `0600` |
@@ -250,7 +250,52 @@ An edited override from before the pins still declares its own `certbot` service
 
 then run `ddc up -d` and check that `ddc ps certbot` shows the service *Up*.
 
-The two optional services are behind compose profiles, so they do **not** start unless you ask for them (`ddc --profile diffusion up -d`, `ddc --profile rag up -d`).
+The two optional services are behind compose profiles, so they do **not** start unless you ask for them. Each one needs its password in `.dedalo.env` before its first start (without it the service refuses to start and names the key), and the engine needs the matching connection keys in `/private/.env`.
+
+**MariaDB, the publication target.** Add to `.dedalo.env`:
+
+```dotenv
+DEDALO_DIFFUSION_DB_PASSWORD=<a password you choose>
+```
+
+and to `/private/.env` (inside the `private` volume), with the same password:
+
+```dotenv
+DEDALO_DIFFUSION_DB_HOST=mariadb
+DEDALO_DIFFUSION_DB_USER=dedalo_pub
+DEDALO_DIFFUSION_DB_PASSWORD=<the same password>
+```
+
+The service creates the database `web_dedalo`; another name or user goes into `.dedalo.env` first (`DEDALO_DIFFUSION_DB_NAME`, `DEDALO_DIFFUSION_DB_USER`). Then:
+
+```shell
+ddc --profile diffusion up -d
+ddc restart dedalo
+```
+
+**pgvector, the [semantic index](../administration/ai/rag_cookbook.md).** Add to `.dedalo.env`:
+
+```dotenv
+DEDALO_RAG_DB_PASSWORD_CONN=<a password you choose>
+```
+
+and to `/private/.env`, with the same password:
+
+```dotenv
+DEDALO_RAG_DB_HOSTNAME_CONN=pgvector
+DEDALO_RAG_DB_NAME=dedalo7_rag
+DEDALO_RAG_DB_USERNAME_CONN=dedalo_rag
+DEDALO_RAG_DB_PASSWORD_CONN=<the same password>
+```
+
+Then:
+
+```shell
+ddc --profile rag up -d
+ddc restart dedalo
+```
+
+The service creates the empty database, and the engine creates its tables the first time it indexes a record. A service whose data already exists keeps the password it was created with: changing the line in `.dedalo.env` later does not change it.
 
 **A new PostgreSQL, pgvector or MariaDB major is not a pin bump.** The major version of these three images is the format of the data on disk: a `postgres:19` container refuses a volume written by `postgres:18`, and MariaDB likewise. Dédalo's dependency updater therefore never proposes such a major (only minors and digest refreshes), and the [image updater](#upgrading) refuses to recreate one of these services when the stack file's major differs from the one running. Moving to a new major is a migration you run on purpose, with the engine stopped: dump the database with the old server (the stack's `backup` service writes a verified dump), stop the stack, move the old data volume aside, start the new major on an empty volume and restore the dump into it (`pg_upgrade` between two running servers is the alternative on a host that has both binaries) — then update the checkout to the release whose stack file pins the new major, and `ddc up -d`. The engine's own restore door does the restore half, run in the container: [Restoring a database dump in a container](#restoring-a-database-dump-in-a-container).
 
@@ -496,6 +541,8 @@ deploy/dedalo-tls-rotate.sh --mode existing \
   --compose-file docker-compose.yml
 ```
 
+A certificate from your institution is not renewed by `--mode renew`: a cron job that still runs it does nothing and says until when the certificate is valid. Install the next one with `--mode existing` before that date.
+
 Pass `--compose-file docker-compose.yml` (the script defaults to the simple stack) so it can reload nginx for you; it tells you when it could not, and `ddc exec nginx nginx -s reload` finishes the job.
 
 - **It archives first.** A copy of the authority's files and of the pair being served goes to `deploy/certs/rotated-<UTC stamp>/` (mode `700`, never overwritten) before anything new is written. The pair being served is never touched until the switch (above), and the authority that signed it stays until then too. A rotation cut short (a full disk, a power cut) is settled by the next run: it says whether the old certificate and authority stayed, or the new ones are in place and the **new CA must be installed on every computer**.
@@ -539,7 +586,21 @@ A change in `docker-compose.yml` needs `ddc up -d` (recreate), not `restart` —
 
 ## Backups from a container
 
-The stores do not change; only the way you reach them does (the [backup](../administration/backup.md) page lists them). Volume names carry the compose project prefix `dedalo_` — confirm with `docker volume ls`.
+The stack's `backup` service copies the database, the media and the private volume every day into the `dedalo_backups` volume, the first time an hour after it starts. Look at its result:
+
+```shell
+ddc ps backup                                   # healthy, or unhealthy
+ddc exec backup sh -c 'ls -l /backups; cat /backups/BACKUP_FAILED 2>/dev/null'
+```
+
+`BACKUP_FAILED` exists only when the last run failed, and says why; `LAST_OK` holds the time of the last complete run. The service runs three scripts of your checkout, `deploy/dedalo-backup-step.sh`, `deploy/dedalo-db-backup.sh` and `deploy/dedalo-tree-backup.sh`, as the container's own account (uid 1000). A checkout cloned with a restrictive umask (027 or 077) closes them to that account, so nothing would be copied: the installer refuses such a checkout, and on a running stack the service is *unhealthy* and names the script. Open them and start the service again:
+
+```shell
+chmod a+rx deploy/dedalo-backup-step.sh deploy/dedalo-db-backup.sh deploy/dedalo-tree-backup.sh
+ddc up -d --force-recreate backup
+```
+
+That volume is on the same disk as the data. The commands below take copies you can move to another machine: the stores do not change; only the way you reach them does (the [backup](../administration/backup.md) page lists them). Volume names carry the compose project prefix `dedalo_` — confirm with `docker volume ls`.
 
 ```shell
 # 1. The matrix database.

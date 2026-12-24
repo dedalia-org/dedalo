@@ -22,7 +22,7 @@
 # pipeline renames the whole tree; in the crash window between its two
 # renames there is NO tree at INSTANCE_DIR/master_dedalo, and an in-tree
 # ExecStart would leave this unit unable to run exactly when it matters.
-# One-time install + refresh after updates (docs/install/manual_host.md):
+# One-time install + refresh after updates (docs/install/manual_install.md):
 #   sudo install -d -o root -g root -m 0755 "$ROOT_BIN_DIR"
 #   sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh "$ROOT_BIN_DIR"/
 #   ($SRC: a root-owned copy of the release verified against its sha256 — the
