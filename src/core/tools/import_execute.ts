@@ -66,7 +66,11 @@
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
 import { BULK_PROCESS_TIPOS } from '../concepts/section.ts';
 import { INT4_MAX } from '../concepts/section_id.ts';
-import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
+import {
+	assertExplicitIdHeadroom,
+	ExplicitIdRun,
+	type LargeRaiseConfirmation,
+} from '../db/explicit_id_guard.ts';
 import { readExistingSectionIds } from '../db/matrix.ts';
 import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -109,6 +113,7 @@ import {
 	resolveIriLabels,
 } from './import_iri_label.ts';
 import { lockLinkNames, resolveLinkFields } from './import_link.ts';
+import { assertRecordLocks } from './import_lock_bound.ts';
 import { assertSectionMembers } from './import_section_members.ts';
 import { largeRaiseConfirmed } from './large_raise_confirm.ts';
 import { omittedLines, sampledIssues } from './run_report.ts';
@@ -160,6 +165,8 @@ export interface RecordAddress {
 	 * the principal (large_raise_confirm.ts) — a door's own value is overwritten.
 	 */
 	largeRaiseConfirmed?: LargeRaiseConfirmation;
+	/** The ids this run skipped (RDA-1727): SET BY importMappedRecords ONLY, one for the run. */
+	explicitIds?: ExplicitIdRun;
 	/**
 	 * Asked INSIDE the record's transaction when a record ALREADY LIVES at the
 	 * address (this write did not bear it), before any field is written — and
@@ -563,15 +570,17 @@ function refusedRecord(
 	});
 }
 
-/** Every address stamped with the run's judged confirmation (a door's own value never counts). */
+/**
+ * Every address stamped with the run's judged confirmation and its one id account (a door's
+ * own values never count).
+ */
 function withRaiseConfirmation(
 	records: readonly MappedRecord[],
 	confirmed: LargeRaiseConfirmation,
 ): readonly MappedRecord[] {
+	const stamp = { largeRaiseConfirmed: confirmed, explicitIds: new ExplicitIdRun() };
 	return records.map((record) =>
-		record.address === undefined
-			? record
-			: { ...record, address: { ...record.address, largeRaiseConfirmed: confirmed } },
+		record.address === undefined ? record : { ...record, address: { ...record.address, ...stamp } },
 	);
 }
 
@@ -601,17 +610,7 @@ async function addressedTarget(
 	const sectionId = address.sectionId;
 	const table = await matrixTableOf(sectionTipo);
 	const existed = (await readExistingSectionIds(table, sectionTipo, [sectionId])).has(sectionId);
-	if (
-		!existed &&
-		(await createAtAddress(
-			table,
-			sectionTipo,
-			sectionId,
-			principal,
-			bulkProcessId,
-			address.largeRaiseConfirmed,
-		))
-	) {
+	if (!existed && (await createAtAddress(table, sectionTipo, address, principal, bulkProcessId))) {
 		return { sectionId, matchedId: null };
 	}
 	const refusal = await livingRecordRefusal(address, { table, sectionTipo, sectionId }, principal);
@@ -684,22 +683,23 @@ async function recordDoorRefusal(
 	}
 }
 
-/** Create the record AT `sectionId`; true when THIS transaction bore it (false: someone else's). */
+/** Create the record AT the address; true when THIS transaction bore it (false: someone else's). */
 async function createAtAddress(
 	table: string,
 	sectionTipo: string,
-	sectionId: number,
+	address: RecordAddress,
 	principal: Principal,
 	bulkProcessId: number,
-	largeRaiseConfirmed: LargeRaiseConfirmation | undefined,
 ): Promise<boolean> {
+	const { sectionId, explicitIds } = address;
 	await authorizeCreate(principal, sectionTipo);
 	// RCX-079: the address is USER INPUT (a call-number) — it may not raise the
 	// section's counter past the headroom (explicit_id_guard.ts, W5's door)
 	// unless a global admin confirmed the raise (large_raise_confirm.ts).
 	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
 		door: 'import_execute.address',
-		confirmedLargeRaise: largeRaiseConfirmed,
+		confirmedLargeRaise: address.largeRaiseConfirmed,
+		...(explicitIds === undefined ? {} : { run: explicitIds }),
 	});
 	// conflictTolerant: the id may have been taken since the existence read; the
 	// insert is then a no-op and writes no birth marker (the CSV door's posture).
@@ -1059,7 +1059,9 @@ export async function lockCodeClaim(
 	// target are one key, so two runs naming the same identifier through either
 	// spelling queue on ONE lock.
 	const dataTipo = await resolveDataTipo(claim.componentTipo);
-	for (const code of [...new Set(claim.codes)].sort()) {
+	const codes = [...new Set(claim.codes)].sort();
+	assertRecordLocks(codes.length, 'identifiers');
+	for (const code of codes) {
 		await acquireValueClaimLock(claim.sectionTipo, dataTipo, code);
 	}
 }

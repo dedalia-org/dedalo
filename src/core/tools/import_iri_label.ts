@@ -55,6 +55,7 @@ import { authorizeSectionTarget } from '../security/write_door.ts';
 import { findSectionIdsByFoldedText } from './import_code_lookup.ts';
 import type { IriLabelIntent } from './import_data.ts';
 import { isFieldWriteRefusal } from './import_field_refusal.ts';
+import { assertRecordLocks } from './import_lock_bound.ts';
 
 /** The fixed label slot of component_iri (a component_dataframe, data_limit 1). */
 /** The one model whose import conform emits label intents (`derivedFrames`). */
@@ -144,7 +145,9 @@ export type LabelLocks = ReadonlyMap<string, string>;
 export async function lockLabelTexts(labelled: readonly LabelledIriItem[]): Promise<LabelLocks> {
 	const texts = labelled.flatMap(({ target }) => ('label' in target ? [target.label] : []));
 	const foldOf = await foldMatchTexts(texts);
-	for (const folded of [...new Set(foldOf.values())].sort()) {
+	const folds = [...new Set(foldOf.values())].sort();
+	assertRecordLocks(folds.length, 'link labels');
+	for (const folded of folds) {
 		await acquireNodeLock(LABEL_SECTION, `label:${folded}`);
 	}
 	return foldOf;

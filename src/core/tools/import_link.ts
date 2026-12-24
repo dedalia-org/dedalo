@@ -37,6 +37,7 @@ import {
 import type { ConformFailure } from './import_data.ts';
 import type { LinkField, MappedField } from './import_execute.ts';
 import { isFieldWriteRefusal } from './import_field_refusal.ts';
+import { assertRecordLocks } from './import_lock_bound.ts';
 
 /** The advisory-lock key of one NAME of a target section's name component (trimmed: the lookup's equality). */
 function nameLockKey(componentTipo: string, text: string): string {
@@ -68,6 +69,7 @@ export async function lockRecordName(target: ImportCodeTarget, text: string): Pr
 export async function lockLinkNames(links: readonly LinkField[]): Promise<void> {
 	const keys = new Map<string, LinkField>();
 	for (const link of links) keys.set(`${link.target.sectionTipo}\u0000${linkLockKey(link)}`, link);
+	assertRecordLocks(keys.size, 'linked names');
 	for (const key of [...keys.keys()].sort()) {
 		const link = keys.get(key) as LinkField;
 		await lockRecordName(link.target, link.text);

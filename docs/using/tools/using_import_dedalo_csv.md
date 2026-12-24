@@ -33,7 +33,7 @@ The filename can name the target section: a file called `types_clean-numisdata3.
 ## Using it, step by step
 
 1. **Prepare the CSV.** The first row is a header of component `tipo`s, and one column must be `section_id` (by convention the first). Every following row is a record. Save the file as UTF-8 without a BOM. See [Importing data](../importing_data.md) for the exact cell formats.
-2. **Open the tool** on the target section and **drop or select** the CSV file. Dédalo stages it and shows a file card. A file larger than 64 MB is refused at this step. A staged file the tool cannot read (too large, not a text file, or already damaged) gets no card: a red line above the file list names it and says why.
+2. **Open the tool** on the target section and **drop or select** the CSV file. Dédalo stages it and shows a file card. A file larger than 64 MB is refused at this step. A staged file the tool cannot read (too large, not a text file, or already damaged) gets a card that only offers to delete it, and a red line above the file list says why. Your import folder holds at most 64 CSV files: past that, the tool refuses the next upload until you delete files you have already imported.
 3. **Confirm the target section.** The card shows the auto-detected `section tipo` and the resolved section name. Correct it if the detection is wrong.
 4. **Check the column mapping.** The columns mapper lists every CSV column with its detected model and label, a *Selected* checkbox, a *Mapped to* component selector, and a sample value. A column whose header matches a component `tipo` is ticked and mapped automatically; adjust any that did not match.
 5. **Set number decimals if needed.** When a column maps to a `component_number`, a decimal selector appears — choose `.` or `,` to match your spreadsheet.
@@ -106,7 +106,7 @@ Record 1 gains links to records 4 and 6 (unless it already had them), a new Poin
     In *Replace* mode an empty cell is imported as `null` and **clears** the existing value of that component for the record (and for the current data language, when the component is translatable). To leave a component untouched, omit its column entirely, or set the column to *Append* — in append mode an empty cell changes nothing.
 
 !!! warning "Headers must match exactly"
-    Each CSV header must match its mapped column name exactly, including suffixes like `tch56_dmy` (date format) or `tch191_rsc723` (relation target). A column whose header does not match is **silently skipped** — no data is imported and no error is raised. Review the mapping before launching.
+    Each CSV header must match its mapped column name exactly, including suffixes like `tch56_dmy` (date format) or `tch191_rsc723` (relation target). A column whose header does not match its mapping is not imported, and the check and the report name it (`Ignored column 3 ('…')`). A column that is not ticked, or not mapped, is left out with no message. Review the mapping before launching.
 
 !!! warning "64 MB per file"
     A CSV larger than 64 MB is refused at every step (upload, file list, check and import), with a sentence naming the file, its size and the limit. Split it into several files and upload the parts. Reading a CSV takes many times its own size in server memory, so the limit protects every user of the server.
@@ -116,6 +116,8 @@ Record 1 gains links to records 4 and 6 (unless it already had them), a new Poin
 
 !!! warning "A record number above the limit inside a cell is refused — that cell only"
     The same limit holds for a record number written INSIDE a cell: a portal or other relation cell (`273,418`, or a locator's `section_id`) and the label number of a link cell (`2147483648, https://…`). Such a cell is **refused** and listed under the failed cells with its own message — for example `the record id 2147483648 in this cell is beyond the record number limit (2147483647)`, in your language. The record keeps that field's previous value; the other cells of the row, and the other rows, are imported. The check step lists the same cells before anything is written.
+
+    One row may name at most 1,024 different link labels (`Wikipedia, https://…`). A row with more is refused whole and listed under the failed rows; the other rows are imported.
 
 !!! tip "Read the report before moving on"
     The report separates **failed** cells (rejected, the record kept its previous value) from **warnings** (written, but worth a look — for example a language code that is valid but not in the project's configured languages). The *created* and *updated* lists are the actual `section_id`s, and you can copy them straight into a search to inspect what changed. The counts are always exact; in a file with many problems the report lists the first 100 lines of each kind and says how many it leaves out.

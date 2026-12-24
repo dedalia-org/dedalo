@@ -48,11 +48,13 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
-import { preallocateLabelledIds } from '../../src/core/tools/import_iri_label.ts';
+import { lockLabelTexts, preallocateLabelledIds } from '../../src/core/tools/import_iri_label.ts';
+import { IMPORT_MAX_RECORD_LOCKS } from '../../src/core/tools/import_lock_bound.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -892,6 +894,47 @@ describe('review fixes 2 — one whitespace rule, global lock order, full report
 		expect(messages).toContain('IGNORED: malformed data 5');
 		expect(await labelIdsWithValue(value)).toEqual([]);
 	});
+});
+
+describe('RDA-1731: one record holds a bounded number of label locks', () => {
+	const labels = (count: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			item: {},
+			target: { label: `${LABEL_PREFIX}-many${i}` },
+		}));
+	const heldLocks = async (): Promise<number> => {
+		const rows = (await sql.unsafe(
+			`SELECT count(*)::int AS held FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()`,
+		)) as { held: number }[];
+		return rows[0]?.held ?? -1;
+	};
+
+	test('at the bound every label is locked; one above, the record is refused holding none', async () => {
+		await withTransaction(async () => {
+			await lockLabelTexts(labels(IMPORT_MAX_RECORD_LOCKS));
+			expect(await heldLocks()).toBe(IMPORT_MAX_RECORD_LOCKS);
+		});
+		await withTransaction(async () => {
+			const refusal = await refusalOf(lockLabelTexts(labels(IMPORT_MAX_RECORD_LOCKS + 1)));
+			expect(refusal.code).toBe('request.invalid');
+			expect(await heldLocks()).toBe(0);
+		});
+	}, 60_000);
+
+	test('the CSV door reports the row, names the limit and writes nothing of it; the next row is imported', async () => {
+		const [refused, written] = [await newRecord(), await newRecord()];
+		const cell = Array.from(
+			{ length: IMPORT_MAX_RECORD_LOCKS + 1 },
+			(_, i) => `${LABEL_PREFIX}-cell${i}, https://a.test/${i}`,
+		).join(' | ');
+		const csv = `section_id;${IRI}\n${refused};${q(cell)}\n${written};${q(`${LABEL_PREFIX}-one, https://a.test/one`)}\n`;
+		const report = await importCsv(csv, [KEY, IRI_COL()]);
+		expect(report.failed.length).toBe(1);
+		expect(JSON.stringify(report.failed[0])).toContain(`at most ${IMPORT_MAX_RECORD_LOCKS}`);
+		expect(await iriItems(refused)).toEqual([]);
+		expect(await labelIdsWithValue(`${LABEL_PREFIX}-cell0`)).toEqual([]);
+		expect((await iriItems(written)).length).toBe(1);
+	}, 60_000);
 });
 
 describe('G2-R7-tools-servers-1: the pre-allocated id of a labelled iri', () => {

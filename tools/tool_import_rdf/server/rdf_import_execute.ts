@@ -133,6 +133,7 @@ import {
 	itemAsText,
 } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
+import { IMPORT_MAX_RECORD_LOCKS } from '../../../src/core/tools/import_lock_bound.ts';
 import { withEquivalents } from './rdf_import_equivalents.ts';
 import { pruneWritable } from './rdf_import_membership.ts';
 import {
@@ -1352,9 +1353,9 @@ export const RDF_MAX_TERM_IDENTIFIERS = 128;
  * How many claims ONE IRI may take in all (its terms, deduped). Past it the IRI
  * is REFUSED before any claim — `tool.rdf_graph_too_large`, bound `term_claims`
  * — fail closed, never a prefix of the claims (an unclaimed term is the RCD-22
- * race again). 1024: 32 fetched terms of 16 identifiers each is 512.
+ * race again). The bound of every mapped import (1024): 32 fetched terms of 16 identifiers each is 512.
  */
-export const RDF_MAX_IRI_CLAIMS = 1024;
+export const RDF_MAX_IRI_CLAIMS = IMPORT_MAX_RECORD_LOCKS;
 
 const TOO_MANY_IDENTIFIERS =
 	`more than ${RDF_MAX_TERM_IDENTIFIERS} identifiers (its own, its equivalents and their ` +
