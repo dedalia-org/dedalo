@@ -115,7 +115,7 @@
  * functions, which is why it is decidable — and mutation-proved — at this seam.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { plugin } from 'bun';
@@ -799,6 +799,598 @@ else {
 				// ZERO saves: the guard fires before the wire, not after.
 				expect(door.batches).toHaveLength(0);
 				expect(door.items).toHaveLength(1);
+			}
+		});
+	});
+
+	describe('list and block headers (the real ui.js on a small DOM)', () => {
+		/** a node with classes, children and a click */
+		const make_node = () => {
+			const classes = new Set<string>();
+			const listeners: Record<string, (e: unknown) => unknown> = {};
+			return {
+				classes,
+				title: '',
+				setAttribute() {},
+				appendChild() {},
+				addEventListener: (type: string, fn: (e: unknown) => unknown) => {
+					listeners[type] = fn;
+				},
+				click: () => listeners.click?.({ stopPropagation() {} }),
+				set className(names: string) {
+					for (const name of names.split(' ')) classes.add(name);
+				},
+				classList: {
+					add: (...names: string[]) => {
+						for (const name of names) classes.add(name);
+					},
+					remove: (...names: string[]) => {
+						for (const name of names) classes.delete(name);
+					},
+					contains: (name: string) => classes.has(name),
+				},
+			};
+		};
+		type Node = ReturnType<typeof make_node>;
+		let ui: {
+			add_column_order_set: (self: unknown, column: unknown, header: unknown) => Node;
+			collapse_toggle_track: (options: Record<string, unknown>) => boolean;
+		};
+		let data_manager: { get_local_db_data: (id: string, table: string) => Promise<unknown> };
+		const saved_document = globals.document;
+		beforeAll(async () => {
+			const js = join(CLIENT_ROOT, 'dedalo/core/common/js');
+			({ ui } = await import(join(js, 'ui.js')));
+			({ data_manager } = await import(join(js, 'data_manager.js')));
+			globals.document = { createElement: make_node };
+		});
+		afterAll(() => {
+			globals.document = saved_document;
+		});
+
+		test('RDA-1408: the sort arrow shows the order the rows were read in, also when the sort is cancelled or refused', async () => {
+			const path = (...tipos: string[]) =>
+				tipos.map((component_tipo) => ({ section_tipo: 'zzrelmv1', component_tipo }));
+			const columns = [
+				{ tipo: 'zzrelmv21', sortable: true, path: path('zzrelmv21') },
+				// a relation column is ordered by its target's component
+				{ tipo: 'zzrelmv22', sortable: true, path: path('zzrelmv22', 'zzname') },
+			];
+			let accepts = true;
+			const asked: string[] = [];
+			const sqo = { order: [{ direction: 'ASC', path: path('zzrelmv21') }] };
+			const self = {
+				model: 'section',
+				rqo: { sqo },
+				request_config_object: { sqo: {} as Record<string, unknown> },
+				navigate: async ({ callback }: { callback: () => Promise<void> }) => {
+					const before = sqo.order;
+					await callback();
+					asked.push(sqo.order[0]?.direction ?? '');
+					if (!accepts) sqo.order = before;
+					return accepts;
+				},
+			};
+			const header: { sort_nodes: Node[] } = { sort_nodes: [] };
+			const nodes = columns.map((column) => ui.add_column_order_set(self, column, header));
+			header.sort_nodes = nodes;
+			const [a, b] = nodes as [Node, Node];
+			const arrows = () =>
+				nodes.map((el) => ['asc', 'desc'].filter((name) => el.classes.has(name)).join());
+			expect(arrows()).toEqual(['asc', '']);
+
+			await b.click();
+			expect(arrows()).toEqual(['', 'desc']);
+			await b.click();
+			expect(arrows()).toEqual(['', 'asc']);
+
+			accepts = false;
+			await a.click();
+			await b.click();
+			await b.click();
+			expect(arrows()).toEqual(['', 'asc']);
+			// every refused click asked for the reverse of what the rows show
+			expect(asked.slice(-2)).toEqual(['DESC', 'DESC']);
+			expect(a.classes.has('loading')).toBe(false);
+		});
+
+		test('RDA-1408: a column ordered through a relation does not light the column of its last step', async () => {
+			const step = (component_tipo: string) => ({ section_tipo: 'zzrelmv1', component_tipo });
+			// a thesaurus list: its term, and its parent ordered by the parent's term
+			const term = { tipo: 'zzrelmv21', sortable: true, path: [step('zzrelmv21')] };
+			const parent = {
+				tipo: 'zzrelmv22',
+				sortable: true,
+				path: [step('zzrelmv22'), step('zzrelmv21')],
+			};
+			const sqo = { order: [{ direction: 'ASC', path: parent.path }] };
+			const self = {
+				model: 'section',
+				rqo: { sqo },
+				request_config_object: { sqo: {} },
+				navigate: async ({ callback }: { callback: () => Promise<void> }) => {
+					await callback();
+					return true;
+				},
+			};
+			const header: { sort_nodes: Node[] } = { sort_nodes: [] };
+			const nodes = [term, parent].map((el) => ui.add_column_order_set(self, el, header));
+			header.sort_nodes = nodes;
+			const arrows = () =>
+				nodes.map((el) => ['asc', 'desc'].filter((name) => el.classes.has(name)).join());
+			expect(arrows()).toEqual(['', 'asc']);
+			await nodes[1]?.click();
+			expect(arrows()).toEqual(['', 'desc']);
+			// the term was not ordered: its first click is the default, not a reversal
+			await nodes[0]?.click();
+			expect(arrows()).toEqual(['desc', '']);
+		});
+
+		test('RDA-1359: a block opens in its default state when there is no local database, or its read fails', async () => {
+			const real = data_manager.get_local_db_data;
+			const real_error = console.error;
+			console.error = () => {};
+			const starts_hidden = async (stored: () => Promise<unknown>, default_state?: string) => {
+				data_manager.get_local_db_data = stored;
+				const container = make_node();
+				if (default_state === 'closed') container.classes.add('hide');
+				ui.collapse_toggle_track({
+					toggler: make_node(),
+					container,
+					collapsed_id: 'zz_block',
+					default_state,
+				});
+				await Bun.sleep(0);
+				return container.classes.has('hide');
+			};
+			try {
+				const unavailable = async () => false;
+				const stalled = async () => {
+					throw new Error('stalled');
+				};
+				expect(await starts_hidden(unavailable)).toBe(false);
+				expect(await starts_hidden(stalled)).toBe(false);
+				expect(await starts_hidden(unavailable, 'closed')).toBe(true);
+				// controls: what the user stored still rules
+				expect(await starts_hidden(async () => ({ id: 'zz_block', value: true }))).toBe(true);
+				expect(await starts_hidden(async () => ({ id: 'zz_block', value: false }), 'closed')).toBe(
+					false,
+				);
+			} finally {
+				data_manager.get_local_db_data = real;
+				console.error = real_error;
+			}
+		});
+	});
+
+	describe('media fields (the real components on a small DOM)', () => {
+		type Av = {
+			time_to_tc: (time: number) => string;
+			tc_to_seconds: (tc: string) => number;
+			set_playback_rate: (rate: string) => number | boolean;
+		};
+		let av: Av;
+		beforeAll(async () => {
+			av = (await import(join(CLIENT_ROOT, 'dedalo/core/component_av/js/component_av.js')))
+				.component_av.prototype;
+		});
+
+		test('RDA-1316: a time code is the position, whatever day and time zone it is written in', () => {
+			const zone = process.env.TZ;
+			const cases: [number, string][] = [
+				[0, '00:00:00.000'],
+				[5.05, '00:00:05.050'],
+				[59.9996, '00:01:00.000'],
+				[739.878, '00:12:19.878'],
+				[7500, '02:05:00.000'],
+				[10_799, '02:59:59.000'],
+				[46_800, '13:00:00.000'],
+			];
+			const days = [
+				['Europe/Madrid', '2026-03-29T10:00:00Z'],
+				['America/Santiago', '2026-09-06T10:00:00Z'],
+			] as const;
+			try {
+				for (const [tz, now] of days) {
+					process.env.TZ = tz;
+					setSystemTime(new Date(now));
+					for (const [seconds, tc] of cases) expect(av.time_to_tc(seconds)).toBe(tc);
+				}
+			} finally {
+				setSystemTime();
+				if (zone === undefined) process.env.TZ = '';
+				else process.env.TZ = zone;
+			}
+			expect(av.tc_to_seconds(av.time_to_tc(739.878))).toBe(739.878);
+		});
+
+		test('RDA-1214: every step of the speed slider plays at the speed its label shows', () => {
+			const video = { playbackRate: 1 };
+			for (let step = 1; step <= 20; step++) {
+				const shown = String(step / 10); // the range input's value
+				expect(av.set_playback_rate.call({ ...av, video }, shown)).toBe(Number(shown));
+				expect(video.playbackRate).toBe(Number(shown));
+			}
+		});
+
+		test('RDA-1411: a reader sees the 3D viewer and no developer text; only a writer gets the upload click; print has the still', async () => {
+			type El = Record<string, unknown> & { children: El[]; listeners: string[] };
+			const viewport: (() => void)[] = [];
+			const make = (tag: string): El => {
+				const el: El = {
+					tag,
+					children: [],
+					listeners: [],
+					dataset: {},
+					classList: { add() {}, remove() {}, contains: () => false },
+					setAttribute() {},
+					removeEventListener() {},
+					addEventListener: (type: string) => void el.listeners.push(type),
+					appendChild: (child: El) => void el.children.push(child),
+					append: (...nodes: El[]) => void el.children.push(...nodes),
+				};
+				return Object.setPrototypeOf(el, FakeElement.prototype);
+			};
+			class FakeElement {}
+			const saved = Object.fromEntries(
+				[
+					'document',
+					'HTMLElement',
+					'IntersectionObserver',
+					'requestAnimationFrame',
+					'page_globals',
+				].map((name) => [name, globals[name]]),
+			);
+			Object.assign(globals, {
+				HTMLElement: FakeElement,
+				document: { createElement: make },
+				requestAnimationFrame: (run: () => void) => run(),
+				page_globals: { fallback_image: '/fallback.svg' },
+				IntersectionObserver: class {
+					constructor(run: (entries: unknown[], observer: unknown) => void) {
+						viewport.push(() => run([{ isIntersecting: true }], this));
+					}
+					observe() {}
+					disconnect() {}
+				},
+			});
+			try {
+				const { view_default_edit_3d } = await import(
+					join(CLIENT_ROOT, 'dedalo/core/component_3d/js/view_default_edit_3d.js')
+				);
+				const cell = async (view: string, permissions: number, stored: boolean) => {
+					viewport.length = 0;
+					const files_info = [{ quality: 'web', file_exist: true, file_path: '/3d/web/a.glb' }];
+					const self = {
+						view,
+						permissions,
+						mode: 'edit',
+						context: { features: { quality: 'web' } },
+						// epoch 1 after render: the lazy build stops before three.js
+						viewer_epoch: 0,
+						events_tokens: [],
+						tools: [],
+						data: { entries: stored ? [{ files_info }] : [], posterframe_url: '/still.jpg' },
+					};
+					const content = await view_default_edit_3d.render(self, { render_level: 'content' });
+					const viewer = viewport.length > 0;
+					if (stored) self.viewer_epoch = 1;
+					for (const enter of viewport) enter();
+					const node: El = content[0];
+					return {
+						viewer,
+						text: String(node.innerHTML ?? '') + String(node.textContent ?? ''),
+						images: node.children.map((el) => el.src),
+						upload: node.listeners.includes('mousedown'),
+					};
+				};
+				const still = ['/still.jpg'];
+				expect(await cell('default', 1, true)).toEqual({
+					viewer: true,
+					text: '',
+					images: still,
+					upload: false,
+				});
+				expect(await cell('line', 1, true)).toEqual({
+					viewer: true,
+					text: '',
+					images: still,
+					upload: false,
+				});
+				expect(await cell('print', 1, true)).toEqual({
+					viewer: false,
+					text: '',
+					images: still,
+					upload: false,
+				});
+				const fallback = ['/fallback.svg'];
+				expect(await cell('default', 1, false)).toEqual({
+					viewer: true,
+					text: '',
+					images: fallback,
+					upload: false,
+				});
+				expect(await cell('default', 2, false)).toEqual({
+					viewer: true,
+					text: '',
+					images: fallback,
+					upload: true,
+				});
+				expect(await cell('print', 1, false)).toEqual({
+					viewer: false,
+					text: '',
+					images: [],
+					upload: false,
+				});
+			} finally {
+				Object.assign(globals, saved);
+			}
+		});
+	});
+
+	describe('geolocation and its neighbours (the real components, no map drawn)', () => {
+		type Place = { section_tipo: string; section_id: number | string };
+		type Change = Record<string, unknown>;
+		const CORE = join(CLIENT_ROOT, 'dedalo/core');
+
+		test('RDA-1554: only an event that puts a place in is a pick, on the first event and on every later one', async () => {
+			const { component_geolocation } = await import(
+				join(CORE, 'component_geolocation/js/component_geolocation.js')
+			);
+			const { ui } = await import(join(CORE, 'common/js/ui.js'));
+			const place = (id: number | string): Place => ({ section_tipo: 'zzrelmv24', section_id: id });
+			const real_confirm = ui.confirm;
+			let asked = 0;
+			ui.confirm = async () => {
+				asked += 1;
+				return false; // Keep
+			};
+			const instance = () => ({
+				...component_geolocation.prototype,
+				data: { entries: [{ id: 1, lat: 41, lon: 2, zoom: 7 }] },
+				current_value: [{ id: 1, lat: 41, lon: 2, zoom: 7 }],
+			});
+			const tell = async (self: unknown, page: Place[], changed_data?: Change[]) => {
+				const before = asked;
+				await component_geolocation.prototype.map_update_coordinates.call(self, {
+					changed_data,
+					caller: {
+						request_config_object: {},
+						data: { entries: page },
+						datum: {
+							data: page.map((el) => ({
+								tipo: 'hierarchy31',
+								...el,
+								entries: [{ id: 1, lat: Number(el.section_id), lon: 1, zoom: 5 }],
+							})),
+						},
+					},
+				});
+				return asked - before;
+			};
+			const insert = (el: Place) => [{ action: 'insert', id: null, value: { ...el } }];
+			const page_1 = [place(1), place(2)];
+			const page_2 = [place(3), place(4)];
+			try {
+				const self = instance();
+				expect(await tell(self, page_1)).toBe(0);
+				// page 2 is shown, then a refresh, a removal and a reorder there
+				expect(await tell(self, page_2)).toBe(0);
+				expect(await tell(self, page_1)).toBe(0);
+				expect(await tell(self, page_2, [{ action: 'remove', id: 9, value: null }])).toBe(0);
+				expect(await tell(self, page_2, [{ action: 'sort_data' }])).toBe(0);
+				// controls: a pick, whatever its position and the form of its id
+				expect(await tell(self, [...page_2, place(5)], insert(place('5')))).toBe(1);
+				expect(await tell(self, [place(6), place(4)], insert(place(6)))).toBe(1);
+				// a select says 'update' with the new value
+				expect(await tell(self, [place(7)], [{ action: 'update', id: 1, value: place(7) }])).toBe(
+					1,
+				);
+				// a pick that is not on the shown page: nobody picked the page's last place
+				expect(await tell(self, page_1, insert(place(8)))).toBe(0);
+				// a record created by the caller; asked once about the same place
+				const created = [{ action: 'add_new_element', id: null, value: 'zzrelmv24' }];
+				expect(await tell(self, [place(9)], created)).toBe(1);
+				expect(await tell(self, [place(9)], created)).toBe(0);
+				// taken out and picked again: a new pick
+				expect(await tell(self, page_1, [{ action: 'remove', id: 9, value: null }])).toBe(0);
+				expect(await tell(self, [place(9)], insert(place(9)))).toBe(1);
+				// … also when it was the only one: the caller was left empty
+				expect(await tell(self, [], [{ action: 'remove', id: 9, value: null }])).toBe(0);
+				expect(await tell(self, [place(9)], insert(place(9)))).toBe(1);
+			} finally {
+				ui.confirm = real_confirm;
+			}
+		});
+
+		test('RDA-1406: a new geo tag never gets the shapes of a tag removed before it; an undo still does', async () => {
+			const { component_geolocation } = await import(
+				join(CORE, 'component_geolocation/js/component_geolocation.js')
+			);
+			const { component_text_area } = await import(
+				join(CORE, 'component_text_area/js/component_text_area.js')
+			);
+			type Layer = { layer_id: number; layer_data: unknown };
+			const layer = (layer_id: number): Layer => ({
+				layer_id,
+				layer_data: `shapes of ${layer_id}`,
+			});
+			const group = () => ({ remove() {}, clearLayers() {} });
+			const map = {
+				...component_geolocation.prototype,
+				ar_layer_loaded: [layer(1), layer(2), layer(3)],
+				ar_data_buffer: [],
+				FeatureGroup: { 1: group(), 2: group(), 3: group() } as Record<number, unknown>,
+				load_layer(added: Layer) {
+					map.FeatureGroup[added.layer_id] = group();
+				},
+				get_entry_buffer: () => ({}),
+				build_changed_data_item: () => ({}),
+				change_value: async () => true,
+			};
+			// the editor: its text is the list of its geo tags
+			let tags = [1, 2, 3];
+			const text = {
+				...component_text_area.prototype,
+				id_base: 'zz_geo_text',
+			};
+			const editor_says = (action: string, tag_id: number) =>
+				text.change_data_handler([{ action, tag_id: String(tag_id), type: 'geo' }]);
+			const editor = {
+				get_last_tag_id: () => Math.max(0, ...tags),
+				set_content(tag: { tag_id: string | number }) {
+					tags.push(Number(tag.tag_id));
+					editor_says('insert', Number(tag.tag_id));
+					return true;
+				},
+			};
+			const remove = (tag_id: number) => {
+				tags = tags.filter((id) => id !== tag_id);
+				editor_says('remove', tag_id);
+			};
+			const token = event_manager.subscribe(
+				'editor_tag_geo_change_zz_geo_text',
+				(change: unknown) => map.layer_data_change(change),
+			);
+			const shapes = () => map.ar_layer_loaded.map((el: Layer) => el.layer_data);
+			try {
+				remove(3);
+				text.create_geo_tag({ text_editor: editor });
+				expect(shapes()).toEqual(['shapes of 1', 'shapes of 2', []]);
+				// undo of the removal: the tag comes back with its shapes
+				tags.push(3);
+				editor_says('insert', 3);
+				expect(shapes()).toEqual(['shapes of 1', 'shapes of 2', [], 'shapes of 3']);
+				expect(new Set(tags).size).toBe(tags.length);
+			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
+		test('RDA-1379: a text that is not a list of record ids is never saved as an allow-list', async () => {
+			const { component_filter_records } = await import(
+				join(CORE, 'component_filter_records/js/component_filter_records.js')
+			);
+			const saved: unknown[] = [];
+			const self = {
+				...component_filter_records.prototype,
+				mode: 'edit',
+				data: { entries: [{ id: 1, tipo: 'zzrelmv23', value: [12, 15] }] },
+				change_value: async ({ changed_data }: { changed_data: Change[] }) => {
+					const [{ action, value }] = changed_data as [Change];
+					saved.push(action === 'remove' ? 'remove' : (value as Change).value);
+				},
+			};
+			const type = async (value: string) => {
+				saved.length = 0;
+				const attributes = new Set<string>();
+				const input_node = {
+					value,
+					classList: { add() {}, remove() {} },
+					closest: () => null,
+					querySelector: () => null,
+					focus() {},
+					setAttribute: (name: string) => attributes.add(name),
+					hasAttribute: (name: string) => attributes.has(name),
+					removeAttribute: (name: string) => attributes.delete(name),
+				};
+				await self.change_handler({ value, tipo: 'zzrelmv23', row: 0, input_node });
+				return {
+					saved: [...saved],
+					text: input_node.value,
+					refused: attributes.has('aria-invalid'),
+				};
+			};
+			for (const text of [
+				'#12,#15',
+				'test12, test15',
+				'n12',
+				' ',
+				',',
+				'12,#15',
+				'1-5',
+				'0',
+				'-3',
+				'1.5',
+			]) {
+				expect(await type(text)).toEqual({ saved: [], text, refused: true });
+			}
+			expect(await type('12, 40,12,')).toEqual({
+				saved: [[12, 40]],
+				text: '12,40',
+				refused: false,
+			});
+			// emptying the row is how a restriction is lifted
+			expect(await type('')).toEqual({ saved: ['remove'], text: '', refused: false });
+		});
+
+		test('RDA-1319: every way of leaving a field releases its lock; moving on within the record does not', async () => {
+			const { lock_release_handler } = await import(join(CORE, 'page/js/page.js'));
+			const { data_manager } = await import(join(CORE, 'common/js/data_manager.js'));
+			const { ui } = await import(join(CORE, 'common/js/ui.js'));
+			const { deactivate_components, run_escape_ladder } = await import(
+				join(CORE, 'component_common/js/component_common.js')
+			);
+			const names = ['document', 'page_globals', 'DEDALO_LOCK_COMPONENTS', 'requestIdleCallback'];
+			const saved = Object.fromEntries(names.map((name) => [name, globals[name]]));
+			const real_request = data_manager.request;
+			const real_delete = data_manager.delete_local_db_data;
+			const released: unknown[] = [];
+			data_manager.delete_local_db_data = async () => true;
+			data_manager.request = async ({ body }: { body: { action: string; options: Change } }) => {
+				const { action, component_tipo, section_id } = body.options;
+				released.push([body.action, action, component_tipo, section_id]);
+				return { ok: true, data: null };
+			};
+			const page_globals: Record<string, unknown> = {};
+			Object.assign(globals, {
+				page_globals,
+				DEDALO_LOCK_COMPONENTS: true,
+				document: { activeElement: null, querySelector: () => null },
+				requestIdleCallback: (run: () => void) => setTimeout(run, 0),
+			});
+			// as the page subscribes it
+			const token = event_manager.subscribe('deactivate_component', lock_release_handler);
+			const field = (extra: Change = {}) => ({
+				id: 'zz_lock_a',
+				tipo: 'zzrelmv21',
+				section_tipo: 'zzrelmv1',
+				section_id: 12,
+				mode: 'edit',
+				model: 'component_input_text',
+				permissions: 2,
+				active: true,
+				...extra,
+			});
+			const leave = async (left: Change, how: () => unknown, next?: Change) => {
+				released.length = 0;
+				page_globals.component_active = left;
+				await how();
+				if (next) page_globals.component_active = next;
+				await Bun.sleep(5);
+				return [...released];
+			};
+			const click = () =>
+				deactivate_components({ stopPropagation() {}, target: { parentElement: {} } });
+			const release = [['update_lock_components_state', 'blur', 'zzrelmv21', 12]];
+			try {
+				expect(await leave(field(), () => run_escape_ladder())).toEqual(release);
+				expect(await leave(field(), click)).toEqual(release);
+				const tabbed = field();
+				expect(await leave(tabbed, () => ui.component.deactivate(tabbed))).toEqual(release);
+				// the next field of the record takes the lock over; one of another record does not
+				const next = field({ id: 'zz_lock_b', tipo: 'zzrelmv22', section_id: '12' });
+				expect(await leave(field(), click, next)).toEqual([]);
+				expect(await leave(field(), click, { ...next, section_id: 13 })).toEqual(release);
+				// a read-only next field asks for no lock
+				expect(await leave(field(), click, { ...next, permissions: 1 })).toEqual(release);
+				// a field that never took one releases none
+				expect(await leave(field({ permissions: 1 }), click)).toEqual([]);
+			} finally {
+				event_manager.unsubscribe(token);
+				data_manager.request = real_request;
+				data_manager.delete_local_db_data = real_delete;
+				Object.assign(globals, saved);
 			}
 		});
 	});
