@@ -57,6 +57,7 @@
  * until it ends (decision D5).
  */
 
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import {
 	isDerivedModel,
 	isLangSlicedKey,
@@ -97,12 +98,18 @@ import {
 import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
 import {
 	type ToolActionContext,
+	type ToolAdmissionContext,
 	type ToolResponse,
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 import { CappedLines, reportedLines } from '../../../src/core/tools/run_report.ts';
-import { applyPropagation, COMPONENTS_WITH_RELATIONS, type PropagateAction } from './propagate.ts';
+import {
+	applyPropagation,
+	COMPONENTS_WITH_RELATIONS,
+	type PropagateAction,
+	propagatedItems,
+} from './propagate.ts';
 
 const VALID_ACTIONS: ReadonlySet<string> = new Set(['replace', 'delete', 'add']);
 
@@ -161,7 +168,8 @@ interface PropagateTarget {
 	/** isLangSlicedKey(model, translatable) — the SAVE PATH's region law (save_component.ts laneSliced). */
 	sliced: boolean;
 	action: PropagateAction;
-	value: unknown;
+	/** The composed items, naming no item id (propagate.ts propagatedItems). */
+	value: readonly unknown[];
 	withRelations: boolean;
 	userId: number;
 	bulkProcessId: number;
@@ -287,6 +295,18 @@ function assertNoCountDrift(sectionTipo: string, live: number, expected: number)
 	});
 }
 
+/**
+ * The request pays for the value it carries, one unit an item, BEFORE any work: the
+ * structural walk checks an `options` value for depth only (request_budget.ts). At
+ * ADMISSION, not in the handler — a background run (what the client always asks for)
+ * is detached and leaves the request's budget behind.
+ */
+function chargePropagatedValue({ options }: ToolAdmissionContext): void {
+	const value = options.propagate_data_value;
+	if (!Array.isArray(value)) return;
+	chargeRequestBudget(value.length, 'tool_propagate_component_data.value');
+}
+
 async function propagateComponentData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { options, userId, principal } = ctx;
 	const sectionTipo = String(options.section_tipo ?? '');
@@ -295,7 +315,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 	const lang = String(options.lang ?? 'lg-nolan');
 	const total = Number(options.total ?? -1);
 	const sqoRaw = options.sqo;
-	const propagateValue = options.propagate_data_value ?? null;
+	const propagateValue = propagatedItems(options.propagate_data_value);
 
 	if (sectionTipo === '' || componentTipo === '' || !VALID_ACTIONS.has(action) || sqoRaw == null) {
 		throw invalidRequest(
@@ -496,6 +516,7 @@ export const tool: ToolServerModule = {
 			permission: null,
 			gatedInHandler:
 				'the write door, twice (T2-S06): authorizeSectionTarget(principal, {section_tipo, tipo: component_tipo}, level 2) refuses up front on the CLIENT-DECLARED target — the section floor 1, then the pair (the batch has no single record, so no declarative kind fits) — and the per-row loop asks authorizeRecordAccess (write, level 2, section floor 1, the dd128-aware pair, the write scope) on every row it actually reaches, whose grant addresses the write through saveComponentData (TOOLS-01, SEC-03; measured by the authorization matrix, test/unit/authz_door_matrix_native.test.ts).',
+			admit: chargePropagatedValue,
 			handler: propagateComponentData,
 		},
 	},

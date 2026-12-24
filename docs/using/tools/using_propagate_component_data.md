@@ -27,7 +27,7 @@ The tool attaches to the components it can edit. While a section is in **edit** 
 2. Put the section into **edit** mode and open **Propagate** on the component you want to change (from the inspector or inline on the component).
 3. **Compose the value** in the component widget the tool shows you. This is a temporary, standalone copy of the field, seeded with the value you were editing — fill it in exactly as you would on a normal record.
 4. **Choose the mode** with the button row:
-   - **Replace** — overwrite the component's existing value with the new one.
+   - **Replace** — overwrite the component's existing value with the new one. A record that already holds that value is left as it is; where the value changes, a label or qualifier attached to the old value goes with it.
    - **Add** — append your value(s) to a multi-value component, skipping any already present. (Hidden for single-value components.)
    - **Delete** — remove the given value(s) from a multi-value component.
 5. **Confirm.** The tool shows the field name and the number of records that will be affected, and asks you to confirm. If **no filter** is applied — so the action would touch *every* record in the section — it asks a second, stronger confirmation.
@@ -39,7 +39,7 @@ The tool attaches to the components it can edit. While a section is in **edit** 
 | --- | --- |
 | **Replace** | Overwrites the component's current value in the chosen language with the value you composed. |
 | **Add** | Appends your value(s) to a multi-value component, skipping items already present. Not available for single-value components. |
-| **Delete** | Removes the given value(s) from a multi-value component. For relation components it matches by locator, so only the exact linked record is removed. |
+| **Delete** | Removes the given value(s) from a multi-value component, wherever each record holds them in its list. For relation components it matches by locator, so only the exact linked record is removed. |
 | Language | The value is read and written in the current data language. |
 
 ## Tips and gotchas

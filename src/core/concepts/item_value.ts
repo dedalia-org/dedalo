@@ -3,7 +3,8 @@
  *
  * The save door stamps every stored item with an `id` (a per-component
  * counter). A value that arrives from outside the engine — a CSV cell wrapped
- * as `[{value:'x'}]`, a propagated value — names no id, so comparing it with
+ * as `[{value:'x'}]`, a propagated value once the propagate tool dropped the ids
+ * of the record it was composed on — names no id, so comparing it with
  * its stored twin byte for byte always differs, and replacing the stored item
  * with it mints a FRESH id. Two consumers need the id-blind answer:
  *   - the propagate tool's pre-check (tool_propagate_component_data), so a
@@ -16,7 +17,7 @@
  * One rule, one module: the two cannot drift into two notions of "the same".
  */
 
-import { canonicalEquals } from './canonical_json.ts';
+import { canonicalJson } from './canonical_json.ts';
 import { addTimeToDateItem } from './dd_date_time.ts';
 import { isJsonObject } from './guards.ts';
 
@@ -47,6 +48,17 @@ function persistedValue(item: ItemObject): ItemObject {
 	return copy;
 }
 
+/** An item as a key: its persisted value, id aside (`idBlind`), or the item verbatim. */
+function valueKey(item: unknown, idBlind: boolean): string {
+	return idBlind
+		? `value:${canonicalJson(persistedValue(item as ItemObject))}`
+		: `item:${canonicalJson(item)}`;
+}
+
+function isIdLessObject(item: unknown): boolean {
+	return isItemObject(item) && namesNoItemId(item);
+}
+
 /**
  * Whether the STORED item carries the value of the CANDIDATE item. Structural
  * (key order never matters — jsonb reorders keys), compared as persisted
@@ -54,10 +66,25 @@ function persistedValue(item: ItemObject): ItemObject {
  * the stored item's `id` when the candidate names none.
  */
 export function sameItemValue(stored: unknown, candidate: unknown): boolean {
-	if (isItemObject(stored) && isItemObject(candidate) && namesNoItemId(candidate)) {
-		return canonicalEquals(persistedValue(stored), persistedValue(candidate));
-	}
-	return canonicalEquals(stored, candidate);
+	const idBlind = isItemObject(stored) && isIdLessObject(candidate);
+	return valueKey(stored, idBlind) === valueKey(candidate, idBlind);
+}
+
+/**
+ * THE SAME RULE AS KEYS, for a loop that asks it of two LISTS: `sameItemValue(
+ * stored, candidate)` exactly when `storedValueKeys(stored)` includes
+ * `candidateValueKey(candidate)`. One serialization per item and a Set lookup —
+ * `list.some(sameItemValue)` per element is O(n²) synchronous work on the one
+ * event loop (RDA-862).
+ */
+export function candidateValueKey(candidate: unknown): string {
+	return valueKey(candidate, isIdLessObject(candidate));
+}
+
+/** The keys a STORED item answers to: itself, and its value for an id-less candidate. */
+export function storedValueKeys(stored: unknown): string[] {
+	const verbatim = valueKey(stored, false);
+	return isItemObject(stored) ? [verbatim, valueKey(stored, true)] : [verbatim];
 }
 
 /**

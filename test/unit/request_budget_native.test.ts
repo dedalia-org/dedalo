@@ -645,6 +645,8 @@ describe('request weight budget — E2', () => {
 			'tools/tool_import_dedalo_csv/server/index.ts tool_import_dedalo_csv.column_map',
 			'src/diffusion/export/grid.ts export.ar_ddo_to_export',
 			'tools/tool_import_rdf/server/rdf_import_run.ts tool_import_rdf.linked_lookup',
+			// RDA-862: a propagated value weighs its items before the run is admitted
+			'tools/tool_propagate_component_data/server/index.ts tool_propagate_component_data.value',
 			'tools/tool_import_rdf/server/rdf_import_execute.ts tool_import_rdf.execute_ops',
 			// Z4 RCZ-045: a component restore weighs the key's history before its pass
 			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
@@ -652,6 +654,8 @@ describe('request weight budget — E2', () => {
 			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
 			// Z2 RCZ-016: identify_by_image weighs its compare scope before the grant loop
 			'src/core/api/handlers/dd_identify_api.ts identify.scope',
+			// RDA-935: the value lists of two records, before they are compared
+			'src/core/identify/value_windows.ts identify.compare',
 			// Z2 RCZ-073: a stored locator list's read-time scope, per distinct record
 			'src/core/security/record_scope.ts record_scope.locators',
 			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work

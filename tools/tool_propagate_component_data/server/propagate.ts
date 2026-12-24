@@ -12,7 +12,13 @@
  */
 
 import { relationDataModels } from '../../../src/core/components/registry.ts';
-import { sameItemValue } from '../../../src/core/concepts/item_value.ts';
+import { isJsonObject } from '../../../src/core/concepts/guards.ts';
+import {
+	candidateValueKey,
+	namesNoItemId,
+	sameItemValue,
+	storedValueKeys,
+} from '../../../src/core/concepts/item_value.ts';
 
 export type PropagateAction = 'replace' | 'delete' | 'add';
 
@@ -50,30 +56,49 @@ function normalizeToArray(value: unknown): unknown[] {
 }
 
 /**
- * Whether the STORED item `stored` carries the value of the CLIENT item
- * `candidate` — id-blind when the candidate names none (the save door stamps
- * every stored item with an id a propagated value never carries). The ONE rule,
- * shared with the save door's set_data id carry-over: concepts/item_value.ts.
+ * The composed value as the run applies it: a list whose items name NO item id.
+ *
+ * The client composes the value on the open record and sends its entries verbatim,
+ * item ids included — and an item id is an address INSIDE one record and component
+ * (item_id_law.ts), never of the records the run writes. Kept, it made 'add'
+ * collide with the target's own id (refused), 'delete' miss an equal value held
+ * under another id (silently), and 'replace' leave a dataframe frame paired to a
+ * value it does not describe or release one whose value had not changed
+ * (RDA-914, RDA-940). Without it the matching is id-blind, the save door carries
+ * the stored id over to an unchanged item and mints one for a new item.
+ * Copies: the caller's objects are never touched.
  */
-const sameValue = sameItemValue;
+export function propagatedItems(value: unknown): unknown[] {
+	return normalizeToArray(value).map((item) => {
+		if (!isJsonObject(item)) return item;
+		const { id: _id, ...rest } = item as Record<string, unknown>;
+		return rest;
+	});
+}
 
-/** Two item sequences hold the same values, position by position (see sameValue). */
+/** Two item sequences hold the same values, position by position (sameItemValue). */
 function sameSequence(stored: readonly unknown[], candidate: readonly unknown[]): boolean {
 	return (
 		stored.length === candidate.length &&
-		stored.every((item, index) => sameValue(item, candidate[index]))
+		stored.every((item, index) => sameItemValue(item, candidate[index]))
 	);
 }
 
-/** Whether a stored item is "the same" as a value item — locator identity or value. */
-function itemsMatch(stored: unknown, candidate: unknown, withRelations: boolean): boolean {
-	if (withRelations && isLocator(stored) && isLocator(candidate)) {
-		return (
-			stored.section_tipo === candidate.section_tipo &&
-			String(stored.section_id) === String(candidate.section_id)
-		);
-	}
-	return sameValue(stored, candidate);
+/**
+ * A stored item is "the same" as a value item by locator identity (two locators of a
+ * relation model) or by value (sameItemValue) — asked through keys, one lookup per
+ * item: the pairwise scan was minutes of blocked event loop per record (RDA-862).
+ */
+function storedKeysOf(item: unknown, withRelations: boolean): string[] {
+	return withRelations && isLocator(item) ? [locatorKey(item)] : storedValueKeys(item);
+}
+
+function candidateKeyOf(item: unknown, withRelations: boolean): string {
+	return withRelations && isLocator(item) ? locatorKey(item) : candidateValueKey(item);
+}
+
+function locatorKey(locator: { section_tipo: string; section_id: unknown }): string {
+	return `link:${JSON.stringify([locator.section_tipo, String(locator.section_id)])}`;
 }
 
 function isLocator(value: unknown): value is { section_tipo: string; section_id: unknown } {
@@ -99,28 +124,80 @@ export function applyPropagation(
 	value: unknown,
 	withRelations: boolean,
 ): PropagationResult {
-	const currentArr = [...current];
+	const items = normalizeToArray(value);
 	switch (action) {
-		case 'replace': {
-			const final = normalizeToArray(value);
-			return { final, changed: !sameSequence(currentArr, final) };
-		}
-		case 'delete': {
-			const toRemove = normalizeToArray(value);
-			const final = currentArr.filter(
-				(item) => !toRemove.some((rem) => itemsMatch(item, rem, withRelations)),
-			);
-			return { final, changed: !sameSequence(currentArr, final) };
-		}
-		case 'add': {
-			const toAdd = normalizeToArray(value);
-			const final = [...currentArr];
-			for (const candidate of toAdd) {
-				if (!final.some((item) => itemsMatch(item, candidate, withRelations))) {
-					final.push(candidate);
-				}
-			}
-			return { final, changed: !sameSequence(currentArr, final) };
-		}
+		case 'replace':
+			return replacedBy(current, items, withRelations);
+		case 'delete':
+			return withoutItems(current, items, withRelations);
+		case 'add':
+			return withItems(current, items, withRelations);
 	}
+}
+
+/**
+ * `items` in place of `current`: a value the record already holds keeps the id it is
+ * held under WHEREVER it now sits, so its dataframe frame stays with it — the save door
+ * adopts a literal's stored id at the same position only. (The save door finds a moved
+ * LINK itself: relations/save.ts adoptStoredLocatorIds.)
+ */
+function replacedBy(
+	current: readonly unknown[],
+	items: unknown[],
+	withRelations: boolean,
+): PropagationResult {
+	if (sameSequence(current, items)) return { final: items, changed: false };
+	return { final: withRelations ? items : withStoredIds(current, items), changed: true };
+}
+
+/** Each item with the id of its stored twin: the one at its position (left to the save door), else the first unclaimed. */
+function withStoredIds(current: readonly unknown[], items: readonly unknown[]): unknown[] {
+	const inPlace = items.map((item, index) => sameItemValue(current[index], item));
+	const unclaimed = new Map<string, unknown[]>();
+	for (const [index, stored] of current.entries()) {
+		if (inPlace[index] === true || !holdsItemId(stored)) continue;
+		const key = candidateValueKey(propagatedItems(stored)[0]);
+		const ids = unclaimed.get(key);
+		if (ids === undefined) unclaimed.set(key, [stored.id]);
+		else ids.push(stored.id);
+	}
+	const twins = new Map([...unclaimed].map(([key, ids]) => [key, ids.values()]));
+	return items.map((item, index) => {
+		if (inPlace[index] === true || !isJsonObject(item)) return item;
+		const twin = twins.get(candidateValueKey(item))?.next();
+		return twin === undefined || twin.done ? item : { ...item, id: twin.value };
+	});
+}
+
+function holdsItemId(stored: unknown): stored is Record<string, unknown> {
+	return isJsonObject(stored) && !namesNoItemId(stored);
+}
+
+/** `current` minus every item one of `toRemove` names. */
+function withoutItems(
+	current: readonly unknown[],
+	toRemove: readonly unknown[],
+	withRelations: boolean,
+): PropagationResult {
+	const removed = new Set(toRemove.map((item) => candidateKeyOf(item, withRelations)));
+	const final = current.filter(
+		(item) => !storedKeysOf(item, withRelations).some((key) => removed.has(key)),
+	);
+	return { final, changed: final.length !== current.length };
+}
+
+/** `current` plus each item of `toAdd` not already there (nor added before it). */
+function withItems(
+	current: readonly unknown[],
+	toAdd: readonly unknown[],
+	withRelations: boolean,
+): PropagationResult {
+	const held = new Set(current.flatMap((item) => storedKeysOf(item, withRelations)));
+	const final = [...current];
+	for (const candidate of toAdd) {
+		if (held.has(candidateKeyOf(candidate, withRelations))) continue;
+		final.push(candidate);
+		for (const key of storedKeysOf(candidate, withRelations)) held.add(key);
+	}
+	return { final, changed: final.length !== current.length };
 }

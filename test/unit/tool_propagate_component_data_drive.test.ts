@@ -22,12 +22,14 @@
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
 import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import * as searchStatement from '../../src/core/search/search_statement.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { dispatchToolRequest } from '../../src/core/tools/dispatch.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
@@ -400,4 +402,208 @@ describe('RCX-144: propagate selects ADDRESSES, not records', () => {
 			expect(Object.keys(row).filter((key) => RECORD_COLUMNS.includes(key))).toEqual([]);
 		}
 	});
+});
+
+/**
+ * THE COMPOSED VALUE NAMES ANOTHER RECORD'S ITEMS (RDA-914, RDA-940). The client sends the
+ * open record's entries verbatim, item ids included; an id addresses an item of ONE record.
+ * Every value below is therefore sent the way the client sends it — with a foreign id that
+ * collides with, or differs from, the target's own.
+ */
+describe('propagate_component_data — a value composed on another record (its item ids are foreign)', () => {
+	const RECORD = 905111;
+	const HOST = 'test3';
+	const IRI = 'test140';
+	const FRAME = 'dd560';
+	const PORTAL = 'test80'; // component_portal → test3
+
+	const literal = (id: number, value: string) => ({ id, lang: LANG, value });
+	const link = (id: number, target: number) => ({
+		id,
+		type: 'dd151',
+		section_tipo: HOST,
+		section_id: String(target),
+		from_component_tipo: PORTAL,
+	});
+	const LINKED = [905112, 905113];
+
+	/** One record under `section`, holding `columns`; run `action`; its stored columns after. */
+	async function propagateOnto(
+		section: string,
+		component: string,
+		columns: Record<string, unknown>,
+		action: string,
+		value: unknown[],
+	): Promise<{ columns: Record<string, Record<string, unknown[]>>; errors: string[] }> {
+		await cleanScratchRecord(section, RECORD);
+		await createScratchRecord(section, RECORD, columns);
+		const run = await handler();
+		const response = await run(
+			contextOf(
+				optionsFor({
+					section_tipo: section,
+					component_tipo: component,
+					action,
+					total: 1,
+					propagate_data_value: value,
+					sqo: {
+						section_tipo: [section],
+						filter_by_locators: [{ section_tipo: section, section_id: String(RECORD) }],
+					},
+				}),
+			),
+		);
+		const data = response.data as { errors: string[]; bulk_process_id: number };
+		mintedBulkIds.push(data.bulk_process_id);
+		const rows = (await sql.unsafe(
+			'SELECT string, iri, relation FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[section, RECORD],
+		)) as Record<string, Record<string, unknown[]>>[];
+		return { columns: mustGet(rows[0], 'the record'), errors: data.errors };
+	}
+
+	const onText = async (stored: unknown[], action: string, value: unknown[]) => {
+		const { columns, errors } = await propagateOnto(
+			SECTION_TIPO,
+			COMPONENT_TIPO,
+			{ string: { [COMPONENT_TIPO]: stored } },
+			action,
+			value,
+		);
+		return { items: columns.string?.[COMPONENT_TIPO] ?? [], errors };
+	};
+
+	beforeAll(async () => {
+		for (const id of LINKED) await createScratchRecord(HOST, id, {});
+	});
+	afterAll(async () => {
+		for (const id of [RECORD, ...LINKED]) await cleanScratchRecord(HOST, id);
+		await cleanScratchRecord(SECTION_TIPO, RECORD);
+	});
+
+	test('add: a value whose id another value of the target holds is appended under an id of its own', async () => {
+		const { items, errors } = await onText([literal(1, 'Silver')], 'add', [literal(1, 'Bronze')]);
+		expect(errors).toEqual([]);
+		expect(items).toEqual([
+			literal(1, 'Silver'),
+			{ ...literal(0, 'Bronze'), id: expect.any(Number) },
+		]);
+		expect((items[1] as { id: number }).id).not.toBe(1);
+	});
+
+	test('add: a value the target holds under another id is already present', async () => {
+		const { items } = await onText([literal(2, 'Bronze')], 'add', [literal(1, 'Bronze')]);
+		expect(items).toEqual([literal(2, 'Bronze')]);
+	});
+
+	test('delete: the value goes whatever id the target holds it under', async () => {
+		const stored = [literal(1, 'Silver'), literal(2, 'Bronze')];
+		const { items } = await onText(stored, 'delete', [literal(1, 'Bronze')]);
+		expect(items).toEqual([literal(1, 'Silver')]);
+	});
+
+	test('add (relation): a link whose id another link of the target holds is appended, not refused', async () => {
+		const [first, second] = LINKED as [number, number];
+		const { columns, errors } = await propagateOnto(
+			HOST,
+			PORTAL,
+			{ relation: { [PORTAL]: [link(1, first)] } },
+			'add',
+			[link(1, second)],
+		);
+		expect(errors).toEqual([]);
+		const links = (columns.relation?.[PORTAL] ?? []) as { id: number; section_id: unknown }[];
+		expect(links.map((item) => Number(item.section_id))).toEqual([first, second]);
+		expect(new Set(links.map((item) => item.id)).size).toBe(2);
+	});
+
+	const framedIri = (id: number, iri: string) => ({
+		iri: { [IRI]: [{ id, iri, lang: LANG }] },
+		relation: {
+			[FRAME]: [
+				{
+					id: 1,
+					type: 'dd490',
+					id_key: id,
+					section_id: '900122',
+					section_tipo: 'dd1706',
+					from_component_tipo: FRAME,
+					main_component_tipo: IRI,
+				},
+			],
+		},
+	});
+	const replaceIri = async (stored: { id: number; iri: string }, composed: unknown) => {
+		const { columns, errors } = await propagateOnto(
+			HOST,
+			IRI,
+			framedIri(stored.id, stored.iri),
+			'replace',
+			[composed],
+		);
+		expect(errors).toEqual([]);
+		return {
+			items: (columns.iri?.[IRI] ?? []) as { id: number; iri: string }[],
+			frames: (columns.relation?.[FRAME] ?? []) as { id_key: number }[],
+		};
+	};
+
+	test('replace: the label frame of the OLD value never labels the new one, though the ids coincide', async () => {
+		const { items, frames } = await replaceIri(
+			{ id: 1, iri: 'https://example.org/a' },
+			{ id: 1, iri: 'https://example.org/b', lang: LANG },
+		);
+		expect(items.map((item) => item.iri)).toEqual(['https://example.org/b']);
+		expect(frames).toEqual([]);
+	});
+
+	test('replace: an unchanged value held under another id is no change — id and frame stay', async () => {
+		const { items, frames } = await replaceIri(
+			{ id: 1, iri: 'https://example.org/a' },
+			{ id: 3, iri: 'https://example.org/a', lang: LANG },
+		);
+		expect(items.map((item) => item.id)).toEqual([1]);
+		expect(frames.map((frame) => frame.id_key)).toEqual([1]);
+	});
+
+	test('replace: a value that only moved keeps its id and its label frame', async () => {
+		const [gone, kept] = ['https://example.org/a', 'https://example.org/b'];
+		const columns = framedIri(2, kept as string);
+		columns.iri[IRI]?.unshift({ id: 1, iri: gone as string, lang: LANG });
+		const run = await propagateOnto(HOST, IRI, columns, 'replace', [
+			{ id: 2, iri: kept, lang: LANG },
+		]);
+		expect(run.errors).toEqual([]);
+		expect((run.columns.iri?.[IRI] as { id: number }[]).map((item) => item.id)).toEqual([2]);
+		const frames = run.columns.relation?.[FRAME] as { id_key: number }[] | undefined;
+		expect(frames?.map((frame) => frame.id_key)).toEqual([2]);
+	});
+
+	test('the caller keeps its own value: the ids are dropped on copies', async () => {
+		const value = [literal(1, 'Bronze')];
+		await onText([literal(1, 'Silver')], 'add', value);
+		expect(value).toEqual([literal(1, 'Bronze')]);
+	});
+});
+
+describe('RDA-862: the request pays for the value it carries, background or not', () => {
+	test.each([false, true])(
+		'background_running %p: past the budget, refused before the run',
+		async (background) => {
+			const options = optionsFor({
+				background_running: background,
+				propagate_data_value: Array.from({ length: 11 }, (_, i) => ({ value: String(i) })),
+			});
+			const ask = () =>
+				runWithRequestBudget(new RequestBudget(10), async () =>
+					dispatchToolRequest(
+						SUPERUSER,
+						SUPERUSER.userId,
+						{ model: 'tool_propagate_component_data', action: 'propagate_component_data' },
+						options,
+					),
+				);
+			expect((await refusalOf(ask())).code).toBe('request.budget_exceeded');
+		},
+	);
 });
