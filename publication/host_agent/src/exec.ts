@@ -576,11 +576,14 @@ export interface RulesApplierExecInput {
   readonly backendGid: number | null;
 }
 
+/** Whether this process can drop through setpriv(1): it is root, and the binary is there. A gate states both answers. */
+const canUseSetpriv = (): boolean => process.getuid?.() === 0 && existsSync('/usr/bin/setpriv');
+
 /**
  * Closed executor for `dedalo-pubhost-rules-<instance>.service` (SEC7-008/042/044).
  * In media-backend mode, `configtest` drops privileges to `backendUid`/`backendGid` — never uid 0.
  */
-export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner = bunSpawner): RendererExec {
+export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner = bunSpawner, setpriv: () => boolean = canUseSetpriv): RendererExec {
   const env = (): Record<string, string> => ({ PATH: CHILD_PATH, LC_ALL: 'C' });
   if (
     input.backendConfig !== null &&
@@ -592,10 +595,7 @@ export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner 
     input.backendConfig === null
       ? [input.configtestBin, '-t']
       : [input.configtestBin, '-t', '-f', input.backendConfig];
-  const useSetpriv =
-    input.backendConfig !== null &&
-    process.getuid?.() === 0 &&
-    existsSync('/usr/bin/setpriv');
+  const useSetpriv = input.backendConfig !== null && setpriv();
   const testArgv = useSetpriv
     ? ['/usr/bin/setpriv', `--reuid=${input.backendUid}`, `--regid=${input.backendGid}`, '--clear-groups', '--', ...baseTestArgv]
     : baseTestArgv;

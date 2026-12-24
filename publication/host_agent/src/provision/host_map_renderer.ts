@@ -85,6 +85,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 17, digest: 'c1f80fea1637882dd5442452ec1280e47e9dc7d0125bb3e89b41af3efeb372e5' }, // owner decision 17 (SEC7-202): host_map.ts identities.json declares each instance's envelope; layout.ts media.url_dir, media.image_folder; directives.ts envelopeFolders
   { revision: 18, digest: 'db8c33add00501c7946d38a997d8a5afaf663587211543f016fc16823b475cc3' }, // RDA-622: layout.ts, the PHP version in the Debian v1 pool's socket name
   { revision: 19, digest: '18f49070b3a913f78c81bff6c5b1c6f0b66fd556e2667e281d8587698eccba11' }, // RDA-838: errors.ts current_changed; RDA-785: flock.ts, lock.ts comments; no rule of the map changes
+  { revision: 20, digest: '5284f5fbb3a70d51a2af5914cb71f198594154f1fb9236c92ffaa63baf043112' }, // RDA-1592: exec.ts rulesApplierExec, the setpriv fact is a seam; no rule of the map changes
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;
