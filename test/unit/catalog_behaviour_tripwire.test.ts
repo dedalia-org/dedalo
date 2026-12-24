@@ -125,6 +125,12 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		definedIn: 'src/core/error_report/store.ts',
 	},
 	{
+		key: 'DEDALO_ACTIVITY_RETENTION_DAYS',
+		claim: 'the daily prune stops at the first day whose user statistics are not saved yet',
+		performedBy: 'oldestUnsavedActivityDay',
+		definedIn: 'src/core/area_maintenance/user_stats.ts',
+	},
+	{
 		key: 'DEDALO_SINGLE_SESSION',
 		claim: 'a successful login evicts every other session that user holds',
 		performedBy: 'endUserSessions',

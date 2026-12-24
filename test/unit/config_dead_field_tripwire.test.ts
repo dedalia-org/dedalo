@@ -31,6 +31,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 import { INSTALL_PLANT, writePathSources } from '../helpers/write_path_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -64,12 +65,17 @@ function configLeaves(): string[] {
 	return paths.sort();
 }
 
-/** Every `config.a.b` read OUTSIDE src/config/ (where reads are by construction). */
+/**
+ * Every `config.a.b` read OUTSIDE src/config/ (where reads are by construction). Of the CODE:
+ * two comments naming the bare `config.update` / `config.geoip` were an ancestor read that
+ * exempted every leaf under them (RDA-1582). Strings stay: a template reads config too.
+ */
 function configReads(sources: ReadonlyMap<string, string>): Set<string> {
 	const read = new Set<string>();
 	for (const [file, text] of sources) {
 		if (file.startsWith('src/config/')) continue;
-		for (const match of text.matchAll(CONFIG_BINDINGS)) read.add(match[1] as string);
+		for (const match of stripComments(text, { blankStrings: false }).matchAll(CONFIG_BINDINGS))
+			read.add(match[1] as string);
 	}
 	return read;
 }
@@ -99,6 +105,11 @@ describe('no dead typed config field', () => {
 		expect(unreadLeaves([field], read)).toEqual([field]);
 		const planted = writePathSources({ [INSTALL_PLANT]: `use(config.${field});` });
 		expect(unreadLeaves([field], configReads(planted))).toEqual([]);
+		// a comment that names the field, or its group, reads nothing (RDA-1582)
+		const named = `/** the \`config.zzPlanted\` shape */\nconst x = 1; // config.${field}\n`;
+		expect(
+			unreadLeaves([field], configReads(writePathSources({ [INSTALL_PLANT]: named }))),
+		).toEqual([field]);
 	});
 
 	test('every config property has a reader', () => {

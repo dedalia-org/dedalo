@@ -1957,13 +1957,13 @@ function startObligationAdoption(): () => void {
 			const { adoptOrphanedObligations } = await import(
 				'./core/section_record/obligation_ledger.ts'
 			);
-			const { replayed, failed } = await adoptOrphanedObligations(() => shuttingDown);
-			if (replayed + failed > 0) {
+			const { replayed, failed, unsettled } = await adoptOrphanedObligations(() => shuttingDown);
+			if (replayed + failed + unsettled > 0) {
 				emit({
 					severity: 'warn',
 					subsystem: 'obligations',
 					event: 'adopted_from_dead_process',
-					fields: { replayed, failed },
+					fields: { replayed, failed, unsettled },
 				});
 			}
 		} catch (error) {
@@ -2364,12 +2364,11 @@ export async function startServer() {
 		startDataCachePrewarm();
 		startGeoipInit();
 		const schedulerEnabled = readString('DEDALO_DIFFUSION_SCHEDULER_ENABLED') !== 'false';
-		const mediaCopyStop = await startReconcileAndMediaCopyAtBoot(async (options) => {
+		await startReconcileAndMediaCopyAtBoot(async (options) => {
 			// lazy:boundary server wires diffusion media_copy facade lazily at boot
 			const { startMediaCopy } = await import('./diffusion/api/media_copy.ts');
 			return startMediaCopy(options);
-		});
-		if (mediaCopyStop !== null) shutdownStops.push(mediaCopyStop);
+		}, shutdownStops);
 		await startRetentionSchedulerAtBoot();
 		await startUserStatsSchedulerAtBoot();
 		const toolStops = await startToolBootHooksAtBoot();

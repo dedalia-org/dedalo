@@ -18,12 +18,23 @@ type MediaCopyStarter = (options: {
 }) => Promise<() => void>;
 
 /**
+ * {@link startReconcileAndCopy}; the worker's stop joins `stops`, which the shutdown drain runs.
+ */
+export async function startReconcileAndMediaCopyAtBoot(
+	startMediaCopy: MediaCopyStarter,
+	stops: (() => void)[],
+): Promise<void> {
+	const stop = await startReconcileAndCopy(startMediaCopy);
+	if (stop !== null) stops.push(stop);
+}
+
+/**
  * RECONCILE REGISTRY (audit 2026-08-26 S-10) + MEDIA COPY WORKER
  * (PUBLICATION_HOST_SPEC §5.2, M3/M4): registers all reconciles, starts the
  * reconcile scheduler behind `DEDALO_RECONCILE_SCHEDULER_ENABLED`, and starts
  * the media copy worker whose `afterSync` schedules the public-URL probe.
  */
-export async function startReconcileAndMediaCopyAtBoot(
+async function startReconcileAndCopy(
 	startMediaCopy: MediaCopyStarter,
 ): Promise<(() => void) | null> {
 	try {

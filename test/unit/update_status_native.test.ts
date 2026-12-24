@@ -28,6 +28,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
@@ -70,6 +71,8 @@ import {
 } from '../../src/core/update/status.ts';
 import { isSupervised } from '../../src/core/update/supervision.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
+import { releaseTrees } from '../helpers/release_identity_trees.ts';
+import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const STATES = new Set(['ok', 'warn', 'blocked', 'unknown']);
 
@@ -565,11 +568,47 @@ describe('consumer status', () => {
 });
 
 describe('code server status', () => {
-	const status = codeServerStatus('https://example.test/dedalo/install/code');
+	/*
+	 * The MASTER this block judges is built here (RDA-1644): with the ambient config the
+	 * suite has neither directory, and every leg held on an empty status.
+	 */
+	const BASE = 'https://example.test/dedalo/install/code';
+	const TRIPLE = DEDALO_DATA_VERSION.join('.');
+	const scratch = scratchDir('code_server_status');
+	const trees = releaseTrees(scratch);
+	const RELEASE = '99.1.0'; // above any running engine
+	const gitDir = trees.repoWith(
+		'master',
+		[{ tag: `v${RELEASE}`, annotated: true }, { commit: true }],
+		[99, 1, 0],
+	);
+	const ARCHIVES = [
+		{ file: `${TRIPLE}.zip`, channel: 'master' },
+		{ file: `${TRIPLE}-beta.1.zip`, channel: 'prerelease' },
+		{ file: `${TRIPLE}-dev.zip`, channel: 'dev' },
+	] as const;
+	const filesDir = join(scratch, 'code');
+	const majorDir = join(filesDir, String(DEDALO_DATA_VERSION[0]));
+	const releaseDir = join(majorDir, DEDALO_DATA_VERSION.slice(0, 2).join('.'));
+	mkdirSync(releaseDir, { recursive: true });
+	for (const { file } of ARCHIVES) {
+		writeFileSync(join(releaseDir, file), file);
+		writeFileSync(join(releaseDir, `${file}.sha256`), `${'a'.repeat(64)}  ${file}\n`);
+	}
+	// a stray regular file at both directory levels
+	writeFileSync(join(filesDir, '.DS_Store'), '');
+	writeFileSync(join(majorDir, '.DS_Store'), '');
+	const master = { isCodeServer: true, codeServerGitDir: gitDir, codeFilesDir: filesDir };
+	const status = codeServerStatus(BASE, master);
+
+	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 	test('answers without throwing and states a verdict', () => {
-		expect(typeof status.ready).toBe('boolean');
-		expect(status.ready).toBe(!status.checks.some((check) => check.state === 'blocked'));
+		expect(status.checks.filter((check) => check.state === 'blocked')).toEqual([]);
+		expect(status.ready).toBe(true);
+		const ordinary = codeServerStatus(BASE, { ...master, isCodeServer: false });
+		expect(byId(ordinary.checks, 'is_a_code_server').state).toBe('blocked');
+		expect(ordinary.ready).toBe(false);
 	});
 
 	test('states whether this master PUBLISHES developer builds', () => {
@@ -595,51 +634,52 @@ describe('code server status', () => {
 	});
 
 	test('the build gate is planCodeBuild’s own verdict, not a second opinion', () => {
-		const { config } =
-			require('../../src/config/config.ts') as typeof import('../../src/config/config.ts');
-		const tag = status.source.release_ref;
-		if (tag === null) {
-			// no release tag: nothing to plan, and the panel says so
-			expect(byId(status.checks, 'build_plan').state).toBe('unknown');
-			expect(byId(status.checks, 'release_tag').state).not.toBe('ok');
-			return;
-		}
-		const plan = planCodeBuild(
-			{
-				version: status.source.release_version ?? status.advertises.for_version,
-				ref: `refs/tags/${tag}`,
-			},
-			{
-				isCodeServer: config.update.isCodeServer,
-				codeServerGitDir: config.update.codeServerGitDir,
-				codeFilesDir: config.update.codeFilesDir,
-			},
-		);
-		expect(byId(status.checks, 'build_plan').state).toBe(plan.ok ? 'ok' : 'blocked');
+		const ask = { version: RELEASE, ref: `refs/tags/v${RELEASE}` };
+		const accepted = planCodeBuild(ask, master);
+		if (!accepted.ok) throw new Error(accepted.error);
+		expect(byId(status.checks, 'build_plan')).toMatchObject({
+			state: 'ok',
+			detail: accepted.filePath,
+		});
+		const closed = { ...master, codeFilesDir: undefined };
+		const refused = planCodeBuild(ask, closed);
+		if (refused.ok) throw new Error('a master without a files dir must refuse');
+		expect(byId(codeServerStatus(BASE, closed).checks, 'build_plan')).toMatchObject({
+			state: 'blocked',
+			detail: refused.error,
+		});
+		// no release tag: nothing to plan, and the panel says so
+		const untagged = { ...master, codeServerGitDir: trees.repoWith('untagged', []) };
+		const { checks } = codeServerStatus(BASE, untagged);
+		expect(byId(checks, 'build_plan').state).toBe('unknown');
+		expect(byId(checks, 'release_tag').state).toBe('blocked');
 	});
 
-	test('a published release is distinguished from a developer one', () => {
-		for (const release of status.releases) {
-			// The file name IS the channel: `<v>.zip` published, `<v>-beta.N.zip`
-			// prerelease (RELEASE_IDENTITY_DESIGN §2.8), `<v>-dev.zip` developer.
-			expect(release.channel).toBe(
-				release.file.endsWith('-dev.zip')
-					? 'dev'
-					: /-(alpha|beta|rc)\.\d+\.zip$/.test(release.file)
-						? 'prerelease'
-						: 'master',
-			);
-			// Every channel's identity is its archive stem — a dev build's too
-			// (`<X.Y.Z>-dev`, release_identity.ts DEV_VERSION_RE, since d803117865).
-			expect(release.identity).toBe(release.file.replace(/\.zip$/, ''));
-			// EXACT, not endsWith: the panel used to append the
-			// /dedalo/install/code prefix to a base that already carried it,
-			// emitting a doubled path that resolveCodeReleaseFile refuses —
-			// and `endsWith(file)` was true of that broken URL too.
-			expect(release.url).toBe(
-				`https://example.test/dedalo/install/code/${release.version}/${release.file}`,
-			);
-		}
+	test('a published release is distinguished from a prerelease and a developer one', () => {
+		// The file name IS the channel: `<v>.zip` published, `<v>-beta.N.zip`
+		// prerelease (RELEASE_IDENTITY_DESIGN §2.8), `<v>-dev.zip` developer.
+		// The URL is EXACT, not endsWith: the panel used to append the
+		// /dedalo/install/code prefix to a base that already carried it,
+		// emitting a doubled path that resolveCodeReleaseFile refuses.
+		const listed = status.releases.map(({ file, channel, identity, version, url, sidecar }) => ({
+			file,
+			channel,
+			identity,
+			version,
+			url,
+			sidecar,
+		}));
+		const byFile = (a: { file: string }, b: { file: string }) => a.file.localeCompare(b.file);
+		expect(listed.sort(byFile)).toEqual(
+			ARCHIVES.map(({ file, channel }) => ({
+				file,
+				channel,
+				identity: file.replace(/\.zip$/, ''),
+				version: TRIPLE,
+				url: `${BASE}/${TRIPLE}/${file}`,
+				sidecar: true,
+			})).sort(byFile),
+		);
 	});
 
 	test('the advertised manifest is the real one — a zip on disk is not a promise', () => {
@@ -647,10 +687,10 @@ describe('code server status', () => {
 		// OFFERED, so `advertises` may legitimately be empty while `releases`
 		// is not. What must never happen is the reverse — offering a release
 		// that is not on disk.
-		for (const rung of status.advertises.rungs) {
-			for (const offered of rung.files) {
-				expect(status.releases.some((release) => release.version === offered.version)).toBe(true);
-			}
+		const offered = status.advertises.rungs.flatMap((rung) => rung.files);
+		expect(offered.length).toBeGreaterThan(0);
+		for (const file of offered) {
+			expect(status.releases.some((release) => release.version === file.version)).toBe(true);
 		}
 		// …and the listing must not be silently empty because the WALK died.
 		// A single stray non-directory entry (a `.DS_Store`, which macOS plants
@@ -665,12 +705,11 @@ describe('code server status', () => {
 		// HEAD had already excluded, because it reads the release ref. A check
 		// whose scope is invisible reads as a false alarm.
 		expect(byId(status.checks, 'master_ref').scope).toBe('master');
-		const tag = status.source.release_ref;
-		expect(byId(status.checks, 'archive_installable').scope).toBe(tag ?? 'master');
-		if (tag !== null) {
-			for (const id of ['build_plan', 'release_version_matches_ref']) {
-				expect(byId(status.checks, id).scope, `${id} must name its ref`).toBe(tag);
-			}
+		for (const id of ['archive_installable', 'build_plan', 'release_version_matches_ref']) {
+			expect(byId(status.checks, id), `${id} must name its ref`).toMatchObject({
+				state: 'ok',
+				scope: `v${RELEASE}`,
+			});
 		}
 	});
 
@@ -679,15 +718,10 @@ describe('code server status', () => {
 		// Neither is the checked-out branch, and every publish check reads one
 		// of them — so the panel must never conflate them.
 		expect(status.source.dev_ref).toBe('master');
-		const tag = status.source.release_ref;
-		if (tag !== null) expect(tag).toMatch(/^v\d+\.\d+\.\d+$/);
-		expect(byId(status.checks, 'release_tag').state).toBe(
-			status.source.head_sha === null ? 'unknown' : tag === null ? 'blocked' : 'ok',
-		);
-		if (status.source.divergence !== null) {
-			expect(Number.isInteger(status.source.divergence.behind)).toBe(true);
-			expect(Number.isInteger(status.source.divergence.ahead)).toBe(true);
-		}
+		expect(status.source.release_ref).toBe(`v${RELEASE}`);
+		expect(byId(status.checks, 'release_tag').state).toBe('ok');
+		// one commit integrated after the tag
+		expect(status.source.divergence).toEqual({ ahead: 0, behind: 1 });
 		// the retired check: master running ahead of the release is the normal
 		// state under the tag policy, not something to warn about
 		expect(status.checks.some((check) => check.id === 'release_ref_current')).toBe(false);
@@ -697,9 +731,25 @@ describe('code server status', () => {
 		// The `set -o pipefail` contract: a failing `git archive` must not read
 		// as "no symlink entries found" (found 2026-08-24 against a code-server
 		// dir that did not exist).
-		const check = byId(status.checks, 'archive_installable');
-		expect(STATES.has(check.state)).toBe(true);
-		if (check.state === 'unknown') expect(typeof check.detail).toBe('string');
+		const probeOf = (codeServerGitDir: string) =>
+			byId(codeServerStatus(BASE, { ...master, codeServerGitDir }).checks, 'archive_installable');
+		expect(byId(status.checks, 'archive_installable').state).toBe('ok');
+		// the directory does not exist, and a repository with neither a release tag nor `master`
+		for (const broken of [join(scratch, 'absent'), trees.repoWith('no_master', [])]) {
+			if (existsSync(broken)) trees.git(broken, 'branch', '-m', 'master', 'other');
+			expect(probeOf(broken), broken).toMatchObject({
+				state: 'unknown',
+				detail: expect.stringContaining('the probe failed'),
+				// the ref the check could not judge is still named, as on every other state
+				scope: 'master',
+			});
+		}
+		// and the listing is read: a tree with a link is refused by name
+		const linked = trees.repoWith('linked', []);
+		symlinkSync('tracked.txt', join(linked, 'alias.txt'));
+		trees.git(linked, 'add', '-A');
+		trees.git(linked, 'commit', '-q', '-m', 'a link');
+		expect(probeOf(linked)).toMatchObject({ state: 'blocked', detail: 'alias.txt' });
 	});
 });
 

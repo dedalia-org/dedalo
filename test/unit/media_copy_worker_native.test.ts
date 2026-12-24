@@ -13,7 +13,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { startReconcileAndMediaCopyAtBoot } from '../../src/core/boot/phases/schedulers.ts';
 import { isInTransaction, withTransaction } from '../../src/core/db/postgres.ts';
+import {
+	startReconcileScheduler,
+	stopReconcileScheduler,
+} from '../../src/core/reconcile/scheduler.ts';
 import { registerMediaCopySink } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import {
 	applyCopyWith,
@@ -804,12 +809,40 @@ describe('boot wiring', () => {
 		expect(heard).toEqual(['test3_13:true']);
 	});
 
-	test('server.ts starts it only in a real boot (not smoke), behind the reconcile scheduler gate, stopped by the drain', () => {
+	test('the boot phase starts the worker behind the reconcile scheduler gate and hands its stop to the drain (RDA-1526)', async () => {
+		const KEY = 'DEDALO_RECONCILE_SCHEDULER_ENABLED';
+		const before = process.env[KEY];
+		let stopped = 0;
+		const boot = async (enabled: string) => {
+			process.env[KEY] = enabled;
+			const hooks: unknown[] = [];
+			const stops: (() => void)[] = [];
+			await startReconcileAndMediaCopyAtBoot(async ({ afterSync }) => {
+				hooks.push(afterSync);
+				return () => void stopped++;
+			}, stops);
+			return { hooks, stops };
+		};
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		// an empty schedule already armed: the phase's own start is a no-op, so no reconcile runs here
+		startReconcileScheduler({ names: [] });
+		try {
+			expect(await boot('false')).toEqual({ hooks: [], stops: [] });
+			const on = await boot('true');
+			expect(on.hooks).toEqual([expect.any(Function)]);
+			expect(on.stops).toHaveLength(1);
+			for (const stop of on.stops) stop();
+			expect(stopped).toBe(1);
+		} finally {
+			stopReconcileScheduler();
+			warn.mockRestore();
+			if (before === undefined) delete process.env[KEY];
+			else process.env[KEY] = before;
+		}
+	});
+
+	test('server.ts starts it only in a real boot (not smoke), into the stops the shutdown runs', () => {
 		const text = readFileSync(join(import.meta.dir, '..', '..', 'src', 'server.ts'), 'utf8');
-		const schedulers = readFileSync(
-			join(import.meta.dir, '..', '..', 'src', 'core', 'boot', 'phases', 'schedulers.ts'),
-			'utf8',
-		);
 		const phaseCall = text.indexOf('startReconcileAndMediaCopyAtBoot(');
 		expect(phaseCall).toBeGreaterThan(0);
 		// A box that is not installed never boots this far (install_state_boot), so the
@@ -818,11 +851,14 @@ describe('boot wiring', () => {
 		expect(guard).toBeGreaterThan(text.indexOf('const shutdownStops'));
 		expect(text.lastIndexOf('} // end if (!smokeBoot)', phaseCall)).toBeLessThan(guard);
 		expect(text.indexOf('} // end if (!smokeBoot)', phaseCall)).toBeGreaterThan(phaseCall);
-		const at = schedulers.indexOf('startMediaCopy({');
-		expect(at).toBeGreaterThan(0);
-		expect(
-			schedulers.lastIndexOf("readString('DEDALO_RECONCILE_SCHEDULER_ENABLED') !== 'false'", at),
-		).toBeGreaterThan(-1);
+		expect(text.slice(phaseCall)).toMatch(
+			/^startReconcileAndMediaCopyAtBoot\([^;]*;\s*return startMediaCopy\(options\);\s*\}, shutdownStops\);/,
+		);
+		for (const signal of ['SIGTERM', 'SIGINT']) {
+			expect(text).toContain(
+				`shutdownGracefully('${signal}', servers, socketPath, 0, shutdownStops)`,
+			);
+		}
 		expect(text).toContain("await import('./diffusion/api/media_copy.ts')");
 		// The boot worker withdraws at once, outside the lane (withdrawn consent never waits for a put).
 		const facade = readFileSync(

@@ -57,6 +57,7 @@ import { UPDATE_CATALOG } from './catalog.ts';
 import { type DeploymentChannel, detectDeploymentChannel } from './channel.ts';
 import {
 	BUILD_INFO_TREE_PATH,
+	type CodeBuildConfig,
 	DEV_REF,
 	newestPublishableTag,
 	parseDeclaredReleaseTriple,
@@ -192,12 +193,12 @@ function loggedIssueRef(error: unknown): string {
 	return `${issue.code}${request}; the cause is in the server log`;
 }
 
-/** Run a probe that must never take the panel down; any throw becomes `unknown`. */
-function probe(id: string, run: () => StatusCheck): StatusCheck {
+/** Run a probe that must never take the panel down; any throw becomes `unknown` (of `scope`, the ref it judged). */
+function probe(id: string, run: () => StatusCheck, scope?: string): StatusCheck {
 	try {
 		return run();
 	} catch (error) {
-		return check(id, 'unknown', probeFailedDetail(error));
+		return check(id, 'unknown', probeFailedDetail(error), scope);
 	}
 }
 
@@ -1049,27 +1050,24 @@ export interface CodeServerStatus {
  * order the Build button hits (code server → dirs → version → ref → path), so
  * the panel can never promise a build the planner would refuse.
  */
-function buildPlanCheck(source: CodeServerStatus['source']): StatusCheck {
-	return probe('build_plan', () => {
-		if (source.release_ref === null) return check('build_plan', 'unknown', 'no release tag');
-		// the tag's own version is the name; unreadable, there is nothing to plan
-		// (release_version_matches_ref says why) — never the running version
-		if (source.release_version === null) {
-			return check('build_plan', 'unknown', VERSION_TS_PATH, source.release_ref);
-		}
-		const tagRef = qualifiedReleaseTag(releaseTagVersion(source.release_ref) as string);
-		const plan = planCodeBuild(
-			{ version: source.release_version, ref: tagRef },
-			{
-				isCodeServer: config.update.isCodeServer,
-				codeServerGitDir: config.update.codeServerGitDir,
-				codeFilesDir: config.update.codeFilesDir,
-			},
-		);
-		return plan.ok
-			? check('build_plan', 'ok', plan.filePath, source.release_ref)
-			: check('build_plan', 'blocked', plan.error, source.release_ref);
-	});
+function buildPlanCheck(source: CodeServerStatus['source'], server: CodeBuildConfig): StatusCheck {
+	return probe(
+		'build_plan',
+		() => {
+			if (source.release_ref === null) return check('build_plan', 'unknown', 'no release tag');
+			// the tag's own version is the name; unreadable, there is nothing to plan
+			// (release_version_matches_ref says why) — never the running version
+			if (source.release_version === null) {
+				return check('build_plan', 'unknown', VERSION_TS_PATH, source.release_ref);
+			}
+			const tagRef = qualifiedReleaseTag(releaseTagVersion(source.release_ref) as string);
+			const plan = planCodeBuild({ version: source.release_version, ref: tagRef }, server);
+			return plan.ok
+				? check('build_plan', 'ok', plan.filePath, source.release_ref)
+				: check('build_plan', 'blocked', plan.error, source.release_ref);
+		},
+		source.release_ref ?? undefined,
+	);
 }
 
 /** A configured directory that must exist and be writable to publish. */
@@ -1094,23 +1092,27 @@ function directoryCheck(id: string, dir: string | null | undefined): StatusCheck
  * instead of where it lands. Gate for this repo: release_archive_tripwire.
  */
 function archiveShapeCheck(gitDir: string | null, ref: string, scope: string = ref): StatusCheck {
-	return probe('archive_installable', () => {
-		if (gitDir === null) return check('archive_installable', 'unknown', 'no git dir', scope);
-		// `set -o pipefail` is LOAD-BEARING: without it a failing `git archive`
-		// (missing ref, unreadable dir) still exits 0 because `tar` happily
-		// consumes the empty stream — and an empty listing has no symlink lines,
-		// so the check would answer a confident, false `ok`. Found 2026-08-24
-		// against a code-server dir that did not exist.
-		const listing = execFileSync(
-			'bash',
-			['-c', `set -o pipefail; git -C '${gitDir}' archive --format=tar '${ref}' | tar -tvf -`],
-			{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 64e6 },
-		);
-		const symlinks = archiveSymlinkNames(listing);
-		return symlinks.length === 0
-			? check('archive_installable', 'ok', undefined, scope)
-			: check('archive_installable', 'blocked', symlinks.join(', '), scope);
-	});
+	return probe(
+		'archive_installable',
+		() => {
+			if (gitDir === null) return check('archive_installable', 'unknown', 'no git dir', scope);
+			// `set -o pipefail` is LOAD-BEARING: without it a failing `git archive`
+			// (missing ref, unreadable dir) still exits 0 because `tar` happily
+			// consumes the empty stream — and an empty listing has no symlink lines,
+			// so the check would answer a confident, false `ok`. Found 2026-08-24
+			// against a code-server dir that did not exist.
+			const listing = execFileSync(
+				'bash',
+				['-c', `set -o pipefail; git -C '${gitDir}' archive --format=tar '${ref}' | tar -tvf -`],
+				{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 64e6 },
+			);
+			const symlinks = archiveSymlinkNames(listing);
+			return symlinks.length === 0
+				? check('archive_installable', 'ok', undefined, scope)
+				: check('archive_installable', 'blocked', symlinks.join(', '), scope);
+		},
+		scope,
+	);
 }
 
 /**
@@ -1498,18 +1500,18 @@ export function enginePosture(
  * list of things it asks are two separate, separately-readable jobs.
  */
 function codeServerChecks(
-	gitDir: string | null,
-	filesDir: string | null,
+	server: CodeBuildConfig,
 	source: CodeServerStatus['source'],
 	published: { releases: PublishedRelease[]; unreadable: string[] },
 	publicBaseUrl: string,
 ): StatusCheck[] {
+	const gitDir = server.codeServerGitDir ?? null;
 	return [
-		check('is_a_code_server', config.update.isCodeServer ? 'ok' : 'blocked'),
-		directoryCheck('git_dir', gitDir ?? undefined),
-		directoryCheck('files_dir', filesDir ?? undefined),
+		check('is_a_code_server', server.isCodeServer ? 'ok' : 'blocked'),
+		directoryCheck('git_dir', gitDir),
+		directoryCheck('files_dir', server.codeFilesDir),
 		releaseTagCheck(source),
-		buildPlanCheck(source),
+		buildPlanCheck(source, server),
 		masterRefCheck(source),
 		worktreeCleanCheck(source),
 		archiveShapeCheck(gitDir, releaseTagRefOf(source) ?? DEV_REF, source.release_ref ?? DEV_REF),
@@ -1702,14 +1704,17 @@ function hasErrorCode(error: unknown): boolean {
 	return typeof (error as Record<string, unknown>).code === 'string';
 }
 
-export function codeServerStatus(publicBaseUrl: string): CodeServerStatus {
-	const gitDir = config.update.codeServerGitDir ?? null;
-	const filesDir = config.update.codeFilesDir ?? undefined;
-	const source = readSource(gitDir);
+export function codeServerStatus(
+	publicBaseUrl: string,
+	/** The master's switch and directories (a gate builds its own). */
+	server: CodeBuildConfig = config.update,
+): CodeServerStatus {
+	const filesDir = server.codeFilesDir;
+	const source = readSource(server.codeServerGitDir ?? null);
 	const published = readReleases(filesDir, publicBaseUrl);
-	const checks = codeServerChecks(gitDir, filesDir ?? null, source, published, publicBaseUrl);
+	const checks = codeServerChecks(server, source, published, publicBaseUrl);
 	return {
-		is_a_code_server: config.update.isCodeServer,
+		is_a_code_server: server.isCodeServer,
 		checks,
 		ready: !checks.some((entry) => entry.state === 'blocked'),
 		source,
@@ -1808,14 +1813,18 @@ function releaseTagRefOf(source: CodeServerStatus['source']): string | null {
  * publishing it is useful.
  */
 function releaseVersionCheck(gitDir: string | null, tag: string | null): StatusCheck {
-	return probe('release_version_matches_ref', () => {
-		if (gitDir === null || tag === null) {
-			return check('release_version_matches_ref', 'unknown', undefined, tag ?? undefined);
-		}
-		const declared = declaredVersionAtRef(gitDir, `refs/tags/${tag}`);
-		const [state, detail] = tagVersionVerdict(tag, declared);
-		return check('release_version_matches_ref', state, detail, tag);
-	});
+	return probe(
+		'release_version_matches_ref',
+		() => {
+			if (gitDir === null || tag === null) {
+				return check('release_version_matches_ref', 'unknown', undefined, tag ?? undefined);
+			}
+			const declared = declaredVersionAtRef(gitDir, `refs/tags/${tag}`);
+			const [state, detail] = tagVersionVerdict(tag, declared);
+			return check('release_version_matches_ref', state, detail, tag);
+		},
+		tag ?? undefined,
+	);
 }
 
 /** The verdict on what a release tag's own version.ts declares. */
