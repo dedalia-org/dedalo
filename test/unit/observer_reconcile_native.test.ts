@@ -53,7 +53,7 @@
 // is a different hazard.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { runReconcileCli } from '../../scripts/lib/observer_reconcile_cli.ts';
+import { runReconcileCli, type UnsweptMirror } from '../../scripts/lib/observer_reconcile_cli.ts';
 import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -574,7 +574,11 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 	});
 
 	/** The CLI over an injected sweep: what it ran, in order, and its exit code. */
-	async function runCli(argv: string[], census: Partial<ReconcileSummary> = {}) {
+	async function runCli(
+		argv: string[],
+		census: Partial<ReconcileSummary> = {},
+		unswept: UnsweptMirror[] = [],
+	) {
 		const ran: ReconcileOptions[] = [];
 		const said: string[] = [];
 		const real = { error: console.error, log: console.log };
@@ -584,6 +588,7 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 			const exit = await runReconcileCli(argv, {
 				async sweep(options) {
 					ran.push(options);
+					for (const mirror of unswept) options.onUnswept?.(mirror);
 					return { ...EMPTY_SUMMARY, ...census };
 				},
 				budget: () => ({ maxDroppedLocators: 10, maxDroppedRecords: 5 }),
@@ -618,6 +623,25 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 		// the plain modes are one sweep
 		expect((await runCli(['--apply'])).ran.map((options) => options.apply)).toEqual([true]);
 		expect((await runCli([])).ran.map((options) => options.apply)).toEqual([false]);
+	});
+
+	test('CLI: a mirror nobody judged is not exit 0, and is named on both channels (RDA-1656)', async () => {
+		const refused: UnsweptMirror = {
+			observerTipo: MIRROR,
+			hostSection: 'test1',
+			reason: 'both_sublaws',
+		};
+		for (const argv of [[], ['--apply'], ['--json'], ['--budget'], ['--apply', '--budget']]) {
+			const run = await runCli(argv, { sublawRefused: 1, droppedLocators: 0 }, [refused]);
+			expect({ argv, exit: run.exit }).toEqual({ argv, exit: 1 });
+			expect(run.said).toContain(`${MIRROR} @ test1 (both_sublaws)`);
+		}
+		// an unresolved host moves no summary counter: the callback alone reports it
+		expect((await runCli([], {}, [{ ...refused, reason: 'host_unresolved' }])).exit).toBe(1);
+		const json = await runCli(['--json'], { sublawRefused: 1 }, [refused]);
+		expect(json.said.split('\n')).toContain(JSON.stringify({ ...refused, refusal: 'not_swept' }));
+		// control: everything judged
+		expect((await runCli([], { droppedLocators: 0 })).exit).toBe(0);
 	});
 
 	test('CLI arguments are a closed list: a scope that would be dropped exits 2 and sweeps nothing (RDA-209)', async () => {

@@ -77,12 +77,23 @@ export function parseReconcileArgs(argv: readonly string[]): ReconcileCliRequest
 	};
 }
 
+/** A declared mirror the kernel could not judge. */
+export type UnsweptMirror = Parameters<NonNullable<ReconcileOptions['onUnswept']>>[0];
+
+/** What one sweep left behind that no exit 0 may cover. */
+interface SweptCensus {
+	summary: ReconcileSummary;
+	/** The mirrors the sweep could not judge: a refused law, an unresolved host (RDA-1656). */
+	unswept: UnsweptMirror[];
+}
+
 /** One sweep, reported. --json is a MACHINE channel: one object per line, no human lines. */
 async function sweepAndReport(
 	request: ReconcileCliRequest,
 	apply: boolean,
 	deps: ReconcileCliDeps,
-): Promise<ReconcileSummary> {
+): Promise<SweptCensus> {
+	const unswept: UnsweptMirror[] = [];
 	const summary = await deps.sweep({
 		apply,
 		onlyObserver: request.onlyObserver,
@@ -90,18 +101,32 @@ async function sweepAndReport(
 		onlyId: request.onlyId,
 		log: request.json ? undefined : (line) => console.log(line),
 		onRecord: request.json ? (record) => console.log(JSON.stringify(record)) : undefined,
+		onUnswept: (mirror) => unswept.push(mirror),
 	});
 	// The records whose recompute THREW (RCZ-085): one JSON object each on the
 	// machine channel — the human lines that name them are suppressed there.
 	for (const failed of request.json ? summary.failedRecords : []) {
 		console.log(JSON.stringify({ ...failed, refusal: 'recompute_failed' }));
 	}
+	for (const mirror of request.json ? unswept : []) {
+		console.log(JSON.stringify({ ...mirror, refusal: 'not_swept' }));
+	}
 	// --json owns stdout; the human summary goes to stderr so a piped census stays
 	// parseable while an operator still sees the totals.
-	const report = totalsLine(summary, apply);
+	const report = `${totalsLine(summary, apply)}${unsweptNote(unswept)}`;
 	if (request.json) console.error(report);
 	else console.log(report);
-	return summary;
+	return { summary, unswept };
+}
+
+/** The mirrors nobody judged, by name: their stored values are neither right nor wrong here. */
+function unsweptNote(unswept: readonly UnsweptMirror[]): string {
+	if (unswept.length === 0) return '';
+	const named = unswept.map(
+		({ observerTipo, hostSection, reason }) =>
+			`${observerTipo} @ ${hostSection ?? 'no section'} (${reason})`,
+	);
+	return `; NOT JUDGED: ${named.join(', ')} — fix the observer in the ontology, then run this again`;
 }
 
 /** The closing line: the counts that are always said, then each non-zero one. */
@@ -167,12 +192,14 @@ export async function runReconcileCli(
 	}
 	if (!request.budget) return exitOf(await sweepAndReport(request, request.apply, deps));
 	const census = await sweepAndReport(request, false, deps);
-	if (!withinBudget(census, deps.budget())) return 1;
+	if (!withinBudget(census.summary, deps.budget())) return 1;
 	// A recompute that threw is outside the census: its drops were not judged.
-	if (!request.apply || census.recomputeFailed > 0) return exitOf(census);
+	if (!request.apply || census.summary.recomputeFailed > 0) return exitOf(census);
 	return exitOf(await sweepAndReport({ ...request, json: false }, true, deps));
 }
 
-function exitOf(summary: ReconcileSummary): number {
-	return summary.recomputeFailed > 0 ? 1 : 0;
+/** 0 only when every mirror asked about was judged, as `scripts/reconcile.ts run observer_mirrors`. */
+function exitOf({ summary, unswept }: SweptCensus): number {
+	const unjudged = summary.recomputeFailed + summary.sublawRefused + unswept.length;
+	return unjudged > 0 ? 1 : 0;
 }

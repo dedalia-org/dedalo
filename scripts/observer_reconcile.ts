@@ -62,7 +62,10 @@
  * REFUSED LAWS: an observer whose node the classifier refuses (both
  * sub-laws declared, a sub-law next to a top-level data_from_field, a
  * malformed set_observed_data / source_overwrite) is REFUSED wholesale and
- * reported as such — never swept under a fallback law, never reported clean.
+ * reported as such — never swept under a fallback law, never reported clean:
+ * the run exits 1 (RDA-1656), as it does for a mirror whose host does not
+ * resolve and a record whose recompute threw. `--json` gives each one a line
+ * {observerTipo, hostSection, reason, refusal:'not_swept'}.
  * Both PHP sub-laws (a: set_observed_data, b: source_overwrite) are ported
  * since 2026-10-30; a well-formed one is swept like law (c).
  */
