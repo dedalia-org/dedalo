@@ -25,12 +25,18 @@ export function equivalentsOf(op: RdfFindOrCreateOp, ops: readonly RdfImportOp[]
 	return [...new Set(values)].filter((value) => !own.has(value));
 }
 
+/**
+ * An IRI is an identifier; a text is one only in the language the term is matched by. A
+ * legend's or a design's TRANSLATION goes into the same component and identifies nothing:
+ * two records may share it (RDA-1502).
+ */
 function writesIdentity(candidate: RdfImportOp, op: RdfFindOrCreateOp): boolean {
 	return (
 		candidate.op === 'set' &&
 		candidate.target.kind === 'found_or_created' &&
 		candidate.target.key === op.key &&
-		candidate.component_tipo === op.match_component_tipo
+		candidate.component_tipo === op.match_component_tipo &&
+		(op.match_model === 'component_iri' || candidate.lang === op.match_lang)
 	);
 }
 

@@ -1119,6 +1119,38 @@ function importExecuteProbe(): Probe {
 }
 
 /**
+ * tool_import_rdf.get_rdf_data, the REAL handler: write on the section AND on the record,
+ * asked before anything else (SEC7-152, RDA-1511). CONTROL is served PAST the door: the
+ * call names no external ontology, which is asked only after it — so nothing is fetched.
+ */
+function rdfDoorProbe(handler: ToolActionSpec['handler']): Probe {
+	return {
+		expect: {
+			NO_SECTION: 'refused',
+			READ_ONLY: 'refused',
+			OUT_OF_SCOPE: 'refused',
+			ADMIN_ID0: 'refused',
+			CONTROL: 'served',
+		},
+		run: (identity) => {
+			const principal = principalOf(identity);
+			const { section_tipo, section_id } = recordTarget(identity, AUTHZ_TEXT);
+			return outcomeOf(() =>
+				handler({
+					principal,
+					userId: principal.userId,
+					background: false,
+					options: { ar_values: ['http://127.0.0.1/id'], locator: { section_tipo, section_id } },
+				}).catch((error: DedaloError) => {
+					if (error.publicMessage?.startsWith('No external ontology') === true) return null;
+					throw error;
+				}),
+			);
+		},
+	};
+}
+
+/**
  * tool_import_rdf's ONTOLOGY-DRIVEN EXECUTOR (tools/tool_import_rdf/server/
  * rdf_import_execute.ts): the caller record's component is asked of the write
  * door as the importer — one `write` op on the identity's target record. A
@@ -2527,7 +2559,6 @@ const NOT_YET_PROBED: Readonly<Record<string, string>> = {
 		'section_list kind: extractor-specific payload (import batch)',
 	'tool:tool_import_dedalo_csv:validate_import':
 		'section_list kind: extractor-specific payload (import batch)',
-	'tool:tool_import_rdf:get_rdf_data': 'section_list kind: extractor-specific payload (rdf import)',
 	'tool:tool_update_cache:get_component_list':
 		'section_list kind: extractor-specific payload (component list)',
 	// permission: null — gated IN the handler (the named exemption; its
@@ -2582,7 +2613,7 @@ const NOT_YET_PROBED: Readonly<Record<string, string>> = {
  * RCD-20/21 residual — the three dd_ts_api tree writes probed on their own tree
  * situation (treeDoorProbes, test/helpers/authz_tree_door_fixture.ts).
  */
-const NOT_YET_PROBED_CEILING = 55;
+const NOT_YET_PROBED_CEILING = 54;
 
 interface Census {
 	probes: Map<string, Probe>;
@@ -2671,6 +2702,8 @@ async function deriveCensus(): Promise<Census> {
 				action === 'propagate_component_data'
 			) {
 				probes.set(key, propagateProbe(spec.handler));
+			} else if (toolName === 'tool_import_rdf' && action === 'get_rdf_data') {
+				probes.set(key, rdfDoorProbe(spec.handler));
 			} else if (toolName === 'tool_transcription' && TRANSCRIPTION_OPTIONS[action] !== undefined) {
 				probes.set(
 					key,

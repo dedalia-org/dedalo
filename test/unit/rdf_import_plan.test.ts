@@ -1519,6 +1519,15 @@ describe('rdf_import_plan — rules', () => {
 		]);
 	});
 
+	test('a date that cannot be read whole is a skip, never its front (RDA-1630)', async () => {
+		const p = prop('zzrdf820', 'zzrdf801', 'Date', ['zzrdf905'], {
+			process: { date: { start: 'ex:s' } },
+		});
+		expect(await planSmall([p], '<ex:s>25-12-1999</ex:s>')).toEqual([
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
+		]);
+	});
+
 	test('geo: unparsable or out-of-range coordinates are a skip', async () => {
 		const p = prop('zzrdf820', 'zzrdf801', 'Geo', ['zzrdf901'], {
 			process: { geo_tag: { lat: 'ex:lat', long: 'ex:long' } },
@@ -1535,6 +1544,18 @@ describe('rdf_import_plan — rules', () => {
 		expect(await planSmall([p], '<ex:long>10</ex:long>')).toEqual([
 			skipOf('zzrdf820', 'Geo', 'zzrdf901', 'geo_unparsed'),
 		]);
+		// an empty element is no coordinate, not 0; nor is a hexadecimal one (RDA-1240)
+		for (const [lat, long] of [
+			['', ''],
+			['10', ''],
+			[' ', '10'],
+			['0x1F', '10'],
+		]) {
+			expect(
+				await planSmall([p], `<ex:lat>${lat}</ex:lat><ex:long>${long}</ex:long>`),
+				`${lat}|${long}`,
+			).toEqual([skipOf('zzrdf820', 'Geo', 'zzrdf901', 'geo_unparsed')]);
+		}
 		expect(await planSmall([p], '<ex:lat>-90</ex:lat><ex:long>180</ex:long>')).toEqual([
 			setOp(
 				['zzrdf820', 'ex:lat'],
@@ -1991,6 +2012,35 @@ describe('rdf_import_plan — dataMapValue / parseRdfDate', () => {
 		expect(parseRdfDate('1999-12-32', 'YYYY-MM-DD')).toBeNull();
 		expect(parseRdfDate('1999-12-00', 'YYYY-MM-DD')).toBeNull();
 		expect(parseRdfDate('1999-1-3', 'YYYY-MM-DD')).toBeNull();
+		// read whole or not at all, never by its front (RDA-1630)
+		for (const format of [null, 'YYYY-MM-DD', 'from_timestamp']) {
+			for (const text of [
+				'25-12-1999',
+				'1999-12-3',
+				'1999-12-',
+				'1999-12-03x',
+				'1999-12T10:00',
+				'2010-05-17 noon',
+			]) {
+				expect(parseRdfDate(text, format), text).toBeNull();
+			}
+			const day = { year: 2010, month: 5, day: 17 };
+			for (const rest of [
+				' 00:00:00',
+				'T10:00',
+				'T10:00:00.5+0200',
+				'T10:00:00-05:00',
+				'+02:00',
+				'Z',
+			]) {
+				expect(parseRdfDate(`2010-05-17${rest}`, format), rest).toEqual(day);
+			}
+			expect(parseRdfDate('1999-12+01:00', format)).toEqual({ year: 1999, month: 12 });
+		}
+		expect(parseRdfDate('--05-12', null)).toEqual({ month: 5, day: 12 });
+		expect(parseRdfDate('--05-32', null)).toBeNull();
+		expect(parseRdfDate('--05-12', 'month')).toBeNull();
+		expect(parseRdfDate('---07-1', null)).toBeNull();
 		expect(parseRdfDate('---07', null)).toEqual({ day: 7 });
 		expect(parseRdfDate('--07', null)).toEqual({ month: 7 });
 		expect(parseRdfDate('1999-07', null)).toEqual({ year: 1999, month: 7 });

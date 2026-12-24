@@ -15,7 +15,7 @@
 // Migrated to the generic `test` TLD 2026-08-19: the sectionTipos extractor is pure, so
 // its ontology tipo and locator are opaque — they now name generic `test` nodes.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError, toErrorBody } from '../../src/core/errors/index.ts';
@@ -23,6 +23,7 @@ import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { clearPacingForTests } from '../../src/core/harvest/pacing.ts';
 import { clearRobotsCache } from '../../src/core/harvest/robots.ts';
 import { currentJobSignal } from '../../src/core/media/job_scope.ts';
+import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { currentDataLang, isChoosableDataLang } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -89,8 +90,11 @@ import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/
 import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
+	AUTHZ_PROJECT_P,
 	type AuthzIdentities,
 	assertAuthzDoorContrast,
+	createDoorRecord,
+	dropDoorRecords,
 	installAuthzDoorFixture,
 	removeAuthzDoorFixture,
 	resolveAuthzIdentities,
@@ -1184,6 +1188,7 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		await sweepActivityRows(W_VIRTUAL);
 		expect(await countActivityRows(W_VIRTUAL)).toBe(0);
 		await sweepBulkRuns(wBulk);
+		await dropDoorRecords();
 		await removeAuthzDoorFixture();
 		expect(await dropSituation(WIRE_SITUATION)).toBe(0);
 		await sweepActivityRows(SECTION, [...wRecords]);
@@ -1319,6 +1324,24 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		}
 	});
 
+	// SEC7-152 / RDA-1511. The refusal is of the CALL: no IRI was judged, so none was asked for.
+	test('a record outside the user’s projects is refused before any IRI is looked at', async () => {
+		await assertAuthzDoorContrast(ids);
+		const options = {
+			ontology_tipo: W_ROOT,
+			ar_values: ['http://169.254.169.254/x'],
+			locator: {
+				section_tipo: SECTION,
+				section_id: await createDoorRecord(SECTION, AUTHZ_PROJECT_P),
+			},
+		};
+		const refusal = await refusalOf(handler(options, ids.outOfScope));
+		expect(refusal.code).toBe('perm.out_of_scope');
+		// control: a user of the project gets as far as the IRI
+		const data = (await handler(options, ids.control)).data as RdfImportResult;
+		expect(data.errors.map((entry) => entry.error.code)).toEqual(['security.ssrf_blocked']);
+	});
+
 	test('the handler itself refuses a user without WRITE on the record’s section (behind the declarative gate)', async () => {
 		await assertAuthzDoorContrast(ids);
 		const id = await wRecord();
@@ -1420,6 +1443,31 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		// Nothing written, nothing created: no dd800 either (it is minted by the first write).
 		expect(second.bulk_process_id).toBeNull();
 		expect(await linkedIds(caller)).toEqual([mint, known]);
+	});
+
+	test('a label that cannot be read after the commit is null; the report stands (RDA-1699)', async () => {
+		const caller = await wRecord();
+		const site = linkedDataSite({ [wIri('coinL')]: rdfAnswer(coinDoc('coinL', [])) });
+		const spy = spyOn(ontologyResolver, 'getTermByTipo').mockRejectedValue(
+			new DedaloError('db.unreachable', { message: 'zz connection lost' }),
+		);
+		let result: RdfImportResult;
+		try {
+			const call = {
+				uris: [wIri('coinL')],
+				ontologyTipo: W_ROOT,
+				caller: { section_tipo: SECTION, section_id: caller },
+				principal: ROOT_PRINCIPAL,
+			};
+			result = track(await importRdfBatch(call, site.deps));
+		} finally {
+			spy.mockRestore();
+		}
+		expect(result.errors).toEqual([]);
+		expect(result.bulk_process_id).toBeGreaterThan(0);
+		expect(result.report[0]?.written.map((w) => [w.component_tipo, w.component_label])).toEqual([
+			[TITLE, null],
+		]);
 	});
 
 	test('an unmapped type is a per-URI tool.rdf_class_unmapped: dumped, nothing written, no dd800', async () => {
@@ -2208,6 +2256,7 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			key: 'mint',
 			section_tipo: SECTION,
 			match_component_tipo: IRI,
+			match_model: 'component_iri',
 			match_value: wIri('eqG'),
 		} as unknown as RdfFindOrCreateOp;
 		const identity = (key: string, iri: string, component = IRI) =>

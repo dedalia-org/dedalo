@@ -45,6 +45,7 @@ import {
 	toDedaloError,
 	toErrorBody,
 } from '../../../src/core/errors/index.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { getSectionRealTipo, getTermByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang } from '../../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
@@ -554,9 +555,21 @@ async function uriReport(
 	};
 }
 
-/** The tipo's term in the user's language, read once per call. */
+/**
+ * The tipo's term in the user's language, read once per call. The writes it names are
+ * committed: a label that cannot be read is null, never the end of the report (RDA-1699).
+ */
 async function termOf(tipo: string, labels: Map<string, string | null>): Promise<string | null> {
 	if (tipo === '') return null;
-	if (!labels.has(tipo)) labels.set(tipo, await getTermByTipo(tipo, currentApplicationLang()));
+	if (!labels.has(tipo)) labels.set(tipo, await readTerm(tipo));
 	return labels.get(tipo) ?? null;
+}
+
+async function readTerm(tipo: string): Promise<string | null> {
+	try {
+		return await getTermByTipo(tipo, currentApplicationLang());
+	} catch (error) {
+		reportDegraded('tool_import_rdf', 'report_label_unread', error);
+		return null;
+	}
 }

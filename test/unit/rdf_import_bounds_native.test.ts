@@ -37,7 +37,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import * as matrix from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { isDedaloError } from '../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError } from '../../src/core/errors/index.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -47,6 +47,7 @@ import {
 	executeRdfImport,
 	type RdfImportReport,
 } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
+import * as membership from '../../tools/tool_import_rdf/server/rdf_import_membership.ts';
 import { pruneWritable } from '../../tools/tool_import_rdf/server/rdf_import_membership.ts';
 import {
 	loadRdfImportOntology,
@@ -558,6 +559,31 @@ describe.skipIf(!DB_READY)('M + E: the membership prune and the executor', () =>
 		);
 		expect(report.iris.map((iri) => iri.failure)).toEqual([undefined, undefined]);
 		expect(await links(caller)).toHaveLength(4);
+	});
+
+	test('E (RDA-1699): a fault in the target check of a LATER IRI fails that IRI; the report names what the first wrote', async () => {
+		const caller = await newRecord();
+		const real = membership.pruneWritable;
+		let asked = 0;
+		const spy = spyOn(membership, 'pruneWritable').mockImplementation(async (...args) => {
+			asked += 1;
+			if (asked === 2) throw new DedaloError('db.unreachable', { message: 'zz connection lost' });
+			return await real(...args);
+		});
+		let report: RdfImportReport;
+		try {
+			report = await rdf(
+				caller,
+				['a', 'b', 'c'].map((n) => creatorsPlan(`fault-${n}`, 1)),
+			);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(asked).toBe(3);
+		expect(report.bulk_process_id).toBeGreaterThan(0);
+		expect(report.iris.map((iri) => iri.created.length > 0)).toEqual([true, false, true]);
+		const failure = report.iris[1]?.failure;
+		expect(isDedaloError(failure) && failure.code).toBe('db.unreachable');
 	});
 
 	test('E (RCY-052): N intermediates cost O(N) record reads — created, then found again', async () => {

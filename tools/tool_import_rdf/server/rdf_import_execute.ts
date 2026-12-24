@@ -1626,15 +1626,33 @@ async function resolveOrPendIntermediate(
 	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
 }
 
+/**
+ * An intermediate under a PENDING one: nothing can hold it yet, so it waits — unless the
+ * importer may not write the link to it or create it. Asked now, on the section of the record
+ * above (not born yet): refused only at {@link realize}, the resource it leads to would
+ * already be created, linked by nothing (RDA-1503).
+ */
+async function pendUnderPending(
+	run: IriRun,
+	above: RdfIntermediateOp,
+	op: RdfIntermediateOp,
+): Promise<void> {
+	const unborn = { section_tipo: above.intermediate_section_tipo, section_id: 0, born: true };
+	const refused = await intermediateRefusal(run, unborn, op);
+	if (refused !== null) return skip(run, op.component_tipo, refused);
+	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
+}
+
 async function applyIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<void> {
 	if (isKnownKey(run, op.key)) return;
-	if (run.pending.has(refName(op.target))) {
-		journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
-		return;
+	const above = run.pending.get(refName(op.target));
+	if (above !== undefined) await pendUnderPending(run, above.op, op);
+	else {
+		const from = writableTarget(run, op.target, op.component_tipo);
+		if (from !== null) await resolveOrPendIntermediate(run, from, op);
 	}
-	const from = writableTarget(run, op.target, op.component_tipo);
-	if (from === null) return;
-	await resolveOrPendIntermediate(run, from, op);
+	// its turn is over: refused, it will link nothing (ledToByNone, RDA-1503)
+	if (!isKnownKey(run, op.key)) run.unbound.add(op.key);
 }
 
 /**
@@ -1714,9 +1732,8 @@ async function realize(run: IriRun, pending: PendingIntermediate): Promise<void>
 }
 
 /**
- * Create `op`'s record and link it from its target. A create REFUSED here — an
- * intermediate under a pending one is first asked now, when the completing op
- * realizes the chain — is THROWN as `tool.rdf_identifier_unwritable`, never
+ * Create `op`'s record and link it from its target. A create REFUSED here (asked
+ * once already, when the op's turn came: {@link pendUnderPending}) is THROWN as `tool.rdf_identifier_unwritable`, never
  * reported as a skip: the ancestors this realize already created (and linked
  * from the caller) could no longer reach their resource, so every run would add
  * another. The completing op's savepoint takes them all back. So does a link that
@@ -1957,7 +1974,8 @@ async function applyIsolated(run: IriRun, op: RdfImportOp): Promise<void> {
  * ({@link applyIsolated}): a refused op is a skip, the rest commits. The target
  * check runs first, outside the transaction (rdf_import_prune.ts): a link the
  * ontology maps off target is skipped before anything is found or created. A
- * FAULT rolls the whole IRI back and is reported.
+ * FAULT, of that check too, rolls the whole IRI back and is reported: thrown out
+ * of the run, it would lose the report of the IRIs already committed (RDA-1699).
  */
 async function runIri(
 	plan: RdfImportPlan,
@@ -1971,12 +1989,12 @@ async function runIri(
 	// claim or write, as a failed IRI.
 	const refusal = planBoundsRefusal(plan.ops);
 	if (refusal !== null) return failedReport(report, refusal);
-	const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
-	report.skipped.push(...onTarget.skipped);
-	const ops = withEquivalents(onTarget.ops);
-	const run = newIriRun(caller, principal, bulk, report, ops);
 	const mintedBefore = bulk.id;
 	try {
+		const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
+		report.skipped.push(...onTarget.skipped);
+		const ops = withEquivalents(onTarget.ops);
+		const run = newIriRun(caller, principal, bulk, report, ops);
 		await withTransaction(async () => {
 			await claimCaller(caller, ops);
 			await claimTermIdentifiers(ops);

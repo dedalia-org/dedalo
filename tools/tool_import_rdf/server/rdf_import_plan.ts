@@ -1365,10 +1365,16 @@ function translationOps(
 // process.date
 // ---------------------------------------------------------------------------
 
+// Each form is the WHOLE literal: read by its front alone, `25-12-1999` was December of
+// the year 25 and `1999-12-3` lost its day, with nothing said (RDA-1630).
 const DATE_YEAR = /^(-?\d+)(?:Z|[+-]\d{2}:\d{2})?$/;
-const DATE_FULL = /^(-?\d+)-(\d{2})(?:-(\d{2}))?(?:$|[TZ+-])/;
-const DATE_MONTH = /^--(\d{2})(?:$|[Z+-])/;
-const DATE_DAY = /^---(\d{2})(?:$|[Z+-])/;
+const DATE_YEAR_MONTH = /^(-?\d+)-(\d{2})(?:Z|[+-]\d{2}:\d{2})?$/;
+const DATE_FULL = /^(-?\d+)-(\d{2})-(\d{2})(?:Z|[+-]\d{2}:\d{2})?$/;
+const DATE_MONTH = /^--(\d{2})(?:Z|[+-]\d{2}:\d{2})?$/;
+const DATE_MONTH_DAY = /^--(\d{2})-(\d{2})(?:Z|[+-]\d{2}:\d{2})?$/;
+const DATE_DAY = /^---(\d{2})(?:Z|[+-]\d{2}:\d{2})?$/;
+/** The time part after a full date (`T` or one blank before it), its zone included: not stored. */
+const TIME_PART = /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
 
 function inRange(value: number, max: number): boolean {
 	return value >= 1 && value <= max;
@@ -1389,18 +1395,32 @@ function parseDay(text: string): DdDate | null {
 	return inRange(day, 31) ? { day } : null;
 }
 
-/** `YYYY-MM-DD` (a time part ignored) or `YYYY-MM`; a negative year is BCE. */
-function parseFullDate(text: string): DdDate | null {
-	const m = DATE_FULL.exec(text);
-	if (m === null || !inRange(Number(m[2]), 12)) return null;
-	const date: DdDate = { year: Number(m[1]), month: Number(m[2]) };
-	if (m[3] === undefined) return date;
-	return inRange(Number(m[3]), 31) ? { ...date, day: Number(m[3]) } : null;
+/** `--MM-DD` (xsd:gMonthDay). */
+function parseMonthDay(text: string): DdDate | null {
+	const m = DATE_MONTH_DAY.exec(text);
+	if (m === null) return null;
+	const [month, day] = [Number(m[1]), Number(m[2])];
+	return inRange(month, 12) && inRange(day, 31) ? { month, day } : null;
 }
 
-/** No declared format: the lexical form decides (day, month, full date, year). */
+function parseYearMonth(text: string): DdDate | null {
+	const m = DATE_YEAR_MONTH.exec(text);
+	if (m === null || !inRange(Number(m[2]), 12)) return null;
+	return { year: Number(m[1]), month: Number(m[2]) };
+}
+
+/** `YYYY-MM-DD` (a time part ignored) or `YYYY-MM`; a negative year is BCE. */
+function parseFullDate(text: string): DdDate | null {
+	const m = DATE_FULL.exec(text.replace(TIME_PART, ''));
+	if (m === null) return parseYearMonth(text);
+	const date = { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+	return inRange(date.month, 12) && inRange(date.day, 31) ? date : null;
+}
+
+/** No declared format: the lexical form decides (day, month, month and day, full date, year). */
 function inferDate(text: string): DdDate | null {
-	return parseDay(text) ?? parseMonth(text) ?? parseFullDate(text) ?? parseYear(text);
+	const partial = parseDay(text) ?? parseMonth(text) ?? parseMonthDay(text);
+	return partial ?? parseFullDate(text) ?? parseYear(text);
 }
 
 /** The ontology's format names (`process.date.format` values) → their parser. */
@@ -1500,9 +1520,10 @@ function dateOps(walk: Walk, leaf: Leaf, spec: Readonly<Record<string, unknown>>
 // process.geo_tag / process.geo_map
 // ---------------------------------------------------------------------------
 
+/** A decimal coordinate within `limit`, or null: an empty element is no coordinate, not 0 (RDA-1240). */
 function coordinate(literal: RdfLiteral | null, limit: number): number | null {
-	const value = literal === null ? Number.NaN : Number(literal.value.trim());
-	return Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+	const value = literal === null ? null : numberOf(literal.value);
+	return value !== null && Math.abs(value) <= limit ? value : null;
 }
 
 /** The v7 geolocation item: the point as centre AND as layer 1 (which a geo tag names). */

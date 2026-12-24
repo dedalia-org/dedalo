@@ -926,6 +926,54 @@ describe.if(DB_READY)(
 			expect(await items(held, 'string', TITLE)).toEqual([]);
 		});
 
+		// RDA-1502: a translation of the text a class is matched by identifies nothing
+		const design = (key: string, component: string, es: string, en: string): RdfImportOp[] => {
+			const item = (lang: string, value: string) => ({ lang, value });
+			return [
+				{
+					...term(key, es),
+					match_component_tipo: component,
+					match_model: component === TITLE ? 'component_input_text' : 'component_text_area',
+					match_lang: 'lg-spa',
+					match_item: item('lg-spa', es),
+				},
+				set(ref(key), component, 'lg-eng', [item('lg-eng', en)]),
+			];
+		};
+
+		test('a record that holds only the TRANSLATION of a design is not the design (RDA-1502)', async () => {
+			const other = await newRecord();
+			await seed(other, TITLE, 'lg-eng', [{ lang: 'lg-eng', value: `Mars ${RUN}` }]);
+			const id = await newRecord();
+			const report = await run(id, [
+				plan(iriOf('design-a'), [
+					...design('d', TITLE, `Marte ${RUN}`, `Mars ${RUN}`),
+					link(CALLER, PORTAL, ref('d')),
+				]),
+			]);
+			expect(report.iris[0]?.error).toBeNull();
+			expect(report.created).toHaveLength(1);
+			const linked = (await items(id, 'relation', PORTAL)).map((item) => item.section_id);
+			expect(linked).toEqual([report.created[0]?.section_id]);
+			expect(linked).not.toContain(other);
+		});
+
+		test('two designs of one coin that share a translation are two records (RDA-1502)', async () => {
+			const id = await newRecord();
+			const text = (value: string) => `<p>${value} ${RUN}</p>`;
+			const report = await run(id, [
+				plan(iriOf('design-b'), [
+					...design('obverse', TEXT_AREA, text('Cabeza a derecha'), text('Head')),
+					link(CALLER, PORTAL, ref('obverse')),
+					...design('reverse', TEXT_AREA, text('Cabeza a izquierda'), text('Head')),
+					link(CALLER, PORTAL, ref('reverse')),
+				]),
+			]);
+			expect(report.iris[0]?.error).toBeNull();
+			expect(report.created).toHaveLength(2);
+			expect(await items(id, 'relation', PORTAL)).toHaveLength(2);
+		});
+
 		describe('RDA-743: a record only a term that is not written leads to is not made', () => {
 			// a mint, and the region the same document describes inside it
 			const mintAndRegion = (
@@ -974,6 +1022,55 @@ describe.if(DB_READY)(
 				expect((await items(id, 'relation', PORTAL)).map((item) => item.section_id)).toEqual([
 					held,
 				]);
+			});
+
+			// RDA-1503: the importer may create the person, not write the field that leads to it
+			test('the intermediate that leads to it is refused', async () => {
+				const person = iriOf('or-person');
+				const ops = [
+					creator('creator', person),
+					term('person', person),
+					link(ref('creator'), PORTAL, ref('person')),
+				];
+				const door = await doorRecord(AUTHZ_PROJECT_P);
+				const rowsBefore = await sectionRowCount();
+				const report = await run(door, [plan(iriOf('or-int'), ops)], ids.iriEditor);
+				expect(report.iris[0]?.error).toBeNull();
+				expect(report.created).toEqual([]);
+				expect(await sectionRowCount()).toBe(rowsBefore);
+				expect(reasons(report)).toContain('not imported — no record of this import links to it');
+				// control: the same person, with nothing refused above it, is hers to create
+				const alone = await run(
+					door,
+					[plan(iriOf('or-alone'), [ops[1] as RdfImportOp])],
+					ids.iriEditor,
+				);
+				expect(alone.created).toHaveLength(1);
+			});
+
+			test('the intermediate that leads to it is refused under one that still waits', async () => {
+				const person = iriOf('or-nested-person');
+				const id = await newRecord();
+				const rowsBefore = await sectionRowCount();
+				// a section the create door refuses, through a field the target check does not judge
+				const inner: RdfIntermediateOp = {
+					...creator('inner', person),
+					target: ref('outer'),
+					component_tipo: TITLE,
+					intermediate_section_tipo: 'BAD TIPO',
+				};
+				const report = await run(id, [
+					plan(iriOf('or-nested'), [
+						creator('outer', person),
+						inner,
+						term('person', person),
+						link(ref('inner'), PORTAL, ref('person')),
+					]),
+				]);
+				expect(report.iris[0]?.error).toBeNull();
+				expect(report.created).toEqual([]);
+				expect(await sectionRowCount()).toBe(rowsBefore);
+				expect(reasons(report)).toContain('not imported — no record of this import links to it');
 			});
 
 			test('CONTROL: a region another written record links too is made', async () => {
@@ -1345,14 +1442,13 @@ describe.if(DB_READY)(
 			expect(await sectionRowCount()).toBe(rowsBefore);
 		});
 
-		test('a NESTED intermediate whose create is refused AT REALIZE: the outer one realized for it is undone — reruns add none', async () => {
+		test('a NESTED intermediate whose create is refused: neither it nor the outer one is made — reruns add none', async () => {
 			const person = iriOf('nested-create-refused');
 			const id = await newRecord();
 			const rowsBefore = await sectionRowCount();
 			// outer: caller.test80 → outer(test3).test52 → inner.test140 = person. inner's
-			// own section is a tipo the create door refuses (request.invalid): applyIntermediate
-			// never asks for it (its target is still PENDING), so the refusal surfaces only
-			// when the completing set realizes outer, then inner.
+			// own section is a tipo the create door refuses (request.invalid), asked at inner's
+			// own turn though its target is still PENDING.
 			const outer: RdfIntermediateOp = {
 				...creator('outer', person),
 				path: [
@@ -1384,11 +1480,8 @@ describe.if(DB_READY)(
 				expect(report.written).toEqual([]);
 				expect(report.bulk_process_id).toBeNull();
 				expect(report.skipped).toEqual([
-					{
-						component_tipo: IRI,
-						reason: `refused: Not created: the record could not hold the identifier that finds it again (not created: refused (request.invalid))`,
-						code: UNIDENTIFIABLE,
-					},
+					{ component_tipo: TITLE, reason: 'not created: refused (request.invalid)' },
+					{ component_tipo: IRI, reason: "record 'inner' not resolved" },
 					{
 						component_tipo: PORTAL,
 						reason: `intermediate not created — no record of ${person} was linked`,
