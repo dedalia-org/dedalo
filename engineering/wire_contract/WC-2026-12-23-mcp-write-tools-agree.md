@@ -31,3 +31,17 @@ and kept the others.
 `change_plan_write_door_native`.
 
 **Fixture interaction (DEC-14b):** none.
+
+## Addendum 2026-12-24 — a found record is not a created one; a saved item is judged (RDA-1452, RDA-1697)
+
+**Before.** The `agent_apply` report listed a record `dedalo_find_or_create` only FOUND under `created`.
+A plan's `dedalo_save_component` was judged for an off-target `insert` only: an off-target `update`, a bare
+value (`'a name'`), or a `remove` without `item_id` was confirmed, then refused at apply after earlier ops
+had been committed.
+
+**After.** The report gains `found` (`{op_id: section_id}`, always present): the records that were already
+there; `created` holds only new ones. A `{ref}` works with both. The plan validator judges the item an
+`insert` or `update` sends by the save door's shape rule (`request.invalid_data`), a link's section
+(`relation.insert_refused`) and a `remove`'s item (`record.remove_without_id`; on a children field, the
+record its value names, `request.invalid_data`), with `op_id`, before anyone
+confirms. Gate: `agent_change_plan` RDA-1452 / RDA-833.

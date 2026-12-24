@@ -312,9 +312,11 @@ function mapFinishReason(
 	finishReason: string | null,
 	hasToolCalls: boolean,
 ): AgentAssistantTurn['stop_reason'] {
+	// Cut by the output limit, maybe in the middle of a tool call's arguments: never a
+	// finished call, whatever arrived (RDA-1770; the Anthropic provider answers the same).
+	if (finishReason === 'length') return 'max_tokens';
 	if (hasToolCalls) return 'tool_use'; // some servers say "stop" despite tool calls
 	if (finishReason === 'tool_calls') return 'tool_use';
-	if (finishReason === 'length') return 'max_tokens';
 	return 'end_turn';
 }
 

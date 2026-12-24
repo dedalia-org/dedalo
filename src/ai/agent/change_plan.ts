@@ -14,7 +14,7 @@
  *      the dd128-aware pair, the write scope with the non-positive-id refusal
  *      ahead of the admin bypass — and every value it writes judged by the
  *      write tool's own rules: a link's allowed and reachable target, a date
- *      that is one) — the human confirms the RESOLVED plan, and
+ *      that is one, a raw item of the shape its field stores) — the human confirms the RESOLVED plan, and
  *      never one its own apply would refuse;
  *   2. HASHED over canonical JSON (sorted keys) — apply recomputes the hash,
  *      so what executes is byte-what was confirmed (plan_hash_mismatch else);
@@ -49,7 +49,11 @@ import {
 } from '../mcp/registry.ts';
 import { parseToolInput, type ToolSpec } from '../mcp/tool_spec.ts';
 import { resolveFieldReference } from '../mcp/tools/discovery.ts';
-import { assertFieldValue, assertUnlinkableField } from '../mcp/tools/fields_write.ts';
+import {
+	assertFieldValue,
+	assertSavedChange,
+	assertUnlinkableField,
+} from '../mcp/tools/fields_write.ts';
 
 /** One op: exactly one registry write-tool call (+ ref chaining). */
 export interface ChangeOp {
@@ -79,8 +83,10 @@ export interface ApplyReport {
 	applied: { op_id: string; result: unknown }[];
 	failed?: { op_id: string; error: Structured };
 	skipped: string[];
-	/** section_ids of records created by create-ops, keyed by op_id. */
+	/** section_ids of the records this apply CREATED, keyed by op_id. */
 	created: Record<string, number>;
+	/** section_ids of the records a find_or_create op found already there, keyed by op_id. */
+	found: Record<string, number>;
 }
 
 const changeOpSchema = z.object({
@@ -425,11 +431,12 @@ async function stampFields(
 interface WrittenValue {
 	field: string;
 	value: unknown;
-	/** The tool's own save judges the record: only its section is a question here. */
-	sectionOnly?: boolean;
 }
 
-/** Every value an op's tool conforms at apply (RDA-833): what it sets, links or fills. */
+/**
+ * Every value an op's tool conforms at apply (RDA-833): what it sets, links or fills.
+ * dedalo_save_component conforms nothing: assertSavedChange judges its raw item.
+ */
 function writtenValues({ tool, args }: ChangeOp): WrittenValue[] {
 	switch (tool) {
 		case 'dedalo_set_field':
@@ -438,12 +445,29 @@ function writtenValues({ tool, args }: ChangeOp): WrittenValue[] {
 			return [{ field: args.field as string, value: args.target }];
 		case 'dedalo_find_or_create':
 			return [args.match, args.set ?? []].flat() as WrittenValue[];
-		case 'dedalo_save_component':
-			return args.action === 'insert'
-				? [{ field: args.tipo as string, value: args.value, sectionOnly: true }]
-				: [];
 		default:
 			return [];
+	}
+}
+
+/** What an op writes or takes out, judged by its own tool's rules; nothing written. */
+async function assertOpValues(
+	principal: RegistryPrincipal,
+	op: ChangeOp,
+	sectionTipo: string,
+): Promise<void> {
+	for (const { field, value } of writtenValues(op)) {
+		await assertFieldValue(principal, sectionTipo, field, value, isRef);
+	}
+	if (op.tool === 'dedalo_portal_unlink') await assertUnlinkableField(op.args.field as string);
+	if (op.tool === 'dedalo_save_component') {
+		// its schema (assertOpInput) typed these args
+		const { action, item_id, value } = op.args as {
+			action: string;
+			item_id?: number;
+			value?: unknown;
+		};
+		await assertSavedChange(sectionTipo, op.args.tipo as string, { action, item_id, value });
 	}
 }
 
@@ -468,11 +492,7 @@ async function validateOp(
 	// THE WRITE DOOR (closure Step 3 req 7): the op is authorized by the SAME
 	// door its tool asks at apply — never a weaker preview of it.
 	await authorizeOp(principal, op, sectionTipo);
-	for (const { field, value, sectionOnly } of writtenValues(op)) {
-		const isPending = (id: unknown) => sectionOnly === true || isRef(id);
-		await assertFieldValue(principal, sectionTipo, field, value, isPending);
-	}
-	if (op.tool === 'dedalo_portal_unlink') await assertUnlinkableField(op.args.field as string);
+	await assertOpValues(principal, op, sectionTipo);
 	if (CREATE_TOOLS.has(op.tool)) createOps.set(op.op_id, sectionTipo);
 }
 
@@ -519,6 +539,14 @@ export async function validateChangePlan(
 // Apply
 // ---------------------------------------------------------------------------
 
+/** Name the record a create-op answered with: `found` when it was there already (RDA-1452). */
+function recordOpRecord(report: ApplyReport, opId: string, data: unknown): void {
+	const { section_id: id, created } = Object(data) as { section_id?: unknown; created?: unknown };
+	if (typeof id !== 'number') return;
+	const record = created === false ? report.found : report.created;
+	record[opId] = id;
+}
+
 /**
  * Apply a confirmed plan: hash recheck → full re-validation → sequential
  * execution through the registry write handlers. Stop-on-first-error; the
@@ -537,7 +565,7 @@ export async function applyChangePlan(
 		});
 	}
 
-	const report: ApplyReport = { applied: [], skipped: [], created: {} };
+	const report: ApplyReport = { applied: [], skipped: [], created: {}, found: {} };
 	for (let index = 0; index < validated.ops.length; index++) {
 		const op = validated.ops[index] as ChangeOp;
 		const spec = getToolSpec(op.tool);
@@ -554,7 +582,10 @@ export async function applyChangePlan(
 		}
 		let envelope: Structured;
 		try {
-			const args = substituteRefs(op.args, report.created) as Record<string, unknown>;
+			const args = substituteRefs(op.args, { ...report.found, ...report.created }) as Record<
+				string,
+				unknown
+			>;
 			envelope = await runTool(spec, principal, args, gates);
 		} catch (error) {
 			envelope = toStructuredErr(error);
@@ -565,12 +596,7 @@ export async function applyChangePlan(
 			return report;
 		}
 		report.applied.push({ op_id: op.op_id, result: envelope.data });
-		if (CREATE_TOOLS.has(op.tool)) {
-			const createdId = (envelope.data as { section_id?: unknown } | null)?.section_id;
-			if (typeof createdId === 'number') {
-				report.created[op.op_id] = createdId;
-			}
-		}
+		if (CREATE_TOOLS.has(op.tool)) recordOpRecord(report, op.op_id, envelope.data);
 	}
 	return report;
 }

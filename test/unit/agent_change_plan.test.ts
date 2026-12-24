@@ -320,6 +320,16 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		const values = (rows[0]?.items ?? []).map((item) => item.value);
 		expect(values).toContain(unique);
 		expect(values).toContain(`${unique}-second`);
+
+		// RDA-1452: the same plan again FINDS the record; it is not reported as created,
+		// and the later op still lands on it.
+		const again = await applyChangePlan(SUPERUSER, validated, validated.plan_hash, {
+			allowWrite: true,
+		});
+		expect(again.failed).toBeUndefined();
+		expect(again.created).toEqual({});
+		expect(again.found).toEqual({ op1: createdId });
+		expect(again.applied.map((entry) => entry.op_id)).toEqual(['op1', 'op2']);
 	});
 
 	test('partial failure: first op applies, the bad op fails, the rest skip', async () => {
@@ -473,6 +483,7 @@ describe('validate + hash + apply (live scratch writes)', () => {
 
 	test('RDA-833: a value its own tool would refuse is refused before anyone confirms', async () => {
 		const portal = 'test80'; // test3's portal: its links go to test3 records
+		const children = 'test201'; // test3's children field
 		const create = (section_tipo: string) => ({
 			op_id: 'op1',
 			tool: 'dedalo_create_record',
@@ -502,6 +513,35 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				{ ...host, tipo: portal, action: 'insert', value: off },
 				'relation.insert_refused',
 			],
+			// RDA-1697: an update is judged as an insert is, and a literal item by its shape
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: portal, action: 'update', item_id: 1, value: off },
+				'relation.insert_refused',
+			],
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: portal, action: 'insert', value: { section_tipo: 'test3' } },
+				'request.invalid_data',
+			],
+			...['insert', 'update'].map((action): [string, Record<string, unknown>, string] => [
+				'dedalo_save_component',
+				{ ...host, tipo: GATED_TEXT, action, item_id: 1, value: 'a name' },
+				'request.invalid_data',
+			]),
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: GATED_TEXT, action: 'remove' },
+				'record.remove_without_id',
+			],
+			// a child is removed by the record its value names, never by an item id
+			...[undefined, { section_tipo: 'test3' }].map(
+				(value): [string, Record<string, unknown>, string] => [
+					'dedalo_save_component',
+					{ ...host, tipo: children, action: 'remove', item_id: 1, value },
+					'request.invalid_data',
+				],
+			),
 			[
 				'dedalo_find_or_create',
 				{
@@ -518,6 +558,25 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				(error: { code?: string }) => error.code,
 			);
 			expect([tool, outcome]).toEqual([tool, code]);
+		}
+		// what the save door takes still validates
+		const accepted: Record<string, unknown>[] = [
+			{ tipo: portal, action: 'insert', value: on },
+			{ tipo: portal, action: 'update', item_id: 1, value: on },
+			{
+				tipo: portal,
+				action: 'insert',
+				value: { section_tipo: 'test3', section_id: { ref: 'op1' } },
+			},
+			{ tipo: GATED_TEXT, action: 'insert', value: { value: 'a name' } },
+			{ tipo: GATED_TEXT, action: 'remove', item_id: 1 },
+			{ tipo: GATED_TEXT, action: 'clear' },
+			{ tipo: children, action: 'remove', value: on },
+			{ tipo: children, action: 'clear' },
+		];
+		for (const args of accepted) {
+			const plan = await validate('test3', 'dedalo_save_component', { ...host, ...args });
+			expect(plan.ops).toHaveLength(2);
 		}
 		// an earlier op's record: its section is judged, the record itself at apply
 		const created = (section: string) => ({

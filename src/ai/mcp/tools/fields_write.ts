@@ -41,11 +41,12 @@ import { deletePortalLocator } from '../../../core/relations/save.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { normalizeDateQ } from '../../../core/search/builders/builder_date.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
+import { valueShapeRefusal } from '../../../core/section/record/value_shape.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
 import { chargeSaves } from '../save_weight.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
-import { isChildrenField } from './records_write.ts';
+import { assertRemoveNamesItem, isChildrenField } from './records_write.ts';
 import { searchRecords } from './search.ts';
 
 /** Simplified types whose values are LOCATOR lists (relation column). */
@@ -314,6 +315,64 @@ export async function assertFieldValue(
 		return;
 	}
 	await appendChange(principal, sectionTipo, slice, value);
+}
+
+/** The item operation a dedalo_save_component call asks for (its args, as given). */
+interface SavedChange {
+	action: string;
+	item_id?: number | null;
+	value?: unknown;
+}
+
+/**
+ * A dedalo_save_component change judged as its save will judge it (RDA-1697), nothing
+ * written. This tool sends the raw item, so the rules are the save door's: a remove names
+ * its item (a child: its record), an insert and an update carry an item of the shape the
+ * field stores, and a link's section is one the field declares.
+ */
+export async function assertSavedChange(
+	sectionTipo: string,
+	fieldTipo: string,
+	{ action, item_id: itemId, value }: SavedChange,
+): Promise<void> {
+	await assertRemoveNamesItem(action, itemId, sectionTipo, fieldTipo);
+	if (!(await carriesValue(action, fieldTipo))) return;
+	const slice = await fieldSlice(fieldTipo, undefined);
+	const refusal = await savedItemRefusal(slice, action, value);
+	if (refusal !== null) {
+		throw new DedaloError('request.invalid_data', {
+			publicMessage: `Field '${fieldTipo}' (${slice.model}): ${refusal}`,
+		});
+	}
+	if (action === 'remove' || !isLinkField(slice)) return;
+	const { section_tipo: target } = value as Record<string, unknown>;
+	await assertTargetAllowed(slice, sectionTipo, String(target));
+}
+
+/** Whether the save reads the call's `value`: a child, alone, is removed by the record it names. */
+async function carriesValue(action: string, fieldTipo: string): Promise<boolean> {
+	if (action === 'remove') return isChildrenField(fieldTipo);
+	return action !== 'clear';
+}
+
+/** Why the save door would not take this raw item for the slice's field, or null. */
+async function savedItemRefusal(
+	slice: FieldSlice,
+	action: string,
+	value: unknown,
+): Promise<string | null> {
+	if (action === 'update' && (await isChildrenField(slice.fieldTipo))) {
+		return "a children field takes 'insert' and 'remove' only";
+	}
+	const shape = valueShapeRefusal(getColumnNameByModel(slice.model), [{ action, value }]);
+	if (shape !== null || !isLinkField(slice)) return shape;
+	return namesRecord(value) ? null : 'a link names its record by section_tipo and section_id';
+}
+
+/** Whether a stored-shape link says which record it points at. */
+function namesRecord(link: unknown): boolean {
+	const { section_tipo: section, section_id: id } = Object(link) as Record<string, unknown>;
+	return typeof section === 'string' && (id ?? null) !== null;
 }
 
 /** The change that ADDS `value` to the slice. */

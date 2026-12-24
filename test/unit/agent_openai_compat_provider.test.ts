@@ -9,16 +9,19 @@
 import { describe, expect, test } from 'bun:test';
 import { judgeTurnRequest, questionEntry } from '../../src/ai/agent/egress_door.ts';
 import type {
+	AgentLlmProvider,
 	AgentToolDefinition,
 	AgentTranscriptEntry,
 	AgentTurnDelta,
 } from '../../src/ai/agent/llm_provider.ts';
+import { runAgent } from '../../src/ai/agent/loop.ts';
 import {
 	buildChatCompletionsRequest,
 	OpenAiCompatProvider,
 	parseChatCompletion,
 } from '../../src/ai/agent/openai_compat_provider.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
 /** A one-question request, minted and judged like the loop does (provider door, RCX-027). */
@@ -328,6 +331,33 @@ describe('a stream that did not complete is a failed turn (RDA-501)', () => {
 		]) {
 			await expect(stream(body)).rejects.toMatchObject({ code: 'ai.provider_failed' });
 		}
+	});
+
+	test('RDA-1770: a tool call cut by the output limit is max_tokens, and the run stops there', async () => {
+		const call = {
+			index: 0,
+			id: 'c1',
+			function: { name: 'dedalo_read', arguments: '{"section_ti' },
+		};
+		const cutTurn = (key: 'delta' | 'message') => ({
+			choices: [{ [key]: { tool_calls: [call] }, finish_reason: 'length' }],
+		});
+		const streamed = await stream(`data: ${JSON.stringify(cutTurn('delta'))}\n\ndata: [DONE]\n\n`);
+		expect(streamed.stop_reason).toBe('max_tokens');
+		const whole = parseChatCompletion(cutTurn('message'));
+		expect(whole.stop_reason).toBe('max_tokens');
+
+		const principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		let turns = 0;
+		const provider: AgentLlmProvider = {
+			name: 'cut',
+			createTurn: async () => {
+				turns++;
+				return whole;
+			},
+		};
+		const run = await runAgent(principal, 'q', provider, { meter: TEST_METER, mode: 'write' });
+		expect([run.stop, turns]).toEqual(['max_tokens', 1]);
 	});
 
 	test('[DONE] alone completes a turn, and a last line with no newline is read', async () => {

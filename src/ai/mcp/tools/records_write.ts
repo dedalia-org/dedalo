@@ -90,7 +90,7 @@ async function authorizeSectionRecordWrite(
  * omission mapped straight onto `id: null`, and an agent asked to "remove the English
  * title" deleted every other language and was told ok.
  */
-async function assertRemoveNamesItem(
+export async function assertRemoveNamesItem(
 	action: string,
 	itemId: number | string | null | undefined,
 	sectionTipo: string,
