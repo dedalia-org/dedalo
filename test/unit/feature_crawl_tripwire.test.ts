@@ -38,7 +38,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unexpectedFailures, watchApiFailures } from '../../scripts/lib/browser_probe.ts';
@@ -313,9 +322,9 @@ describe('one suite run at a time — the suite run lock', () => {
 		if (savedWorker !== undefined) process.env.BUN_TEST_WORKER_ID = savedWorker;
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const plant = (db: string, pid: number) =>
+	const plant = (db: string, pid: number, lockDir = dir) =>
 		writeFileSync(
-			suiteRunLockPath(db, dir),
+			suiteRunLockPath(db, lockDir),
 			JSON.stringify({ pid, holder: 'lock holder', started: 'then' }),
 		);
 
@@ -355,6 +364,112 @@ describe('one suite run at a time — the suite run lock', () => {
 		expect(JSON.parse(readFileSync(suiteRunLockPath('locknested', dir), 'utf8')).pid).toBe(
 			process.ppid,
 		);
+	});
+
+	/**
+	 * RACERS real processes take each lock of `names` at the same instant and keep it until all
+	 * are done; per lock, what each one was told (`held`, or the refusal).
+	 */
+	const race = async (
+		names: readonly string[],
+		lockDir: string,
+	): Promise<Map<string, string[]>> => {
+		const script = join(dir, 'racer.ts');
+		writeFileSync(
+			script,
+			`import { acquireSuiteRunLock } from ${JSON.stringify(join(import.meta.dir, '../helpers/suite_run_lock.ts'))};
+			const [dir, names, step] = [process.argv[2], JSON.parse(process.argv[3]), 30];
+			console.log('ready');
+			const start = Number(await new Promise((go) => process.stdin.once('data', (d) => go(String(d)))));
+			const told = names.map((name, round) => {
+				while (Date.now() < start + round * step);
+				try { acquireSuiteRunLock(name, 'racer', { dir }); return 'held ' + process.pid; }
+				catch (error) { return String(error.message); }
+			});
+			console.log(JSON.stringify(told));
+			await new Promise((stop) => process.stdin.once('end', stop).resume());
+			process.exit(0);`,
+		);
+		const env = { ...process.env };
+		delete env[TOKEN]; // a racer is a run of its own, not a child of this one
+		const racers = Array.from({ length: RACERS }, () =>
+			Bun.spawn([process.execPath, script, lockDir, JSON.stringify(names)], {
+				env,
+				stdin: 'pipe',
+				stdout: 'pipe',
+				stderr: 'inherit',
+			}),
+		);
+		try {
+			const lines = racers.map((racer) => stdoutLines(racer.stdout));
+			for (const line of lines) expect(await line()).toBe('ready');
+			const start = Date.now() + 100;
+			for (const racer of racers) {
+				racer.stdin.write(`${start}`);
+				racer.stdin.flush();
+			}
+			const told: string[][] = [];
+			for (const line of lines) told.push(JSON.parse(await line()));
+			return new Map(
+				names.map((name, round) => [name, told.map((answers) => `${answers[round]}`)]),
+			);
+		} finally {
+			for (const racer of racers) racer.stdin.end();
+			await Promise.all(racers.map((racer) => racer.exited));
+		}
+	};
+	const RACERS = 6;
+	/** A reader of `stream`'s next line. */
+	const stdoutLines = (stream: ReadableStream<Uint8Array>): (() => Promise<string>) => {
+		const reader = stream.getReader();
+		const decoder = new TextDecoder();
+		let buffer = '';
+		return async () => {
+			while (!buffer.includes('\n')) {
+				const { value, done } = await reader.read();
+				if (done) throw new Error(`racer ended early: ${buffer}`);
+				buffer += decoder.decode(value, { stream: true });
+			}
+			const [line = '', ...rest] = buffer.split('\n');
+			buffer = rest.join('\n');
+			return line;
+		};
+	};
+
+	test('takers released together: ONE holds the lock, every other is refused by its name (RDA-1723)', async () => {
+		const names = (kind: string) => Array.from({ length: 15 }, (_, round) => `${kind}${round}`);
+		const free = names('racefree');
+		const stale = names('racestale');
+		const torn = names('racetorn');
+		const lockDir = join(dir, 'raced');
+		mkdirSync(lockDir);
+		for (const name of stale) plant(name, 2 ** 22 + 12345, lockDir);
+		for (const name of torn) writeFileSync(suiteRunLockPath(name, lockDir), '');
+		const told = await race([...free, ...stale, ...torn], lockDir);
+		const wrong: string[] = [];
+		for (const [name, answers] of told) {
+			const holders = answers.filter((answer) => answer.startsWith('held '));
+			const pid = holders[0]?.slice('held '.length);
+			const refused = answers.filter((answer) =>
+				answer.startsWith(`REFUSED: suite database '${name}' is in use by racer (pid ${pid},`),
+			);
+			if (holders.length !== 1 || refused.length !== RACERS - 1)
+				wrong.push(`${name}: ${answers.join(' | ')}`);
+		}
+		expect(told.size).toBe(45);
+		expect(wrong).toEqual([]);
+		// every racer released its own: no lock, no temp file, no claim is left (rmdir refuses one)
+		expect(() => rmdirSync(lockDir)).not.toThrow();
+	}, 30_000);
+
+	test('a claim whose taker died does not block the reclaim of a stale lock', () => {
+		plant('lockclaim', 2 ** 22 + 12345);
+		const path = suiteRunLockPath('lockclaim', dir);
+		const digest = createHash('sha256').update(readFileSync(path, 'utf8')).digest('hex');
+		const claim = `${path}.${digest.slice(0, 16)}`;
+		writeFileSync(claim, JSON.stringify({ pid: 2 ** 22 + 54321, holder: 'x', started: 'then' }));
+		acquireSuiteRunLock('lockclaim', 'lock test', { dir })();
+		expect([existsSync(path), existsSync(claim)]).toEqual([false, false]);
 	});
 
 	test('every runner that reseeds the suite fixtures takes the lock', () => {
