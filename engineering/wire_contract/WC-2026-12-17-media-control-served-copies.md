@@ -46,3 +46,11 @@ counts as no override. Wire: a hand-written but valid value (`'off'`, `'0'`, `' 
 no longer flagged — `custom_override` shows its reading; a typo or `true` still is, beside the
 fail-closed `publication` in force. Gate: `media_control_mode_native` (`'off'` not flagged,
 `true` shown verbatim).
+
+## Addendum 2026-12-24 — a hand install is not given the installer's refresh command (RDA-1047)
+
+`refresh_command` held `install.sh --refresh-units` on an instance installed from the by-hand page too, and the verb
+refuses an instance with no install record. When the writable-roots manifest carries the by-hand stamp
+(`stamp: "manual"`), `refresh_command` and the mode-change `msg` now hold words instead of a command line: run
+`dedalo-media-rules.sh` as the manual prints it. The key and its condition (only when stale) are unchanged. Gate:
+`media_control_mode_native`.

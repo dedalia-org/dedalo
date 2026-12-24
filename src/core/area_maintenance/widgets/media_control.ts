@@ -22,8 +22,11 @@
  */
 
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readEnv } from '../../../config/env.ts';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
+import { MANUAL_STAMP, parseWritableRootsManifest } from '../../install/writable_roots.ts';
 // TYPE-only: the module itself stays a dynamic import (the widget is loaded on a
 // request path and protection.ts pulls the rule generators in with it).
 import type { MediaAccessMode } from '../../media/protection.ts';
@@ -41,6 +44,8 @@ export type ServedCopyView =
 			readonly instance: string;
 			readonly stale: boolean;
 			readonly paths: readonly string[];
+			/** Installed from the by-hand page: no install record, so the refresh verb refuses it (RDA-1047). */
+			readonly byHand?: boolean;
 	  };
 
 /** The copies each web server serves on an installer instance. */
@@ -71,21 +76,53 @@ export function apacheCopyView(served: ServedApacheRulesState): ServedCopyView {
 	};
 }
 
+/** True when the writable-roots manifest at `path` was written from the by-hand page. */
+async function manifestStampedByHand(
+	path: string | undefined = readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST'),
+): Promise<boolean> {
+	if (path === undefined || path.trim() === '') return false;
+	return (await manifestStampAt(path)) === MANUAL_STAMP;
+}
+
+/** The stamp the manifest at `path` carries; null when it cannot be read or parsed. */
+async function manifestStampAt(path: string): Promise<string | null> {
+	try {
+		const manifest = parseWritableRootsManifest(await readFile(path, 'utf8'));
+		return typeof manifest === 'string' ? null : manifest.stamp;
+	} catch {
+		// swallow:probe an unreadable manifest names no instance either: no copy is judged, nothing is offered
+		return null;
+	}
+}
+
 /** Both copies, judged now (a mode change reads them AFTER it wrote the engine's rules). */
 async function readServedCopies(): Promise<ServedCopies> {
 	const { manifestInstance, servedApacheRulesState, servedRulesState } = await import(
 		'../../media/served_rule_copies.ts'
 	);
 	const instance = manifestInstance();
+	const byHand = await manifestStampedByHand();
 	return {
-		nginx: nginxCopyView(servedRulesState(instance)),
-		apache: apacheCopyView(servedApacheRulesState(instance)),
+		nginx: withOrigin(nginxCopyView(servedRulesState(instance)), byHand),
+		apache: withOrigin(apacheCopyView(servedApacheRulesState(instance)), byHand),
 	};
 }
 
+function withOrigin(view: ServedCopyView, byHand: boolean): ServedCopyView {
+	return view.kind === 'none' ? view : { ...view, byHand };
+}
+
+/**
+ * A hand install's refresh, in words: the verb reads an install record it does not have and
+ * refuses it, and its paths are the operator's own — so the manual's command is named, not built.
+ */
+const BY_HAND_REFRESH =
+	"run dedalo-media-rules.sh as the manual prints it ('Production' > 'Changing the media access mode') — this instance was installed by hand, the installer's refresh command does not work on it";
+
 /**
  * The served copy for the widget: `none` (no installer copy), or its verdict and —
- * when stale — the ONE root command that copies the rules again (RCX-087, RCZ-029).
+ * when stale — what root runs to copy the rules again (RCX-087, RCZ-029): the ONE
+ * command, or on a hand install the manual's, named.
  */
 export function servedCopyPayload(view: ServedCopyView): Record<string, unknown> {
 	if (view.kind === 'none') return { kind: 'none' };
@@ -93,7 +130,9 @@ export function servedCopyPayload(view: ServedCopyView): Record<string, unknown>
 		kind: 'checked',
 		up_to_date: !view.stale,
 		paths: [...view.paths],
-		...(view.stale ? { refresh_command: unitsRefreshCommand(view.instance) } : {}),
+		...(view.stale
+			? { refresh_command: view.byHand ? BY_HAND_REFRESH : unitsRefreshCommand(view.instance) }
+			: {}),
 	};
 }
 
@@ -302,7 +341,7 @@ function servedCopyNotes(served: ServedCopies): string[] {
 	] as const) {
 		if (view.kind !== 'checked' || !view.stale) continue;
 		notes.push(
-			`${server}: STILL SERVING THE PREVIOUS MODE — it serves root's copy of the rules, which is now behind. Refresh it as root: ${unitsRefreshClause(view.instance)}`,
+			`${server}: STILL SERVING THE PREVIOUS MODE — it serves root's copy of the rules, which is now behind. Refresh it as root: ${view.byHand ? BY_HAND_REFRESH : unitsRefreshClause(view.instance)}`,
 		);
 	}
 	return notes;
@@ -501,3 +540,6 @@ export const widget: WidgetModule = {
 	},
 	getValue: mediaControlGetValue,
 };
+
+/** For the gate only. */
+export const __test = { manifestStampedByHand };

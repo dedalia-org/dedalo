@@ -27,6 +27,7 @@ import { aclFilterCandidates } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api/delete.ts';
+import { metricActivity } from '../../src/core/area/dashboard.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
@@ -70,6 +71,7 @@ import {
 	ACL_ADMIN_USER_ID,
 	ACL_GRANTED_COMPONENT,
 	ACL_GRANTED_SECTION,
+	ACL_NON_ADMIN_USER_ID,
 	clearAclIdentityCaches,
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
@@ -101,7 +103,10 @@ const HOP_VALUE = 'test162';
 const OUTSIDE_VALUE = 'zz-rcy163-outside-the-list';
 
 /** Run `probe` as the SAME admin with their dd478 list removed (the control: same grants). */
-async function withoutList<T>(probe: () => Promise<T>): Promise<T> {
+const withoutList = <T>(probe: () => Promise<T>): Promise<T> => withList([], probe);
+
+/** Run `probe` as the same admin under another dd478 list. */
+async function withList<T>(datum: unknown[], probe: () => Promise<T>): Promise<T> {
 	const saved = await sql.unsafe(
 		`SELECT misc->'dd478' AS list FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
 		[ACL_ADMIN_USER_ID],
@@ -115,7 +120,7 @@ async function withoutList<T>(probe: () => Promise<T>): Promise<T> {
 		);
 		clearUserFilterRecordsCache();
 	};
-	await setList([]);
+	await setList(datum);
 	try {
 		return await probe();
 	} finally {
@@ -236,6 +241,44 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		};
 		expect(await listed(restricted)).toEqual([IN_LIST]);
 		expect(await listed(CONTROL)).toEqual([IN_LIST, OUT_OF_LIST]);
+	});
+
+	test('RDA-1782: the activity metric names only the users of an admin’s own list', async () => {
+		const mark = 'zz-rda1782';
+		const sweep = () =>
+			sql.unsafe(`DELETE FROM matrix_activity WHERE string->'dd544'->0->>'value' = $1`, [mark]);
+		await assertTestDatabase('admin_allow_list_doors activity');
+		await sweep();
+		for (const who of [ACL_ADMIN_USER_ID, ACL_NON_ADMIN_USER_ID]) {
+			await sql.unsafe(
+				`INSERT INTO matrix_activity (section_tipo, timestamp, relation, string)
+				 VALUES ('dd542', (CURRENT_DATE - 2) + TIME '12:00', $1::text::jsonb, $2::text::jsonb)`,
+				[
+					encodeForJsonb({ dd543: [{ type: 'dd151', section_tipo: 'dd128', section_id: who }] }),
+					encodeForJsonb({
+						dd546: [{ lang: 'lg-nolan', value: SECTION }],
+						dd544: [{ lang: 'lg-nolan', value: mark }],
+					}),
+				],
+			);
+		}
+		const names = async () => {
+			const metric = await metricActivity([SECTION], 30, { perUser: true }, restricted);
+			return Object.fromEntries((metric?.users ?? []).map(({ id, label }) => [id, label]));
+		};
+		try {
+			expect(await withoutList(names)).toMatchObject({
+				[ACL_ADMIN_USER_ID]: 'zzacl_admin',
+				[ACL_NON_ADMIN_USER_ID]: 'zzacl_reader',
+			});
+			const own = [{ id: 1, tipo: 'dd128', value: [ACL_ADMIN_USER_ID] }];
+			expect(await withList(own, names)).toMatchObject({
+				[ACL_ADMIN_USER_ID]: 'zzacl_admin',
+				[ACL_NON_ADMIN_USER_ID]: `User #${ACL_NON_ADMIN_USER_ID}`,
+			});
+		} finally {
+			await sweep();
+		}
 	});
 
 	test('principalCanAccessRecord + filterLocatorsInScope answer what the list answers', async () => {
@@ -1421,37 +1464,125 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		for (const row of Object.values(RANKER_SITES)) expect(row.reason.length).toBeGreaterThan(40);
 	});
 
-	// The two spellings the shortcut took, censused over every engine + tool source:
-	// a principal DROPPED for an admin before the assembler (it then applies no dd478
-	// clause), and an admin `||` ahead of a per-record scope door. A backstop only —
-	// the outcome legs above (the company pick's included) are the proof.
+	/** The per-record scope decisions: a reader dropped before one of them is unscoped. */
+	const SCOPE_DOORS = new Set([
+		'isRecordInScope',
+		'principalCanAccessRecord',
+		'filterLocatorsInScope',
+		'scopeRecords',
+		'readableCompanyEntityId',
+		'frontierRecordAllowed',
+		'rowScopeFor',
+		'anyRowInScope',
+	]);
+	const contains = (node: unknown, test: (node: AstNode) => boolean): boolean => {
+		let found = false;
+		walkAst(node, [], (inner) => {
+			found ||= test(inner);
+		});
+		return found;
+	};
+	/** Does this test read the flag, and does it hold FOR an admin (`!p.isGlobalAdmin` does not)? */
+	const adminTest = (node: unknown): 'admin' | 'others' | null => {
+		let answer: 'admin' | 'others' | null = null;
+		walkAst(node, [], (inner, ancestors) => {
+			if (inner.type !== 'Identifier' || nameOf(inner) !== 'isGlobalAdmin') return;
+			const flips = ancestors.filter((outer) => {
+				const literal = (outer.right as AstNode | undefined)?.value;
+				return (
+					(outer.type === 'UnaryExpression' && outer.operator === '!') ||
+					(outer.operator === '!==' && literal === true) ||
+					(outer.operator === '===' && literal === false)
+				);
+			});
+			answer = flips.length % 2 === 0 ? 'admin' : 'others';
+		});
+		return answer;
+	};
+	const asksScope = (node: unknown) =>
+		contains(node, (inner) => {
+			if (inner.type !== 'CallExpression') return false;
+			const callee = inner.callee as AstNode;
+			return SCOPE_DOORS.has(nameOf(callee.type === 'MemberExpression' ? callee.property : callee));
+		});
+	const EXITS = /^(Return|Throw|Continue)Statement$/;
+	const leaves = (node: AstNode): boolean => {
+		const last = node.type === 'BlockStatement' ? (node.body as AstNode[]).at(-1) : node;
+		return last !== undefined && EXITS.test(last.type);
+	};
+	/** An `if` on the admin flag whose branch for the others holds a scope door, or that an admin leaves before one. */
+	const ifSkipsScope = (node: AstNode, block: AstNode | undefined): boolean => {
+		const holds = adminTest(node.test);
+		if (holds === null) return false;
+		const [adminArm, othersArm] =
+			holds === 'admin' ? [node.consequent, node.alternate] : [node.alternate, node.consequent];
+		if (asksScope(othersArm)) return true;
+		if (!adminArm || !leaves(adminArm as AstNode)) return false;
+		const siblings = Array.isArray(block?.body) ? (block.body as AstNode[]) : [];
+		return asksScope(siblings.slice(siblings.indexOf(node) + 1));
+	};
+	/** `admin ? x : door(…)`, `admin || door(…)`, `!admin && door(…)`, `admin ? undefined : principal`. */
+	const expressionSkipsScope = (node: AstNode): boolean => {
+		if (node.type === 'LogicalExpression')
+			return adminTest(node.left) !== null && asksScope(node.right);
+		if (node.type !== 'ConditionalExpression') return false;
+		const holds = adminTest(node.test);
+		if (holds === null) return false;
+		const arms = [node.consequent, node.alternate] as AstNode[];
+		const [adminArm, othersArm] = holds === 'admin' ? arms : arms.reverse();
+		return asksScope(othersArm) || nameOf(adminArm) === 'undefined';
+	};
+	/** `file#function` of every place that asks the admin flag where a scope decision stands. */
+	const adminShortcuts = (file: string, text: string): string[] => {
+		const out = new Set<string>();
+		const { program } = parse(text, { sourceType: 'module', plugins: ['typescript'] });
+		walkAst(program as unknown as AstNode, [], (node, ancestors) => {
+			const skips =
+				node.type === 'IfStatement'
+					? ifSkipsScope(node, ancestors.at(-1))
+					: expressionSkipsScope(node);
+			if (skips) out.add(`${file}#${enclosingFunction(ancestors)}`);
+		});
+		return [...out];
+	};
+
+	/** The places where the admin arm is lawful: each asks the list elsewhere, or is ruled. */
+	const ADMIN_ARMS: Record<string, string> = {
+		'src/core/ontology/hierarchy_state.ts#rootProbeFor':
+			'ruled by WC-2026-12-11-hierarchy-foreign-target-read-judged: a global admin probes the root in the system view',
+	};
+
+	// Every written form of the shortcut (RDA-1782: a regex saw two of them, and the username read
+	// of the activity metric used a third). A backstop: the outcome legs above are the proof.
 	test('census: no source drops an admin principal before a scope decision', () => {
-		const shortcut = [
-			/isGlobalAdmin\s*\?\s*undefined\b/,
-			// an admin `?:` or `||` ahead of a scope door IN THE SAME STATEMENT — the
-			// company pick's helper included, so a shortcut wrapped around the helper at
-			// its call site is caught too (review fold: the outcome leg calls the helper)
-			/isGlobalAdmin\s*(?:\?|\|\|)[^;{}]{0,240}?\b(?:isRecordInScope|principalCanAccessRecord|filterLocatorsInScope|scopeRecords|readableCompanyEntityId)\s*\(/,
-		];
-		// the pattern convicts the shortcut shapes it names (anti-vacuity)
-		for (const planted of [
-			'const id = principal.isGlobalAdmin ? Number(raw) : await readableCompanyEntityId(t, raw, principal);',
-			'const ok = principal.isGlobalAdmin || (await isRecordInScope(t, id, principal));',
-			'const p = principal.isGlobalAdmin ? undefined : principal;',
+		const planted = (body: string) => adminShortcuts('p.ts', `async function f() { ${body} }`);
+		for (const body of [
+			'return p.isGlobalAdmin ? Number(raw) : await readableCompanyEntityId(t, raw, p);',
+			'return p.isGlobalAdmin || (await isRecordInScope(t, id, p));',
+			'const q = p.isGlobalAdmin ? undefined : p;',
+			"if (p !== undefined && !p.isGlobalAdmin) { if (!(await principalCanAccessRecord(s, id, p, 'read'))) return ''; }",
+			'if (p.isGlobalAdmin) return SYSTEM; return { view: rowScopeFor(p) };',
+			'if (!p.isGlobalAdmin && !(await scope.principalCanAccessRecord(s, id, p))) return;',
 		]) {
-			expect([planted, shortcut.some((pattern) => pattern.test(planted))]).toEqual([planted, true]);
+			expect([body, planted(body)]).toEqual([body, ['p.ts#f']]);
 		}
+		// control: the grant check alone behind the flag, the record door for everyone
+		expect(
+			planted(
+				'if (!p.isGlobalAdmin && level < 1) return false; return principalCanAccessRecord(s, id, p);',
+			),
+		).toEqual([]);
 		const root = join(import.meta.dir, '..', '..');
-		const offenders: string[] = [];
+		const found: string[] = [];
 		let scanned = 0;
-		for (const dir of ['src', 'tools']) {
-			for (const file of new Glob('**/*.ts').scanSync({ cwd: join(root, dir) })) {
+		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
+			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
 				scanned += 1;
-				const text = readFileSync(join(root, dir, file), 'utf8');
-				if (shortcut.some((pattern) => pattern.test(text))) offenders.push(`${dir}/${file}`);
+				const text = readFileSync(join(root, file), 'utf8');
+				if (text.includes('isGlobalAdmin')) found.push(...adminShortcuts(file, text));
 			}
 		}
 		expect(scanned).toBeGreaterThan(500);
-		expect(offenders).toEqual([]);
+		expect(found.sort()).toEqual(Object.keys(ADMIN_ARMS).sort());
 	});
 });

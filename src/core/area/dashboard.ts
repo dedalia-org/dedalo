@@ -95,14 +95,24 @@ export async function getDashboardChildSections(areaTipo: string): Promise<strin
 	return [...new Set(result)];
 }
 
+/**
+ * May this caller read a user's name? The record door is asked for EVERY principal: an admin's own
+ * dd478 list binds there too (RDA-1782). Only the grant check is not an administrator's.
+ */
+async function mayReadUsername(userId: number, principal: Principal): Promise<boolean> {
+	const usersSection = config.usersSectionTipo ?? 'dd128';
+	if (
+		!principal.isGlobalAdmin &&
+		(await getPermissions(principal, usersSection, USERNAME_TIPO)) < 1
+	)
+		return false;
+	return principalCanAccessRecord(usersSection, userId, principal, 'read');
+}
+
 /** nolan-lang username of a user (PHP login::logged_user_username → dd132 values joined). */
 async function resolveUsername(userId: number, principal?: Principal): Promise<string> {
 	if (userId <= 0) return '';
-	if (principal !== undefined && !principal.isGlobalAdmin) {
-		const usersSection = config.usersSectionTipo ?? 'dd128';
-		if ((await getPermissions(principal, usersSection, USERNAME_TIPO)) < 1) return '';
-		if (!(await principalCanAccessRecord(usersSection, userId, principal, 'read'))) return '';
-	}
+	if (principal !== undefined && !(await mayReadUsername(userId, principal))) return '';
 	const rows = (await sql.unsafe(
 		`SELECT COALESCE(data->'${USERNAME_TIPO}', string->'${USERNAME_TIPO}') AS items
 		 FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1 AND section_id > 0`,

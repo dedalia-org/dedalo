@@ -269,3 +269,10 @@ and a `set_data` still store what they are sent. Gate:
   (`WC-2026-11-21-empty-literal-stored-absent` quotes `no value field for`).
 - **Gate:** `filter_records_native` (RDA-1379); the assistant's plan validation asks the same law
   (`agent_change_plan`).
+
+## Addendum 2026-12-24 — the activity metric's user names (RDA-1782)
+
+- **Before:** `get_activity_metric` and the area dashboard named every user with activity to a global
+  administrator, their own `dd478` list on the users section notwithstanding.
+- **After:** a user outside that list answers `User #<id>`, as for any reader who may not see the record.
+- **Gate:** `admin_allow_list_doors_native` (RDA-1782, and the census over every written form of the shortcut).

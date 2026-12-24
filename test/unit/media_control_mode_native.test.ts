@@ -41,12 +41,14 @@ import { join } from 'node:path';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import {
 	accessModeNotes,
+	__test as mediaControlInternals,
 	type ServedCopies,
 	servedCopyPayload,
 	widget,
 } from '../../src/core/area_maintenance/widgets/media_control.ts';
 import type { WidgetModule } from '../../src/core/area_maintenance/widgets/support.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { WRITABLE_ROOTS_MANIFEST_FORMAT } from '../../src/core/install/writable_roots.ts';
 import {
 	getStateOverride,
 	MARKER_COUNT_CAP,
@@ -476,6 +478,51 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 			refresh_command: REFRESH,
 		});
 		expect(servedCopyPayload(NONE)).toEqual({ kind: 'none' });
+	});
+
+	test('RDA-1047: a hand install is never offered the installer refresh verb — the manual’s command is named', () => {
+		const byHand = {
+			...checked(true, '/etc/nginx/dedalo/zzinst/media_protection.conf'),
+			byHand: true,
+		};
+		const payload = String(servedCopyPayload(byHand).refresh_command);
+		const notes = accessModeNotes('private', status, { nginx: byHand, apache: byHand });
+		expect(notes.filter((note) => note.includes('STILL SERVING THE PREVIOUS MODE'))).toHaveLength(
+			2,
+		);
+		for (const text of [payload, notes.join(' ')]) {
+			expect(text).toContain('dedalo-media-rules.sh');
+			expect(text).toContain('Changing the media access mode');
+			expect(text).not.toContain('--refresh-units');
+			expect(text).not.toContain('install.sh');
+		}
+	});
+
+	test('RDA-1047: the manifest’s own stamp says who built the instance', async () => {
+		const { manifestStampedByHand } = mediaControlInternals;
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_manual_stamp_'));
+		const manifest = (stamp: string): string => {
+			const path = join(dir, `${stamp}.json`);
+			writeFileSync(
+				path,
+				JSON.stringify({
+					format: WRITABLE_ROOTS_MANIFEST_FORMAT,
+					stamp,
+					instance: 'zzinst',
+					read_write_paths: ['/srv/x'],
+					refresh: 'r',
+				}),
+			);
+			return path;
+		};
+		try {
+			expect(await manifestStampedByHand(manifest('manual'))).toBe(true);
+			expect(await manifestStampedByHand(manifest('7.0.0'))).toBe(false);
+			expect(await manifestStampedByHand(join(dir, 'absent.json'))).toBe(false);
+			expect(await manifestStampedByHand('')).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('get_value reports the Apache served copy beside nginx’s, and a hand-edited override AS STORED', async () => {
