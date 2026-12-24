@@ -172,8 +172,8 @@ export function flattenLangCoherence(report: PublishedLangReport): DiffusionLang
 }
 
 /**
- * PURE — the card-level error line for a coherence row, as a 0-or-1 element
- * list so the caller appends without a branch of its own. A phantom lang is
+ * PURE — the card-level error lines for a coherence row (what could not be read,
+ * then the phantom languages), a list so the caller appends without a branch of its own. A phantom lang is
  * PUBLISHED GARBAGE being served right now, so it colours the dashboard card
  * like any other failed check: the operator must not have to open the panel to
  * learn about it. The advice names a REGISTERED action
@@ -184,7 +184,14 @@ export function flattenLangCoherence(report: PublishedLangReport): DiffusionLang
 export function phantomLangCardErrors(row: DiffusionLangCoherence): string[] {
 	// nothing was audited and there is a reason to fix: never a quiet "not applicable" (RDA-815)
 	if (!row.applicable) return [...row.errors];
-	if (row.phantom.length === 0) return [];
+	// What could not be read comes first: an audit that missed a target is not clean (RDA-1732)
+	const errors: string[] = [...row.errors];
+	if (!row.complete) {
+		errors.push(
+			'Published languages: not every publication table could be read, so this check is not complete — a language that should not be published may be missing from it',
+		);
+	}
+	if (row.phantom.length === 0) return errors;
 
 	// A phantom lang has TWO very different causes, and only one of them is
 	// repaired by deleting rows:
@@ -202,7 +209,6 @@ export function phantomLangCardErrors(row: DiffusionLangCoherence): string[] {
 	// trap, so the two are reported separately and only debris names the sweep.
 	const debris = row.phantom.filter((lang) => !isDiffusionLangCode(lang));
 	const drift = row.phantom.filter((lang) => isDiffusionLangCode(lang));
-	const errors: string[] = [];
 
 	if (debris.length > 0) {
 		errors.push(

@@ -113,7 +113,7 @@ export function summarizeStatisticsHealth(rows: TableStatsRow[]): StatisticsHeal
 		counters_reset: countersReset.length,
 		worst,
 		detail: degraded
-			? `Table statistics are missing or reset on ${worst.length} significant table(s). Autovacuum and autoanalyze trigger on the cumulative counters, so while those read zero they will NOT fire, and the planner runs on stale or absent statistics. Run "Analyze database" below to restore a correct baseline.`
+			? `Table statistics are missing or reset on ${worst.length} significant table(s). Autovacuum and autoanalyze trigger on the cumulative counters, so while those read zero they will NOT fire, and the planner runs on stale or absent statistics. Press "Repair table statistics" below: it analyzes these tables and restores a correct baseline.`
 			: 'Table statistics are present and the cumulative counters agree with the planner.',
 	};
 }

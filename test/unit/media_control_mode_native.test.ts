@@ -27,7 +27,15 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
@@ -41,6 +49,7 @@ import type { WidgetModule } from '../../src/core/area_maintenance/widgets/suppo
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	getStateOverride,
+	MARKER_COUNT_CAP,
 	MEDIA_AUTH_COOKIE,
 	overrideMediaProtectionPathsForTests,
 	resolveModeSource,
@@ -529,4 +538,24 @@ describe('the rule-file write failure — the mode/gate mismatch envelope', () =
 			expect(readFileSync(htaccess, 'utf8')).not.toContain('.publication/pub/$1_$2');
 		},
 	);
+});
+
+describe('the marker counts of the panel', () => {
+	test('RDA-1233: pub/ is counted up to the cap and says so; a missing auth/ is null', async () => {
+		const pub = join(mediaRoot, '.publication', 'pub');
+		mkdirSync(pub, { recursive: true });
+		writeFileSync(join(pub, 'test3_1'), '');
+		const markers = async (): Promise<unknown> => {
+			const answer = await widget.getValue?.({}, ROOT);
+			return (answer?.data as { markers?: unknown } | undefined)?.markers;
+		};
+		const counts = { auth_count: null, auth_count_capped: false };
+		expect(await markers()).toMatchObject({ ...counts, pub_count: 1, pub_count_capped: false });
+		for (let i = 0; i < MARKER_COUNT_CAP + 3; i++) writeFileSync(join(pub, `test3_${i}`), '');
+		expect(await markers()).toMatchObject({
+			...counts,
+			pub_count: MARKER_COUNT_CAP,
+			pub_count_capped: true,
+		});
+	});
 });

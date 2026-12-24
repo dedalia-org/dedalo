@@ -337,11 +337,11 @@ export const widget: WidgetModule = {
 		),
 		export_to_translate: engineDenied(
 			'update_ontology.export_to_translate',
-			'it writes translation export files into the PHP install',
+			'this engine writes no translation export file; an ontology term is translated in its own record',
 		),
 		rebuild_lang_files: engineDenied(
 			'update_ontology.rebuild_lang_files',
-			'it regenerates the PHP tree JS lang files',
+			'the interface labels are files of the code: there is nothing to rebuild',
 		),
 	},
 	// The ontology import rewrites dd_ontology wholesale: maintenance (PERF-11).

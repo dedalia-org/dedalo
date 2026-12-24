@@ -117,15 +117,14 @@ export function ownershipMark(handler: WidgetHandler): OwnershipMark | undefined
 }
 
 /**
- * An EXPLICIT closed-by-design refusal: the method exists on the PHP
- * maintenance dashboard but must not run on a coexisting TS server. It THROWS
- * `maintenance.widget_unavailable` (503) whose public sentence names the reason
- * and points the admin at the right place.
+ * An EXPLICIT closed-by-design refusal: the method is registered and never runs on
+ * this engine. It THROWS `maintenance.widget_unavailable` (503) whose public sentence
+ * names the method and the reason, and sends nobody to an engine that is gone (RDA-1297).
  */
 export function engineDenied(what: string, reason: string): WidgetHandler {
 	const handler: WidgetHandler = async () => {
 		throw new DedaloError('maintenance.widget_unavailable', {
-			publicMessage: `Error. '${what}' is not runnable on this engine: ${reason}. Run it from the PHP maintenance dashboard.`,
+			publicMessage: `Error. '${what}' is not runnable on this engine: ${reason}.`,
 			coordinates: { widget_action: what },
 		});
 	};

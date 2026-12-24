@@ -155,3 +155,14 @@
   re-recorded at `{8, be6c1c…}`. The next rule sync on every install rewrites the .htaccess and
   nginx files.
 - **Gate reconciliation:** `release_manifest_completeness_tripwire` (bank == tree) is green.
+
+## Addendum 2026-12-24 — the `media_control` marker counts are bounded (RDA-1233)
+
+- **Shape before:** `media_control.get_value` listed the whole `pub/` twice per read:
+  `markers.pub_count`, `markers.auth_count` and `engine.pub_markers` were exact.
+- **Shape after:** each counts at most `MARKER_COUNT_CAP` (1000) regular files, with a new boolean
+  beside it: `markers.pub_count_capped`, `markers.auth_count_capped`, `engine.pub_markers_capped`
+  (true: that many or more). A folder that is missing or cannot be listed is still `null` in
+  `markers`. `getMediaIndexStatus()` carries the same two `…_capped` fields.
+- **Reason:** `pub/` holds one file per published record; a listing of it stopped every request.
+- **Gates:** `media_control_mode_native.test.ts`, `media_index_store.test.ts`.

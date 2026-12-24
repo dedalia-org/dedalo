@@ -261,8 +261,8 @@ describe('denied handlers are pure engine_denied refusals', () => {
 			}
 			for (const target of targets) {
 				// Since the P1 error sweep a denial is a THROW of the registered
-				// `maintenance.widget_unavailable`, whose PUBLIC sentence still names
-				// the method and points at the PHP dashboard (same bytes as before).
+				// `maintenance.widget_unavailable`, whose PUBLIC sentence names
+				// the method and the reason, and nothing after it (RDA-1297).
 				let thrown: unknown;
 				try {
 					await target({}, DUMMY);
@@ -273,7 +273,7 @@ describe('denied handlers are pure engine_denied refusals', () => {
 				const error = thrown as DedaloError;
 				expect(error.code, `${key} denied code`).toBe('maintenance.widget_unavailable');
 				expect(error.publicMessage, `${key} denied message`).toMatch(
-					/^Error\. '.+' is not runnable on this engine: .+\. Run it from the PHP maintenance dashboard\.$/,
+					/^Error\. '.+' is not runnable on this engine: (?!.*dashboard).+[^.]\.$/,
 				);
 			}
 		}

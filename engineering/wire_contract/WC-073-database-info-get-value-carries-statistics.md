@@ -41,3 +41,10 @@
   `engineering/TRIPWIRES.md`. The pure verdict is pinned by
   `test/unit/database_statistics_health.test.ts` (thresholds, the reset
   signature, alarm-clears-after-ANALYZE, dedup/cap of `worst`).
+
+## Addendum 2026-12-24 — `detail` names the bounded repair (RDA-1245)
+
+- The Detection paragraph above no longer holds: `detail` ended with 'Run "Analyze database"',
+  the whole-database `VACUUM ANALYZE` that WC-074 says not to use here. It now names
+  "Repair table statistics" (`analyze_statistics`). Text only; no shape change.
+- **Gate:** `database_statistics_health.test.ts` (`detail` carries that label, never the other).

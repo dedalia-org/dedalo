@@ -84,11 +84,12 @@ describe('closed-by-design boundary (explicit engine_denied refusals)', () => {
 				dispatchWidgetRequest(ROOT as never, { model: widget, action: method }, {}),
 			);
 			expect(error.code).toBe('maintenance.widget_unavailable');
-			// The sentence NAMES the refused method and points at the PHP dashboard
+			// The sentence NAMES the refused method and sends nobody to a retired engine (RDA-1297)
 			// (public disclosure — it reaches the admin who fired it).
 			expect(error.publicMessage).toContain(`'${widget}.${method}'`);
 			expect(error.publicMessage).toContain('is not runnable on this engine');
-			expect(error.publicMessage).toContain('PHP maintenance dashboard');
+			expect(error.publicMessage).not.toMatch(/PHP|dashboard/);
+			expect(error.publicMessage).toMatch(/engine: \S.+[^.]\.$/); // a reason follows
 		}
 	});
 

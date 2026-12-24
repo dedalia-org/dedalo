@@ -21,6 +21,8 @@
  * site reads the engine's files directly. Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
  */
 
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
 // TYPE-only: the module itself stays a dynamic import (the widget is loaded on a
 // request path and protection.ts pulls the rule generators in with it).
@@ -96,14 +98,41 @@ export function servedCopyPayload(view: ServedCopyView): Record<string, unknown>
 }
 
 /**
+ * A marker folder's files, bounded (RDA-1233): `pub/` holds one per published record.
+ * null = missing or unlistable, never 0; `capped` = that many or more.
+ */
+type MarkerCount = { count: number | null; capped: boolean };
+
+/** The marker store as the panel shows it: where it is and how many markers each folder holds. */
+function markersPayload(
+	basePath: string | null,
+	countFiles: (dir: string) => { count: number; capped: boolean } | string,
+): Record<string, unknown> {
+	const count = (folder: string): MarkerCount => {
+		const counted = basePath === null ? 'no store' : countFiles(join(basePath, folder));
+		return typeof counted === 'string' ? { count: null, capped: false } : counted;
+	};
+	const pub = count('pub');
+	const auth = count('auth');
+	return {
+		base_path: basePath,
+		base_exists: basePath !== null && existsSync(basePath),
+		pub_count: pub.count,
+		pub_count_capped: pub.capped,
+		auth_count: auth.count,
+		auth_count_capped: auth.capped,
+	};
+}
+
+/**
  * COVERAGE-EXEMPT (coverage plan §5.1; reason registered in
  * engineering/crap_coverage_exempt.json): a field-by-field projection of
  * core/media/protection.ts, whose mode resolution, rule generation and marker
  * store are gated in the media-protection suite.
  *
  * THE ONE DECISION THIS EXEMPTION HIDES, named rather than denied:
- * `countDirFiles` returns NULL — not 0 — when the path exists and is not a
- * directory, and null-vs-0 is a USER-VISIBLE difference in the panel ("unknown"
+ * `markersPayload` counts NULL — not 0 — when the folder is missing or cannot be
+ * listed, and null-vs-0 is a USER-VISIBLE difference in the panel ("unknown"
  * versus "no markers"). This is not "no decisions"; it is one decision judged
  * not worth executing the whole projection for.
  */
@@ -111,29 +140,13 @@ async function mediaControlGetValue(
 	_options: Record<string, unknown>,
 	principal: Principal,
 ): Promise<WidgetResponse> {
-	const { existsSync, readdirSync, statSync } = await import('node:fs');
-	const { join } = await import('node:path');
 	const protection = await import('../../media/protection.ts');
 
 	const mediaPath = protection.mediaRoot();
 
-	// PHP count_dir_files: null when the dir is missing, else the entry count.
-	const countDirFiles = (dir: string): number | null => {
-		try {
-			if (!statSync(dir).isDirectory()) return null;
-			return readdirSync(dir).length;
-		} catch {
-			return null;
-		}
-	};
-
-	const basePath = protection.markerStoreBase();
-	const markers = {
-		base_path: basePath,
-		base_exists: basePath !== null && existsSync(basePath),
-		pub_count: basePath !== null ? countDirFiles(join(basePath, 'pub')) : null,
-		auth_count: basePath !== null ? countDirFiles(join(basePath, 'auth')) : null,
-	};
+	const markers = markersPayload(protection.markerStoreBase(), (dir) =>
+		protection.countRegularFilesBounded(dir, protection.MARKER_COUNT_CAP),
+	);
 
 	// The generated rule files. `up_to_date` is a REAL answer now (a config-hash compare),
 	// where the shell always reported null.
@@ -156,6 +169,7 @@ async function mediaControlGetValue(
 		media_index_enabled: boolean | null;
 		media_path: string | null;
 		pub_markers: number | null;
+		pub_markers_capped: boolean;
 		databases: string[];
 		msg: string | null;
 	};
@@ -166,6 +180,7 @@ async function mediaControlGetValue(
 			media_index_enabled: status.enabled,
 			media_path: status.base,
 			pub_markers: status.pub_markers,
+			pub_markers_capped: status.pub_markers_capped,
 			databases: status.databases,
 			msg: status.enabled ? null : 'MEDIA_PATH is not configured (media index off)',
 		};
@@ -175,6 +190,7 @@ async function mediaControlGetValue(
 			media_index_enabled: null,
 			media_path: null,
 			pub_markers: null,
+			pub_markers_capped: false,
 			databases: [],
 			msg: 'Native media index is not registered (boot registration failed — see server log)',
 		};

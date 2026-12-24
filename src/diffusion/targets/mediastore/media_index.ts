@@ -110,6 +110,7 @@ import {
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
+import { countRegularFilesBounded, MARKER_COUNT_CAP } from '../../../core/media/protection.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import { reportFailureText } from '../../report_line.ts';
@@ -792,30 +793,53 @@ export async function reconcileMediaIndex(
 
 /**
  * getMediaIndexStatus (oracle get_status): lightweight inspection of the
- * marker store for the maintenance UI (media_control widget). Read-only.
+ * marker store for the maintenance UI (media_control widget). Read-only. The two marker
+ * counts stop at MARKER_COUNT_CAP and say so (`…_capped`: "the cap or more", RDA-1233):
+ * `pub/` holds one file per published record.
  */
 export async function getMediaIndexStatus(): Promise<{
 	enabled: boolean;
 	base: string | null;
 	pub_markers: number;
+	pub_markers_capped: boolean;
 	auth_markers: number;
+	auth_markers_capped: boolean;
 	databases: string[];
 }> {
 	const base = markerStoreBase();
 	if (base === null) {
-		return { enabled: false, base: null, pub_markers: 0, auth_markers: 0, databases: [] };
+		return {
+			enabled: false,
+			base: null,
+			pub_markers: 0,
+			pub_markers_capped: false,
+			auth_markers: 0,
+			auth_markers_capped: false,
+			databases: [],
+		};
 	}
 
-	const countDir = async (dir: string): Promise<number> => (await readdirOrEmpty(dir)).length;
+	const pub = await countMarkers(path.join(base, 'pub'));
+	const auth = await countMarkers(path.join(base, 'auth'));
 	const databases = await readdirOrEmpty(path.join(base, 'dbs'));
 
 	return {
 		enabled: true,
 		base,
-		pub_markers: await countDir(path.join(base, 'pub')),
-		auth_markers: await countDir(path.join(base, 'auth')),
+		pub_markers: pub.count,
+		pub_markers_capped: pub.capped,
+		auth_markers: auth.count,
+		auth_markers_capped: auth.capped,
 		databases,
 	};
+}
+
+/** The markers of `dir`, bounded: absent → 0; one that cannot be listed THROWS (never "empty"). */
+async function countMarkers(dir: string): Promise<{ count: number; capped: boolean }> {
+	const counted = countRegularFilesBounded(dir, MARKER_COUNT_CAP);
+	if (typeof counted !== 'string') return counted;
+	// the full listing is the error's own voice: an absent folder is empty, any other errno throws
+	return { count: (await readdirOrEmpty(dir)).length, capped: false };
 }
 
 export interface RebuildTarget {

@@ -22,6 +22,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
+import { MARKER_COUNT_CAP } from '../../src/core/media/protection.ts';
 import { MEDIA_INDEX_RECONCILE } from '../../src/diffusion/api/reconcile.ts';
 import {
 	applyTableState,
@@ -181,6 +182,15 @@ describe('media_index marker store (S2-31 native port)', () => {
 		expect(status.pub_markers).toBe(2);
 		expect(status.auth_markers).toBe(1);
 		expect(status.databases).toEqual(['web_db']);
+	});
+
+	test('RDA-1233: the status counts stop at the cap and say so', async () => {
+		await fs.mkdir(join(base, 'pub'), { recursive: true });
+		const names = Array.from({ length: MARKER_COUNT_CAP + 3 }, (_, i) => `test3_${i + 1}`);
+		await Promise.all(names.map((name) => fs.writeFile(join(base, 'pub', name), '')));
+		const status = await getMediaIndexStatus();
+		expect([status.pub_markers, status.pub_markers_capped]).toEqual([MARKER_COUNT_CAP, true]);
+		expect([status.auth_markers, status.auth_markers_capped]).toEqual([0, false]);
 	});
 
 	test('validateRebuildTargets: shape errors named, empty array valid', () => {
