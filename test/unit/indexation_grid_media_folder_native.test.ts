@@ -22,13 +22,19 @@
  * dropSituation). F1-F4 hand in-memory snapshots to the door.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	normalizeAdditionalPath,
 	recordFromColumns,
 	resolveAdditionalPathOverride,
 } from '../../src/core/media/ontology_path.ts';
-import { additionalPath as mediaBucketPath } from '../../src/core/media/path.ts';
+import {
+	absoluteFromRelative,
+	additionalPath as mediaBucketPath,
+} from '../../src/core/media/path.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildIndexationGrid, gridMediaBucket } from '../../src/core/section/indexation_grid.ts';
 import {
@@ -234,6 +240,18 @@ describe('F5 the whole grid: a refused folder empties ONE cell, never the grid',
 		}
 		await setFolder('/photos/1987/');
 		const [url] = (await imageCells()) as [string];
-		expect(url).toContain(`/thumb/photos/1987/${IMG}_${SECTION}_${GRID_ID}.jpg`);
+		expect(url).toEndWith(`/thumb/photos/1987/${IMG}_${SECTION}_${GRID_ID}.jpg`); // no file: bare
+
+		// With its file in place the cell carries the version token, so a replaced picture is
+		// not served from the browser's cache (RDA-1600).
+		const file = absoluteFromRelative(url.slice(config.media.webBase.length));
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, 'the thumb');
+		try {
+			const { mtimeMs, size } = statSync(file);
+			expect(await imageCells()).toEqual([`${url}?dv=${Math.trunc(mtimeMs)}-${size}`]);
+		} finally {
+			rmSync(file, { force: true });
+		}
 	});
 });

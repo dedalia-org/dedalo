@@ -214,15 +214,15 @@ describe('jobsForRecord', () => {
 	});
 });
 
-describe('jobsForUser', () => {
+describe('jobsForUserAsync', () => {
 	test('returns only the caller’s jobs', async () => {
 		const manager = new MediaJobManager({ budgets: { media: 3, maintenance: 3 } });
 		const { worker, release } = blockingWorker();
 		manager.submit('av_transcode', worker, { lane: 'media', userId: 42, target: target('404') });
 		manager.submit('av_transcode', worker, { lane: 'media', userId: 99, target: target('720') });
 
-		expect(manager.jobsForUser(42).map((job) => job.target?.quality)).toEqual(['404']);
-		expect(manager.jobsForUser(99).map((job) => job.target?.quality)).toEqual(['720']);
+		expect((await manager.jobsForUserAsync(42)).map((job) => job.target?.quality)).toEqual(['404']);
+		expect((await manager.jobsForUserAsync(99)).map((job) => job.target?.quality)).toEqual(['720']);
 		release();
 	});
 });
@@ -315,7 +315,7 @@ describe('pfile discovery across a process life', () => {
 		for (const id of others) manager.stop(id);
 	});
 
-	test('the owner lookup also sees a previous life’s pfile', () => {
+	test('the owner lookup also sees a previous life’s pfile', async () => {
 		const orphan: JobRecord = {
 			id: 'av_transcode_999999_2',
 			kind: 'av_transcode',
@@ -336,7 +336,7 @@ describe('pfile discovery across a process life', () => {
 		writeFileSync(join(scratchDir, `${orphan.id}.json`), JSON.stringify(orphan));
 
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
-		const found = manager.jobsForUser(7);
+		const found = await manager.jobsForUserAsync(7);
 		expect(found).toHaveLength(1);
 		expect(found[0]?.status).toBe('interrupted');
 	});

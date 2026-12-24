@@ -43,7 +43,10 @@
  * THE CENSUS IS TOTAL AND DERIVED, never a hand list: the reachable set is the
  * closure of relative STATIC and DYNAMIC imports over the two root tables the
  * server dispatches through — `src/core/api/dispatch.ts` (the API action table)
- * and `src/server.ts` (the HTTP route table). The dynamic edge is load-bearing:
+ * and `src/server.ts` (the HTTP route table) — and over every tool's server
+ * modules (tools/<tool>/server/**), which a request loads by a computed path no
+ * walk follows: until 2026-12-24 none of them was seen, and tool_import_files
+ * copied whole masters synchronously (RDA-1616). The dynamic edge is load-bearing:
  * without it the closure is 367 modules instead of 623 and 23 of the 41 ledgered
  * files disappear, since the heavy admin subsystems (update, install, geoip,
  * diffusion writers) are reached exactly that way.
@@ -81,13 +84,18 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REQUEST_PATH_ROOTS, reachableModules } from '../helpers/request_path_closure.ts';
-import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
+import {
+	toolServerRoots,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+} from '../helpers/write_path_corpus.ts';
 
 /** Repo root (this file lives in test/unit/). */
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 
 /** The two tables every served request enters through (the shared walker's roots). */
-const ROOT_MODULES = REQUEST_PATH_ROOTS;
+const TOOL_ROOTS = toolServerRoots();
+const ROOT_MODULES = [...REQUEST_PATH_ROOTS, ...TOOL_ROOTS];
 
 /**
  * The engine corpus the closure is MEASURED AGAINST — the shared write-path
@@ -120,6 +128,10 @@ const REACHABLE_OUTSIDE_CORPUS = [
 	// publication_host/rules.ts so the engine reads a host's envelope folders with the parser
 	// the agent judges them by (owner decision 17).
 	'publication/host_agent/src/rules/directives.ts',
+	// The site builder's error registry and its turn-error list (constants and pure functions:
+	// no I/O at all), reached from tool_sitebuilder, which translates the daemon's answers.
+	'publication/site_builder/src/drivers/turn_errors.ts',
+	'publication/site_builder/src/errors.ts',
 ];
 
 /**
@@ -314,6 +326,9 @@ const KERNEL_DOOR_FLOOR = 6;
 
 /** Floor on the derived reachable set — a closure that collapsed is not a census. */
 const REACHABLE_MODULE_FLOOR = 500;
+
+/** Tool server modules (each tool's index.ts and what stands beside it). */
+const TOOL_ROOT_FLOOR = 40;
 
 /** Floor on the total forbidden calls SEEN — a detector that stopped matching is not a scan. */
 const SCANNED_CALL_FLOOR = 60;
@@ -624,7 +639,7 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 // its legacy-variant listing moved to the one withdrawal rule (published_files.ts).
 // 16 → 15 (2026-12-22, Wave 6 Q1.6): dedalo_files.ts no longer walks inside a loop.
 // 15 → 14 (2026-12-23, RDA-068): file_ops.ts lists a record's media through recordMediaPaths.
-const WALK_CEILING_FILES = 13;
+const WALK_CEILING_FILES = 12;
 // 20 → 21: the probe above is the one new walk (its inner per-version-dir
 // listing is the same loop body).
 // 21 → 20 (2026-12-17): the rdf.ts walk above.
@@ -652,11 +667,6 @@ const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 		file: 'src/core/media/ingest/staged_name_record.ts',
 		reason:
 			'sweeps the same staging directory by mtime to drop stale display-name sidecars; bounded by that one directory',
-	},
-	{
-		file: 'src/core/media/ingest/staging_gc.ts',
-		reason:
-			"the staging garbage sweep: ages one user's upload artifacts; a maintenance pass over a directory whose size the uploader controls, not the archive",
 	},
 	{
 		file: 'src/core/media/ingest/upload.ts',
@@ -774,7 +784,7 @@ function forbiddenCallsIn(source: string, file = ''): { name: string; line: numb
 // The closure walker is shared (test/helpers/request_path_closure.ts — the
 // installer's screen-model confinement gate walks the SAME closure).
 
-const REACHABLE = reachableModules();
+const REACHABLE = reachableModules(true, ROOT_MODULES);
 
 /** file (repo-relative) -> forbidden call sites, for every offending reachable module. */
 const OFFENDERS = new Map<string, { name: string; line: number }[]>();
@@ -792,7 +802,9 @@ for (const absolute of REACHABLE) {
 }
 
 describe('sync I/O on the request path: the census is real', () => {
-	test('the reachable set is derived from BOTH root tables and is large', () => {
+	test('the reachable set is derived from BOTH root tables and every tool server, and is large', () => {
+		expect(TOOL_ROOTS.length).toBeGreaterThanOrEqual(TOOL_ROOT_FLOOR);
+		expect(TOOL_ROOTS).toContain('tools/tool_import_files/server/import_files_runner.ts');
 		expect(REACHABLE.length).toBeGreaterThanOrEqual(REACHABLE_MODULE_FLOOR);
 		for (const root of ROOT_MODULES) {
 			expect(REACHABLE).toContain(resolve(REPO_ROOT, root));
@@ -816,7 +828,7 @@ describe('sync I/O on the request path: the census is real', () => {
 		// Static-only closure: 367 modules, 23 of the ledgered files unreachable.
 		// If this ever stopped being true the census would be silently narrower
 		// than it claims, so the gate proves its own edge instead of asserting it.
-		const staticOnly = reachableModules(false);
+		const staticOnly = reachableModules(false, ROOT_MODULES);
 		expect(staticOnly.length).toBeLessThan(REACHABLE.length);
 		const staticSet = new Set(staticOnly.map((f) => f.slice(REPO_ROOT.length + 1)));
 		const dynamicOnlyOffenders = [...OFFENDERS.keys()].filter((f) => !staticSet.has(f));

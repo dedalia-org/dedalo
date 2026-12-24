@@ -31,7 +31,8 @@
  * receiver into a MARKED scratch media root (test/helpers/media_scratch_root.ts).
  * The ceiling is driven through the `maxSizeBytes` FUNCTION ARGUMENT — never a
  * wire field — so the refusal is exercised without writing gigabytes; the last
- * test proves the DEFAULT is still the configured value and not a test-sized one.
+ * test passes none, as every production caller does, over a part grown SPARSELY past the
+ * configured ceiling (RDA-1670).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -41,6 +42,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	truncateSync,
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -261,12 +263,35 @@ describe('MEDIA-03 — the ceiling is counted at the join', () => {
 		]);
 	});
 
-	test('the DEFAULT ceiling is the CONFIGURED one, not a test-sized constant', () => {
-		// The override is a function argument for gates; with none passed the
-		// ceiling must be what the catalog advertises and get_system_info
-		// publishes. The transfers above staged and joined with no override, which
-		// is only possible because that value is the 2 GiB-class configured cap.
-		expect(config.media.upload.maxSizeBytes).toBeGreaterThan(1024 * 1024);
+	test('with no override both doors apply the CONFIGURED ceiling, to the byte (RDA-1670)', async () => {
+		const max = config.media.upload.maxSizeBytes;
+		/** Two parts staged, the first grown (sparse: it costs no disk) to a total of `total`. */
+		const stagedTotal = async (uploadId: string, total: number) => {
+			const base = { keyDir: 'cap_default', uploadId, totalChunks: 3, fileName: 'x.png' };
+			for (const chunkIndex of [0, 1]) {
+				await receiveUpload(chunk({ ...base, chunkIndex }, filler(60)), USER, ROOT);
+			}
+			const upDir = uploadArtifactDir(USER, base.keyDir, uploadId, ROOT);
+			truncateSync(join(upDir, '0.part'), total - 60);
+			// the running total the receiver keeps, as if the part had arrived this big
+			const meta = join(upDir, 'meta.json');
+			const kept = JSON.parse(readFileSync(meta, 'utf8')) as { received: number };
+			expect(kept.received).toBe(120);
+			writeFileSync(meta, JSON.stringify({ ...kept, received: total }));
+			return base;
+		};
+		const receiveLast = async (uploadId: string, total: number) => {
+			const base = await stagedTotal(uploadId, total);
+			return receiveUpload(chunk({ ...base, chunkIndex: 2 }, filler(60)), USER, ROOT);
+		};
+		// CONTROL: exactly the ceiling is received (no other bound answers for it)
+		expect((await receiveLast('defaultcap0001', max - 60)).complete).toBe(false);
+		expect((await refusalOf(receiveLast('defaultcap0002', max - 59))).code).toBe('media.too_large');
+
+		const { keyDir } = await stagedTotal('defaultcap0003', max + 1);
+		const join2 = { keyDir, tmpName: 'x.png', totalChunks: 2, userId: USER, mediaRoot: ROOT };
+		const refusal = await refusalOf(joinChunkedUpload({ ...join2, uploadId: 'defaultcap0003' }));
+		expect(refusal.code).toBe('media.too_large');
 	});
 });
 

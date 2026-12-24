@@ -1059,14 +1059,14 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		// would stay green with the sweeper's call to it removed.
 		//
 		// Live: the staged file is there, so no age makes its record collectable.
-		expect(stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(0);
+		expect(await stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(0);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// Orphaned but YOUNG: still kept (a record can precede its own file).
 		rmSync(`${dir}/${tmpName}`, { force: true });
-		expect(stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, Date.now())).toBe(0);
+		expect(await stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, Date.now())).toBe(0);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// Orphaned and past the retention window: collected.
-		expect(stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(1);
+		expect(await stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(1);
 		expect(readStagedDisplayName(dir, tmpName)).toBeNull();
 	});
 

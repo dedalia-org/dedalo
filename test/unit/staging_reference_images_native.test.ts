@@ -130,12 +130,14 @@ describe('by-reference images: a bounded lifetime', () => {
 		expect(existsSync(nameRecord), 'the receiver records the display name').toBe(true);
 		age(join(dir, old), EXPIRED);
 
-		expect(stagingGcTest.sweepStagedOrphans(user, 'assistant', ROOT)).toBeGreaterThanOrEqual(1);
+		expect(await stagingGcTest.sweepStagedOrphans(user, 'assistant', ROOT)).toBeGreaterThanOrEqual(
+			1,
+		);
 		expect(existsSync(join(dir, old))).toBe(false);
 		expect(existsSync(join(dir, STAGED_THUMB_DIR, `${old}.jpg`))).toBe(false);
 		expect(existsSync(nameRecord)).toBe(false);
 		expect(existsSync(join(dir, fresh)), 'a picture inside its lifetime is kept').toBe(true);
-		stagingGcTest.sweepStagedOrphans(user, 'kd_media', ROOT);
+		await stagingGcTest.sweepStagedOrphans(user, 'kd_media', ROOT);
 		expect(existsSync(mediaPath), 'a completed media upload is never collected').toBe(true);
 	});
 

@@ -4,10 +4,12 @@
 
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { serializedSizeExceeds } from '../../src/core/concepts/scalar_bounds.ts';
 import { toFailureRecord } from '../../src/core/errors/convert.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
 import { parseArgon2Params } from '../../src/core/security/argon2_params.ts';
 import { login } from '../../src/core/security/auth.ts';
 import {
@@ -27,6 +29,7 @@ import {
 	recordFailedAttempt,
 	resetSessionStoreForTests,
 	SESSION_DB_PATH,
+	type Session,
 } from '../../src/core/security/session_store.ts';
 import {
 	activityMark,
@@ -119,13 +122,50 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(buildThrottleKey('login', 'a|b', '1.2.3.4')).toContain('a\\|b');
 	});
 
-	test('SEC7-068: upload_endpoint revalidates session after parseUploadRequest completes', () => {
+	test('SEC7-068: a session ended while the file was arriving stages nothing', async () => {
 		const srv = read('src/server.ts');
 		expect(srv).toContain('() =>\n\t\tliveSessionFromCookie(cookieHeader)');
-		const ep = read('src/core/media/ingest/upload_endpoint.ts');
-		expect(ep).toContain(
-			'const activeSession = revalidateSession === undefined ? session : revalidateSession();',
-		);
+
+		const userId = 424_068;
+		const session = { userId, csrfToken: 'csrf-68' } as Session;
+		const upload = async (keyDir: string, after: () => Session | null): Promise<Response> => {
+			const form = new FormData();
+			form.set('file_to_upload', new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])]), 'a.jpg');
+			form.set('key_dir', keyDir);
+			form.set('csrf_token', 'csrf-68');
+			const whole = new Request('http://localhost/', { method: 'POST', body: form });
+			const type = whole.headers.get('content-type') ?? '';
+			const bytes = new Uint8Array(await whole.arrayBuffer());
+			let arrived = false;
+			const body = new ReadableStream<Uint8Array>({
+				async pull(controller) {
+					await Bun.sleep(5);
+					arrived = true;
+					controller.enqueue(bytes);
+					controller.close();
+				},
+			});
+			const request = new Request('http://localhost/api/v1/upload', {
+				method: 'POST',
+				headers: { 'content-type': type },
+				body,
+			});
+			// live until the body is here, then whatever the case says
+			return handleMediaUpload(request, session, null, () => (arrived ? after() : session));
+		};
+		const staged = (keyDir: string): boolean => existsSync(stagingDir(userId, keyDir));
+		try {
+			expect((await upload('kd_ended', () => null)).status).toBe(404);
+			expect(staged('kd_ended')).toBe(false);
+			const other = { userId: userId + 1, csrfToken: 'csrf-68' } as Session;
+			expect((await upload('kd_other', () => other)).status).toBe(404);
+			expect(staged('kd_other')).toBe(false);
+			// CONTROL: the same request with a live session is stored
+			expect((await upload('kd_live', () => session)).status).toBe(200);
+			expect(staged('kd_live')).toBe(true);
+		} finally {
+			rmSync(dirname(stagingDir(userId, 'kd_live')), { recursive: true, force: true });
+		}
 	});
 
 	describe('SEC7-069 / RDA-137: a lock begins inside ONE window and runs the whole lockout', () => {
@@ -189,18 +229,8 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(u).toContain('sessionToken: context.sessionToken');
 	});
 
-	test('SEC7-071: dispatch excludes login from idempotency ledger and refuses caching bearer tokens', () => {
-		const d = read('src/core/api/dispatch.ts');
-		expect(d).toContain("if (actionKey === 'dd_utils_api:login') return null;");
-		expect(d).toContain(
-			'result.setSessionToken !== undefined || result.setMediaAuthCookie !== undefined',
-		);
-	});
-
-	test('SEC7-072: serveModelRequest sets private immutable Cache-Control on both 200 and 304', () => {
-		const ms = read('src/core/model_store/model_store.ts');
-		expect(ms).toContain('if (response.status === 200 || response.status === 304)');
-	});
+	// SEC7-071 (login and bearer tokens never kept for a replay): client_idempotency_tripwire.
+	// SEC7-072 (the 304 of a model file is private too): ai_model_store.
 
 	test('SEC7-073: serializedSizeExceeds bails early on wide containers', () => {
 		const huge = new Array(10_000).fill('x');

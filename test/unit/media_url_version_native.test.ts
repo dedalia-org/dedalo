@@ -20,7 +20,7 @@ import * as filesInfo from '../../src/core/media/files_info.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { posterframeLocation } from '../../src/core/media/path.ts';
 import { baseSvgUrl, svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
-import { versionedMediaUrl } from '../../src/core/media/url_version.ts';
+import { versionedMediaUrl, versionedMediaUrlAsync } from '../../src/core/media/url_version.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 
 const SECTION_TIPO = 'test3';
@@ -71,6 +71,13 @@ async function emitAvItem(): Promise<Record<string, unknown>> {
 	return emission.items[0] as Record<string, unknown>;
 }
 
+/** The answer of each door that stamps a media web URL, sync then async. */
+const bothDoors = async (url: string): Promise<string[]> => [
+	versionedMediaUrl(url),
+	await versionedMediaUrlAsync(url),
+];
+const twice = (url: string): string[] => [url, url];
+
 const emitPosterframeUrl = async () => (await emitAvItem()).posterframe_url;
 
 test('posterframe_url carries ?dv=<mtime ms>-<size> and changes when the file does', async () => {
@@ -99,18 +106,21 @@ test('posterframe_url carries ?dv=<mtime ms>-<size> and changes when the file do
 	utimesSync(planted, t1, t1);
 	expect(await emitPosterframeUrl()).not.toBe(second);
 
-	// the indexation grid's media cell: same token on the PHP-grammar path
+	// Both doors: the indexation grid's media cell (async) and the user's picture (sync) —
+	// same token on the PHP-grammar path.
 	const cell = `${config.media.webBase}${loc.relativePath}`;
 	const { mtimeMs: m, size: z } = statSync(planted);
-	expect(versionedMediaUrl(cell)).toBe(`${cell}?dv=${Math.trunc(m)}-${z}`);
+	expect(await bothDoors(cell)).toEqual(twice(`${cell}?dv=${Math.trunc(m)}-${z}`));
 
 	rmSync(planted);
 	expect(await emitPosterframeUrl()).toBeNull();
-	expect(versionedMediaUrl(cell)).toBe(cell); // no file → bare, as before
-	expect(versionedMediaUrl(`${config.media.webBase}/../../etc/hosts`)).toBe(
-		`${config.media.webBase}/../../etc/hosts`,
-	); // escapes the root → bare, never statted
-	expect(versionedMediaUrl('https://example.org/x.jpg')).toBe('https://example.org/x.jpg');
+	for (const bare of [
+		cell, // no file → bare, as before
+		`${config.media.webBase}/../../etc/hosts`, // escapes the root → never statted
+		'https://example.org/x.jpg',
+	]) {
+		expect(await bothDoors(bare)).toEqual(twice(bare));
+	}
 });
 
 test('a stat ERROR (ENOTDIR) is "no posterframe", not a failed read', async () => {
@@ -123,9 +133,8 @@ test('a stat ERROR (ENOTDIR) is "no posterframe", not a failed read', async () =
 	writeFileSync(createdDir, 'not-a-directory');
 	try {
 		expect(await emitPosterframeUrl()).toBeNull();
-		expect(versionedMediaUrl(`${config.media.webBase}${loc.relativePath}`)).toBe(
-			`${config.media.webBase}${loc.relativePath}`,
-		);
+		const url = `${config.media.webBase}${loc.relativePath}`;
+		expect(await bothDoors(url)).toEqual(twice(url));
 	} finally {
 		rmSync(createdDir, { force: true });
 	}

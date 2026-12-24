@@ -974,19 +974,10 @@ async function persistedJobIdsAsync(): Promise<string[]> {
 	return ids;
 }
 
-/** Async sibling of {@link pfileTouchedSince} (SEC7-139). */
+/** Whether a job's pfile was written or beaten at or after `since` (wall ms). */
 async function pfileTouchedSinceAsync(id: string, since: number): Promise<boolean> {
 	const mtimeMs = await tryStatMtimeAsync(jobFilePath(id));
 	return mtimeMs !== null && mtimeMs >= since;
-}
-
-/** Whether a job's pfile was written or beaten at or after `since` (wall ms). */
-function pfileTouchedSince(id: string, since: number): boolean {
-	try {
-		return statSync(jobFilePath(id)).mtimeMs >= since;
-	} catch {
-		return false;
-	}
 }
 
 /** Drop the listing memo — called whenever THIS process writes a pfile. */
@@ -2147,19 +2138,9 @@ export class MediaJobManager {
 	 * than eternally 'running'.
 	 *
 	 * The directory scan is bounded by the 30-day pfile retention the boot sweep
-	 * enforces. It runs on a tray load and a widget open, not per frame.
+	 * enforces. It runs on a tray load and a widget open, not per frame. Async: a request
+	 * never lists or parses it on the event loop (SEC7-139).
 	 */
-	private allKnownRecords(keep: (id: string) => boolean = () => true): JobRecord[] {
-		const records = this.seedRegistryRecords();
-		for (const id of persistedJobIds()) {
-			if (records.has(id) || !keep(id)) continue;
-			const record = this.status(id);
-			if (record !== null) records.set(record.id, record);
-		}
-		return [...records.values()];
-	}
-
-	/** Async sibling of {@link allKnownRecords} (SEC7-139: avoids sync fs on request paths). */
 	private async allKnownRecordsAsync(
 		keep: (id: string) => boolean | Promise<boolean> = () => true,
 		listedIds?: readonly string[],
@@ -2207,16 +2188,10 @@ export class MediaJobManager {
 		}
 	}
 
-	jobsForUser(userId: number, since?: number): JobRecord[] {
-		const keep = (id: string): boolean => {
-			const owner = jobIdOwner(id);
-			if (owner !== null && owner !== userId) return false;
-			return since === undefined || pfileTouchedSince(id, since);
-		};
-		return this.allKnownRecords(keep).filter((record) => record.user_id === userId);
-	}
-
-	/** Async sibling of {@link jobsForUser} (SEC7-139). */
+	/**
+	 * The user's OWN jobs, persisted ones included: a job id names its owner, a legacy one does
+	 * not, so the record's `user_id` decides. `since` leaves an older pfile unopened.
+	 */
 	async jobsForUserAsync(userId: number, since?: number): Promise<JobRecord[]> {
 		const keep = async (id: string): Promise<boolean> => {
 			const owner = jobIdOwner(id);

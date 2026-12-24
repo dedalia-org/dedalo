@@ -53,9 +53,9 @@ function refusal(error: DedaloError, requestId: string): Response {
 
 function resolveActiveUploadSession(
 	session: Session,
-	revalidateSession?: () => Session | null,
+	revalidateSession: () => Session | null,
 ): Session | null {
-	const activeSession = revalidateSession === undefined ? session : revalidateSession();
+	const activeSession = revalidateSession();
 	if (activeSession === null || activeSession.userId !== session.userId) return null;
 	return activeSession;
 }
@@ -101,13 +101,14 @@ function buildUploadFileData(
 
 /**
  * Handle a multipart upload POST. `session` is the resolved TS session (null =
- * anonymous), `csrfCandidate` the header/field token.
+ * anonymous), `csrfCandidate` the header/field token. `revalidateSession` reads the session
+ * again once the body has arrived; required, so no caller can leave the check out.
  */
 export async function handleMediaUpload(
 	request: Request,
 	session: Session | null,
 	csrfCandidate: string | null,
-	revalidateSession?: () => Session | null,
+	revalidateSession: () => Session | null,
 ): Promise<Response> {
 	// The envelope's correlation id. GENERATED here, and honestly so: this route
 	// is served ahead of the dispatch chokepoint, so no request id was minted for

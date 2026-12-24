@@ -301,7 +301,7 @@ export function registerActivityProvider(name: string, provider: ActivityProvide
  * The caller's own activity, across both systems — LIVE WORK ONLY.
  *
  * The live-only filter is load-bearing, and was measured rather than assumed: a
- * first version returned everything `jobsForUser` knows, which includes the
+ * first version returned everything `jobsForUserAsync` knows, which includes the
  * pfile mirror going back the full 30-day retention. Probed against a real
  * server it answered with a stack of long-finished `done`/`cancelled` rows, so
  * the tray would have opened announcing weeks-old history as though it were news

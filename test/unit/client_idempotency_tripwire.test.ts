@@ -2190,6 +2190,32 @@ describe('E — the same key twice makes ONE record, and both answers match', ()
 		expect(idempotencyLedgerKey(createRqo(KEY_A), ctx, 'dd_core_api:create')).not.toBeNull();
 	});
 
+	test('SEC7-071: a login is never ledgered; an answer that carries a token is never kept', async () => {
+		resetIdempotencyLedgerForTests();
+		const ctx = context();
+		expect(idempotencyLedgerKey(createRqo(KEY_A), ctx, 'dd_utils_api:login')).toBeNull();
+		expect(idempotencyLedgerKey(createRqo(KEY_A), ctx, 'dd_core_api:create')).not.toBeNull();
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('dd_core_api is not registered');
+		const original = table.create;
+		const resendWith = async (key: string, token: Partial<ApiResult>): Promise<unknown> => {
+			table.create = async () =>
+				({ status: 200, body: ok(1, { requestId: 'token' }), ...token }) as ApiResult;
+			expect((await dispatchCreate(key)).status).toBe(200);
+			return codeOf(await dispatchReplay(key, ledgerGenerationForTests()));
+		};
+		try {
+			const refused = 'idempotency.replay_unavailable';
+			expect(await resendWith(KEY_A, { setSessionToken: 'fresh' })).toBe(refused);
+			expect(await resendWith(KEY_P, { setMediaAuthCookie: 'fresh' } as never)).toBe(refused);
+			// CONTROL: an answer with no token is replayed
+			expect(await resendWith(KEY_Q, {})).toBeUndefined();
+		} finally {
+			table.create = original as never;
+			resetIdempotencyLedgerForTests();
+		}
+	}, 60000);
+
 	test('an UNAUTHENTICATED request is never ledgered (the enumerated exclusion)', async () => {
 		const anon = { ...context(), session: null } as ApiRequestContext;
 		expect(idempotencyLedgerKey(createRqo(KEY_A), anon, 'dd_core_api:create')).toBeNull();

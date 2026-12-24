@@ -313,7 +313,8 @@ function resolveTarget(rawExpr: string, source: string, depth = 0, at = source.l
 	// `new URL(<rel>, <this document / module>)`.
 	const url = /^new\s+URL\s*\((.*)\)$/s.exec(expr);
 	if (url !== null) {
-		const args = splitTopLevel(url[1] as string, ',') ?? [url[1] as string];
+		const list = (url[1] as string).trimEnd().replace(/,$/, ''); // a trailing comma
+		const args = splitTopLevel(list, ',') ?? [list];
 		const target = resolveTarget(args[0] as string, source, depth + 1, at);
 		const base = (args[1] ?? '').trim();
 		if (target === 'remote') return 'remote';
@@ -407,6 +408,17 @@ function worst(a: Verdict, b: Verdict): Verdict {
 	if (a === 'remote' || b === 'remote') return 'remote';
 	if (a === 'undecided' || b === 'undecided') return 'undecided';
 	return 'same-origin';
+}
+
+/** Every value `code` (comments stripped) assigns to `wasmPaths`: at least one, all of this origin. */
+function pinsWasmLocally(code: string): boolean {
+	const values = [...code.matchAll(/\bwasmPaths\b(?:['"]\])?\s*=(?!=)([^;]+)/g)];
+	return (
+		values.length > 0 &&
+		values.every(
+			(match) => resolveTarget(match[1] as string, code, 0, match.index) === 'same-origin',
+		)
+	);
 }
 
 /** One site the resolver found. */
@@ -857,16 +869,17 @@ describe('no remote code: the client and tools load code only from this install'
 					/\bimport\b[^;]*\bfrom\s*['"`][^'"`]*transformers(\.min)?\.js['"`]/.test(source);
 				if (!importsTransformers) continue;
 				importers++;
-				if (!/wasmPaths\s*=/.test(source)) {
+				const code = stripComments(source);
+				if (!pinsWasmLocally(code)) {
 					offenders.push(
-						`${rel}: imports transformers.js but never sets env.backends.onnx.wasm.wasmPaths → onnxruntime WASM falls back to the CDN`,
+						`${rel}: imports transformers.js but does not set env.backends.onnx.wasm.wasmPaths to a path of this origin → onnxruntime WASM comes from a CDN`,
 					);
 				}
 				// And the MODEL comes from the install's model store: without remoteHost
 				// transformers.js fetches huggingface.co; pointed anywhere else (the
 				// tools tree's `./models/`, until P2-5-residue 2026-09-04) the weights
 				// live outside the store's digest/pin/session door.
-				if (!MODEL_STORE_HOST.test(source)) {
+				if (!MODEL_STORE_HOST.test(code)) {
 					offenders.push(
 						`${rel}: imports transformers.js but env.remoteHost is not the install's model store (${'/dedalo/ai_models/'})`,
 					);
@@ -879,6 +892,28 @@ describe('no remote code: the client and tools load code only from this install'
 		},
 		SCAN_TIMEOUT_MS,
 	);
+
+	test('POSITIVE CONTROL — leg 3: the onnxruntime address is judged by its value (RDA-1635)', () => {
+		const pins = (code: string): boolean => pinsWasmLocally(stripComments(code));
+		const local =
+			"wasm.wasmPaths = new URL('/dedalo/lib/onnxruntime/dist/', self.location.origin).href;";
+		const cdn = "'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/'";
+		expect(pins(local)).toBe(true);
+		expect(pins(`const dir = '/dedalo/lib/onnxruntime/dist/';\nwasm.wasmPaths = dir;`)).toBe(true);
+		for (const remote of [
+			'env.allowLocalModels = false;', // never set: the library's own default is the CDN
+			`wasm.wasmPaths = ${cdn};`,
+			`const dir = ${cdn};\nwasm.wasmPaths = dir;`,
+			`wasm.wasmPaths = new URL(${cdn}, self.location.origin).href;`,
+			`wasm.wasmPaths = { wasm: ${cdn} };`,
+			'wasm.wasmPaths = options.wasm_path;', // an address nobody can read here
+			`// ${local}`,
+			`${local}\nwasm.wasmPaths = ${cdn};`, // the last one wins
+			`${local}\nwasm['wasmPaths'] = ${cdn};`,
+		]) {
+			expect(pins(remote), remote).toBe(false);
+		}
+	});
 
 	test('POSITIVE CONTROL — leg 3: the model-store spelling is the one the three runtimes use, and the tools-tree one is not', () => {
 		expect(

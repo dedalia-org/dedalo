@@ -234,7 +234,7 @@ test('a submit ARMS the beat: a live pfile is refreshed with no hand tick', asyn
 });
 
 describe('activity reads are bounded by owner and recency; terminal pfiles pruned at runtime (RCY-294)', () => {
-	test('N foreign-owner and stale legacy pfiles cost ZERO parses for a user read', () => {
+	test('N foreign-owner and stale legacy pfiles cost ZERO parses for a user read', async () => {
 		const planted: string[] = [];
 		for (let n = 0; n < 40; n += 1) {
 			planted.push(plantPfile(`test_kind_u999_other_${n + 1}`, { user_id: 999 }, 1000));
@@ -242,9 +242,9 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 		}
 		const mine = plantPfile('test_kind_u7_mine_1', { user_id: 7 }, 1000);
 		const m = new MediaJobManager({ instanceId: 'reader', lockHeartbeatMs: 0, pfileBeatMs: 0 });
-		const reads = spyOn(fs, 'readFileSync');
+		const reads = spyOn(fsAsync, 'readFile');
 		try {
-			const jobs = m.jobsForUser(7, Date.now() - 5 * 60_000);
+			const jobs = await m.jobsForUserAsync(7, Date.now() - 5 * 60_000);
 			const pfileReads = reads.mock.calls.filter(([path]) => String(path).startsWith(PROCESSES));
 			const readPaths = pfileReads.map(([path]) => String(path));
 			// none of the 80 other-owner / stale legacy pfiles was opened; the user's was

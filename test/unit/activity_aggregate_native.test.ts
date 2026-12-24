@@ -25,7 +25,7 @@ import {
 	DIFFUSION_STATUS,
 	isLiveActivity,
 } from '../../src/core/api/activity.ts';
-import type { JobRecord } from '../../src/core/media/jobs.ts';
+import { type JobRecord, mediaJobs } from '../../src/core/media/jobs.ts';
 import { markProcessesDir } from '../helpers/test_media_root.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -34,7 +34,7 @@ const REPO_ROOT = join(import.meta.dir, '..', '..');
  * THE USER IDS ARE PART OF THE FIXTURE, NOT DECORATION.
  *
  * `collectActivity` reads TWO sources for the media half, and only one of them
- * is the scratch directory this file builds: `mediaJobs.jobsForUser` unions the
+ * is the scratch directory this file builds: `mediaJobs.jobsForUserAsync` unions the
  * pfile mirror with the IN-PROCESS `mediaJobs` registry, which is a module-level
  * singleton shared by every test file in the same bun process. Repointing
  * DEDALO_MEDIA_PROCESSES_DIR isolates the mirror; it cannot isolate the
@@ -74,6 +74,8 @@ const REPO_ROOT = join(import.meta.dir, '..', '..');
  */
 const USER_RECENT_CASE = 424271;
 const USER_WINDOW_CASE = 424272;
+const USER_OWNER_CASE = 424273;
+const USER_OTHER_CASE = 424274;
 
 /** A media job record shaped like the ones the manager produces. */
 function mediaRecord(overrides: Partial<JobRecord> = {}): JobRecord {
@@ -178,9 +180,46 @@ describe('collectActivity: live PLUS recently finished', () => {
 		}
 	});
 
+	test('a user sees their own jobs only: running ones and job files, legacy names included', async () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dd-activity-owner-'));
+		const previous = process.env.DEDALO_MEDIA_PROCESSES_DIR;
+		process.env.DEDALO_MEDIA_PROCESSES_DIR = markProcessesDir(scratch);
+		let release = (): void => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			const users = [USER_OWNER_CASE, USER_OTHER_CASE];
+			const expected = new Map<number, string[]>();
+			for (const [n, userId] of users.entries()) {
+				const live = mediaJobs.submit('av_transcode', () => held, { lane: 'media', userId });
+				// a legacy id names no owner: only the record inside says whose it is
+				const planted = [`av_transcode_u${String(userId)}_9_1`, `av_transcode_99999${String(n)}_7`];
+				for (const id of planted) {
+					const own = { id, owner_pid: 999999, finishedAtWall: Date.now() - 1000 };
+					const record = { ...mediaRecord({ status: 'done', user_id: userId }), ...own };
+					writeFileSync(join(scratch, `${id}.json`), JSON.stringify(record));
+				}
+				expected.set(userId, [live.id, ...planted].sort());
+			}
+			// past the 1 s memo of the directory listing
+			await Bun.sleep(1100);
+			for (const userId of users) {
+				const seen = (await collectActivity(userId)).map((row) => row.job_id);
+				expect(seen.sort()).toEqual(expected.get(userId) ?? []);
+			}
+		} finally {
+			release();
+			await Bun.sleep(20);
+			if (previous === undefined) delete process.env.DEDALO_MEDIA_PROCESSES_DIR;
+			else process.env.DEDALO_MEDIA_PROCESSES_DIR = previous;
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
 	test('a job that finished LONG ago is not reported', async () => {
 		// MEASURED DEFECT (2026-08-12, found by probing a real server): the first
-		// version returned everything jobsForUser knows, which includes the pfile
+		// version returned everything jobsForUserAsync knows, which includes the pfile
 		// mirror back to the full 30-day retention — so the tray opened announcing
 		// weeks-old `done`/`cancelled` rows as news. That is the invisibility bug
 		// inverted, and no UI test would have caught it on a clean machine.

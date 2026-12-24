@@ -2144,8 +2144,7 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		await seedHost(host, [bravo, alpha, charlie]);
 		const tm = await hostTm(host);
 		const jobsBefore = new Set(
-			mediaJobs
-				.jobsForUser(USER_ID)
+			(await mediaJobs.jobsForUserAsync(USER_ID))
 				.filter((job) => job.kind === DECLARED_ORDER_JOB_KIND)
 				.map((job) => job.id),
 		);
@@ -2174,9 +2173,9 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 			);
 		});
 		expect(outcome).toBe('returned');
-		const job = mediaJobs
-			.jobsForUser(USER_ID)
-			.find((entry) => entry.kind === DECLARED_ORDER_JOB_KIND && !jobsBefore.has(entry.id));
+		const job = (await mediaJobs.jobsForUserAsync(USER_ID)).find(
+			(entry) => entry.kind === DECLARED_ORDER_JOB_KIND && !jobsBefore.has(entry.id),
+		);
 		expect(job, 'no background job was handed the sweep').toBeDefined();
 		// the lock is released: the job finishes the sweep
 		for (let waited = 0; waited < 60000; waited += 100) {

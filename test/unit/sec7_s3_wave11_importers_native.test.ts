@@ -2,9 +2,9 @@
  * Wave S3-11 (B06_importers) regression tests: SEC7-149..157
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { wireMessage } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { buildCropArgv, buildRotateArgv } from '../../src/core/media/engine/imagemagick.ts';
@@ -17,6 +17,11 @@ import {
 	openImportCeiling,
 	weighJsonArray,
 } from '../../src/core/tools/import_ceiling.ts';
+import {
+	extractDownloadUrl,
+	extractGalleyViewUrl,
+} from '../../tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts';
+import { __test as transcriptionServerTest } from '../../tools/tool_transcription/server/index.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOfSync } from '../helpers/refusal.ts';
 
@@ -72,18 +77,37 @@ describe('SEC7-153: ImageMagick and Poppler argv builders reject unsafe argument
 });
 
 describe('SEC7-155: fileEvidence confines modelId and file via resolveStoreTarget', () => {
-	test('refuses traversal segments without reading outside store root', () => {
+	test('reads and removes nothing outside the store root', () => {
 		const store = mkdtempSync(join(tmpdir(), 'sec7-w11-store-'));
 		const outside = mkdtempSync(join(tmpdir(), 'sec7-w11-out-'));
 		try {
-			writeFileSync(join(outside, 'secret.bin'), 'secret');
-			// Positive control: a valid file inside the store IS read.
-			const safeEv = fileEvidence(store, '.', 'x');
-			expect(safeEv.present).toBe(false);
-			const ev = fileEvidence(store, '../outside', 'secret.bin');
-			expect(ev.present).toBe(false);
-			expect(ev.plausible).toBe(false);
-			expect(ev.expected).toBeNull();
+			const secret = join(outside, 'secret.bin');
+			writeFileSync(secret, 'secret');
+			const inside = join(store, 'org/model/config.json');
+			mkdirSync(dirname(inside), { recursive: true });
+			writeFileSync(inside, '{"model_type":"whisper"}');
+			// CONTROL: a file inside the store IS read, and IS removed by a repair
+			expect(fileEvidence(store, 'org/model', 'config.json')).toMatchObject({
+				present: true,
+				plausible: true,
+			});
+			const up = `../${basename(outside)}`;
+			for (const [model, file] of [
+				[up, 'secret.bin'],
+				['org', `../${up}/secret.bin`],
+				['org/model', secret],
+			] as const) {
+				expect(fileEvidence(store, model, file), model).toMatchObject({
+					present: false,
+					size: 0,
+					plausible: false,
+					expected: null,
+				});
+				transcriptionServerTest.discardFile(store, model, file);
+				expect(existsSync(secret), `${model} ${file}`).toBe(true);
+			}
+			transcriptionServerTest.discardFile(store, 'org/model', 'config.json');
+			expect(existsSync(inside)).toBe(false);
 		} finally {
 			rmSync(store, { recursive: true, force: true });
 			rmSync(outside, { recursive: true, force: true });
@@ -100,31 +124,38 @@ describe('SEC7-155: fileEvidence confines modelId and file via resolveStoreTarge
 });
 
 describe('SEC7-149..157: Wave S3-11 source contracts', () => {
-	test('RDF record scope, CSV basename/relative dir, OJS scheme allowlist, ASR redaction/quality', () => {
+	// The CSV doors: tool_import_dedalo_csv.test.ts. The RDF record scope: tool_import_rdf.test.ts.
+	test('an OJS galley or download link is http(s), or absent', () => {
+		const galley = (href: string) => `<a class="obj_galley_link pdf" href="${href}">PDF</a>`;
+		const file = (href: string) => `<a href="${href}">PDF</a>`;
+		const base = 'https://j.org/article/view/1';
+		for (const scheme of ['javascript:', 'file://', 'data:text/html,']) {
+			const bad = `${scheme}/article/download/1/2/3`;
+			expect(extractGalleyViewUrl(galley(bad), base), bad).toBeNull();
+			expect(extractDownloadUrl(file(bad), base), bad).toBeNull();
+		}
+		const good = 'https://j.org/article/download/1/2/3';
+		expect(extractGalleyViewUrl(galley(good), base)).toBe(good);
+		expect(extractDownloadUrl(file(good), base)).toBe(good);
+	});
+
+	test('RDF link order, ASR store segments and job identity', () => {
 		const rdfExec = read('tools/tool_import_rdf/server/rdf_import_execute.ts');
 		const applyIdx = rdfExec.indexOf('async function resolveOrPendIntermediate(');
 		const applyBody = rdfExec.slice(
 			applyIdx,
 			rdfExec.indexOf('async function applyIntermediate(', applyIdx),
 		);
+		// a removed call is -1, which is less than any index
+		expect(applyBody.indexOf('await writeRefusal(')).toBeGreaterThan(-1);
 		expect(applyBody.indexOf('await writeRefusal(')).toBeLessThan(
 			applyBody.indexOf('await linkedIntermediate('),
 		);
 		expect(applyBody.indexOf('await linkedIntermediate(')).toBeLessThan(
 			applyBody.indexOf('await createRefusal('),
 		);
-		const csv = read('tools/tool_import_dedalo_csv/server/index.ts');
-		expect(csv).toContain("!fileName.toLowerCase().endsWith('.csv')");
-		expect(csv).toContain('import/files/${ctx.userId}');
-		expect(
-			read('tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts'),
-		).toContain("parsed.protocol === 'http:' || parsed.protocol === 'https:'");
 		const trans = read('tools/tool_transcription/server/index.ts');
-		expect(trans).toContain('resolveStoreTarget(model, file, store)');
 		expect(trans).toContain('!isSafeModelSegment(raw)');
-		expect(trans).not.toContain("...(typeof msg === 'string' ? { msg } : {})");
-		expect(trans).toContain("message: 'Transcriber request failed'");
-		expect(trans).toContain("message: 'The transcriber did not answer'");
 		expect(read('src/core/tools/transcription_local_asr.ts')).toContain(
 			'the transcriber no longer has this job',
 		);

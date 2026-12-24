@@ -290,7 +290,7 @@ describe('RCX-297: long_process_stream is a dev probe — refused outside dev mo
 	test('dev mode OFF: refused with maintenance.dev_mode_required, NO job submitted', async () => {
 		setDevMode(false);
 		const { mediaJobs } = await import('../../src/core/media/jobs.ts');
-		const before = mediaJobs.jobsForUser(-424242).length;
+		const before = (await mediaJobs.jobsForUserAsync(-424242)).length;
 		const action = widget.apiActions?.long_process_stream;
 		expect(action).toBeDefined();
 		let caught: unknown = null;
@@ -301,6 +301,6 @@ describe('RCX-297: long_process_stream is a dev probe — refused outside dev mo
 		}
 		expect(isDedaloError(caught)).toBe(true);
 		expect((caught as { code: string }).code).toBe('maintenance.dev_mode_required');
-		expect(mediaJobs.jobsForUser(-424242).length).toBe(before);
+		expect((await mediaJobs.jobsForUserAsync(-424242)).length).toBe(before);
 	});
 });

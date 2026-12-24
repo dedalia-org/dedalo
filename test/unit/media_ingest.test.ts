@@ -10,7 +10,7 @@
 // The census entry that remains for this file is a FALSE POSITIVE: the token is
 // `libx264`, the ffmpeg H.264 encoder, not a tipo. `libx` is not an install TLD.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	chmodSync,
 	existsSync,
@@ -22,6 +22,7 @@ import {
 } from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { AUDIO_TR_QUALITY, mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { untouchedPathOf } from '../../src/core/concepts/untouched_path.ts';
 import { updateMatrixKeysData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { resolveAvBuildSource } from '../../src/core/media/av_versions.ts';
@@ -1028,13 +1029,18 @@ describe('a replaced av original', () => {
 		Math.round(Number((await probeStreams(path))?.streams?.[0]?.duration));
 	const at = (id: MediaIdentity, quality: string, extension: string, opts = pathOpts): string =>
 		buildMediaLocation(av, id, quality, extension, opts).absolutePath;
-	async function upload(id: MediaIdentity, extension: string, seconds: number) {
+	async function upload(
+		id: MediaIdentity,
+		extension: string,
+		seconds: number,
+		opts: typeof pathOpts = pathOpts,
+	) {
 		const tmpName = `rda_${id.sectionId}.${extension}`;
 		await clip(`${stagingDir(USER_ID, 'kdav', ROOT)}/${tmpName}`, seconds);
 		return processUploadedFile({
 			spec: av,
 			identity: id,
-			pathOpts,
+			pathOpts: opts,
 			userId: USER_ID,
 			keyDir: 'kdav',
 			tmpName,
@@ -1090,7 +1096,7 @@ describe('a replaced av original', () => {
 			await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, async () => {
 				const interpreted = await uploadTracks(986, ['spa', 'eng', 'fra']);
 				expect(interpreted.notices).toEqual([
-					'Pistas de audio en un idioma distinto al de la primera, no mezcladas en las versiones web y conservadas en el archivo original: 2.',
+					'Pistas de audio en un idioma distinto del primero declarado, no mezcladas en las versiones web y conservadas en el archivo original: 2.',
 				]);
 				expect(interpreted.derivativeErrors).toEqual([]);
 				expect((await uploadTracks(987, ['spa', 'und', 'spa'])).notices).toEqual([]);
@@ -1105,6 +1111,7 @@ describe('a replaced av original', () => {
 	test('one original per record, except where the rendition coexists by rule (pdf)', () => {
 		const pdf = mustGet(mediaTypeOf('component_pdf'), 'component_pdf spec');
 		const survivorsOf = (spec: typeof av, sectionId: number, before: string, next: string) => {
+			const stated = withCurrentOriginal(pathOpts, { original_normalized_name: `x.${before}` });
 			const id: MediaIdentity = { ...avIdentity, sectionId };
 			const place = (extension: string) =>
 				buildMediaLocation(spec, id, spec.originalQuality, extension, pathOpts).absolutePath;
@@ -1114,12 +1121,14 @@ describe('a replaced av original', () => {
 			mkdirSync(dir, { recursive: true });
 			writeFileSync(`${dir}/one.${next}`, 'new');
 			const staged = { userId: USER_ID, keyDir: 'kdone', tmpName: `one.${next}`, extension: next };
-			addFile({ spec, identity: id, pathOpts, ...staged });
+			addFile({ spec, identity: id, pathOpts: stated, ...staged });
 			return [before, next].filter((extension) => existsSync(place(extension)));
 		};
 		expect(survivorsOf(image, 83, 'tif', 'jpg')).toEqual(['jpg']);
 		expect(survivorsOf(image, 84, 'jpg', 'tif')).toEqual(['tif']);
 		expect(survivorsOf(pdf, 85, 'doc', 'pdf')).toEqual(['doc', 'pdf']);
+		// RDA-1742: a type taken off the accepted uploads, that only the record still names
+		expect(survivorsOf(image, 89, 'rawx', 'jpg')).toEqual(['jpg']);
 	});
 
 	test('the tool context states the current original from the stored record', async () => {
@@ -1136,6 +1145,27 @@ describe('a replaced av original', () => {
 		});
 		expect(ctx.pathOpts.currentOriginalExtension).toBe('mov');
 	});
+
+	test.if(HAVE_FFMPEG)(
+		'a previous original of a type no longer accepted is replaced like any other (RDA-1742)',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 8101 };
+			await clip(at(id, '720', av.defaultExtension), 1);
+			const old = at(id, av.originalQuality, 'rawx');
+			mkdirSync(old.slice(0, old.lastIndexOf('/')), { recursive: true });
+			writeFileSync(old, 'previous recording');
+			const untouched = untouchedPathOf(old); // its pre-conform copy, whole
+			writeFileSync(untouched, 'previous recording');
+			const stated = withCurrentOriginal(pathOpts, { original_normalized_name: 'x.rawx' });
+			const result = await upload(id, 'mp4', 1, stated);
+			mustGet(result.releaseBuildClaim, 'claim release')();
+			expect(existsSync(at(id, av.originalQuality, 'mp4'))).toBe(true);
+			expect(existsSync(old)).toBe(false);
+			expect(existsSync(untouched)).toBe(false);
+			expect(existsSync(at(id, '720', av.defaultExtension))).toBe(false);
+			expect(result.notices.join(' ')).toContain('720');
+		},
+	);
 
 	test.if(HAVE_FFMPEG)(
 		'the new original retires the old one and every version built from it',
@@ -1238,6 +1268,40 @@ describe('a replaced av original', () => {
 				expect(second.startTranscode).not.toBeNull();
 			} finally {
 				chmodSync(folder, 0o700);
+			}
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'RDA-1577: audio tracks that cannot be read are reported; the new original is indexed and converted',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 90 };
+			const realSpawn = Bun.spawn;
+			let refused = 0;
+			const spawn = spyOn(Bun, 'spawn').mockImplementation(((
+				argv: string[],
+				options: Parameters<typeof Bun.spawn>[1],
+			) => {
+				// the first question is the upload's own; the posterframe asks again
+				if (argv.includes('-codecs') && refused === 0) {
+					refused++;
+					throw new Error('spawn refused');
+				}
+				return realSpawn(argv, options);
+			}) as typeof Bun.spawn);
+			try {
+				const uploaded = await upload(id, 'mov', 1);
+				mustGet(uploaded.releaseBuildClaim, 'claim release')();
+				expect(refused).toBe(1); // CONTROL: the step did fail
+				expect(uploaded.derivativeErrors).toHaveLength(1);
+				expect(uploaded.derivativeErrors[0]).toContain('reading the audio tracks');
+				expect(uploaded.filesInfo.map((entry) => `${entry.quality}.${entry.extension}`)).toContain(
+					`${av.originalQuality}.mov`,
+				);
+				expect(uploaded.startTranscode).not.toBeNull();
+			} finally {
+				spawn.mockRestore();
 			}
 		},
 		60_000,
