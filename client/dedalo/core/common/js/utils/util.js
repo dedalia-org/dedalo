@@ -289,6 +289,9 @@ export function load_style(src) {
 
 			element.addEventListener('error', function() {
 				pending_styles.delete(src);
+				// Remove the FAILED tag, as load_script does: left in the document, the
+				// "already loaded" check above would answer every later attempt with it.
+				element.remove();
 				reject(src);
 			});
 
@@ -1014,9 +1017,11 @@ export function broadcast_record_save(type, instance) {
 *    beforeunload and the child died before it could report);
 *  - once RECORD_SAVE_CLOSE_SETTLE_MS after an 'unloading' report while a save
 *    is in flight (the child reloads or navigates mid-save and stays open);
+*  - after a 'failed' that ends the last save in flight, when a run was held back
+*    by it (an earlier save WAS stored, RDA-1315);
 *  - once RECORD_SAVE_CLOSE_SETTLE_MS after a run whose on_blur resolved false
 *    (common.refresh refused: another refresh was still building).
-* The timer never runs on_blur while a save is in flight (its 'saved' re-arms
+* The timer never runs on_blur while a save is in flight (its report re-arms
 * it), and runs never overlap: common.refresh drops a call while the previous
 * one is still building, so a run asked for during an in-flight on_blur (when
 * on_blur returns its promise) is re-run once that one settles. Any run also
@@ -1039,6 +1044,7 @@ const watch_window_saves = function(new_window, target, on_blur) {
 	let poll		= null
 	let running		= null // in-flight on_blur promise
 	let dirty		= false // a run was asked for while one was in flight
+	let owed		= false // a due run was held back by a save in flight
 	let retried		= false // the one retry after a refused (false) run is spent
 
 	const run = function(e) {
@@ -1046,6 +1052,7 @@ const watch_window_saves = function(new_window, target, on_blur) {
 			dirty = true
 			return
 		}
+		owed = false
 		// a save-driven run already refreshed: the focus fallback is redundant
 		focus_used = true
 		try {
@@ -1080,6 +1087,8 @@ const watch_window_saves = function(new_window, target, on_blur) {
 			timer = null
 			if (pending===0) {
 				run(e)
+			}else{
+				owed = true
 			}
 		}, delay)
 	}
@@ -1136,6 +1145,9 @@ const watch_window_saves = function(new_window, target, on_blur) {
 			pending++
 		}else if (message.type==='failed') {
 			pending = Math.max(0, pending - 1)
+			if (owed && pending===0) {
+				schedule(e, RECORD_SAVE_DEBOUNCE_MS)
+			}
 		}else if (message.type==='saved') {
 			pending = Math.max(0, pending - 1)
 			schedule(e, RECORD_SAVE_DEBOUNCE_MS)

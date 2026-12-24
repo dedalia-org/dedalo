@@ -22,7 +22,9 @@
  *  H. focus while a save is in flight does NOT refresh: the 'saved' drives it;
  *  I. runs never overlap: a run asked for while on_blur's promise is pending
  *     re-runs once it settles (common.refresh drops a concurrent call);
- *  J. a 'failed' closes the 'saving': focus refreshes again.
+ *  J. a 'failed' closes the 'saving': focus refreshes again;
+ *  N. a refresh held back by a save in flight is not lost when that save fails.
+ *  S. (same module) a stylesheet that failed to load can be asked for again.
  *
  * HARNESS. util.js REAL; ui.js / instances.js masked; window.open and the
  * window listener registry are stubs. No DB, no browser.
@@ -48,6 +50,7 @@ else {
 
 	type UtilModule = {
 		open_window: (options: Record<string, unknown>) => unknown;
+		load_style: (src: string) => Promise<string>;
 		broadcast_record_save: (type: string, instance: Record<string, unknown>) => void;
 	};
 
@@ -283,6 +286,28 @@ else {
 			close(child);
 		});
 
+		test('N. a stored save whose refresh was held back by one then refused still refreshes', async () => {
+			const [child, calls] = open('win_n');
+			child_says('saving', child);
+			child_says('saved', child);
+			await Bun.sleep(SETTLE);
+			expect(calls.n).toBe(1); // the focus fallback is spent
+			child_says('saving', child);
+			child_says('saving', child);
+			child_says('saved', child);
+			await Bun.sleep(SETTLE);
+			expect(calls.n).toBe(1); // held back: a save is in flight
+			child_says('failed', child);
+			await Bun.sleep(SETTLE);
+			expect(calls.n).toBe(2);
+			// a refused save with nothing held back asks for nothing
+			child_says('saving', child);
+			child_says('failed', child);
+			await Bun.sleep(SETTLE);
+			expect(calls.n).toBe(2);
+			close(child);
+		});
+
 		test('K. child unloads mid-save (reload, stays open) → settled refresh, later saves not blocked', async () => {
 			const [child, calls] = open('record_view_test3_1');
 			child_says('saving', child);
@@ -354,6 +379,45 @@ else {
 	});
 
 	describe('broadcast_record_save', () => {
+		test('S. a stylesheet that failed once is requested again, never answered "already loaded"', async () => {
+			type Link = { href?: string; fire: Record<string, () => void>; remove: () => void };
+			const head: Link[] = [];
+			const saved_document = globals.document;
+			globals.document = {
+				getElementsByTagName: () =>
+					head.map((el) => ({ getAttribute: (_name: string) => el.href ?? null })),
+				createElement: () => {
+					const link: Link & { addEventListener: (type: string, fn: () => void) => void } = {
+						fire: {},
+						addEventListener: (type, fn) => {
+							link.fire[type] = fn;
+						},
+						remove: () => void head.splice(head.indexOf(link), 1),
+					};
+					return link;
+				},
+				head: { appendChild: (el: Link) => head.push(el) },
+			};
+			try {
+				const URL = '/dedalo/tools/x.css';
+				const ask = (outcome: 'load' | 'error') => {
+					const answer = util.load_style(URL).then(
+						() => 'loaded',
+						() => 'failed',
+					);
+					head.at(-1)?.fire[outcome]?.();
+					return answer;
+				};
+				expect(await ask('error')).toBe('failed');
+				expect(await ask('error')).toBe('failed');
+				expect(head).toHaveLength(0);
+				expect(await ask('load')).toBe('loaded');
+				expect(head).toHaveLength(1);
+			} finally {
+				globals.document = saved_document;
+			}
+		});
+
 		test('reports the unload once per page (pagehide → unloading)', () => {
 			const got: unknown[] = [];
 			const w = globals.window as Record<string, unknown>;
