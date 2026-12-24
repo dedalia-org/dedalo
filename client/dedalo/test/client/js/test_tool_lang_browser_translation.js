@@ -813,17 +813,17 @@ describe('TOOL_LANG BROWSER TRANSLATION — every Dédalo mark accounted for (A1
 	);
 	const ONE_BLOCK = [{ text: 'Hello.', placeholders: [], restore_map: {}, prefix: '', suffix: '', sep: '' }];
 
-	/** Every message the real worker posts for one options message, within `wait` ms. */
+	/** Every message the real worker posts for one run, within `wait` ms; its run_id (RDA-919) is taken off, any other stays. */
 	const real_worker_messages = (options, wait = 1500) =>
 		new Promise((resolve) => {
 			const live = new REAL_WORKER(WORKER_URL, { type: 'module' });
 			const got = [];
 			live.onmessage = (event) => got.push(event.data);
 			live.onerror = (event) => got.push({ onerror: event.message || String(event) });
-			live.postMessage({ options });
+			live.postMessage({ run_id: 7, options });
 			setTimeout(() => {
 				live.terminate();
-				resolve(got);
+				resolve(got.map(({ run_id, ...message }) => (run_id === 7 ? message : { run_id, ...message })));
 			}, wait);
 		});
 

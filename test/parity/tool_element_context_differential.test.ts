@@ -198,6 +198,7 @@ describe.if(hasPhpCredentials())(
 						'translation_review_needed',
 						'translation_saved_with_warnings',
 						'translation_degenerate',
+						'source_empty',
 						'marks_unplaced',
 						'marks_invented',
 						'marks_repositioned',
