@@ -324,6 +324,24 @@ describe('fapolicyd_gate', () => {
 		).not.toMatch(/trust|perm=any/);
 	});
 
+	test('a staged release: the cache names its tree, so two runs of one release hold the SAME text (RDA-1722)', () => {
+		// Each run stages the release in a directory of its own; naming it would refuse the second run.
+		const rules = dir('rules');
+		const texts = ['run.1.aaaaaa', 'run.2.bbbbbb'].map((name) => {
+			const staged = join(cache, 'release', 'f'.repeat(64), 'tree', name);
+			mkdirSync(staged, { recursive: true });
+			const run = lib(
+				`${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${staged}' Darwin; cat '${join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`)}'`,
+				`${fakeSystemctl(true).bin}:/usr/bin:/bin`,
+			);
+			expect(run.code, run.stderr).toBe(0);
+			return run.stdout;
+		});
+		const real = lib(`cd '${cache}' && pwd -P`).stdout.trim();
+		expect(texts[0]).toContain(`allow perm=open dir=${real}/bun/ : dir=${real}/\n`);
+		expect(texts[0]).toBe(texts[1] as string);
+	});
+
 	test('a file already holding the same text is not rewritten and fapolicyd not restarted for it', () => {
 		const rules = dir('rules');
 		const fake = fakeSystemctl(true);
@@ -1980,7 +1998,7 @@ ${before}${answer}
 			}
 		}
 		const COMMAND_START =
-			'(?:^|[(;&|]\\s*|\\$\\(\\s*|\\bexec\\s+|\\bstart_installer\\s+|\\s--\\s+|\\benv\\s+-i\\s+"\\$@"\\s+)(?:[A-Za-z_]\\w*=(?:"[^"]*"|[^\\s;&|()$"]+)\\s+)*';
+			'(?:^|[(;&|]\\s*|\\$\\(\\s*|\\bexec\\s+|\\bstart_installer\\s+|\\s--\\s+|\\s-c\\s+"\\$OWNER_ENV_READER"\\s+sh\\s+)(?:[A-Za-z_]\\w*=(?:"[^"]*"|[^\\s;&|()$"]+)\\s+)*';
 		const runs = code.flatMap((line) => {
 			const found = new RegExp(
 				`${COMMAND_START}(?:${ref(namesAt(line.at))}|${BUN_PATH})\\s+[^\\s|&;<>)]`,

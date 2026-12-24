@@ -10,6 +10,8 @@ dependencies as the checkout's owner. That install inherited root's whole enviro
 including any secret exported in the shell it was started from. It now runs under
 `env -i` and receives a fixed `PATH`, the owner's own `HOME`, the locale, the colour
 switches, the proxy variables and a CA bundle, and nothing else.
+The values, a proxy's password among them, are never on a command line that other accounts
+of the host can read.
 
 A `node_modules` left half-filled by an interrupted install was taken as complete, and the
 installer then failed on a missing module. The bootstrap now runs the frozen dependency

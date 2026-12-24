@@ -108,6 +108,14 @@ function zipPath(ctx: HostPlanCtx): string {
 	return `${cacheDir(ctx)}/${bunAsset(ctx)}`;
 }
 
+/**
+ * Where a download is written until it is whole (RDA-1560): `zipCached` trusts any
+ * non-empty file at `zipPath`, so an interrupted one must never sit there.
+ */
+function zipPartPath(ctx: HostPlanCtx): string {
+	return `${zipPath(ctx)}.part`;
+}
+
 /** Where the pinned Bun release zip is published (GitHub answers it with a redirect to its asset host). */
 function bunReleaseUrl(ctx: HostPlanCtx): string {
 	return `https://github.com/oven-sh/bun/releases/download/bun-v${pinOf(ctx)}/${bunAsset(ctx)}`;
@@ -140,7 +148,7 @@ function bunFetchHop(ctx: HostPlanCtx, hop: DownloadHop): ExecCommand {
 			'--tlsv1.2',
 			...curlDownloadHopArgs(hop),
 			'-o',
-			zipPath(ctx),
+			zipPartPath(ctx),
 			hop.url.href,
 		],
 		`download Bun ${pinOf(ctx)} (${bunAsset(ctx)}) from ${hop.url.host}`,
@@ -191,6 +199,7 @@ export async function downloadBunZip(
 			},
 			vet,
 		);
+		if (ctx.fs.exists(zipPartPath(ctx))) ctx.fs.rename(zipPartPath(ctx), zipPath(ctx));
 	} catch (error) {
 		if (!isSsrfRefusal(error)) throw error;
 		// The guard's own text names the address (log-only): the sentence names its REASON

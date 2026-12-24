@@ -91,7 +91,7 @@ import {
 	hostPlanRefusals,
 	hostResumeSecrets,
 } from '../../src/core/install/host/host_executor.ts';
-import { hostReview, hostTable } from '../../src/core/install/host/host_table.ts';
+import { hostReview, hostTable, stepDigest } from '../../src/core/install/host/host_table.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { osRowById, supportedOsList } from '../../src/core/install/host/os_support.ts';
 import { sitePath } from '../../src/core/install/host/production/common.ts';
@@ -414,6 +414,31 @@ describe('RCZ-284/302: the superuser SQL is shown, frozen and checked', () => {
 		expect(commandsDigest([escalated], ctx.row, ctx.paths)).not.toBe(
 			commandsDigest([first], ctx.row, ctx.paths),
 		);
+	});
+	test('a resume from the same release, staged in another directory, runs the commands the run showed (RDA-1722)', () => {
+		// install.sh stage_release: each run extracts the release into tree/run.<pid>.<random>.
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_resume_stage_'));
+		try {
+			const frozen = (sha: string, run: string) => {
+				const tree = join(root, 'release', sha.repeat(64), 'tree');
+				mkdirSync(tree, { recursive: true });
+				symlinkSync(REPO_ROOT, join(tree, run));
+				const staged = productionPlanCtx(UBUNTU_NGINX_LE, join(tree, run));
+				const { host_runtime } = hostTable(() => ({ ...staged, bunPin: BUN_PIN }));
+				expect(
+					host_runtime
+						.commands(staged)
+						.map((command) => commandText(command, staged.row, staged.paths))
+						.join('\n'),
+				).toContain(`/tree/${run} `);
+				return stepDigest(host_runtime, staged);
+			};
+			const shown = frozen('a', 'run.812.Xy12Zq');
+			expect(frozen('a', 'run.99013.bbbbbb')).toBe(shown);
+			expect(frozen('b', 'run.812.Xy12Zq'), 'another release is another command').not.toBe(shown);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 	test("the read-only allow-list excuses no statement but the probes' own", () => {
 		const psqlSuper = `/usr/sbin/runuser -u postgres -- ${PG}/psql`;

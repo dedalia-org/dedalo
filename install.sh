@@ -28,7 +28,8 @@
 #      (taken from its publication, never from the archive); a --release or a
 #      --release-sha256 given EMPTY (a pasted "$URL" / "$SHA" left unset) is
 #      refused, never read as "no release" (RCX-078). Its member names are checked (relative, no `..`), then
-#      it is extracted into a private stage. Release FIRST: the Bun pin and the
+#      it is extracted into a private stage of this run's own (another run of the
+#      same release keeps its tree: RDA-1722). Release FIRST: the Bun pin and the
 #      hash table below come from the verified release, never from elsewhere;
 #   3. BUN AT THE RELEASE'S PIN (.bun-version): the zip of this host's asset is
 #      checked against the hash table COMMITTED in the release (.bun-sha256,
@@ -96,6 +97,14 @@ TABLE_PIN_RE='^# bun-v[0-9]+\.[0-9]+\.[0-9]+$'
 TABLE_SIGNED_BY_RE='^# signed-by: [0-9A-F]{40}$'
 SHA256_RE='^[0-9a-f]{64}$'
 ROOT_CACHE=/var/lib/dedalo-install
+# Every download is bounded in TIME as well as size (RDA-1560): a mirror or a proxy that accepts and
+# then stalls ends the run with a sentence, never holds it silently. FETCH_CONNECT_S bounds TCP + TLS,
+# each fetch has its own total — the host agent's values (Bun's zip: ~40 MB at ~200 kbit/s), and four
+# times its zip's for a whole release. The pinned sha256 gates whatever arrives.
+FETCH_CONNECT_S=30
+BUN_ZIP_MAX_S=1800
+BUN_SUMS_MAX_S=60
+RELEASE_MAX_S=7200
 # The files that make a directory a Dédalo tree this bootstrap can start.
 TREE_FILES='scripts/install.ts .bun-version .bun-sha256 package.json bun.lock'
 # The production route's systems (<ID>:<VERSION_ID or its major>) and their words — the
@@ -269,12 +278,55 @@ private_dir() {
 	chmod 0700 "$1" || die "cannot make $1 private"
 }
 
-# fetch <https url> <file> <max bytes>: https only, redirects included.
+# ── what ONE run owns in the shared cache (RDA-1722) ──
+# Several runs share the cache: two instances of one release, a --plan beside an install. What a run
+# USES while it lives — the release's tree, the unpacked Bun — is therefore its own directory, never
+# a fixed path a second run would empty under it. It is named <kind>.<pid>.<rest>: the pid is this
+# shell's, and the installer's for its whole life (start_installer execs, or waits for it).
+
+# own_dir <parent> <kind>: a new private directory of this run's (its path).
+own_dir() {
+	mktemp -d "$1/$2.$$.XXXXXX" || die "cannot create a directory in $1"
+}
+
+# own_part <file>: this run's temporary name beside <file> — written whole, then renamed over it, so
+# no run ever reads (or trusts: obtain_bun_zip) a file another one is still writing or left half-way.
+own_part() {
+	echo "${1%/*}/part.$$.${1##*/}"
+}
+
+# sweep_ended_runs <dir>: removes what runs that ENDED left in <dir>. Kept: a name no run gave, a run
+# whose process is alive, and a tree a Docker or trial install was made from — its compose files and
+# its record live in it.
+sweep_ended_runs() {
+	for _left in "$1"/run.* "$1"/unpack.* "$1"/part.*; do
+		_pid=${_left##*/}
+		_pid=${_pid#*.}
+		_pid=${_pid%%.*}
+		case "$_pid" in '' | *[!0-9]*) continue ;; esac
+		if kill -0 "$_pid" 2>/dev/null; then continue; fi
+		if [ -e "$_left/.dedalo-install" ] || [ -e "$_left/.dedalo.env" ]; then continue; fi
+		rm -rf "$_left" || say "install.sh: could not remove $_left, left by a run that ended"
+	done
+}
+
+# fetch <https url> <file> <max bytes> <max seconds>: THE one download door — https only, redirects
+# included; bounded in size and time. <file> appears only once the whole transfer succeeded.
 fetch() {
 	case "$1" in https://*) ;; *) die "refusing a non-https download: $1" ;; esac
 	require_tool curl "to download $1"
-	curl -fsSL --proto =https --proto-redir =https --tlsv1.2 --max-filesize "$3" -o "$2" "$1" \
-		|| die "download failed: $1"
+	_part=$(own_part "$2")
+	_rc=0
+	curl -fsSL --proto =https --proto-redir =https --tlsv1.2 --max-filesize "$3" \
+		--connect-timeout "$FETCH_CONNECT_S" --max-time "$4" -o "$_part" "$1" || _rc=$?
+	if [ "$_rc" -eq 0 ]; then
+		mv -f "$_part" "$2" || die "cannot write $2"
+		return 0
+	fi
+	rm -f "$_part"
+	[ "$_rc" -ne 28 ] \
+		|| die "download failed: $1 timed out (no connection within ${FETCH_CONNECT_S} s, or not complete within $4 s) — run it again, or bring the file yourself: --release <file>, --offline-bun <bun zip>, or --mirror <https base url> for Bun"
+	die "download failed: $1 (curl exit $_rc)"
 }
 
 # ── the release ───────────────────────────────────────────────────────────────
@@ -335,7 +387,8 @@ tree_root() {
 	echo "$_found"
 }
 
-# stage_release <file|https-url> <sha256> <cache>: the verified, extracted tree's path.
+# stage_release <file|https-url> <sha256> <cache>: the verified, extracted tree's path — this run's
+# own (own_dir): another run of the same release keeps the tree its installer reads (RDA-1722).
 stage_release() {
 	[ -n "$2" ] \
 		|| die '--release needs --release-sha256 <the sha256 the release was published with> (64 hex digits)'
@@ -347,24 +400,33 @@ stage_release() {
 	private_dir "$3/release"
 	_stage=$3/release/$2
 	private_dir "$_stage"
-	_archive=$_stage/release.$_kind
+	private_dir "$_stage/tree"
+	sweep_ended_runs "$_stage"
+	sweep_ended_runs "$_stage/tree"
+	_work=$(own_dir "$_stage" unpack) || exit 3
+	_archive=$_work/release.$_kind
 	case "$1" in
-		https://*) fetch "$1" "$_archive" 2000000000 ;;
+		https://*) fetch "$1" "$_archive" 2000000000 "$RELEASE_MAX_S" ;;
 		*) cp "$1" "$_archive" || die "cannot read $1" ;;
 	esac
 	_got=$(sha_of "$_archive") || exit 3
 	[ "$_got" = "$2" ] || {
-		rm -f "$_archive"
+		rm -rf "$_work"
 		die "the release archive has sha256 $_got, not $2: refused (nothing was extracted)"
 	}
-	list_members "$_kind" "$_archive" "$_stage/members"
-	member_names_ok "$_stage/members" || die 'the release archive names a member outside itself: refused'
-	rm -rf "$_stage/tree"
-	private_dir "$_stage/tree"
-	extract_members "$_kind" "$_archive" "$_stage/tree"
+	list_members "$_kind" "$_archive" "$_work/members"
+	member_names_ok "$_work/members" || die 'the release archive names a member outside itself: refused'
+	private_dir "$_work/tree"
+	extract_members "$_kind" "$_archive" "$_work/tree"
 	# The archive's modes and the umask never leave a group/other-writable member.
-	chmod -R go-w "$_stage/tree" || die "cannot make $_stage/tree root's alone"
-	tree_root "$_stage/tree"
+	chmod -R go-w "$_work/tree" || die "cannot make $_work/tree root's alone"
+	_unpacked=$(tree_root "$_work/tree") || exit 3
+	# This run's own tree, <sha256>/tree/<one dir>: the shape every release's stage judge accepts
+	# (refresh_units_verb.ts isStageShape) — an older release may be staged by this file.
+	_own=$_stage/tree/run.${_work##*/unpack.}
+	mv "$_unpacked" "$_own" || die "cannot create $_own"
+	rm -rf "$_work"
+	echo "$_own"
 }
 
 # read_pin <tree>: the one x.y.z line of .bun-version.
@@ -416,7 +478,10 @@ verify_bun_zip() {
 obtain_bun_zip() {
 	_zip=$1/$2.zip
 	if [ -n "$OFFLINE_BUN" ]; then
-		cp "$OFFLINE_BUN" "$_zip" || die "cannot copy $OFFLINE_BUN"
+		_part=$(own_part "$_zip")
+		if ! cp "$OFFLINE_BUN" "$_part" || ! mv -f "$_part" "$_zip"; then
+			die "cannot copy $OFFLINE_BUN"
+		fi
 		[ -n "$OFFLINE_SUMS" ] || { echo -; return 0; }
 		cp "$OFFLINE_SUMS" "$1/SHASUMS256.txt" || die "cannot copy $OFFLINE_SUMS"
 		echo "$1/SHASUMS256.txt"
@@ -427,8 +492,8 @@ obtain_bun_zip() {
 		return 0
 	fi
 	_base=${MIRROR:-$BUN_RELEASE_BASE}
-	fetch "$_base/bun-v$3/$2.zip" "$_zip" 200000000
-	fetch "$_base/bun-v$3/SHASUMS256.txt" "$1/SHASUMS256.txt" 1000000
+	fetch "$_base/bun-v$3/$2.zip" "$_zip" 200000000 "$BUN_ZIP_MAX_S"
+	fetch "$_base/bun-v$3/SHASUMS256.txt" "$1/SHASUMS256.txt" 1000000 "$BUN_SUMS_MAX_S"
 	echo "$1/SHASUMS256.txt"
 }
 
@@ -447,10 +512,12 @@ unpack_bun() {
 provide_bun() {
 	_dir=$4/bun/$2
 	private_dir "$_dir"
+	sweep_ended_runs "$_dir"
 	_sums=$(obtain_bun_zip "$_dir" "$3" "$2") || exit 3
 	verify_bun_zip "$_dir/$3.zip" "$_sums" "$3" "$2" "${5:-$1/.bun-sha256}"
-	unpack_bun "$_dir/$3.zip" "$3" "$_dir/run" "$2"
-	echo "$_dir/run/bun"
+	_own=$(own_dir "$_dir" run) || exit 3
+	unpack_bun "$_dir/$3.zip" "$3" "$_own" "$2"
+	echo "$_own/bun"
 }
 
 # tree_owner_uid <dir>: the uid that owns it (GNU stat, else BSD stat).
@@ -470,13 +537,18 @@ deps_user() {
 }
 
 # shared_bun <bun> <cache> <pin>: a root-owned 0755 copy of the verified Bun another account
-# can RUN (the verified cache is root's alone, 0700) — never one it can replace.
+# can RUN (the verified cache is root's alone, 0700) — never one it can replace. Renamed into place:
+# another run's install may be running the copy that is there.
 shared_bun() {
 	mkdir -p "$2/bun-shared/$3" || die "cannot create $2/bun-shared/$3"
 	chmod 0755 "$2/bun-shared" "$2/bun-shared/$3" || die "cannot set the mode of $2/bun-shared"
-	cp "$1" "$2/bun-shared/$3/bun" || die "cannot copy Bun to $2/bun-shared/$3"
-	chmod 0755 "$2/bun-shared/$3/bun" || die "cannot make $2/bun-shared/$3/bun executable"
-	echo "$2/bun-shared/$3/bun"
+	sweep_ended_runs "$2/bun-shared/$3"
+	_shared=$2/bun-shared/$3/bun
+	_part=$(own_part "$_shared")
+	cp "$1" "$_part" || die "cannot copy Bun to $2/bun-shared/$3"
+	chmod 0755 "$_part" || die "cannot make $_part executable"
+	mv -f "$_part" "$_shared" || die "cannot create $_shared"
+	echo "$_shared"
 }
 
 # show_owner_output <log>: the output of a command run as another account (install_deps), shown
@@ -507,6 +579,8 @@ show_owner_output() {
 # `env -i` with a fixed PATH, the owner's own HOME (its package cache, where the fapolicyd
 # rule file expects it) and only the names in OWNER_ENV_NAMES that are set: the plain mode's
 # colour switches, the locale, and what a host needs to REACH the registry (proxy, CA bundle).
+# Their VALUES reach it on its standard input, never on a command line (RDA-1076): a proxy URL
+# may carry a password, and setsid and runuser wait with their arguments for every account to read.
 install_deps() {
 	say 'Installing the installer'"'"'s dependencies (bun install --frozen-lockfile --production)…'
 	_as=$(deps_user "$2" "$3" "$5") || exit 3
@@ -517,7 +591,8 @@ install_deps() {
 		[ -n "$_home" ] || die "$_as has no home directory in the account database — Bun keeps its package cache there"
 		_run=$(shared_bun "$1" "$4" "$6") || exit 3
 		say "  as $_as (the owner of $2: root never writes in it; its output follows when it ends)"
-		_log=$4/deps-install.log
+		sweep_ended_runs "$4"
+		_log=$(own_part "$4/deps-install.log")
 		rm -f "$_log"
 		_rc=0
 		owner_bun_install "$2" "$_as" "$_home" "$_run" </dev/null >"$_log" 2>&1 || _rc=$?
@@ -542,22 +617,43 @@ install_deps() {
 OWNER_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 OWNER_ENV_NAMES='LANG LC_ALL NO_COLOR FORCE_COLOR http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS'
 
+# What the owner's `env -i` shell runs: each line of its standard input is one NAME=value to export,
+# then the command it was given takes its place, reading nothing.
+OWNER_ENV_READER=$(
+	cat <<'READER'
+while IFS= read -r _line; do [ -z "$_line" ] || export "$_line"; done; exec "$@" </dev/null
+READER
+)
+
+# owner_env_lines: NAME=value, one line per name of OWNER_ENV_NAMES that is set. The names are this
+# file's literals, so the eval reads a variable — never runs a value. A value of several lines is
+# none of these (a locale, a URL, a path): it is left out, never read as a second name.
+owner_env_lines() {
+	_ob_set='' _ob_value=''
+	for _ob_name in $OWNER_ENV_NAMES; do
+		eval "_ob_set=\${$_ob_name+1}"
+		[ -n "$_ob_set" ] || continue
+		eval "_ob_value=\$$_ob_name"
+		case "$_ob_value" in
+			*"
+"*) say "  $_ob_name holds a line break: not passed to the install" ;;
+			*) printf '%s=%s\n' "$_ob_name" "$_ob_value" ;;
+		esac
+	done
+}
+
 # owner_bun_install <tree> <account> <home> <bun>: the install in <tree> as <account>, in a new
-# session (RCX-088), under `env -i` with the allowlist ("$@": PATH, HOME, then each name of
-# OWNER_ENV_NAMES that is set). The names are this file's literals, so the eval reads a
-# variable — never runs a value.
+# session (RCX-088), under `env -i` with PATH, HOME and the allowlist (owner_env_lines, on its
+# standard input: OWNER_ENV_READER).
 owner_bun_install() {
 	_ob_tree=$1
 	_ob_as=$2
 	_ob_run=$4
-	set -- PATH="$OWNER_PATH" HOME="$3"
-	_ob_set='' _ob_value=''
-	for _ob_name in $OWNER_ENV_NAMES; do
-		eval "_ob_set=\${$_ob_name+1}"
-		[ -z "$_ob_set" ] || { eval "_ob_value=\$$_ob_name"; set -- "$@" "$_ob_name=$_ob_value"; }
-	done
+	_ob_env=$(owner_env_lines)
 	# SEC7-207: close inherited lock descriptors (fds 3-9) before running the owner's bun install.
-	(cd "$_ob_tree" && setsid -w runuser -u "$_ob_as" -- env -i "$@" "$_ob_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"} 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-)
+	(cd "$_ob_tree" && setsid -w runuser -u "$_ob_as" -- env -i PATH="$OWNER_PATH" HOME="$3" /bin/sh -c "$OWNER_ENV_READER" sh "$_ob_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"} 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-) <<EOF
+$_ob_env
+EOF
 }
 
 # deps_failed: the dependency install failed — named as fapolicyd when it is running (its denial
@@ -830,7 +926,12 @@ fapolicyd_gate() {
 	_tree=$(rule_dir "$3") || exit 3
 	_runtimes="$_cache/bun $_cache/bun-shared"
 	for _runtime in $_runtimes; do root_only_dir "$_runtime"; done
-	_trees="$_tree $_cache"
+	# A staged release lies under the cache, in a directory of this run's own: the cache's rule covers
+	# it, and two runs of one release keep the SAME text (RDA-1722: naming it would refuse the second).
+	case "$_tree" in
+		"$_cache"/*) _trees=$_cache ;;
+		*) _trees="$_tree $_cache" ;;
+	esac
 	_owner=$(deps_user "$3" "$1" "$4") || exit 3
 	if [ -n "$_owner" ]; then
 		_home=$(getent passwd "$_owner" | cut -d: -f6) || true

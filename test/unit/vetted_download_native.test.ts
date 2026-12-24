@@ -17,11 +17,20 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { HostCtx } from '../../src/core/install/host/contract.ts';
+import { hostFs } from '../../src/core/install/host/fs.ts';
 import { osRowById } from '../../src/core/install/host/os_support.ts';
 import { downloadBunZip } from '../../src/core/install/host/production/runtime.ts';
 import type { RunRequest, RunResult } from '../../src/core/install/host/runner.ts';
@@ -338,6 +347,10 @@ describe('downloadModel: a refused hop fails the file and says why', () => {
 
 describe('host_runtime: the Bun zip download vets GitHub’s redirect before curl dials it', () => {
 	const PIN = '1.4.3';
+	const roots: string[] = [];
+	afterAll(() => {
+		for (const root of roots) rmSync(root, { recursive: true, force: true });
+	});
 	const lookup = tableLookup({
 		'github.com': '140.82.112.3',
 		'release-assets.githubusercontent.com': '185.199.108.133',
@@ -349,15 +362,27 @@ describe('host_runtime: the Bun zip download vets GitHub’s redirect before cur
 	function scriptedCtx(answerCurl: (argv: readonly string[]) => RunResult): {
 		ctx: HostCtx;
 		curls: string[][];
+		/** The cached files, as the host root holds them. */
+		cached: () => string[];
 	} {
 		const curls: string[][] = [];
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_vetted_bunzip_'));
+		roots.push(root);
+		const cache = join(root, 'var/lib/dedalo-install/bun', PIN);
+		mkdirSync(cache, { recursive: true });
 		const runner = {
 			run: async (request: RunRequest): Promise<RunResult> => {
 				if (request.argv.some((arg) => arg.endsWith('/test'))) {
 					return { exitCode: 1, stdout: '', stderr: '', timedOut: false }; // not cached
 				}
 				curls.push([...request.argv]);
-				return answerCurl(request.argv);
+				const answer = answerCurl(request.argv);
+				// curl writes what arrived — all of it, or the part before the connection broke.
+				if (answer.exitCode !== 47) {
+					const out = request.argv[request.argv.indexOf('-o') + 1] as string;
+					writeFileSync(join(root, out), answer.exitCode === 0 ? 'whole' : 'half');
+				}
+				return answer;
 			},
 		};
 		const ctx = {
@@ -366,8 +391,9 @@ describe('host_runtime: the Bun zip download vets GitHub’s redirect before cur
 			facts: { arch: 'x86_64', avx2: true },
 			secrets: {},
 			runner,
+			fs: hostFs(root),
 		} as unknown as HostCtx;
-		return { ctx, curls };
+		return { ctx, curls, cached: () => readdirSync(cache) };
 	}
 
 	const redirected = (to: string): RunResult => ({
@@ -403,5 +429,21 @@ describe('host_runtime: the Bun zip download vets GitHub’s redirect before cur
 			expect(argv?.split(' '), 'curl URL globbing must be off (-g)').toContain('-g');
 			expect(argv).toContain('--proto =https');
 		}
+	});
+
+	test('a download that broke off never takes the cached name, which a later run would trust (RDA-1560)', async () => {
+		const answer = (exitCode: number) => (): RunResult => ({
+			exitCode,
+			stdout: '200 ',
+			stderr: '',
+			timedOut: false,
+		});
+		const broken = scriptedCtx(answer(18));
+		await expect(downloadBunZip(broken.ctx, vet)).rejects.toBeDefined();
+		expect(broken.curls).toHaveLength(1);
+		expect(broken.cached()).not.toContain('bun-linux-x64.zip');
+		const whole = scriptedCtx(answer(0));
+		await downloadBunZip(whole.ctx, vet);
+		expect(whole.cached()).toEqual(['bun-linux-x64.zip']);
 	});
 });

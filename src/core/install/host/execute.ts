@@ -246,11 +246,22 @@ export function commandText(command: HostCommand, row: OsRow, identity: ServiceI
 	return `remove ${command.path}`;
 }
 
-/** The digest of a command list (what host_preflight freezes, what a resume compares). */
+/**
+ * A run's own copy of a staged release: `<sha256>/tree/run.<pid>.<random>` (install.sh
+ * stage_release). The directory is another one in every run, the release is the same.
+ */
+const RUN_STAGE_DIR = /(\/release\/[0-9a-f]{64}\/tree)\/run\.[0-9]+\.[A-Za-z0-9]+/g;
+
+/**
+ * The digest of a command list (what host_preflight freezes, what a resume compares). The
+ * run's own stage directory is not part of it: a resume is another run, so it extracts the
+ * same release elsewhere (RDA-1722). The release's sha256 stays in it.
+ */
 export function commandsDigest(
 	commands: readonly HostCommand[],
 	row: OsRow,
 	identity: ServiceIdentity,
 ): string {
-	return sha256Text(commands.map((command) => commandText(command, row, identity)).join('\n'));
+	const text = commands.map((command) => commandText(command, row, identity)).join('\n');
+	return sha256Text(text.replace(RUN_STAGE_DIR, '$1'));
 }
