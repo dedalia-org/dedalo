@@ -163,6 +163,55 @@ const UNWRITTEN_LINES: ReadonlyMap<unknown, string> = new Map([
 	['locked', 'the record stayed locked past the lock timeout'],
 ]);
 
+/** What `update_cache` answers: ONE shape, whatever the run did (RDA-1305). */
+interface UpdateCacheResult {
+	summary: string;
+	errors: string[];
+	regenerated: number;
+	refused: number;
+	derived_skipped: string[];
+	records: number;
+	processed: number;
+	stopped: boolean;
+	bulk_process_id: number | null;
+	media_errors: number;
+	companion_errors: number;
+	media_held: number;
+	vanished: number;
+	locked: number;
+	external_refreshed: number;
+	external_withheld: number;
+	transcriptions_filled: number;
+	transcriptions_kept: number;
+	transcriptions_no_text: number;
+	transcriptions_locked: number;
+	transcription_errors: number;
+}
+
+const NOTHING_REGENERATED: Readonly<UpdateCacheResult> = {
+	summary: '',
+	errors: [],
+	regenerated: 0,
+	refused: 0,
+	derived_skipped: [],
+	records: 0,
+	processed: 0,
+	stopped: false,
+	bulk_process_id: null,
+	media_errors: 0,
+	companion_errors: 0,
+	media_held: 0,
+	vanished: 0,
+	locked: 0,
+	external_refreshed: 0,
+	external_withheld: 0,
+	transcriptions_filled: 0,
+	transcriptions_kept: 0,
+	transcriptions_no_text: 0,
+	transcriptions_locked: 0,
+	transcription_errors: 0,
+};
+
 async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	const sectionTipo = String(ctx.options.section_tipo ?? '');
 	const requested = (ctx.options.components_selection ?? []) as SelectedComponent[];
@@ -228,26 +277,13 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 			? ` ${derivedSkipped.length} derived component(s) skipped (${derivedSkipped.join(', ')}): computed, nothing stored to regenerate.`
 			: '';
 	if (regenerable.length === 0) {
-		return ok(
-			{
-				summary: `OK. Nothing to regenerate.${derivedNote}`,
-				errors: [],
-				regenerated: 0,
-				refused: 0,
-				derived_skipped: derivedSkipped,
-				records: 0,
-				processed: 0,
-				stopped: false,
-				bulk_process_id: null,
-				media_errors: 0,
-				media_held: 0,
-				vanished: 0,
-				locked: 0,
-				external_refreshed: 0,
-				external_withheld: 0,
-			},
-			{ requestId: toolRequestId(ctx) },
-		);
+		const nothing: UpdateCacheResult = {
+			...NOTHING_REGENERATED,
+			summary: `OK. Nothing to regenerate.${derivedNote}`,
+			errors: [],
+			derived_skipped: derivedSkipped,
+		};
+		return ok(nothing, { requestId: toolRequestId(ctx) });
 	}
 	// Where each selected tipo stores its data, resolved ONCE and before anything is
 	// written: an alias node that breaks its contract (WC-020) refuses the run here,
@@ -608,39 +644,37 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	// A media derivative that could not be rebuilt does NOT fail the run (the
 	// cache really was regenerated): it is payload, beside the summary the client
 	// renders from the final frame.
-	return ok(
-		{
-			summary: msg,
-			errors: reportedLines([
-				['media lines', mediaErrors],
-				['media durations not written', companionErrors],
-				['re-saves that wrote nothing', resaveErrors],
-				['external mirrors not refreshed', external.errors],
-				['targets refused by the write door', refusedTargets],
-				['transcription failures', transcriptions.errors],
-			]),
-			regenerated,
-			refused: refusedTargets.total,
-			derived_skipped: derivedSkipped,
-			records: rows.length,
-			processed,
-			stopped,
-			bulk_process_id: bulkProcessId,
-			media_errors: mediaErrors.total,
-			companion_errors: companionErrors.total,
-			media_held: mediaHeld,
-			vanished,
-			locked: lockedOut,
-			external_refreshed: external.refreshed,
-			external_withheld: external.withheld,
-			transcriptions_filled: transcriptions.written,
-			transcriptions_kept: transcriptions.kept,
-			transcriptions_no_text: transcriptions.no_text,
-			transcriptions_locked: transcriptions.locked,
-			transcription_errors: transcriptions.errors.total,
-		},
-		{ requestId: toolRequestId(ctx) },
-	);
+	const result: UpdateCacheResult = {
+		summary: msg,
+		errors: reportedLines([
+			['media lines', mediaErrors],
+			['media durations not written', companionErrors],
+			['re-saves that wrote nothing', resaveErrors],
+			['external mirrors not refreshed', external.errors],
+			['targets refused by the write door', refusedTargets],
+			['transcription failures', transcriptions.errors],
+		]),
+		regenerated,
+		refused: refusedTargets.total,
+		derived_skipped: derivedSkipped,
+		records: rows.length,
+		processed,
+		stopped,
+		bulk_process_id: bulkProcessId,
+		media_errors: mediaErrors.total,
+		companion_errors: companionErrors.total,
+		media_held: mediaHeld,
+		vanished,
+		locked: lockedOut,
+		external_refreshed: external.refreshed,
+		external_withheld: external.withheld,
+		transcriptions_filled: transcriptions.written,
+		transcriptions_kept: transcriptions.kept,
+		transcriptions_no_text: transcriptions.no_text,
+		transcriptions_locked: transcriptions.locked,
+		transcription_errors: transcriptions.errors.total,
+	};
+	return ok(result, { requestId: toolRequestId(ctx) });
 }
 
 /** The run's PDF-transcription counts (pdf_transcription.ts statuses) + failure lines. */

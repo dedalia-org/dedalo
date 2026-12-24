@@ -234,6 +234,8 @@ async function processUploaded(ctx: ToolActionContext): Promise<ToolResponse> {
 	const componentTipo = String(ctx.options.tipo ?? ctx.options.component_tipo ?? '');
 	const model = await getModelByTipo(componentTipo);
 	if (model === 'component_json') {
+		// The same refusals as a media upload (RDA-1161): it has no option to honour.
+		await readProcessOptions(ctx.options.process_options, { model, masterTier: false });
 		return processUploadedJson(ctx, componentTipo);
 	}
 	const { spec, identity, pathOpts } = await resolveMediaToolContext(ctx.options);

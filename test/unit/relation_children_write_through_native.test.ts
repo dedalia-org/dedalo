@@ -30,8 +30,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { saveComponentValue } from '../../src/ai/mcp/tools/records_write.ts';
 import { config } from '../../src/config/config.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
@@ -627,6 +627,13 @@ describe('the derived facet: no door replays a children field’s own bytes', ()
 		};
 		if (typeof data.bulk_process_id === 'number') runs.push(data.bulk_process_id);
 		expect(data.derived_skipped).toEqual([CHILDREN_TIPO]);
+		// A run that skipped everything answers every key the reference page lists (RDA-1305).
+		const page = readFileSync(
+			join(import.meta.dir, '../../docs/development/tools/reference/tool_update_cache.md'),
+			'utf8',
+		);
+		const listed = /^Response `data`: `\{ ([^}]+) \}`/m.exec(page)?.[1]?.split(', ') ?? [];
+		expect(Object.keys(data).sort()).toEqual(listed.sort());
 		expect(data.regenerated).toBe(0);
 		expect(await childIds(parent)).toEqual([child]);
 		expect(await linksOf(stranger)).toEqual([]);
