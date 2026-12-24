@@ -77,6 +77,7 @@ import {
 	presetPublicReadArm,
 	resolvePrincipal,
 } from '../src/core/security/permissions.ts';
+import { registerCliWriteHooks } from './lib/cli_write_hooks.ts';
 
 /** One ownerless row the command would share. */
 export interface ShareCandidate {
@@ -261,6 +262,7 @@ async function main(argv: readonly string[]): Promise<number> {
 		console.log('dry-run: nothing written. Re-run with --apply to share them.');
 		return 0;
 	}
+	await registerCliWriteHooks();
 	const outcomes = await applyOwnerlessShares(plan, userId);
 	for (const [c, outcome] of outcomes)
 		if (outcome !== 'shared') console.log(`  ${c.sectionTipo}/${c.sectionId}: ${outcome}`);

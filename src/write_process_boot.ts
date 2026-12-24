@@ -11,7 +11,9 @@
  *
  * THE ONE LIST for every write process: the web server (`src/server.ts`
  * startServer, awaited before serving — C2, 2026-12-13: its inline twins are
- * gone) and the stdio MCP entry (`src/ai/mcp/server.ts` `prepareStdioMcp`). The
+ * gone), the stdio MCP entry (`src/ai/mcp/server.ts` `prepareStdioMcp`) and every
+ * command that writes records (`scripts/lib/cli_write_hooks.ts`: archive restore, the
+ * observer sweep's apply…; the gate derives them from their code, RDA-1594). The
  * gate below DERIVES the write-side slots from their shape (a module binding an
  * exported door fills, booted from inside a function), requires both entry
  * functions to reach every one, and proves startServer reaches them THROUGH this

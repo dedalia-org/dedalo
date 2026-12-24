@@ -1668,6 +1668,95 @@ function reaches(
 	return false;
 }
 
+/**
+ * A module's callables plus its top-level DATA (`const DEPS = { sweep: … }`, a registry's
+ * `definition.run`): what a command's entry code can run. A top-level callable starts at its
+ * statement, so a dependency it takes as a parameter's DEFAULT counts too.
+ */
+const unitMemo = new Map<FileInfo, Unit[]>();
+type Unit = Pick<Callable, 'name' | 'start' | 'end'>;
+function unitsOf(info: FileInfo): Unit[] {
+	const hit = unitMemo.get(info);
+	if (hit !== undefined) return hit;
+	const units: Unit[] = info.callables.map((c) => ({
+		name: c.name,
+		start: info.depth[c.start] === 0 ? (info.stmt[c.start] ?? c.start) : c.start,
+		end: c.end,
+	}));
+	const names = new Set(units.map((unit) => unit.name));
+	const data = /(?<![\w$.])(?:const|let)\s+([\w$]+)\s*(?::[^=;]*)?=(?![=>])/g;
+	for (const m of info.code.matchAll(data)) {
+		const start = m.index + m[0].length;
+		const name = m[1] as string;
+		if (info.depth[m.index] === 0 && !names.has(name))
+			units.push({ name, start, end: expressionEnd(info.code, start) });
+	}
+	unitMemo.set(info, units);
+	return units;
+}
+
+/** The names some code mentions, called or passed on. An import alone runs nothing it names. */
+const mentionedIn = (code: string): Set<string> =>
+	new Set(code.replace(/^import\b(?!\s*\()[^;]*;/gm, '').match(/[\w$]+/g) ?? []);
+
+/**
+ * Does running module `entry` REACH `door` of `owner`? The whole module's code is the start,
+ * and every unit it names is followed — wider than `reaches`: a registry's definition reached
+ * as data counts, because its `run` is what the command calls.
+ */
+function moduleReaches(
+	sources: Map<string, string>,
+	entry: string,
+	owner: string,
+	door: string,
+): boolean {
+	const seen = new Set<string>();
+	const queue: { file: string; start: number; end: number }[] = [
+		{ file: entry, start: 0, end: Number.POSITIVE_INFINITY },
+	];
+	for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+		const { file, start, end } = next;
+		const raw = sources.get(file) as string;
+		const info = fileInfo(file, raw);
+		const inside = (index: number) => start <= index && index < end;
+		if (referencesIn(sources, file, owner, door).some((site) => inside(site.index))) return true;
+		const mentioned = mentionedIn(info.code.slice(start, end));
+		const follow = (target: string, name: string) => {
+			const key = `${target}#${name}`;
+			if (seen.has(key) || !sources.has(target)) return;
+			seen.add(key);
+			const units = unitsOf(fileInfo(target, sources.get(target) as string));
+			for (const unit of units)
+				if (unit.name === name || unit.name.startsWith(`${name}.`))
+					queue.push({ file: target, start: unit.start, end: unit.end });
+		};
+		for (const unit of unitsOf(info)) if (mentioned.has(unit.name)) follow(file, unit.name);
+		const { named, namespaces } = importsOf(sources, file, raw);
+		for (const [local, target] of named)
+			if (mentioned.has(local)) follow(target.file, callableOf(sources, target.file, target.name));
+		for (const [ns, target] of namespaces)
+			if (mentioned.has(ns)) for (const name of mentioned) follow(target, name);
+	}
+	return false;
+}
+
+const RECORD_EVENT = ['src/core/section_record/save_event.ts', 'fireRagRecordEvent'] as const;
+const WRITE_HOOKS = ['src/write_process_boot.ts', 'registerWriteProcessHooks'] as const;
+
+/** Every module a process starts from: the repo's scripts, and a module that runs when invoked. */
+const processEntries = (sources: Map<string, string>): string[] =>
+	[...sources]
+		.filter(([file, raw]) => /^scripts\/[^/]+\.ts$/.test(file) || /import\.meta\.main/.test(raw))
+		.map(([file]) => file);
+
+/** The processes that write records with the hooks unregistered. */
+const unregisteredWriters = (sources: Map<string, string>): string[] =>
+	processEntries(sources).filter(
+		(entry) =>
+			moduleReaches(sources, entry, ...RECORD_EVENT) &&
+			!moduleReaches(sources, entry, ...WRITE_HOOKS),
+	);
+
 describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 	/** Every OTHER boot slot, with why a write process without the web server does not need it. */
 	const NOT_WRITE_SIDE: Record<string, string> = {
@@ -1793,6 +1882,42 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				expect({ entry, key, reached }).toEqual({ entry, key, reached: true });
 			}
 	});
+
+	/** Entries whose code reaches the record event and that register nothing, with why. */
+	const NO_HOOKS: Record<string, string> = {
+		'scripts/client_test_runner.ts': 'the browser suite: writes only to the marked suite database',
+		'scripts/tool_viewport_check.ts': 'the phone suite: writes only to the marked suite database',
+		'scripts/test_db_setup.ts': 'builds the suite database, before any server of it',
+		'scripts/seed_build_child.ts': 'compiles the install seed in a scratch database',
+		'scripts/install_main.ts':
+			'a fresh installation: its index is empty, and turning semantic search on later queues every record (the rag_index reconcile)',
+		'scripts/migrate_v6_config.ts':
+			'moves tool settings into dd996 before the engine first serves the database: nothing is indexed yet',
+		'scripts/ontology_recover.ts':
+			'its apply re-projects dd_ontology, no record; and it refuses while any other connection holds the database, which the RAG queue would open',
+		'scripts/restore.ts':
+			'its post-restore plan applies counters and media markers only, no record text; a queue connection would hold the database it is about to replace',
+	};
+
+	test('every process that writes records registers the write-side hooks (RDA-1594, RDA-1613)', () => {
+		expect(unregisteredWriters(sources).sort()).toEqual(Object.keys(NO_HOOKS).sort());
+		// controls: the web server and the stdio MCP write; a report-only script does not
+		for (const entry of ['src/server.ts', 'src/ai/mcp/server.ts', 'scripts/archive.ts'])
+			expect(moduleReaches(sources, entry, ...RECORD_EVENT), entry).toBe(true);
+		expect(moduleReaches(sources, 'scripts/changelog.ts', ...RECORD_EVENT)).toBe(false);
+		// a command that drops the call is named, however its write door is handed over
+		const planted = new Map(sources);
+		for (const file of ['scripts/archive.ts', 'scripts/lib/observer_reconcile_cli.ts'])
+			planted.set(
+				file,
+				(sources.get(file) as string).replaceAll('await registerCliWriteHooks();', ''),
+			);
+		for (const entry of ['scripts/archive.ts', 'scripts/observer_reconcile.ts']) {
+			const registers = moduleReaches(planted, entry, ...WRITE_HOOKS);
+			expect({ entry, registers }).toEqual({ entry, registers: false });
+			expect(moduleReaches(planted, entry, ...RECORD_EVENT), entry).toBe(true);
+		}
+	}, 60_000);
 
 	test('POSITIVE CONTROL: every shape of a new boot slot is unclassified; data state and a load-time call in both closures are not', () => {
 		const planted = new Map(sources);

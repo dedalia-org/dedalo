@@ -7,6 +7,8 @@
  *    kernel a null scope IS the whole installation;
  *  - `--apply --budget` judges the budget on a dry run and applies only within it
  *    (RDA-198): judged on the applying sweep, the verdict came after the deletion.
+ * And one about the output: with --json, stdout holds one JSON object per line in EVERY
+ * pass, the applying one included (RDA-986); a run of two passes says which in `pass`.
  */
 
 import { readFileSync } from 'node:fs';
@@ -19,6 +21,7 @@ import {
 	reconcileObserverMirrors,
 	type ShrinkBudget,
 } from '../../src/core/section/record/observer_reconcile.ts';
+import { registerCliWriteHooks } from './cli_write_hooks.ts';
 
 const BUDGET_PATH = join(import.meta.dir, '..', '..', 'engineering', 'observer_shrink_budget.json');
 
@@ -45,7 +48,10 @@ export interface ReconcileCliDeps {
 }
 
 const realDeps: ReconcileCliDeps = {
-	sweep: (options) => reconcileObserverMirrors(options),
+	async sweep(options) {
+		if (options.apply === true) await registerCliWriteHooks();
+		return await reconcileObserverMirrors(options);
+	},
 	budget: () => JSON.parse(readFileSync(BUDGET_PATH, 'utf8')) as ShrinkBudget,
 };
 
@@ -92,7 +98,9 @@ async function sweepAndReport(
 	request: ReconcileCliRequest,
 	apply: boolean,
 	deps: ReconcileCliDeps,
+	pass?: 'census' | 'apply',
 ): Promise<SweptCensus> {
+	const say = (line: object) => console.log(JSON.stringify({ ...line, pass }));
 	const unswept: UnsweptMirror[] = [];
 	const summary = await deps.sweep({
 		apply,
@@ -100,20 +108,20 @@ async function sweepAndReport(
 		onlySection: request.onlySection,
 		onlyId: request.onlyId,
 		log: request.json ? undefined : (line) => console.log(line),
-		onRecord: request.json ? (record) => console.log(JSON.stringify(record)) : undefined,
+		onRecord: request.json ? say : undefined,
 		onUnswept: (mirror) => unswept.push(mirror),
 	});
 	// The records whose recompute THREW (RCZ-085): one JSON object each on the
 	// machine channel — the human lines that name them are suppressed there.
 	for (const failed of request.json ? summary.failedRecords : []) {
-		console.log(JSON.stringify({ ...failed, refusal: 'recompute_failed' }));
+		say({ ...failed, refusal: 'recompute_failed' });
 	}
 	for (const mirror of request.json ? unswept : []) {
-		console.log(JSON.stringify({ ...mirror, refusal: 'not_swept' }));
+		say({ ...mirror, refusal: 'not_swept' });
 	}
 	// --json owns stdout; the human summary goes to stderr so a piped census stays
 	// parseable while an operator still sees the totals.
-	const report = `${totalsLine(summary, apply)}${unsweptNote(unswept)}`;
+	const report = `${totalsLine(summary, apply, pass)}${unsweptNote(unswept)}`;
 	if (request.json) console.error(report);
 	else console.log(report);
 	return { summary, unswept };
@@ -129,34 +137,49 @@ function unsweptNote(unswept: readonly UnsweptMirror[]): string {
 	return `; NOT JUDGED: ${named.join(', ')} — fix the observer in the ontology, then run this again`;
 }
 
+type SummaryNote = (summary: ReconcileSummary, apply: boolean) => string;
+
+/**
+ * How the closing line says EACH field of the summary (RDA-1657: `reindexed` and
+ * `notHostSlots` were counted and never said, so a sweep that rewrote only ancestor indexes
+ * read as "0 drifted — 0 repaired"). Keyed by the summary's own fields: a new one does not
+ * compile until it is said here, or named as part of another field's words.
+ */
+const SUMMARY_NOTES: Record<keyof ReconcileSummary, SummaryNote | 'always said' | 'said beside'> = {
+	tuples: 'always said',
+	candidates: 'always said',
+	drifted: 'always said',
+	repaired: 'always said',
+	shrinksSkipped: 'always said',
+	reindexed: ({ reindexed }, apply) =>
+		`${reindexed} record(s) whose ancestor search index ${apply ? 'was rewritten' : 'would be rewritten'}`,
+	droppedRecords: (summary) =>
+		`DROPS: ${summary.droppedLocators} locator(s) across ${summary.droppedRecords} record(s)`,
+	droppedLocators: 'said beside',
+	degradedSeedRecords: (summary) =>
+		`${summary.degradedSeedRecords} record(s) with a DEGRADED SEED (drops withheld)`,
+	sublawRefused: (summary) =>
+		`${summary.sublawRefused} tuple(s) REFUSED (external value law refused — not swept)`,
+	bigResultRefused: (summary) =>
+		`${summary.bigResultRefused} record(s) at the >2000-reference FREEZE (computed, not written)`,
+	notHostSlots: (summary) =>
+		`${summary.notHostSlots} stored slot(s) on sections that do not declare the observer (left untouched)`,
+	recomputeFailed: (summary) =>
+		`${summary.recomputeFailed} record(s) whose recompute THREW — not reconciled: ${failedRecordsSentence(summary.failedRecords, 10)}`,
+	failedRecords: 'said beside',
+};
+
 /** The closing line: the counts that are always said, then each non-zero one. */
-function totalsLine(summary: ReconcileSummary, apply: boolean): string {
+function totalsLine(summary: ReconcileSummary, apply: boolean, pass?: 'census' | 'apply'): string {
+	const advice = pass === 'census' ? 'judged before anything is written' : 'pass --apply to repair';
 	const outcome = apply
 		? ` — ${summary.repaired} repaired, ${summary.shrinksSkipped} shrink(s) held`
-		: ' — dry-run, pass --apply to repair';
-	const notes: [number, string][] = [
-		[
-			summary.droppedRecords,
-			`DROPS: ${summary.droppedLocators} locator(s) across ${summary.droppedRecords} record(s)`,
-		],
-		[
-			summary.degradedSeedRecords,
-			`${summary.degradedSeedRecords} record(s) with a DEGRADED SEED (drops withheld)`,
-		],
-		[
-			summary.sublawRefused,
-			`${summary.sublawRefused} tuple(s) REFUSED (external value law refused — not swept)`,
-		],
-		[
-			summary.bigResultRefused,
-			`${summary.bigResultRefused} record(s) at the >2000-reference FREEZE (computed, not written)`,
-		],
-		[
-			summary.recomputeFailed,
-			`${summary.recomputeFailed} record(s) whose recompute THREW — not reconciled: ${failedRecordsSentence(summary.failedRecords, 10)}`,
-		],
-	];
-	const said = notes.filter(([count]) => count > 0).map(([, note]) => `; ${note}`);
+		: ` — dry-run, ${advice}`;
+	const said = Object.entries(SUMMARY_NOTES).flatMap(([field, note]) =>
+		typeof note === 'function' && Number(summary[field as keyof ReconcileSummary]) > 0
+			? [`; ${note(summary, apply)}`]
+			: [],
+	);
 	return `\nTOTAL: ${summary.tuples} tuple(s), ${summary.candidates} candidate(s), ${summary.drifted} drifted${outcome}${said.join('')}`;
 }
 
@@ -191,11 +214,14 @@ export async function runReconcileCli(
 		return EXIT_USAGE;
 	}
 	if (!request.budget) return exitOf(await sweepAndReport(request, request.apply, deps));
-	const census = await sweepAndReport(request, false, deps);
+	const census = await sweepAndReport(request, false, deps, request.apply ? 'census' : undefined);
 	if (!withinBudget(census.summary, deps.budget())) return 1;
 	// A recompute that threw is outside the census: its drops were not judged.
-	if (!request.apply || census.summary.recomputeFailed > 0) return exitOf(census);
-	return exitOf(await sweepAndReport({ ...request, json: false }, true, deps));
+	const failed = census.summary.recomputeFailed;
+	if (request.apply && failed > 0)
+		console.error(`\nNothing was written: ${failed} record(s) could not be judged.`);
+	if (!request.apply || failed > 0) return exitOf(census);
+	return exitOf(await sweepAndReport(request, true, deps, 'apply'));
 }
 
 /** 0 only when every mirror asked about was judged, as `scripts/reconcile.ts run observer_mirrors`. */

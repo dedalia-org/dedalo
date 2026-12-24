@@ -1278,6 +1278,11 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 		expect(
 			reconcileSummaryLine({ repaired: 0, shrinksSkipped: 0, recomputeFailed: 0 }),
 		).not.toContain('FAILED');
+		// RDA-1657: a heal that rewrote only ancestor indexes is not "0 repaired" and nothing else
+		const indexOnly = { repaired: 0, shrinksSkipped: 0, reindexed: 3, notHostSlots: 2 };
+		expect(reconcileSummaryLine(indexOnly)).toContain(
+			', 3 record(s) whose ancestor search index was rewritten, 2 stored slot(s) on sections that do not declare the observer (left untouched)',
+		);
 	}, 120_000);
 
 	test('a NON-HOST tuple (zzot4 @ zzot7) is NEVER swept: its stored slots are COUNTED, left untouched even on apply, and tagged so', async () => {

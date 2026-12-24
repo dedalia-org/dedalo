@@ -29,6 +29,7 @@ import type { PhaseResult } from '../../src/core/update/run/executor.ts';
 import { createRunJournal, type RunJournal, thisTree } from '../../src/core/update/run/journal.ts';
 import { tryAcquireUpdateRunLock, type UpdateRunLock } from '../../src/core/update/run/lock.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../src/core/update/version.ts';
+import { registerCliWriteHooks } from '../lib/cli_write_hooks.ts';
 
 export const EXIT_DONE = 0;
 export const EXIT_FAILED = 1;
@@ -48,7 +49,10 @@ export interface AncillaryCliDeps {
 
 const PRODUCTION: AncillaryCliDeps = {
 	acquire: tryAcquireUpdateRunLock,
-	phase: (journal) => runAncillaryPhase(journal),
+	async phase(journal) {
+		await registerCliWriteHooks();
+		return await runAncillaryPhase(journal);
+	},
 	sleep: (seconds) => Bun.sleep(seconds * 1000),
 	out: (line) => console.log(line),
 	err: (line) => console.error(line),

@@ -141,7 +141,10 @@ import {
 	deleteSectionRecord,
 } from '../../src/core/section/record/delete_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
-import { reconcileObserverMirrors } from '../../src/core/section/record/observer_reconcile.ts';
+import {
+	type ReconcileRecord,
+	reconcileObserverMirrors,
+} from '../../src/core/section/record/observer_reconcile.ts';
 import {
 	clearObserverSubscriptionRegistry,
 	getSubscriptionRegistry,
@@ -1971,8 +1974,12 @@ describe('CORE-2: the observer recompute indexes an _hi mirror by the save law',
 			'an interactive no-drift recompute walked the mirror’s thesaurus chains under its row lock to repair a legacy index — that sweep is the reconcile’s',
 		).toBeUndefined();
 		const scope = { onlyObserver: HI_OBSERVER, onlySection: HOST_B, onlyId: B1 };
-		const dry = await reconcileObserverMirrors(scope);
+		const records: ReconcileRecord[] = [];
+		const onRecord = (record: ReconcileRecord) => records.push(record);
+		const dry = await reconcileObserverMirrors({ ...scope, onRecord });
 		expect(dry.drifted, 'the value agrees — not a value drift').toBe(0);
+		// RDA-1657: the census names the record it counted
+		expect(records).toMatchObject([{ sectionId: B1, reindexed: true, dropped: 0, added: 0 }]);
 		expect(dry.reindexed, 'the dry run did not see the missing index').toBe(1);
 		expect(
 			await keyOf(HOST_B, B1, 'relation_search', HI_OBSERVER),

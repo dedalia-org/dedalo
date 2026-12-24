@@ -542,8 +542,15 @@ export function reconcileSummaryLine(summary: {
 	sublawRefused?: number;
 	bigResultRefused?: number;
 	recomputeFailed?: number;
+	reindexed?: number;
+	notHostSlots?: number;
 }): string {
 	const clauses = [
+		countClause(summary.reindexed, 'record(s) whose ancestor search index was rewritten'),
+		countClause(
+			summary.notHostSlots,
+			'stored slot(s) on sections that do not declare the observer (left untouched)',
+		),
 		countClause(summary.sublawRefused, 'observer(s) REFUSED (ambiguous or malformed value law)'),
 		countClause(summary.bigResultRefused, 'record(s) at the >2000-reference freeze (not written)'),
 		// a record whose recompute threw is NOT reconciled — the sweep counts it and

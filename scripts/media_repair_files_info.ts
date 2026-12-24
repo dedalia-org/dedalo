@@ -24,6 +24,7 @@
 // requires (standalone scripts must do what the server entrypoint does).
 import '../src/core/components/registry.ts';
 import { sweepFilesInfo } from '../src/core/media/files_info_reconcile.ts';
+import { registerCliWriteHooks } from './lib/cli_write_hooks.ts';
 
 interface Args {
 	apply: boolean;
@@ -80,6 +81,7 @@ async function main(): Promise<void> {
 			: 'ALL media components';
 	console.log(`media_repair_files_info — mode ${args.apply ? 'APPLY' : 'DRY-RUN'}, scope ${scope}`);
 
+	if (args.apply) await registerCliWriteHooks();
 	let summary: Awaited<ReturnType<typeof sweepFilesInfo>>;
 	try {
 		summary = await sweepFilesInfo({ ...args, log: (line) => console.log(line) });

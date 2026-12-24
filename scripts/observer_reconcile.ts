@@ -20,9 +20,9 @@
  * registry's (core/section/record/external_laws/): law (c) visits referenced
  * targets from matrix_relation_index (trigger truth) ∪ stored-mirror holders ∪
  * (with data_from_field) records linked to an equivalent, at sections from
- * spec ∪ index truth; the copy laws (source_overwrite,
+ * spec ∪ index truth ∪ every section that declares the observer; the copy laws (source_overwrite,
  * set_observed_data) visit records carrying their pointer / ddo ∪ holders, at
- * every section that DECLARES the observer. A section that does not declare
+ * the declaring sections alone. A section that does not declare
  * the observer (an index face) is never swept — the kernel's host
  * precondition is strict; its stored slots are counted and reported
  * `[not a host]: N stored slot(s) left untouched`.
@@ -53,7 +53,9 @@
  * exits non-zero when the corpus wants to delete more than the declared
  * ceiling — a re-runnable pre-deploy check, so a future value-law change that
  * would mass-delete fails here rather than at the next save. With `--apply` the
- * budget is judged on a dry run FIRST, and a busted one writes nothing (RDA-198).
+ * budget is judged on a dry run FIRST, and a busted one writes nothing (RDA-198). That
+ * command sweeps twice: with --json every line of both sweeps is JSON, and its `pass`
+ * says which one printed it ('census' or 'apply').
  *
  * THE ARGUMENTS ARE A CLOSED LIST (RDA-209): an unknown flag, a repeated one, a
  * scope flag with no value or an --id that is no record id exits 2 before

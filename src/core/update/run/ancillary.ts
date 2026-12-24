@@ -158,6 +158,8 @@ async function reconcileMirrors({
 		tuples: summary.tuples,
 		drifted: summary.drifted,
 		repaired: summary.repaired,
+		reindexed: summary.reindexed,
+		not_host_slots: summary.notHostSlots,
 		shrinks_held: summary.shrinksSkipped,
 		sublaw_refused: summary.sublawRefused, // key kept: since 2026-10-30 = classifier-refused value law (WC-2026-10-30-observer-external-value-laws)
 		big_result_refused: summary.bigResultRefused,

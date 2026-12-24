@@ -35,6 +35,7 @@
 
 import { extractArchive } from '../src/core/archive/extract.ts';
 import { restoreArchive, verifyArchive } from '../src/core/archive/restore.ts';
+import { registerCliWriteHooks } from './lib/cli_write_hooks.ts';
 
 function argValue(flag: string): string | null {
 	const index = process.argv.indexOf(flag);
@@ -81,7 +82,7 @@ try {
 			if (dir === null) usage('verify needs --archive');
 			const m = await verifyArchive(dir);
 			console.log(
-				`ok: ${m.format} v${m.format_version} from engine data version ${m.engine_version}, ${m.sections.length} section(s), ${m.media.file_count} media file(s), every digest matches`,
+				`ok: ${m.format} v${m.format_version} from engine data version ${m.engine_version}${m.engine_release === undefined ? '' : ` (release ${m.engine_release})`}, ${m.sections.length} section(s), ${m.media.file_count} media file(s), every digest matches`,
 			);
 			break;
 		}
@@ -89,6 +90,7 @@ try {
 			const dir = argValue('--archive');
 			const userId = Number(argValue('--user-id'));
 			if (dir === null || !Number.isInteger(userId)) usage('restore needs --archive and --user-id');
+			await registerCliWriteHooks();
 			const outcome = await restoreArchive({
 				archiveDir: dir,
 				userId,
