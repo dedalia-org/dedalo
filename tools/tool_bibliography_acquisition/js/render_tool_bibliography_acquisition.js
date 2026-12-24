@@ -308,6 +308,11 @@ const get_content_data = (self) => {
 			return String(body ?? '');
 		}
 		const label = error_text(body);
+		// a refusal this tool words itself: its own label is the whole sentence
+		const own_label = error_text({ ...body, tool: self.model });
+		if (own_label !== label) {
+			return own_label;
+		}
 		return typeof body.message === 'string' && body.message.length && body.message !== label
 			? label + ': ' + body.message
 			: label;
@@ -788,7 +793,14 @@ const get_content_data = (self) => {
 
 	// Builds the series status line, publication checklist, and Confirm button
 	// from one successful preview response.
-	const build_review = (series, series_status, publications, article_failures, truncated_by) => {
+	const build_review = (
+		series,
+		series_status,
+		publications,
+		article_failures,
+		truncated_by,
+		next_page_token = null,
+	) => {
 		const review_container = ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'review_container',
@@ -804,6 +816,19 @@ const get_content_data = (self) => {
 				)
 					.replace('{count}', publications.length)
 					.replace('{more}', truncated_by),
+				parent: review_container,
+			});
+		}
+
+		// An uploaded ListRecords answer that is not the last page of its list.
+		if (next_page_token) {
+			ui.create_dom_element({
+				element_type: 'div',
+				class_name: 'error_message next_page',
+				text_content: (
+					self.get_tool_label('publications_next_page') ||
+					'This file is one page of a longer list. Import these articles, then save the next page (verb=ListRecords&resumptionToken={token}) and upload it here.'
+				).replace('{token}', () => encodeURIComponent(next_page_token)),
 				parent: review_container,
 			});
 		}
@@ -1279,6 +1304,7 @@ const get_content_data = (self) => {
 							publications,
 							Array.isArray(data.article_failures) ? data.article_failures : [],
 							data.publications_truncated_by || 0,
+							data.next_page_token || null,
 						),
 					);
 				})

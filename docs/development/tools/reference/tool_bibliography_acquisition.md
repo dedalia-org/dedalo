@@ -74,7 +74,8 @@ Key behaviours to know:
    200, not a status code this tool's own fetch logic can key off). Takes `options.url` **and**
    `options.html` — content the operator's own browser already retrieved: an OAI-PMH response
    (`isOaiPmhDocument`; anything else, an HTML page included, is refused by name), parsed in memory and never written to disk. Single-page only (no live fetch here to drive
-   `resumptionToken` pagination). Still validates the URL is `https://` even though nothing is
+   `resumptionToken` pagination): when the document's `resumptionToken` has text, the answer carries
+   it as `next_page_token` and the review screen tells the operator how to save the next page. Still validates the URL is `https://` even though nothing is
    fetched, and runs the same `findExistingSeries` lookup as `preview_url`. Bounded like the coin
    tool's: an `html` over `MAX_PREVIEW_HTML_BYTES` (20 MiB, UTF-8 — what `preview_url` would fetch
    at most) is refused with `request.invalid_options` before any parsing; the page is then
@@ -119,14 +120,15 @@ Key behaviours to know:
      (`importDocumentForPublication` — see below), a media ingest that writes files a rollback
      could not undo. One batch downloads at most `MAX_BATCH_PDFS` (50) files or
      `MAX_BATCH_PDF_BYTES` (200 MB); past that the line's `document_error` is
-     `tool.too_many_items` with a sentence. **A publication already imported** is skipped but for
+     `tool.unsupported_target` with `details.reason_key` `pdf_budget_spent`, or `pdf_not_reached` in a
+     run stopped before it. **A publication already imported** is skipped but for
      its PDF (`missingDocument`): while the record's document is empty, a re-run fetches it, through
      the write door and under the re-run's own bulk id. Those are asked for last, after every
      publication of the batch is written.
 
    The Series/Author resolution and the PDF steps are independently best-effort: each error is
    captured into the per-publication result (`series_error`/`author_errors`/`document_error`, each
-   the error system's wire body, `toErrorBody(toDedaloError(error))`, never a raw exception's text)
+   the error system's wire body, `errorBody(error)`, never a raw exception's text)
    and the record is born without that link. A Series or Person created for a publication whose
    birth transaction then rolls back stays — a complete find-or-create record the next import
    reuses. The per-publication loop
@@ -242,7 +244,7 @@ possibly-resolved real tipo).
 | Action | Permission gate | Key options it reads | Returns |
 | --- | --- | --- | --- |
 | `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, article_failures, publications_truncated_by}` |
-| `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
+| `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` without `article_failures`; plus `next_page_token` when the file is one page of a longer list |
 | `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/Issue/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, publications_total, bulk_process_id}` |
 
 **`CommitOnePublicationResult`** (one entry per publication in `commit_publications`' `results`):

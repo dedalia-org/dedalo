@@ -180,6 +180,59 @@ describe('TOOL_BIBLIOGRAPHY_ACQUISITION CLIENT TEST', function () {
 		});
 	});
 
+	describe('the refusals the tool words itself (RDA-1177)', () => {
+		it('a PDF past the budget reads as one whole sentence, without placeholders', async () => {
+			const sentence =
+				'One import downloads at most 50 PDFs or 200 MB. Import the same publications again to get this one.';
+			const envelope = structuredClone(commit_envelope);
+			envelope.data.results[0].document_error = {
+				code: 'tool.unsupported_target',
+				category: 'caller',
+				message: sentence,
+				label_key: 'error_tool_unsupported_target',
+				retryable: false,
+				details: { reason_key: 'pdf_budget_spent' },
+			};
+			const m = await mount({
+				dispatch: { preview_url: dispatched, commit_publications: dispatched },
+				frames: {
+					preview_url: [success_frame(preview_envelope)],
+					commit_publications: [success_frame(envelope)],
+				},
+			});
+			await preview(m);
+			await m.run_action(
+				m.content_data.querySelector('.review_container > button.primary'),
+				'commit',
+			);
+			// the summary the user reads; the job panel beside it dumps the raw frame when SHOW_DEBUG
+			const text = m.content_data.querySelector(
+				'.commit_result_container .success_message',
+			).textContent;
+			assert.include(text, sentence);
+			assert.strictEqual(text.split(sentence).length, 2, 'said once');
+			assert.notInclude(text, '${');
+		});
+	});
+
+	describe('preview_html (a saved answer)', () => {
+		it('a file that is one page of a longer list says how to get the next (RDA-1095)', async () => {
+			const envelope = structuredClone(preview_envelope);
+			envelope.data.next_page_token = 'tok/1&x=';
+			const m = await mount({ dispatch: { preview_html: envelope }, frames: {} });
+			const input = m.content_data.querySelector('input[type="file"]');
+			const files = new DataTransfer();
+			files.items.add(new File(['<OAI-PMH/>'], 'zz.xml', { type: 'text/xml' }));
+			input.files = files.files;
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			await preview(m);
+			const notice = result_of(m.content_data).querySelector('.next_page');
+			assert.isNotNull(notice, 'the notice is shown');
+			assert.include(notice.textContent, 'resumptionToken=tok%2F1%26x%3D');
+		});
+	});
+
 	describe('preview_url (background job)', () => {
 		it('sends a background preview_url with the url and the section, and streams that job', async () => {
 			const m = await mount({

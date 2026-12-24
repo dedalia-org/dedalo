@@ -61,7 +61,6 @@ import {
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
 	MAX_AUTHORS_PER_PUBLICATION,
-	MAX_BATCH_PDFS,
 	tool,
 } from '../../tools/tool_bibliography_acquisition/server/index.ts';
 import {
@@ -69,6 +68,10 @@ import {
 	type BibliographyTargets,
 	withBibliographySeamForTests,
 } from '../../tools/tool_bibliography_acquisition/server/lib/domain/targets.ts';
+import {
+	MAX_BATCH_PDFS,
+	REASON_KEYS,
+} from '../../tools/tool_bibliography_acquisition/server/lib/error_body.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import {
 	countActivityRows,
@@ -247,6 +250,13 @@ function scriptedJournal(): HarvestDeps {
 	return { hop, sleep: async () => {}, setTimer: () => {} };
 }
 
+/** The refusal of a PDF past the batch's budget: this tool's own sentence, whole (RDA-1177). */
+const PDF_BUDGET_REFUSAL = {
+	code: 'tool.unsupported_target',
+	message: REASON_KEYS.pdf_budget_spent as string,
+	details: { reason_key: 'pdf_budget_spent' },
+};
+
 interface CommitData {
 	results: PublicationResult[];
 	bulk_process_id: number | null;
@@ -293,6 +303,54 @@ async function exists(sectionTipo: string, sectionId: number): Promise<boolean> 
 	)) as unknown[];
 	return rows.length > 0;
 }
+
+describe('tool_bibliography_acquisition — the refusals it words itself', () => {
+	test('each English label IS the declared sentence, with the limits the code applies', () => {
+		const register = JSON.parse(
+			readFileSync('tools/tool_bibliography_acquisition/register.json', 'utf8'),
+		);
+		const labels = register.labels.filter(
+			(label: { lang: string; name: string }) =>
+				label.lang === 'lg-eng' && label.name.startsWith('reason_'),
+		);
+		expect(
+			Object.fromEntries(
+				labels.map((label: { name: string; value: string }) => [
+					label.name.slice('reason_'.length),
+					label.value,
+				]),
+			),
+		).toEqual({ ...REASON_KEYS });
+		expect(tool.reasonKeys).toBe(REASON_KEYS);
+	});
+});
+
+describe('tool_bibliography_acquisition — preview_html of one page of a longer list (RDA-1095)', () => {
+	const preview = async (listTail: string): Promise<Record<string, unknown>> => {
+		const html = `<?xml version="1.0"?><OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><ListRecords><record><header><identifier>oai:zz:1</identifier></header><metadata><oai_dc:dc xmlns:oai_dc="a" xmlns:dc="b"><dc:title>Zz one</dc:title></oai_dc:dc></metadata></record>${listTail}</ListRecords></OAI-PMH>`;
+		const action = tool.apiActions?.preview_html as {
+			handler: (context: ToolActionContext) => Promise<{ data: Record<string, unknown> }>;
+		};
+		const response = await action.handler(
+			await contextFor({ url: 'https://journal.zz.example/index.php/zz/issue/current', html }),
+		);
+		expect(response.data.publications).toHaveLength(1);
+		return response.data;
+	};
+
+	test('a resumptionToken with text is answered; an empty one closes the list', async () => {
+		expect(
+			(await preview('<resumptionToken cursor="0"> tok/1&amp;x= </resumptionToken>'))
+				.next_page_token,
+		).toBe('tok/1&x=');
+		for (const last of [
+			'',
+			'<resumptionToken/>',
+			'<resumptionToken cursor="100"></resumptionToken>',
+		])
+			expect(await preview(last)).not.toHaveProperty('next_page_token');
+	});
+});
 
 describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE revertable run', () => {
 	beforeAll(async () => {
@@ -619,8 +677,7 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 			await adopt();
 			const refused = first.results.at(-1);
 			expect(refused?.document_imported).toBe(false);
-			expect(refused?.document_error?.code).toBe('tool.too_many_items');
-			expect(refused?.document_error?.message).toContain('Import the same publications again');
+			expect(refused?.document_error).toMatchObject(PDF_BUDGET_REFUSAL);
 
 			pdfRequests.length = 0;
 			const second = await commit([late]);
@@ -695,10 +752,9 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		await adopt();
 		const codes = results.map((line) => line.document_error?.code);
 		// FLOOR: the first four came whole (their bytes are no PDF, so their own line says that)
-		expect(codes.slice(0, 4)).not.toContain('tool.too_many_items');
+		expect(codes.slice(0, 4)).not.toContain(PDF_BUDGET_REFUSAL.code);
 		for (const line of results.slice(4)) {
-			expect(line.document_error?.code).toBe('tool.too_many_items');
-			expect(line.document_error?.message).toContain('Import the same publications again');
+			expect(line.document_error).toMatchObject(PDF_BUDGET_REFUSAL);
 		}
 		// the fifth did not fit in what was left; from there nothing more is asked for
 		expect(pdfRequests).toEqual([1, 2, 3, 4, 5].map(large));

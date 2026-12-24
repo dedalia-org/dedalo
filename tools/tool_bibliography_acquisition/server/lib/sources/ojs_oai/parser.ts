@@ -125,6 +125,15 @@ function parseOaiRecords(xml: string): OaiRecord[] {
 	return records;
 }
 
+/**
+ * The `resumptionToken` of a ListRecords answer that is not the last page, or null. The last page
+ * of a list carries the element EMPTY (OAI-PMH 3.5), so only a text counts.
+ */
+export function parseResumptionToken(xml: string): string | null {
+	const token = loadXml(xml)('resumptionToken').first().text().trim();
+	return token === '' ? null : token;
+}
+
 /** The first non-ISSN `dc:source` value is the packed "<journal>; Vol...; pages" citation string. */
 function firstCitation(sourceValues: string[]) {
 	for (const value of sourceValues) {

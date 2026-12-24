@@ -26,3 +26,13 @@
   `description` for biddr, aureo and the numisbids cards (a blank for jesusvico and in the titles), as the
   numisbids lot page already was. Before, the words on each side were joined: `RIC 207<br>18 mm` cited RIC 20718.
 - **Gates:** `tool_bibliography_acquisition_commit_native.test.ts`, `acquisition_parsers.test.ts`.
+
+## Addendum 2026-12-24 (RDA-1177, RDA-1095)
+
+- **`commit_publications`:** the `document_error` of a PDF past the batch's budget is
+  `tool.unsupported_target` with `details.reason_key` `pdf_budget_spent` (`pdf_not_reached` in a run
+  stopped before the PDF was asked for) and the tool's own sentence. It was `tool.too_many_items`
+  without the `count` / `limit` its label needs, so the panel showed `${count}` and `${limit}`.
+- **`preview_html`:** `next_page_token` (additive, only when present): the text of the document's
+  `resumptionToken`, i.e. the file is one page of a longer `ListRecords` answer.
+- **Gate:** `tool_bibliography_acquisition_commit_native.test.ts`.

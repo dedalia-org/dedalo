@@ -334,7 +334,7 @@ export async function acquireArticleSet(
 	const pages: RawSource[] = [];
 	// One article's metadata failing to resolve doesn't sink the whole bounded batch - same
 	// reasoning as the coin tool's per-lot best-effort steps. But the reason is kept (never a
-	// silent count): each failure carries its whole error wire body (toDedaloError/toErrorBody),
+	// silent count): each failure carries its whole error wire body (failureBody),
 	// same as a per-item result elsewhere, so the operator can tell a transient refusal from a
 	// real idDoesNotExist for a SPECIFIC article instead of just seeing "3 failed".
 	const failures: ArticleFailure[] = [];

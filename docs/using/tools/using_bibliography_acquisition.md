@@ -60,6 +60,9 @@ its button opens in a **modal** (not a separate window).
    save it as XML, then pick that file in the upload field below the URL field. A saved HTML page is
    refused: it does not hold the records. The URL is still required, since it picks the right
    parser and is part of the Series dedup key.
+   A `verb=ListRecords` answer comes in pages, and one file holds one page. When there are more, the
+   review shows a notice with the address of the next page
+   (`verb=ListRecords&resumptionToken=…`): import the articles of this one, then save and upload the next.
 4. **Click Preview.** A pasted URL runs as a background job — one OAI-PMH fetch per article found,
    so a full issue can take a little while; an uploaded file is parsed instantly. Either way you get:
    - the detected **Series** (the journal's own name), and whether it will **link** to an existing

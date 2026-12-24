@@ -9,12 +9,7 @@ import { NO_LANG } from '../../../src/config/data_langs.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { sql, withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../../src/core/errors/dedalo_error.ts';
-import {
-	type ApiErrorBody,
-	ok,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { type ApiErrorBody, ok } from '../../../src/core/errors/index.ts';
 import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
@@ -51,9 +46,11 @@ import {
 import type { ExtractedPublication } from './lib/domain/publication.ts';
 import { claimPublicationCode, claimSeriesName } from './lib/domain/publication_claim.ts';
 import { bibliographyHarvestDeps, bibliographyTargets as T } from './lib/domain/targets.ts';
+import { errorBody, MAX_BATCH_PDF_BYTES, MAX_BATCH_PDFS, REASON_KEYS } from './lib/error_body.ts';
 import { type ParsedDcDate, parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
 import { isOaiPmhDocument } from './lib/sources/ojs_oai/acquisition.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
+import { parseResumptionToken } from './lib/sources/ojs_oai/parser.ts';
 import type { RawSource } from './lib/sources/types.ts';
 
 // Every section/component tipo lives in ONE object (lib/domain/targets.ts — a gate rebinds it to a
@@ -78,9 +75,6 @@ const ADAPTERS = [ojsOaiAdapter];
 // tool_numisdata_acquisition.
 export const MAX_PUBLICATIONS = 200;
 
-/** Cumulative PDF download caps per commit_publications batch (SEC7-017). */
-export const MAX_BATCH_PDFS = 50;
-export const MAX_BATCH_PDF_BYTES = 200 * 1024 * 1024;
 /** Per-publication caps (SEC7-144). */
 export const MAX_AUTHORS_PER_PUBLICATION = 100;
 export const MAX_ABSTRACT_VARIANTS = 20;
@@ -222,11 +216,18 @@ function assertOaiDocument(html: string): void {
 	}
 }
 
+/** `next_page_token` when the document is one page of a longer list: how to ask for the next one. */
+function nextPageOf(html: string): { next_page_token?: string } {
+	const token = parseResumptionToken(html);
+	return token === null ? {} : { next_page_token: token };
+}
+
 /**
  * Parses a page the OPERATOR's own browser already fetched, instead of this tool fetching it live -
  * the fallback for a source that blocks automated retrieval (confirmed live for OJS journal landing
  * pages: a Cloudflare challenge, HTTP 200, not a 403 our code can detect by status code alone).
- * Single-page only - no live fetch here to drive resumptionToken pagination.
+ * Single-page only - no live fetch here to drive resumptionToken pagination: a page that is not the
+ * last one answers `next_page_token`, and the review screen says how to save the next (RDA-1095).
  */
 async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
@@ -268,6 +269,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 				section_id: existingSeriesSectionId,
 			},
 			publications_truncated_by: truncatedBy,
+			...nextPageOf(html),
 		},
 		{ requestId: toolRequestId(context) },
 	);
@@ -821,7 +823,7 @@ async function resolvePublicationPdfUrl(
 		// "this publication simply has no PDF link" (review item: "swallowed PDF refusals"), so the
 		// cataloguer could never tell the two apart. Reported structurally now, same as every other
 		// per-item error in this file.
-		return { url: null, error: toErrorBody(toDedaloError(error)) };
+		return { url: null, error: errorBody(error) };
 	}
 }
 
@@ -851,12 +853,10 @@ async function pdfUrlForPublication(
 		if (!isOjsArticlePdfUrl(existingPdfUrl)) {
 			return {
 				url: null,
-				error: toErrorBody(
-					toDedaloError(
-						new DedaloError('request.invalid_options', {
-							publicMessage: 'Rejected pdfUrl: not a valid HTTPS OJS article PDF URL',
-						}),
-					),
+				error: errorBody(
+					new DedaloError('request.invalid_options', {
+						publicMessage: 'Rejected pdfUrl: not a valid HTTPS OJS article PDF URL',
+					}),
 				),
 			};
 		}
@@ -866,24 +866,20 @@ async function pdfUrlForPublication(
 			if (landingOrigin === null) {
 				return {
 					url: null,
-					error: toErrorBody(
-						toDedaloError(
-							new DedaloError('request.invalid_options', {
-								publicMessage: 'Rejected pdfUrl: malformed landingPageUrl',
-							}),
-						),
+					error: errorBody(
+						new DedaloError('request.invalid_options', {
+							publicMessage: 'Rejected pdfUrl: malformed landingPageUrl',
+						}),
 					),
 				};
 			}
 			if (pdfOrigin === null || pdfOrigin !== landingOrigin) {
 				return {
 					url: null,
-					error: toErrorBody(
-						toDedaloError(
-							new DedaloError('request.invalid_options', {
-								publicMessage: 'Rejected pdfUrl: origin does not match landingPageUrl',
-							}),
-						),
+					error: errorBody(
+						new DedaloError('request.invalid_options', {
+							publicMessage: 'Rejected pdfUrl: origin does not match landingPageUrl',
+						}),
 					),
 				};
 			}
@@ -899,21 +895,18 @@ function pdfBudgetError(context: CommitContext): ApiErrorBody | null {
 	const budget = context.pdfBudget;
 	if (budget === undefined) return null;
 	if (budget.count < MAX_BATCH_PDFS && budget.bytes < MAX_BATCH_PDF_BYTES) return null;
-	return toErrorBody(
-		new DedaloError('tool.too_many_items', {
+	return errorBody(
+		new DedaloError('tool.unsupported_target', {
 			message: `commit_publications PDF batch budget exhausted (${budget.count}/${MAX_BATCH_PDFS} files, ${budget.bytes}/${MAX_BATCH_PDF_BYTES} bytes)`,
-			publicMessage: `One import downloads at most ${MAX_BATCH_PDFS} PDFs or ${MAX_BATCH_PDF_BYTES / (1024 * 1024)} MB. Import the same publications again to get this one.`,
+			details: { reason_key: 'pdf_budget_spent' },
 			coordinates: { pdf_count: budget.count, pdf_bytes: budget.bytes },
 		}),
 	);
 }
 
 function pdfNotReachedError(): ApiErrorBody {
-	return toErrorBody(
-		new DedaloError('tool.too_many_items', {
-			publicMessage:
-				'The import ended before this PDF was asked for. Import the same publications again to get it.',
-		}),
+	return errorBody(
+		new DedaloError('tool.unsupported_target', { details: { reason_key: 'pdf_not_reached' } }),
 	);
 }
 
@@ -931,7 +924,7 @@ async function documentOutcome(
 		const outcome = await importDocumentForPublication(context, pdf.url, sectionId);
 		return { document_imported: outcome.documentImported, document_error: outcome.documentError };
 	} catch (error) {
-		return { document_imported: false, document_error: toErrorBody(toDedaloError(error)) };
+		return { document_imported: false, document_error: errorBody(error) };
 	}
 }
 
@@ -971,7 +964,7 @@ async function missingDocument(
 			},
 		);
 	} catch (error) {
-		return { document_imported: false, document_error: toErrorBody(toDedaloError(error)) };
+		return { document_imported: false, document_error: errorBody(error) };
 	}
 	return documentOutcome(context, await pdfUrlForPublication(publication), sectionId);
 }
@@ -1078,7 +1071,7 @@ async function importDocumentForPublication(
 	if (!adapter || !isOjsArticlePdfUrl(pdfUrl)) {
 		return {
 			documentImported: false,
-			documentError: toErrorBody(
+			documentError: errorBody(
 				new DedaloError('external.not_registered', { coordinates: { pdfUrl } }),
 			),
 		};
@@ -1096,7 +1089,7 @@ async function importDocumentForPublication(
 	if (!pdfResponse.ok) {
 		return {
 			documentImported: false,
-			documentError: toErrorBody(
+			documentError: errorBody(
 				new DedaloError('external.http_status', {
 					coordinates: { source: 'pdf', url: pdfUrl, status: pdfResponse.status },
 				}),
@@ -1128,7 +1121,7 @@ async function importDocumentForPublication(
 	if (staged.tmpName === undefined) {
 		return {
 			documentImported: false,
-			documentError: toErrorBody(
+			documentError: errorBody(
 				new DedaloError('tool.action_failed', { message: 'PDF upload did not stage a file.' }),
 			),
 		};
@@ -1203,7 +1196,7 @@ function shortPublicationCode(identifier: string, landingPageUrl: string | null)
 }
 
 /** One publication's outcome from commitPublications. Every `*_error` is the error system's wire
- * body (toErrorBody(toDedaloError(...))), never a raw exception's own text property - review item
+ * body (errorBody(...)), never a raw exception's own text property - review item
  * E2: that raw text can carry tipos, ids and SQL driver text to the client. */
 interface CommitOnePublicationResult {
 	publication_identifier: unknown;
@@ -1244,7 +1237,7 @@ async function resolveSeriesForPublication(
 	try {
 		return { series: await resolveSeriesCached(context, seriesCache, name.trim()), error: null };
 	} catch (error) {
-		return { series: null, error: toErrorBody(toDedaloError(error)) };
+		return { series: null, error: errorBody(error) };
 	}
 }
 
@@ -1265,7 +1258,7 @@ function uniqueAuthorNames(raw: unknown): string[] {
 function unlinkedAuthorsError(count: number): ApiErrorBody[] {
 	if (count <= MAX_AUTHORS_PER_PUBLICATION) return [];
 	const details = { count, limit: MAX_AUTHORS_PER_PUBLICATION };
-	return [toErrorBody(new DedaloError('tool.too_many_items', { details }))];
+	return [errorBody(new DedaloError('tool.too_many_items', { details }))];
 }
 
 /** Each author's Person, found or created BEFORE the publication's birth transaction (each in its
@@ -1289,7 +1282,7 @@ async function resolveAuthorsForPublication(
 			const resolved = await resolvePersonCached(context, personCache, surname, givenName);
 			sectionIds.push(resolved.sectionId);
 		} catch (error) {
-			errors.push(toErrorBody(toDedaloError(error)));
+			errors.push(errorBody(error));
 		}
 	}
 	return { sectionIds, errors };
@@ -1642,7 +1635,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 						publication_identifier: p.publicationIdentifier,
 						section_tipo: T().publication,
 						section_id: null,
-						error: toErrorBody(toDedaloError(error)),
+						error: errorBody(error),
 						skipped: false,
 						fields_written: [],
 						abstract_skipped: [],
@@ -1681,6 +1674,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 
 export const tool: ToolServerModule = {
 	name: 'tool_bibliography_acquisition',
+	reasonKeys: REASON_KEYS,
 	apiActions: {
 		// 'targets' (not 'section'): previewUrl's own `options.section_tipo`, if the client sends
 		// one at all, is NEVER what actually gets touched - the handler always fetches/parses
