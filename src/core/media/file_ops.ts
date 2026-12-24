@@ -55,15 +55,20 @@ import {
 	assertInsideMediaRoot,
 	buildMediaIdentifier,
 	buildMediaLocation,
+	isMediaExtension,
 	isMediaLang,
 	type MediaIdentity,
 	type MediaLocation,
 	type MediaPathOptions,
+	mediaItemOfLang,
 	posterframeLocation,
 	subtitlesDir,
 	subtitlesPath,
+	withCurrentOriginal,
 } from './path.ts';
+import { MEDIA_SCRIPT_DENY_PATTERN } from './protection.ts';
 import { svgOverlayLocation } from './svg_location.ts';
+import { MEDIA_ACTIVE_DOCUMENT_EXTENSIONS } from './svg_safety.ts';
 import { wireLine } from './wire_line.ts';
 
 /**
@@ -299,7 +304,7 @@ export async function duplicateMediaFiles(
 	pathOpts: { source: MediaPathOptions; target: MediaPathOptions },
 ): Promise<string[]> {
 	const at = (identity: MediaIdentity, opts: MediaPathOptions): string[] =>
-		managedFileSlots(spec).map(
+		managedFileSlots(spec, pathOpts.source).map(
 			([quality, extension]) =>
 				buildMediaLocation(spec, identity, quality, extension, opts).absolutePath,
 		);
@@ -393,11 +398,20 @@ async function copyToClone(
  * on a delete would leave a live file behind under a deleted record's name. See
  * MediaTypeSpec.managedExtensions for the measurement.
  *
+ * A MASTER WHOSE TYPE LEFT THE ACCEPTED UPLOADS IS STILL THE RECORD'S (RDA-1742). The
+ * managed list is today's config, and an administrator may narrow it: the original is
+ * then named only by the record (`original_normalized_name`, `modified_normalized_name`,
+ * which `files_info` reads). `masters` brings those extensions (path.ts
+ * withCurrentOriginal), so no mover leaves behind a file the record still lists.
+ *
  * The thumb tier is the one exception: `files_info` scans it with
  * `config.media.thumb.extension` alone, so any other file there could never be
  * indexed and is not this record's.
  */
-export function managedFileSlots(spec: MediaTypeSpec): [string, string][] {
+export function managedFileSlots(
+	spec: MediaTypeSpec,
+	masters: Pick<MediaPathOptions, 'currentOriginalExtension' | 'currentModifiedExtension'>,
+): [string, string][] {
 	const thumbQuality = config.media.thumb.quality;
 	const qualities = [...spec.qualities];
 	if (spec.hasThumb && !qualities.includes(thumbQuality)) qualities.push(thumbQuality);
@@ -407,7 +421,37 @@ export function managedFileSlots(spec: MediaTypeSpec): [string, string][] {
 			quality === thumbQuality ? [config.media.thumb.extension] : spec.managedExtensions;
 		for (const extension of extensions) slots.push([quality, extension]);
 	}
+	slots.push(...unlistedMasterSlots(spec, spec.originalQuality, masters.currentOriginalExtension));
+	const retouched = config.media.imageQualityRetouched;
+	slots.push(...unlistedMasterSlots(spec, retouched, masters.currentModifiedExtension));
 	return slots;
+}
+
+/** Names no media type ever had: a script the web server denies, or a page a browser runs. */
+const SCRIPT_EXTENSION = new RegExp(`^(?:${MEDIA_SCRIPT_DENY_PATTERN})$`, 'i');
+const ACTIVE_EXTENSIONS: ReadonlySet<string> = new Set([
+	...MEDIA_ACTIVE_DOCUMENT_EXTENSIONS,
+	'js',
+	'mjs',
+]);
+
+function isActiveExtension(extension: string): boolean {
+	return SCRIPT_EXTENSION.test(extension) || ACTIVE_EXTENSIONS.has(extension.toLowerCase());
+}
+
+/**
+ * The slot of a master the record names in a type the managed list no longer holds: one, or
+ * none. The name is DATA, and an archive's is untrusted input (archive/restore.ts
+ * refuseUnderivedMediaPaths): it never makes a script or a page a file of the record.
+ */
+function unlistedMasterSlots(
+	spec: MediaTypeSpec,
+	quality: string,
+	extension: string | null | undefined,
+): [string, string][] {
+	if (extension == null || !isMediaExtension(extension) || isActiveExtension(extension)) return [];
+	if (!spec.qualities.includes(quality) || spec.managedExtensions.includes(extension)) return [];
+	return [[quality, extension]];
 }
 
 /**
@@ -768,7 +812,7 @@ async function walkSectionMedia(
 				...(explicit === undefined ? {} : { additionalPathOverride: explicit }),
 				mediaRoot,
 			};
-			const items = Array.isArray(rawItems) ? rawItems : [];
+			const items = Array.isArray(rawItems) ? (rawItems as { lang?: string | null }[]) : [];
 			const langs = new Set<string | null>();
 			for (const item of items) {
 				langs.add((item as { lang?: string } | null)?.lang ?? null);
@@ -776,7 +820,8 @@ async function walkSectionMedia(
 			if (langs.size === 0) langs.add(null);
 			for (const lang of langs) {
 				const identity: MediaIdentity = { componentTipo, sectionTipo, sectionId, lang };
-				outcome.files.push(...(await handle(spec, identity, pathOpts)));
+				const ofItem = withCurrentOriginal(pathOpts, mediaItemOfLang(items, lang));
+				outcome.files.push(...(await handle(spec, identity, ofItem)));
 			}
 			outcome.components.push({ tipo: componentTipo, model });
 		} catch (error) {
@@ -908,13 +953,13 @@ function untouchedPaths(
 	qualities: readonly string[] = spec.qualities,
 ): string[] {
 	if (spec.model !== 'component_av') return [];
-	return qualities.flatMap((quality) =>
-		spec.managedExtensions.map((extension) =>
+	return managedFileSlots(spec, pathOpts)
+		.filter(([quality]) => qualities.includes(quality))
+		.map(([quality, extension]) =>
 			untouchedPathOf(
 				buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
 			),
-		),
-	);
+		);
 }
 
 /**
@@ -997,7 +1042,7 @@ export function recordMediaPaths(
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
 ): string[] {
-	const paths = managedFileSlots(spec).map(
+	const paths = managedFileSlots(spec, pathOpts).map(
 		([quality, extension]) =>
 			buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
 	);
@@ -1045,26 +1090,14 @@ export async function restoreDeletedSectionMediaFiles(
 			options,
 			async (spec, identity, pathOpts) => {
 				requireMoverSlot(hold, identity);
-				// An identifier stem names ONE record, so its ownerless versions are its own;
-				// an `image_id` stem (T1-10) is free text another record may have held.
-				const legacyIsOwn = typeof pathOpts.fileIdOverride !== 'string';
 				const restored: string[] = [];
-				const slots = [
-					...recordMediaPaths(spec, identity, pathOpts),
-					...(await subtitlePaths(spec, identity, pathOpts)),
-				].map((live) => {
-					const { dir, stem, extension } = splitPath(live);
-					return { live, extension, versions: deletedVersionsIn(dir, stem, extension) };
-				});
-				const deletion = lastDeletionOf(
-					slots.flatMap(({ versions }) => versions),
+				for (const { live, extension, path, unattributed: unclear } of await restorePicks(
+					spec,
 					identity,
-				);
-				for (const { live, extension, versions } of slots) {
-					const pick = ownVersion(versions, identity, legacyIsOwn, deletion);
-					if (pick.unattributed) unattributed.add(unattributedLine(identity, extension));
-					const target =
-						pick.path === null ? null : restoreNewest(pick.path, live, pathOpts.mediaRoot);
+					pathOpts,
+				)) {
+					if (unclear) unattributed.add(unattributedLine(identity, extension));
+					const target = path === null ? null : restoreNewest(path, live, pathOpts.mediaRoot);
 					if (target !== null) restored.push(target);
 				}
 				return restored;
@@ -1073,6 +1106,76 @@ export async function restoreDeletedSectionMediaFiles(
 	);
 	outcome.errors.push(...unattributed);
 	return outcome;
+}
+
+/** The deleted version a restore of this component takes for each of its live paths. */
+async function restorePicks(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): Promise<{ live: string; extension: string; path: string | null; unattributed: boolean }[]> {
+	// An identifier stem names ONE record, so its ownerless versions are its own;
+	// an `image_id` stem (T1-10) is free text another record may have held.
+	const legacyIsOwn = typeof pathOpts.fileIdOverride !== 'string';
+	const slots = [
+		...recordMediaPaths(spec, identity, pathOpts),
+		...(await subtitlePaths(spec, identity, pathOpts)),
+	].map((live) => {
+		const { dir, stem, extension } = splitPath(live);
+		return { live, extension, versions: deletedVersionsIn(dir, stem, extension) };
+	});
+	const deletion = lastDeletionOf(
+		slots.flatMap(({ versions }) => versions),
+		identity,
+	);
+	return slots.map(({ live, extension, versions }) => ({
+		live,
+		extension,
+		...ownVersion(versions, identity, legacyIsOwn, deletion),
+	}));
+}
+
+/** One file as `files_info` names it. */
+interface TierFile {
+	quality: string;
+	extension: string;
+	file_size: number;
+}
+
+/**
+ * The tier files `mediaColumn` would have AFTER {@link restoreDeletedSectionMediaFiles} —
+ * the live one where there is one, else the version it would take — for a caller that must
+ * know, before it writes, whose files they are (RDA-1607). Moves nothing.
+ */
+export async function tierFilesAfterRestore(
+	sectionTipo: string,
+	sectionId: number,
+	mediaColumn: Record<string, unknown[]>,
+	options: SectionMediaFilesOptions = {},
+): Promise<TierFile[]> {
+	const files: TierFile[] = [];
+	await walkSectionMedia(
+		sectionTipo,
+		sectionId,
+		mediaColumn,
+		options,
+		async (spec, identity, pathOpts) => {
+			const picks = new Map(
+				(await restorePicks(spec, identity, pathOpts)).map(({ live, path }) => [live, path]),
+			);
+			for (const [quality, extension] of managedFileSlots(spec, pathOpts)) {
+				const live = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
+				const size = fileSizeOf(live) ?? fileSizeOf(picks.get(live) ?? null);
+				if (size !== null) files.push({ quality, extension, file_size: size });
+			}
+			return [];
+		},
+	);
+	return files;
+}
+
+function fileSizeOf(path: string | null): number | null {
+	return path === null ? null : (statSync(path, { throwIfNoEntry: false })?.size ?? null);
 }
 
 /** Whether a deleted version names `owner` as its record (RCZ-015). */
@@ -1249,7 +1352,7 @@ function presentSlots(
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
 ): number {
-	return managedFileSlots(spec).filter(([quality, extension]) =>
+	return managedFileSlots(spec, pathOpts).filter(([quality, extension]) =>
 		existsSync(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath),
 	).length;
 }

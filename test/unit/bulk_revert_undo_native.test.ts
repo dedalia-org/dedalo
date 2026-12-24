@@ -57,6 +57,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
@@ -1660,9 +1661,14 @@ describe('the dataframe cascade of a run (D3)', () => {
 	});
 
 	/** An import's file for `id`: the file at its served address, and the key as an upload stores it. */
-	async function importImage(id: number, run: number | null, content: string): Promise<string> {
+	async function importImage(
+		id: number,
+		run: number | null,
+		content: string,
+		lang: string | null = null,
+	): Promise<string> {
 		const spec = mustGet(mediaTypeOf('component_image'), 'image spec');
-		const identity = { componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang: null };
+		const identity = { componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang };
 		const pathOpts = await resolveMediaPathOptions(IMAGE, SECTION, id);
 		const live = buildMediaLocation(
 			spec,
@@ -1701,6 +1707,95 @@ describe('the dataframe cascade of a run (D3)', () => {
 		expect(redone.exact).toBe('full');
 		expect(await stored(id, 'media', IMAGE)).toEqual(imported);
 		expectBackLive(live, 'the imported picture');
+	});
+
+	test('RDA-1607: the revert of a revert never puts ANOTHER picture, or none, under the key it brings back', async () => {
+		const refusal = (id: number) => [{ reason: 'media_replaced', section_id: id, tipo: IMAGE }];
+
+		// a later picture wiped between the two reverts: it is the newest deleted version
+		const id = await rec();
+		const run = await mint();
+		const live = await importImage(id, run, 'the imported picture');
+		const undone = await revert(run);
+		await importImage(id, null, 'a later one');
+		await deleteSectionData(SECTION, id, USER_ID);
+		expect(deletedVersionsOf(live)).toHaveLength(2);
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.skipped).toMatchObject(refusal(id));
+		expect(redone.exact).toBe('none');
+		expect(await stored(id, 'media', IMAGE)).toBeUndefined();
+		expect(existsSync(live)).toBe(false);
+		expect(deletedVersionsOf(live)).toHaveLength(2);
+
+		// deleted/ emptied meanwhile: there is no picture to bring back
+		const emptied = await rec();
+		const other = await mint();
+		const gone = await importImage(emptied, other, 'thrown away');
+		const back = await revert(other);
+		for (const version of deletedVersionsOf(gone)) rmSync(version);
+		expect((await revert(back.bulk_process_id)).skipped).toMatchObject(refusal(emptied));
+		expect(await stored(emptied, 'media', IMAGE)).toBeUndefined();
+	});
+
+	test('RDA-1607: another picture under ONE language refuses the key, whatever the other language has', async () => {
+		const id = await rec();
+		const run = await mint();
+		const spanish = await importImage(id, run, 'the Spanish picture', 'lg-spa');
+		const english = await importImage(id, run, 'the English one', 'lg-eng');
+		const undone = await revert(run);
+		expect([existsSync(spanish), existsSync(english)]).toEqual([false, false]);
+		await importImage(id, null, 'a later English picture', 'lg-eng');
+		await deleteSectionData(SECTION, id, USER_ID);
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.skipped).toMatchObject([{ reason: 'media_replaced', section_id: id }]);
+		expect([existsSync(spanish), existsSync(english)]).toEqual([false, false]);
+		expect(await stored(id, 'media', IMAGE)).toBeUndefined();
+	});
+
+	test('RDA-1607: some of the files gone from deleted/: the rest comes back, and is not called exact', async () => {
+		const id = await rec();
+		const spec = mustGet(mediaTypeOf('component_image'), 'image spec');
+		const thumb = buildMediaLocation(
+			spec,
+			{ componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang: null },
+			config.media.thumb.quality,
+			config.media.thumb.extension,
+			await resolveMediaPathOptions(IMAGE, SECTION, id),
+		).absolutePath;
+		mkdirSync(dirname(thumb), { recursive: true });
+		writeFileSync(thumb, 'its thumb');
+		plantedMedia.push(thumb);
+		const run = await mint();
+		const live = await importImage(id, run, 'the imported picture');
+		const undone = await revert(run);
+		const [thrown] = deletedVersionsOf(thumb);
+		rmSync(mustGet(thrown, 'the deleted thumb'));
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.skipped).toEqual([]);
+		expect(redone.inexact.map((entry) => entry.basis)).toEqual(['media_not_restored']);
+		expectBackLive(live, 'the imported picture');
+
+		// a later picture WITHOUT a thumb, deleted in the same minute as the imported one: the
+		// thumb in deleted/ is the import's, the picture beside it is not
+		const mixed = await rec();
+		const mixedThumb = thumb.replace(`_${id}.`, `_${mixed}.`);
+		expect(mixedThumb).not.toBe(thumb);
+		writeFileSync(mixedThumb, 'its thumb');
+		plantedMedia.push(mixedThumb);
+		const mixedRun = await mint();
+		const mixedLive = await importImage(mixed, mixedRun, 'the imported picture');
+		const mixedUndone = await revert(mixedRun);
+		await importImage(mixed, null, 'a later one');
+		await deleteSectionData(SECTION, mixed, USER_ID);
+		// the minute may have turned between the two deletions: give both one stamp
+		const stampOf = (path: string) => /_deleted_(\d{4}-\d{2}-\d{2}_\d+)/.exec(path)?.[1] ?? '';
+		const newest = mustGet(deletedVersionsOf(mixedLive).sort().at(-1), 'the later picture');
+		const its = mustGet(deletedVersionsOf(mixedThumb).at(-1), 'the imported thumb');
+		renameSync(its, its.replace(stampOf(its), stampOf(newest)));
+		expect((await revert(mixedUndone.bulk_process_id)).skipped).toMatchObject([
+			{ reason: 'media_replaced', section_id: mixed },
+		]);
+		expect(existsSync(mixedLive)).toBe(false);
 	});
 
 	test('RDA-751: a record the run created is deleted WITH the file the run imported into it', async () => {
@@ -2403,6 +2498,20 @@ describe('LEGACY per-language history (catalogue wt:1419, wt:1559 second case, w
 		await seed(id, 'string', TEXT, [{ id: 1, lang: 'lg-eng', value: 'RUN' }]);
 		await revert(run);
 		expect(texts(await stored(id, 'string', TEXT))).toEqual(['lg-eng:E0']);
+	});
+
+	test('an UNSLICED key emptied before the run (data NULL): reverted, and a second revert says unchanged (RDA-1486)', async () => {
+		const id = await rec();
+		const run = await mint();
+		const day = [{ id: 1, start: { year: 1990 } }];
+		await history(id, [
+			{ lang: 'lg-nolan', tipo: DATE, data: null },
+			{ lang: 'lg-nolan', tipo: DATE, data: day, bulk: run },
+		]);
+		await seed(id, 'date', DATE, day);
+		expect(await revert(run)).toMatchObject({ counter: 1, unchanged: 0, skipped: [] });
+		expect(await stored(id, 'date', DATE)).toBeUndefined();
+		expect(await revert(run)).toMatchObject({ counter: 0, unchanged: 1, skipped: [] });
 	});
 });
 

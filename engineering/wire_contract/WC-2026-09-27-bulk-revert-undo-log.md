@@ -137,9 +137,11 @@ history).
   A media key an UPLOAD of the run wrote is inside the log, and its files follow it (2026-12-23,
   RDA-751, `bulk_revert_media.ts`), language by language: emptied by the revert → its files move to
   `deleted/` after the COMMIT, and come back when that revert is reverted; its files REPLACED by the run
-  and not back on disk → skipped `media_replaced`, key and files left as they are; a component a build
-  or upload holds → `failed` + `media.build_running`; a file the mover could not move → `inexact:
-  media_not_restored`. Before, the key alone went back and the answer was `exact: 'full'`.
+  and not back on disk → skipped `media_replaced`, key and files left as they are; the same when a key
+  comes back and, in one of its languages, `deleted/` would give back none of its files or another
+  one in their place (2026-12-24, RDA-1607); a component a build
+  or upload holds → `failed` + `media.build_running`; a file the mover could not move, or one of
+  several that `deleted/` no longer holds → `inexact: media_not_restored`. Before, the key alone went back and the answer was `exact: 'full'`.
   Observer mirror writes and `deletePortalLocator` side writes stay outside too;
   after a revert the observers recompute them (`propagateRestoreToObservers`).
 - Doors under the law: the CSV import (every column, envelope frames included),
