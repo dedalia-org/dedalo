@@ -40,6 +40,7 @@
  */
 
 import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { withConverterSlot } from './admission.ts';
 import { runBinary, type SpawnResult } from './spawn.ts';
@@ -110,9 +111,10 @@ export function identifyAvailable(): boolean {
  * ImageMagick load OUR policy FIRST — disabling the PS/EPS/XPS/MSL/MVG/URL
  * coders and the remote delegates, so a hostile upload cannot reach the
  * Ghostscript-delegate RCE / SSRF / file-read vectors. Kept next to this module
- * so it ships with the app.
+ * so it ships with the app. A path, never a URL's `pathname`: that one is percent-encoded, so
+ * under a folder with a space or an accent the policy was not found and not applied.
  */
-const IMAGEMAGICK_POLICY_DIR = new URL('./imagemagick-policy/', import.meta.url).pathname;
+const IMAGEMAGICK_POLICY_DIR = join(import.meta.dir, 'imagemagick-policy/');
 
 /**
  * The env EVERY ImageMagick spawn must carry. A fresh object per call: a shared

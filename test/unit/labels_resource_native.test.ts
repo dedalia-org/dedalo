@@ -232,17 +232,11 @@ describe('no module takes a file path from a URL (RDA-1310)', () => {
 	const URL_AS_PATH = /new URL\([^)]{0,200}import\.meta\.url\)\s{0,40}\.pathname/g;
 	const sitesIn = (source: string): number => source.match(URL_AS_PATH)?.length ?? 0;
 
-	/** Not fixed yet, with the number of sites. Shrink only: a fixed file leaves the list. */
-	const PENDING: Readonly<Record<string, number>> = {
-		'src/core/media/engine/binaries.ts': 1,
-		'src/core/media/engine/imagemagick.ts': 2,
-	};
-
-	test('src/, the tools’ servers and scripts/ hold no other site than the pending ones', () => {
+	test('src/, the tools’ servers and scripts/ hold no such site', () => {
 		const found = [...engineServerFiles(), ...scriptTreeFiles()]
 			.map(({ file, source }): [string, number] => [file, sitesIn(source)])
 			.filter(([, sites]) => sites > 0);
-		expect(Object.fromEntries(found)).toEqual(PENDING);
+		expect(found).toEqual([]);
 	});
 
 	test('the pattern sees both layouts, and leaves a URL used as a URL alone', () => {

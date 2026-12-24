@@ -522,9 +522,13 @@ function oldDeleteMarks(text: string, keepTimecodes = false): string {
 	return clean;
 }
 
+/** The mark scan is what is compared: the line-break law is RDA-1685's, here as a regex. */
 function oldCleanTextForSubtitles(text: string): string {
-	let out = stripTagsExcept(text, ['br', 'strong', 'em']);
-	out = out.replaceAll('<br />', ' ');
+	const broken = text.replace(
+		/<\/?(?:p|br|div|li|ul|ol|blockquote|h[1-6]|table|tr|td|th)\b[^>]*>/gi,
+		'\n',
+	);
+	let out = stripTagsExcept(broken.replace(/[\r\n]+/g, ' '), ['strong', 'em']);
 	out = out.replaceAll('<strong>', '<b>').replaceAll('</strong>', '</b>');
 	out = out.replaceAll('<em>', '<i>').replaceAll('</em>', '</i>');
 	out = out.replace(/&nbsp;| /g, ' ');

@@ -161,7 +161,8 @@ describe('#7958 linear tag strip (identical output, linear time)', () => {
 		// …and still do their job.
 		expect(
 			cleanTextForSubtitles('<p>a<br />b <strong>c</strong> <em>d</em><span>e</span></p>'),
-		).toBe('a b <b>c</b> <i>d</i>e');
+			// the paragraph's own tags are line breaks: one space each (RDA-1685)
+		).toBe(' a b <b>c</b> <i>d</i>e ');
 		expect(sanitizeMarkup('<p onclick="x">a<script>bad()</script><!-- c --><b>b</b></p>')).toBe(
 			'<p>a<b>b</b></p>',
 		);

@@ -195,9 +195,8 @@ export function compressionForTarget(_target: string, explicit?: number): number
  * recipe that cannot run: measured, ImageMagick then exits 1 and writes NOTHING,
  * i.e. every CMYK master would silently lose its whole derivative ladder.
  */
-export const CMYK_SOURCE_PROFILE = new URL('./icc/Generic_CMYK_Profile.icc', import.meta.url)
-	.pathname;
-export const SRGB_TARGET_PROFILE = new URL('./icc/sRGB_Profile.icc', import.meta.url).pathname;
+export const CMYK_SOURCE_PROFILE = join(import.meta.dir, 'icc/Generic_CMYK_Profile.icc');
+export const SRGB_TARGET_PROFILE = join(import.meta.dir, 'icc/sRGB_Profile.icc');
 
 /** The CMYK→sRGB ICC profile pair + -strip (PHP :408-448). */
 function cmykProfileArgs(): string[] {
