@@ -201,9 +201,8 @@ stops following earlier must give its connection back itself).
     `cache_handler:{handler:'localdb', id}` is short-circuit-read before the
     network and written back on idle. UI state (last selection from
     `activate`/`deactivate`, section_group collapse, stream PIDs) is persisted
-    to the `status` store. `worker_data.js` is a minimal self-contained replica
-    of `request` for an optional background Worker (currently deactivated in
-    `request`).
+    to the `status` store. Every request runs on the main thread: `request`
+    ignores the `use_worker` option some callers still pass.
 
 After the response lands, `build` runs `set_context_vars(self)`, which wires
 `view` / `properties` / `permissions` as getters/setters backed by
@@ -329,7 +328,7 @@ When the user changes a value, the component calls
 const data   = clone(self.data); data.changed_data = changed_data
 const source = create_source(self, null)
 const rqo    = { action: 'save', source: source, data: data }
-const api_response = await data_manager.request({ use_worker:false, body:rqo })
+const api_response = await data_manager.request({ body:rqo })
 ```
 
 It guards against double-saves (`self.saving`), skips when an `update` batch is
@@ -496,8 +495,9 @@ lang is `lg-nolan`) from `"old"` to `"new"`.
    synchronous, so this completes before the user types.
 
 3. **Blur → change_value.** On change, the component calls `change_value` with
-   `changed_data: [{ action:'update', key:0, value:['new'], lang:'lg-nolan' }]`.
-   `update_data_value` writes `['new']` into `self.data` in memory.
+   `changed_data: [{ action:'update', id:1, key:0, value:{ id:1, lang:'lg-nolan', value:'new' } }]`:
+   an update carries ONE item object, never a bare value or an array.
+   `update_data_value` replaces that item of `self.data.entries` in memory.
 
 4. **Save RQO.** `save` clones `self.data`, attaches `changed_data`, builds
    `source = create_source(self, null)` and the envelope
@@ -522,7 +522,7 @@ lang is `lg-nolan`) from `"old"` to `"new"`.
         "section_id": 1,
         "lang": "lg-nolan",
         "changed_data": [
-          { "action": "update", "key": 0, "value": ["new"], "lang": "lg-nolan" }
+          { "action": "update", "id": 1, "key": 0, "value": { "id": 1, "lang": "lg-nolan", "value": "new" } }
         ]
       }
     }
@@ -557,7 +557,6 @@ lang is `lg-nolan`) from `"old"` to `"new"`.
 | `core/common/js/event_manager.js` | `event_manager_class`, `subscribe`, `subscribe_once`, `publish`, `unsubscribe`, `clear_event`, `clear_all`, `event_exists` |
 | `core/common/js/lifecycle.js` | `create_scope`, `instance_scope`, `render_scope_of`, `renew_render_scope`, `dispose_instance_scopes`, `create_shared_resource` |
 | `core/common/js/render_common.js`, `core/common/js/ui.js` | render delegates and the `ui.*` builders (`create_dom_element`, `build_wrapper_*`, `build_content_data`, `add_tools`, `place_element`, `activate`/`deactivate`) |
-| `core/common/js/worker_data.js` | self-contained `request` replica for the optional background Worker (deactivated in `request`) |
 
 !!! warning "Always go through the three singletons"
     Do not `fetch` directly (use `data_manager.request`), do not hold direct

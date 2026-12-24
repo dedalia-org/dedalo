@@ -218,9 +218,8 @@ stores `rqo`, `context`, `status`, `data`, `ontology`, `pagination`. When a requ
 carries `cache_handler:{handler:'localdb', id}`, the response is short-circuit-read
 before the network and written back afterwards. UI state (activate/deactivate
 last-selection, section_group collapse, stream PIDs) is persisted to the `status`
-store via the `*_local_db*` helpers. `worker_data.js` is a minimal self-contained
-replica of `request` for an optional background Worker (currently deactivated in
-`request` — `use_worker` defaults to `false`).
+store via the `*_local_db*` helpers. Every request runs on the main thread: some
+callers still pass `use_worker` to `request`, which ignores it.
 
 ### 5. Lifecycle and section composition
 

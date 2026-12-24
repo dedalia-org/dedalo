@@ -10,9 +10,8 @@
     "is_media": false,
     "modes": ["edit","list","tm","search"],
     "default_tools" : [
-        "tool_time_machine",
-        "tool_replace_component_data",
-        "tool_add_component_data"
+        "tool_propagate_component_data",
+        "tool_time_machine"
     ],
     "render_views" :[
         {

@@ -173,7 +173,7 @@ flowchart TD
     RC -->|flat string| GV["get_value: '…'"]
     RC -->|relation recurse ' | ' / ', '| RC
     GV -.consumed by.-> TAB["toolExportGetExportGrid (NDJSON)"]
-    REC --> IW["ddGridCell(...) (info_widgets)"]
+    REC --> IW["ddGridCell(...) (component_info/widgets/grid.ts)"]
     IW -->|dd_grid_cell_object wire| JS["copied dd_grid JS views"]
 ```
 

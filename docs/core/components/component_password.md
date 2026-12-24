@@ -183,7 +183,7 @@ The minimal node JSON:
   that is not the deployed shape and is not a sensible one for a credential.
 - Wire it into a section by giving it a `parent`/`section_tipo` that resolves to the
   owning section (for the canonical case, the users section
-  `DEDALO_SECTION_USERS_TIPO`). `section_tipo` is mandatory on `get_instance`
+  `dd128`). `section_tipo` is mandatory on `get_instance`
   (auto-resolution was removed; empty returns `null`).
 
 A realistic `properties` block for this component is typically empty — the sample
@@ -198,7 +198,8 @@ context ships `"properties": {}`:
 
 There is no per-component object to construct. The auth flow reads the
 stored hash directly with a parameterized SQL query against `matrix_users` and
-verifies it with `Bun.password`:
+verifies it through `verifyStoredPassword`
+(`src/core/security/password_hash.ts`):
 
 ```ts
 // src/core/security/auth.ts (findUserByUsername, abridged)
@@ -209,7 +210,7 @@ const rows = await sql.unsafe(
 );
 const passwordHash = rows[0]?.string?.[PASSWORD_COMPONENT]?.[0]?.value ?? null;
 // ...
-const verified = await Bun.password.verify(password, passwordHash);
+const check = await verifyStoredPassword(password, passwordHash); // { outcome: 'match' | 'mismatch' | 'malformed' }
 ```
 
 `USERS_SECTION_TIPO` resolves to `dd128` and `PASSWORD_COMPONENT` to `dd133` —
@@ -334,12 +335,17 @@ for the general model.
   a save calls for `model === 'component_password'`. `allowPrehashed` is true for the
   CSV import only: otherwise a policy hash is refused too (`details.rule` = `prehashed`).
 - `isArgon2Hash(value)` — recognises any `$argon2…` PHC string.
-- `isLegacyEncryptedPassword(value)` — recognises a legacy reversible-AES
-  ciphertext (non-empty, not an Argon2 hash, not `$`-prefixed) but is **not**
-  wired into `hashPasswordForStorage`'s decision — see the warning above about
-  legacy cells being re-hashed on import rather than preserved.
-- `Bun.password.verify()` (`src/core/security/auth.ts`) — constant-time
-  Argon2id verification against the stored hash at login.
+- `isLegacyEncryptedPassword(value)` — recognises the stored form of a legacy v6
+  password (reversible AES) by its exact format: canonical base64 whose decoded
+  bytes are canonical base64 again, of a whole number of 16-byte blocks. Any other
+  string that is no hash is **not** recognised, because a plaintext would pass a
+  looser test. Its reader is the Time Machine restore, which puts such a value back
+  as it was stored (`gateReplayedValue`,
+  `src/core/section/record/write_value_gates.ts`). A normal save never asks it — see
+  the warning above about legacy cells being re-hashed on import.
+- `verifyStoredPassword(password, stored)` — the one verification of a stored value.
+  It answers `match`, `mismatch` or `malformed`; a stored hash that declares a cost
+  above the server's ceiling is `malformed` at once and is never run.
 
 **Lazy migration on login is not implemented; login is refused instead.** A
 legacy (pre-Argon2) password hash cannot be transparently upgraded on login
@@ -364,13 +370,13 @@ with the hashing gate described above applied first. Saves are refused in
 
 **Default tools.** The shipped context exposes `tool_propagate_component_data` and
 `tool_time_machine`. The canonical `dd133` instance has no `tool_lang` (it is
-non-translatable) and no `tool_add_component_data`/`tool_replace_component_data`
-(single masked value).
+non-translatable).
 
 **Gotchas.**
 
-- Never compare stored values with `===`; always go through `Bun.password.verify()`
-  (`src/core/security/auth.ts`).
+- Never compare stored values with `===`; always go through `verifyStoredPassword()`
+  (`src/core/security/password_hash.ts`), never a direct `Bun.password.verify()`: it
+  is what bounds the cost of a stored hash.
 - The value a reader receives is always the mask (or empty). Do not build
   client behaviour on it beyond "a password is set".
 - A value that starts with `$argon2` is never treated as a plaintext: it is

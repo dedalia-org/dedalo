@@ -198,14 +198,14 @@ the component is non-translatable, the data slot is keyed by `lg-nolan`:
   "tipo": "rsc85",
   "lang": "lg-nolan",
   "value": [
-    { "start": { "year": 2012, "month": 11, "day": 7, "time": 64638475292 } }
+    { "start": { "year": 2012, "month": 11, "day": 7, "time": 64694592000 } }
   ]
 }
 ```
 
 The client model (`client/dedalo/core/component_date/js/component_date.js`)
 treats a DATE value as a plain object carrying any subset of
-`{ year, month, day, hour, minute, second, millisecond, time }`, wrapped by the
+`{ year, month, day, hour, minute, second, ms, time }`, wrapped by the
 container that matches `date_mode`:
 
 ```javascript
@@ -235,8 +235,8 @@ stored in the `date` column.
 ```json
 [
   {
-    "start": { "year":2012, "month":11, "day":7, "time":64638475292, "hour":17, "minute":33, "second":49 },
-    "end":   { "year":2012, "month":12, "day":8, "time":64641254135, "hour":22, "minute":15, "second":35 }
+    "start": { "year":2012, "month":11, "day":7, "time":64694655229, "hour":17, "minute":33, "second":49 },
+    "end":   { "year":2012, "month":12, "day":8, "time":64697436935, "hour":22, "minute":15, "second":35 }
   }
 ]
 ```

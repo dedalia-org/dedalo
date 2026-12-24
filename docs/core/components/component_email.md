@@ -10,9 +10,8 @@
     "is_media": false,
     "modes": ["edit","list","tm","search"],
     "default_tools" : [
-        "tool_time_machine",
-        "tool_replace_component_data",
-        "tool_add_component_data"
+        "tool_propagate_component_data",
+        "tool_time_machine"
     ],
     "render_views" :[
         {
@@ -169,20 +168,22 @@ The canonical v7 import is an array of value objects (no language key, since the
 [{"value":"user@example.com"},{"value":"admin@example.com"}]
 ```
 
-The model-agnostic import engine `conformImportData()` (`src/core/tools/import_data.ts`) accepts:
+The import (`conformEmail` in `src/core/tools/import_conform.ts`) accepts:
 
-- **JSON array of value objects** (canonical) — `[{"value":"..."}]`; bare strings inside the array are auto-wrapped into `{"value":...}` (`component_email` is a `VALUE_PROPERTY_MODELS` member).
+- **JSON array of value objects** (canonical) — `[{"value":"..."}]`; bare strings inside the array are auto-wrapped into `{"value":...}`.
 - **Single value object** — `{"value":"user@example.com"}` (wrapped into an array).
 - **Plain string** — `user@example.com` (wrapped into `[{"value": "..."}]`).
+- **Several addresses as plain text** — `user@example.com | admin@example.com`: one item per address. The separator (space, pipe, space) is fixed.
+- **Lang-keyed object** — `{"lg-nolan":["user@example.com"]}`; each bare string is wrapped into `{"value":...}`.
 
-!!! warning "Gap: pipe-separated import shape"
-    The **pipe-separated string** shape (`user@example.com | admin@example.com`, meant to split into one item per address) is not handled by the generic import engine — a pipe-separated cell is stored verbatim as a single address string, not split. The **lang-keyed object** shape (`{"lg-nolan":["user@example.com"]}`) is a plain JSON object whose first key starts with `lg-`, and the generic engine does handle that shape generically (`conformImportData()`, `src/core/tools/import_data.ts`), wrapping each bare string into `{"value":…}` for value-property models such as this one.
+A cell that opens like Dédalo data (`{"`, `[{`, `["`) or ends in `"]` but does not parse is refused and
+reported as `IGNORED: malformed data <cell>`; the record keeps its value.
 
 See the dedicated import section [Email](../../using/importing_data.md#email) and the general [importing data](../../using/importing_data.md) reference. For export formats (value / grid_value / `dedalo_raw`) see [exporting data](../../using/exporting_data.md); flat display values are produced by the generic cell resolver `resolveCellValue()` (`src/core/resolve/relation_list.ts`) via `tools/tool_export/server/tool_export.ts`.
 
 ## Notes
 
-- **Default tools.** `tool_time_machine`, `tool_replace_component_data`, `tool_add_component_data` (plus `tool_propagate_component_data` when configured). Tools and nested buttons arrive read-only in the `context` toolbar.
+- **Default tools.** `tool_propagate_component_data` and `tool_time_machine`, as in the component's `samples/context.json`. Tools and nested buttons arrive read-only in the `context` toolbar.
 - **Mailto helpers.** The single-address **email** button sets `window.location.href = 'mailto:' + value`. The toolbar **email_multiple** button re-runs the builder's (section or portal) search restricted to this component to gather every address across the result set, joins them with `;`, and opens a BCC `mailto:?bcc=...`. These are client-side behaviours; the batch search they depend on runs through the same TS search stack as any other filter.
 - **Validation gotcha — server check missing.** The intended contract treats the server-side format check as the authoritative backstop, refusing a save with an invalid address regardless of what the client sent. **No such backstop currently exists** (see the gap noted above under Data model → Validation): rely on the client `verify_email()` alone until server-side validation is implemented.
 - **Non-translatable by design.** The component is always resolved under `lg-nolan` (non-translatable). This differs from [component_input_text](component_input_text.md), which can be translatable or transliterated.

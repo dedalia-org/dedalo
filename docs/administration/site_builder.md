@@ -21,9 +21,10 @@ There are two pieces:
   from the read-only publication API, so a generated site can never reach your work-system
   data.
 - **The site builder tool inside Dédalo** — a workspace where a logged-in user picks or
-  creates a site, chats with the agent, watches a live preview, and (if permitted)
-  publishes. It talks to the daemon on the user's behalf over an authenticated channel; the
-  browser never contacts the daemon directly.
+  creates a site, chats with the agent, opens the draft at its preview address, and
+  publishes. Only a **developer** or a **global administrator** can use it. It talks to the
+  daemon on the user's behalf over an authenticated channel; the browser never contacts the
+  daemon directly.
 
 A user builds a site, previews it on a pre-production address, and — once it looks right — a
 developer or administrator publishes it to the public address. Publishing copies the exact
@@ -71,7 +72,8 @@ body-hash stamp naming its instance, so a hand edit is reported as drift on the 
 Two consequences worth stating plainly, because both used to be manual steps:
 
 - **You never write a virtual host.** A site's public address is `sites[].domain`; an extra
-  hostname for the same site is an entry in `serving.aliases`. Both are declared fields.
+  hostname for the same site is an entry in `serving.aliases`, which redirects plain `http`
+  requests only. Both are declared fields.
 - **You never write the daemon's environment file.** It is rendered, and an edit to it is
   lost on the next run.
 
@@ -96,6 +98,8 @@ Every command then names that copy:
 ```bash
 sudo bun run --cwd /opt/dedalo/provision/site_builder provision <verb> --instance <instance> [options]
 ```
+
+If `sudo` answers `bun: command not found`, name the pinned runtime by its full path in every command of this page and of the cookbook: `/opt/dedalo/bun/<pin>/bun` in place of `bun`. `sudo` looks only in its own path, and the installer never puts `bun` there.
 
 | Verb | What it does |
 |---|---|
@@ -371,7 +375,9 @@ of them set the feature stays completely hidden.
 2. **Register the tool** with the *Register tools* maintenance widget, so `tool_sitebuilder`
    becomes an active tool.
 3. **Grant the tool** to the users who should build sites, through their profile — the same
-   way you grant any tool. Administrators have it automatically.
+   way you grant any tool, administrators included (only the root user has every tool). The grant is not enough: the
+   user must also be a **developer** or a **global administrator**, or every action is refused
+   ([Who can build and who can publish](site_builder_cookbook.md#recipe-2-decide-who-can-build-and-who-can-publish)).
 
 The launcher then appears in **Area maintenance**, under the **Publication** subsystem, as
 the **Site builder** panel. Because Area maintenance is gated to administrators and
@@ -400,7 +406,10 @@ root to point anywhere.
   domain or an alias spelled like another site's preview name is refused.
 - **`serving.aliases`** maps an *extra* hostname onto a declared slug. It is a map rather
   than a list precisely so an alias with no target cannot exist: the slug must be one you
-  declared, and the alias must not already be some site's canonical domain.
+  declared, and the alias must not already be some site's canonical domain. An alias answers
+  **on port 80 only**: it redirects `http://` requests to the site, and nothing answers
+  `https://` for that name, because the declaration states a certificate for the canonical name
+  alone.
 - **`sites[].webspace`** overrides where that site's directory lives, for a museum whose
   site is already served from somewhere the host's convention does not cover. Leave it out
   and it is `<webspace base>/<domain>`.
@@ -416,8 +425,11 @@ refuse and write nothing, because applying would leave the site with nothing to 
 2. Rename the whole webspace directory to its new path, in the webspace base (a directory
    only root can write). Both release stores and the served links go with it: the links are
    relative. The site does not answer from this moment until step 4 ends.
-3. Change `sites[].domain` in `instance.json`. Add the old name to `serving.aliases` if visitors
-   must still reach it.
+3. Change `sites[].domain` in `instance.json`. Add the old name to `serving.aliases` to redirect
+   its `http://` links. **An alias does not answer `https://`**, so on a site served over TLS every
+   existing `https://` link to the old name stops working. To keep them, whoever administers the
+   web server adds a server of their own on port 443 for the old name, with a certificate for that
+   name, that redirects to the new one. Give that file a name the provisioner does not use.
 4. Run `provision apply`. Under `letsencrypt` the new name needs its own certificate: see
    [below](#obtaining-the-certificate-under-letsencrypt).
 
@@ -599,7 +611,7 @@ same operation.
 | the service user and group, from the unit's `User=`/`Group=` | `identity.user` / `identity.group` | **No.** Every byte on this host is owned by that uid; renaming it would orphan all of them. |
 | `PREPROD_ROOT` / `PROD_ROOT` — one pair of roots shared by every site, `<root>/.releases/<slug>` served through `<root>/<slug>` | each site's own webspace, `<webspace_base>/<domain>/{.releases,pre,web}` | **Yes.** One `mv` per surface, keeping every release. A vhost carries one document root, so a per-site domain needs a per-site tree; the old shape cannot be declared. |
 | `<SITES_ROOT>/.audit/audit.jsonl` — the audit trail, inside a root the service user owns | `roots.audit`, outside the daemon's writable set | **Yes.** One `mv`. An agent turn could unlink the old one; that is what the new placement fixes. |
-| the agent's home directory (whatever `useradd --create-home` made) | `roots.home`, `0700` under the state root | **No, and not carried over.** It holds the vendor CLI's session cache, never a museum's material; the new one starts empty. |
+| the agent's home directory (whatever `useradd --create-home` made) | one empty HOME for the agent of each site, in the `agents` directory under the instance's state directory (`/var/lib/dedalo_sites/<instance>/agents`); no shared one is created | **No, and not carried over.** It holds the vendor CLI's session cache, never a museum's material. |
 | the plaintext `.env` | `.env.pre-instance`, `root:root 0600` | Renamed and **revoked** — kept as the record of how the daemon was configured, no longer readable by the service user. |
 
 Two consequences worth planning for:
@@ -712,10 +724,11 @@ What it then does:
   left exactly where it is and reported by name;
 - runs the web server's configuration test before reloading it — the unit as this host
   names it (`apache2` on Debian, `httpd` on RHEL, `nginx`), observed the way `apply` observes
-  it — and only if a vhost was actually removed — and **a failed test stops the run**. It is not downgraded to "skipped"
+  it — also on a repeated run that finds the vhosts already gone, because the first run may have
+  stopped before its reload — and **a failed test stops the run**. It is not downgraded to "skipped"
   the way an already-stopped `systemctl stop` is: reloading a configuration that does not
   parse takes down every other museum on this host too, so the run halts and exits `4`
-  rather than carrying on to archive trees and lock an account;
+  rather than carrying on to archive trees and lock accounts;
 - **names every credential it is leaving behind.** `secrets/` sits inside the declaration's
   own directory, which this command does not remove, so this museum's `SERVICE_TOKEN` and
   every provider key are still on the host afterwards. That is the right default — they are
@@ -723,11 +736,16 @@ What it then does:
   the same token — but the run prints each one by path so you can revoke it at the provider
   and delete it deliberately;
 - **archives, never deletes.** Every tree holding the museum's bytes — each site's webspace
-  with both release stores, the workspaces root, the agent's home, the audit trail — is
+  with both release stores, the workspaces root, the audit trail — is
   renamed beside itself as `<path>.retired-<utc>`, with one timestamp for the whole run.
   Ownership and modes are preserved, so an undo is a `mv` by a human;
-- **locks the account and never frees the uid.** `usermod --lock`, and neither the user nor
-  the group is deleted: every archived byte is owned by a *number*, and returning that
+- **leaves the agents' homes in place, and says so.** `/var/lib/dedalo_sites/<instance>/agents`
+  holds the HOME of every site's agent, with the transcripts of its conversations. It is not
+  archived: move it aside yourself, or delete it, when the tenancy is over. (The one shared agent
+  home of an older installation, where it is still there, is archived with the rest);
+- **locks every account of the instance and never frees a uid.** `usermod --lock` on the service
+  user, on the agent account of every site and on the shared agent account of an older installation; no user or
+  group is deleted: every archived byte is owned by a *number*, and returning that
   number to the pool would give the next museum on this host the last one's files by
   accident. The instance name stays retired for the same reason.
 

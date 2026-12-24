@@ -145,8 +145,9 @@ SITES_ROOT/<slug>/
 `src/sessions/manager.ts` is the orchestrator. A **session** is a chain of **turns**; each
 turn is one agent CLI invocation, linked to the next by the driver's native resume token.
 
-- **Concurrency**: at most one active turn per site (an in-memory lock plus a
-  `.builder/session.lock` pid file), and at most `MAX_CONCURRENT_SESSIONS` turns across all
+- **Concurrency**: at most one active turn per site (the in-memory reservation of
+  `src/workspace_activity.ts`, shared with builds, git operations, publishes and deletes; there
+  is no lock file, and a restart of the daemon clears it), and at most `MAX_CONCURRENT_SESSIONS` turns across all
   sites (a global counting semaphore). A second start on a busy site is a 409; over the cap
   is a 429; a workspace over `SITE_DISK_QUOTA_MB` is refused.
 - **Deleting a site holds it too**: a delete is refused with a 409 that names what is running
@@ -373,7 +374,7 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
 
 - **Build** (`src/build/builder.ts`): `startBuild` writes a `running` record and returns a
   `build_id` (the route answers 202); the work runs detached. `executeBuild` runs the
-  manifest's install then build commands (no-shell argv via `src/util/spawn.ts`, output to a
+  manifest's install then build commands (no-shell argv through `runConfined`, `src/drivers/confinement.ts`, output to a
   log), verifies the output directory exists, and promotes it. Every path funnels
   to one terminal record, and the per-slug lock always clears. A build is refused while a
   session runs (they would race on the tree).
@@ -624,7 +625,9 @@ so the tool disappears from `user_tools` and every surface when the feature is n
 ### SSE pass-through
 
 The chat stream reuses the existing tool-dispatch stream seam rather than a new API handler.
-`session_stream` returns a `ReadableStream` that forwards the daemon's SSE bytes verbatim;
+`session_stream` returns a `ReadableStream` that relays the daemon's SSE records
+(`relaySessionFrames`): an error record becomes the converter's body, a data record that is not
+JSON is dropped, and every other record passes byte for byte;
 its `cancel()` aborts the upstream fetch (browser closed → daemon leg torn down). The one
 core edit for this feature is in `src/core/api/handlers/dd_tools_api.ts`: the `tool_request`
 stream branch now merges an optional `body.streamHeaders` from the tool response (so the tool

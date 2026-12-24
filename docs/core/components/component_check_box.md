@@ -10,9 +10,8 @@
     "is_media"              : false,
     "modes"                 : ["edit","list","tm","search"],
     "default_tools" : [
-        "tool_time_machine",
-        "tool_replace_component_data",
-        "tool_add_component_data"
+        "tool_propagate_component_data",
+        "tool_time_machine"
     ],
     "render_views" :[
         {
@@ -243,8 +242,9 @@ DOM (edit / default): `wrapper_component component_check_box <tipo> <mode> view_
 
 An empty cell clears the existing relation.
 
-!!! warning "Gap: bare section_id shorthand not ported"
-    A plain `section_id` number / number sequence (with the target section disambiguated via a `<component_tipo>_<target_section_tipo>` CSV column-name suffix when several targets are possible) is not handled by the generic import engine today — only the JSON locator array round-trips. Neither `conformImportData()` nor the CSV import driver (`src/core/tools/import_csv.ts`) contains this shorthand or column-name disambiguation logic.
+The cell can also hold record numbers as plain text, `2` or `2,5,8`. Name the target
+section in the column header, `<component_tipo>_<target_section_tipo>`
+(`tch191_rsc723`); it can be left out when the component has only one target section.
 
 See [importing data](../../using/importing_data.md#related-data).
 
@@ -253,7 +253,7 @@ See [importing data](../../using/importing_data.md#related-data).
 ## Notes
 
 - **Sortable.** Most relation-family descriptors declare `sortable: false` to opt their list column out of sort ordering (media, geolocation, info, security_access, `component_relation_index`/`component_relation_children`…). `component_check_box` does not set the flag, so it keeps the engine default (`resolveSortable()`, `src/core/resolve/structure_context.ts`, defaults to `true`) — its list column is sortable and can appear as a sort target (verified in the sample context, `sortable: true`).
-- **Security-tools profiles (`dd1067`).** The security-tools profiles field is built as a `component_check_box` and rendered with the `tools` view; a user's granted tools are resolved from this field's stored locators against the profile registry (`src/core/tools/registry.ts`, `PROFILE_TOOLS_COMPONENT = 'dd1067'`, `src/core/tools/ontology_map.ts`) plus tools flagged `always_active`. Whether the datalist option list itself is enriched with per-tool icon/`always_active` metadata for the `tools` view render has not been independently verified in this checkout.
+- **Security-tools profiles (`dd1067`).** The security-tools profiles field is built as a `component_check_box` and rendered with the `tools` view; a user's granted tools are resolved from this field's stored locators against the profile registry (`src/core/tools/registry.ts`, `PROFILE_TOOLS_COMPONENT = 'dd1067'`, `src/core/tools/ontology_map.ts`) plus tools flagged `always_active`. For this field only, the server adds to each option what the `tools` view shows and the option record does not store: `tool_name` (the icon address and the label), `always_active` and `tool_description` (in the data language), read from the active tools (`stampToolsInfo()`, `src/core/relations/datalist.ts`). A tool that is not registered gets `Unknown`, `false` and `null`.
 - **Relation write path.** Locator normalization/validation and dedup, the sibling-preserving dataframe removal cascade on item delete (`removeDataframeDataById()`, `src/core/relations/save.ts`), and locator deletion (`deletePortalLocator()`, same module) are all handled by the shared relation write engine, not by per-model code. Grid/export/diffusion label resolution goes through the shared datalist engine (`src/core/relations/datalist.ts`).
 - **Observers / observables.** Wiring, when needed, is configured in the ontology `properties` (see the index page *Observers and observables* section), not in component code.
 - **Default tools.** Tools are read-only context, assembled from the model + ontology; nothing is hardcoded per model.

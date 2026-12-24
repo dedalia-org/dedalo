@@ -94,8 +94,8 @@ A **date** item (`component_date`, stored in the `date` column — always
 
 ```json
 {
-  "start": { "year": 2012, "month": 11, "day": 7, "time": 64638475292 },
-  "end":   { "year": 2012, "month": 12, "day": 8, "time": 64641254135 }
+  "start": { "year": 2012, "month": 11, "day": 7, "time": 64694592000 },
+  "end":   { "year": 2012, "month": 12, "day": 8, "time": 64697356800 }
 }
 ```
 

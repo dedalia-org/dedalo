@@ -10,9 +10,8 @@
     "is_media": false,
     "modes": ["edit","list","tm","search"],
     "default_tools" : [
-        "tool_time_machine",
-        "tool_replace_component_data",
-        "tool_add_component_data"
+        "tool_propagate_component_data",
+        "tool_time_machine"
     ],
     "render_views" :[
         {
@@ -39,7 +38,7 @@
                     "hour": 17,
                     "minute": 33,
                     "second": 49,
-                    "time": 64638475292
+                    "time": 64694655229
                 },
                 "end" : {
                     "year": 2012,
@@ -48,7 +47,7 @@
                     "hour": 22,
                     "minute": 15,
                     "second": 35,
-                    "time": 64641254135
+                    "time": 64697436935
                 }
             },
             {
@@ -312,7 +311,7 @@ The rendered widget itself depends on `date_mode`: edit/search use dedicated inp
 [{ "start": { "year": 1238, "month": 10, "day": 9 } }]
 ```
 
-The import contract also defines **flat-string** shorthands in the CSV cell (see the gap below for what actually parses today):
+A CSV cell can also hold a date as plain text:
 
 - A flat date: `-205/05/21`
 - A flat range with `<>`: `-205/05/21 <> 185/01/30`
@@ -321,16 +320,9 @@ The import contract also defines **flat-string** shorthands in the CSV cell (see
 - Alternative separators `-` and `.`: `2012-12-22`, `2012.12.22`
 - Alternative field order via the column-header suffix: `rsc89_dmy` (`22/12/2023`), `rsc89_mdy` (`12/22/2023`); default is `ymd`.
 
-Negative (BCE) years are supported at either edge of the string (`-200/05/01` or `01/05/-200`). Malformed items are skipped and reported in the import response's `errors` rather than stored.
+Negative (BCE) years are supported at either edge of the string (`-200/05/01` or `01/05/-200`). A cell with any part that is not a date, or a range with more than two bounds, is refused whole: the report lists it as `IGNORED: malformed data …` and the record keeps its value.
 
-!!! danger "Gap: none of the flat-string import shorthands are ported"
-    `component_date` is **not** a member of `VALUE_PROPERTY_MODELS` in the TS
-    import engine (`src/core/tools/import_data.ts`). A non-JSON cell (any of
-    the flat-string shorthands above) therefore falls through to the generic
-    engine's final branch and is stored **as the raw string**, not as a
-    `dd_date` object — none of the flat-date, range, multi-value or `_dmy`/`_mdy`
-    suffix parsing exists in TS yet. Only the canonical JSON array of `dd_date`
-    objects imports correctly today.
+The parser is `conformDate` in `src/core/tools/import_conform.ts` (the descriptor's `importConform: 'date'`).
 
 See the full date import definition [here](../../using/importing_data.md#dates).
 
@@ -350,7 +342,7 @@ See the full date import definition [here](../../using/importing_data.md#dates).
     - A date the field cannot compare is refused (`search.invalid_sqo`), never ignored: a month 13 (`>=1936-13`), text that is no date after an operator (`>=soon`), a day without its month, an end date on a field that has none.
 - **Diffusion.** A field over a `component_date` needs a date parser: without one, the stored date object is published as JSON. `parser_date::default` publishes `Y-m-d H:i:s`; its own `date_mode` option (not the component's) selects ranges, joined with `,`, or periods, *"N years N months N days"*. It publishes **every** stored date. `parser_date::string_date` and `parser_date::unix_timestamp` publish the first stored date unless `keys` names others. See [diffusion parsers](../../diffusion/parsers.md#parser_date).
 - **Calculation widget input.** The component's flat value (`flatValue: 'date'` on the descriptor) can be read by the [component_info](component_info.md) calculation widget (`src/core/components/component_info/widgets/calculation/`) as a computation input.
-- **Default tools.** `tool_time_machine`, `tool_replace_component_data`, `tool_add_component_data` (the component sample also exposes `tool_propagate_component_data`). There is no `tool_lang` because the component is non-translatable.
+- **Default tools.** `tool_propagate_component_data` and `tool_time_machine`, as in the component's `samples/context.json`. There is no `tool_lang` because the component is non-translatable.
 - **Client editor.** The edit/search views open the built-in dd_date calendar/clock picker (`client/dedalo/core/component_date/js/calendar_popup.js`, warmed by `load_editor()`): signed years (BCE), localized names and year / year+month / full-day precisions. No third-party date library.
 
 Related components: [component_input_text](component_input_text.md) (for descriptive / uncertain dates), [component_number](component_number.md) (numeric literals), [component_dataframe](component_dataframe.md) (pairing qualifiers/uncertainty with a date item), [component_portal](component_portal.md) (which can `sort_by_column` on a date column). See the typology overview in the [components index](index.md).
