@@ -10,7 +10,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {following_lost, request_failed, normalize_stream_error, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
-	import {error_text, render_error_inline} from '../../common/js/render_api_error.js'
+	import {error_text, render_error_inline, report_issue_text} from '../../common/js/render_api_error.js'
 	import {append_text_lines} from '../../common/js/utils/util.js'
 
 
@@ -685,7 +685,8 @@ export const store_process_handle = function(id, pid, pfile) {
 * the payload the handler published (msg / counter / total); the terminal one's is the
 * handler's whole ENVELOPE (src/core/tools/background.ts), so the report — `summary`,
 * `errors` — sits one level deeper. A run that threw has no report: the frame's own
-* `errors`, or its typed `error`, say why.
+* `errors`, or its typed `error`, say why. Each failure line is a report entry: a sentence,
+* or a REPORT ISSUE printed with its subject and request id (report_issue_text).
 *
 * Text nodes only: record ids and exception detail are server text.
 * @param {HTMLElement} container - The progress panel; the report is appended to it.
@@ -697,7 +698,7 @@ export const render_run_report = function(container, sse_response) {
 	const report		= response_data(sse_response.data) || sse_response.data || {}
 	const as_lines		= (list) => (Array.isArray(list) ? list : [])
 	const error_lines	= [...as_lines(report.errors), ...as_lines(sse_response.errors)]
-		.map(entry => typeof entry==='string' ? entry : error_text(entry))
+		.map(report_issue_text)
 	const api_error		= normalize_stream_error(sse_response)
 	if (api_error && error_lines.length===0) {
 		error_lines.push(error_text(api_error))

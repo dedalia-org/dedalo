@@ -50,6 +50,7 @@
 
 // imports
 	import { add_instance } from '../../common/js/instances.js'
+import {a11y} from '../../common/js/a11y.js'
 import {ui} from '../../common/js/ui.js'
 import {render_value} from '../../common/js/utils/render_escape.js'
 import {attach_item_dataframe} from '../../component_common/js/component_common.js'
@@ -286,11 +287,11 @@ const get_content_value = (i, current_value, self) => {
 					class_name		: 'button remove hidden_button',
 					parent			: content_value
 				})
-				const mouseup_handler = (e) => {
+				const activate_handler = (e) => {
 					e.stopPropagation()
 					remove_handler(input, current_value?.id, i, self)
 				}
-				button_remove.addEventListener('mouseup', mouseup_handler)
+				a11y.make_activable(button_remove, {on_activate : activate_handler})
 			}
 
 		// button email
@@ -299,11 +300,11 @@ const get_content_value = (i, current_value, self) => {
 				class_name		: 'button email hidden_button',
 				parent			: content_value
 			})
-			const mouseup_handler = (e) => {
+			const activate_handler = (e) => {
 				e.stopPropagation()
 				self.send_email(input.value)
 			}
-			button_email.addEventListener('mouseup', mouseup_handler)
+			a11y.make_activable(button_email, {label : get_label.email || 'E-mail', on_activate : activate_handler})
 
 	// component_dataframe (shared literal-view glue, no-op without has_dataframe)
 		attach_item_dataframe({
@@ -486,11 +487,12 @@ export const get_buttons = (self) => {
 							parent			: body
 						})
 
-						buton_option.addEventListener('mouseup', function (e) {
+						const buton_option_handler = function (e) {
 							// when the user click in the button remove the option and open the email with the addresses
 							buton_option.remove()
 							window.location.href = mailto_prefix + current_emails
-						})
+						}
+						a11y.make_activable(buton_option, {on_activate : buton_option_handler})
 					}
 
 					// modal. create new modal with the email buttons

@@ -571,7 +571,7 @@ export const get_buttons = (self) => {
 		// 	class_name 		: 'button full_screen',
 		// 	parent 			: fragment
 		// })
-		// button_info.addEventListener("mouseup", async (e) =>{
+		// a11y.make_activable(button_info, {on_activate : async (e) =>{
 
 		// 	const player_3d = await get_instance({
 		// 		model 			: 'component_3d',
@@ -594,7 +594,7 @@ export const get_buttons = (self) => {
 		// 		})
 
 		// 		self.node[0].appendChild(node)
-		// })
+		// }})
 
 	// buttons tools
 		// Renders a button for each entry in self.tools[] (e.g. tool_upload, tool_3d_info).

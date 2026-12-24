@@ -24,6 +24,7 @@
 */
 
 // imports
+	import {a11y} from '../../../common/js/a11y.js'
 	import {ui} from '../../../common/js/ui.js'
 	import {data_manager} from '../../../common/js/data_manager.js'
 	import {event_manager} from '../../../common/js/event_manager.js'
@@ -235,9 +236,10 @@ const get_content_data = function(self) {
 			parent			: fragment
 		})
 		// add listener to the select
-		button_options.addEventListener('mouseup', function() {
+		const button_options_handler = function() {
 			options_container.classList.toggle('visible');
-		})
+		}
+		a11y.make_activable(button_options, {label : get_label.options || 'Options', on_activate : button_options_handler})
 
 	// datalist_node
 		const datalist_node = ui.create_dom_element({

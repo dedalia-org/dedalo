@@ -694,7 +694,7 @@ const get_buttons = (self) => {
 		// 	class_name 		: 'button full_screen',
 		// 	parent 			: fragment
 		// })
-		// button_info.addEventListener("mouseup", async (e) =>{
+		// a11y.make_activable(button_info, {on_activate : async (e) =>{
 
 		// 	const player_av = await get_instance({
 		// 		model 			: 'component_av',
@@ -716,7 +716,7 @@ const get_buttons = (self) => {
 		// 			element_type	: 'div'
 		// 		})
 		// 		self.node[0].appendChild(node)
-		// })
+		// }})
 
 	// button_fullscreen
 		if(show_interface.button_fullscreen === true){

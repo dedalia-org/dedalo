@@ -148,7 +148,6 @@ const use_everything = async (root) => {
 	}
 	await wait(20);
 	for (const button of [...root.querySelectorAll('button:not(:disabled)')]) {
-		button.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
 		button.click();
 		await wait(20);
 	}

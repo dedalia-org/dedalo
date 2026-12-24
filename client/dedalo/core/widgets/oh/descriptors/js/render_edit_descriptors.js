@@ -47,6 +47,7 @@
 
 // imports
 	import {get_instance} from '../../../../common/js/instances.js'
+	import {a11y} from '../../../../common/js/a11y.js'
 	import {ui} from '../../../../common/js/ui.js'
 
 
@@ -114,7 +115,7 @@ render_edit_descriptors.prototype.edit = async function(options) {
 * 1. A `<div class="content_data widget">` root container.
 * 2. A `<button class="button_display">` labelled with `get_label.terms` (or
 *    `'Terms'` as fallback) that switches the widget back to list mode on
-*    `mouseup` and calls `self.refresh()`.
+*    activation (click, Enter, Space) and calls `self.refresh()`.
 * 3. A `<div class="values_container">` holding one `DocumentFragment` per IPO
 *    entry; each fragment is produced by `get_value_element`.
 *
@@ -143,7 +144,7 @@ const get_content_data_edit = async function(self) {
 			inner_html 		: get_label.terms || 'Terms',
 			parent			: content_data
 		})
-		button_display.addEventListener('mouseup', async function(e){
+		const button_display_handler = async function(e){
 			e.stopPropagation()
 
 			// change mode
@@ -152,7 +153,8 @@ const get_content_data_edit = async function(self) {
 				self.node.classList.add('list')
 
 			await self.refresh()
-		})
+		}
+		a11y.make_activable(button_display, {on_activate : button_display_handler})
 
 	// values container
 		const values_container = ui.create_dom_element({

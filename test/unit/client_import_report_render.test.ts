@@ -179,6 +179,11 @@ else {
 			error: { code: 'maintenance.action_failed', message: 'The action failed' },
 		});
 		expect(typed.join(' ')).toContain('The action failed');
+		// a report issue says WHAT failed and which request to look up
+		const issue = { subject: 'test3/7', request_id: 'req-z', code: 'x.y', message: 'It failed' };
+		expect(shown({ data: envelope({ errors: [issue] }) }).join(' ')).toBe(
+			'test3/7: It failed (request req-z)',
+		);
 	});
 
 	test('RDA-779: a stream that ends without its terminal frame keeps the handle and says so', async () => {

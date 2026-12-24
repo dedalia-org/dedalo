@@ -641,9 +641,9 @@ const render_column_graph = function(options) {
 		class_name		: 'button graph',
 		parent			: fragment
 	})
-	// mouseup event
+	// activation: pointer click, Enter or Space
 	let is_processing = false
-	const mouseup_handler = async (e) => {
+	const activate_handler = async (e) => {
 		e.stopPropagation()
 
 		// Prevent multiple simultaneous executions
@@ -734,12 +734,12 @@ const render_column_graph = function(options) {
 				url		: url
 			})
 		} catch (error) {
-			console.error('render_column_graph: Error in mouseup handler:', error);
+			console.error('render_column_graph: Error in activation handler:', error);
 		} finally {
 			is_processing = false;
 		}
 	}
-	graph_button.addEventListener('mouseup', mouseup_handler)
+	a11y.make_activable(graph_button, {on_activate : activate_handler})
 
 
 	return fragment
