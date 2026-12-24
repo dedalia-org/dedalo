@@ -68,7 +68,7 @@
 		create_callers,
 		create_search_callers
 	} from '../../common/js/common.js'
-	import {component_common, init_events_subscription, check_unsaved_data} from '../../component_common/js/component_common.js'
+	import {component_common, init_events_subscription, check_unsaved_data, forget_refused_edits, is_lasting_refusal} from '../../component_common/js/component_common.js'
 	import {DATAFRAME_TYPE} from '../../component_common/js/dataframe.js'
 	import {paginator} from '../../paginator/js/paginator.js'
 	import {render_edit_component_portal, can_open_target} from '../../component_portal/js/render_edit_component_portal.js'
@@ -141,9 +141,6 @@
 *   @var {boolean} view_order_changing     - True while a set_view_order / save_view_order
 *                                              is in flight: a second one is refused, never
 *                                              run beside it (single flight).
-*   @var {boolean|null} delete_diffusion_records - When true, deleting a linked record also
-*                                              triggers diffusion record deletion (default true
-*                                              in delete_linked_record).
 */
 export const component_portal = function() {
 
@@ -189,9 +186,6 @@ export const component_portal = function() {
 	this.view_order				= null
 	// view_order_changing. Single-flight guard of set_view_order / save_view_order
 	this.view_order_changing	= false
-
-	// delete_diffusion_records bool (on delete record, check this value)
-	this.delete_diffusion_records = null
 }//end component_portal
 
 
@@ -1644,11 +1638,17 @@ const link_records_locked = async function(self, values, options={}) {
 	// caller reaches 2 and the pick is refused outright. Removes first leaves the
 	// resulting count at 1, which the cap accepts.
 	// Frozen to prevent accidental mutation after this point.
-		const changed_data = remove_changes.concat(accepted.map(value => Object.freeze({
-			action	: 'insert',
-			id		: null,
-			value	: value
-		})))
+	// (!) A NEW LINK HAS NO ITEM ID: a locator copied from another list (a row dragged
+	// between portals) carries that list's `id` and position, and the server refuses a
+	// second item under an id this component already uses (item-id law; RDA-939).
+		const changed_data = remove_changes.concat(accepted.map(value => {
+			const {id: _source_id, paginated_key: _source_key, ...link} = value
+			return Object.freeze({
+				action	: 'insert',
+				id		: null,
+				value	: link
+			})
+		}))
 
 	// debug
 		if(SHOW_DEBUG===true) {
@@ -1680,6 +1680,14 @@ const link_records_locked = async function(self, values, options={}) {
 			console.error('Invalid API response on link_records:', api_response);
 			for (let i = 0; i < accepted.length; i++) {
 				refused.push({locator: accepted[i], reason: 'api_error'})
+			}
+			// refused for good: the whole gesture is taken back, the removes of a replace
+			// with it (sent later they would delete the value with nothing in its place)
+			if (is_lasting_refusal(api_response?.error)) {
+				forget_refused_edits(self, changed_data)
+				const kept = self.data.entries || []
+				const lost = replace_entries.filter(entry => !kept.some(el => el.id===entry.id))
+				self.data.entries = [...lost, ...kept]
 			}
 			return {linked: [], refused: refused, total: self.total ?? null}
 		}
@@ -3240,11 +3248,8 @@ const unlink_record_locked = async function(self, locator) {
 * Implementation: a lightweight section instance is spun up in 'list' mode (`id_variant:
 * 'delete_section'` ensures a unique instance key so it does not collide with any
 * existing editor instance for the same section_id).  The section's `delete_section`
-* method handles the SQO-based record lookup, confirmation dialog, and diffusion
-* propagation.  The temporary section instance is destroyed immediately after.
-*
-* `delete_diffusion_records` defaults to `true` (propagates to the diffusion/MariaDB
-* layer) unless overridden via `self.delete_diffusion_records`.
+* method handles the SQO-based record lookup; the server withdraws the record's published
+* copy with it.  The temporary section instance is destroyed immediately after.
 *
 * @param {Object} options                - Delete parameters.
 * @param {string} options.section_tipo   - Ontology tipo of the target section.
@@ -3260,10 +3265,6 @@ component_portal.prototype.delete_linked_record = async function(options) {
 		const section_id		= options.section_id
 		const section_tipo		= options.section_tipo
 		// const caller_dataframe	= options.caller_dataframe || null
-
-	// delete_diffusion_records
-	// Defaults to true so that deleting a linked record also cleans up its diffusion entries.
-		const delete_diffusion_records = self.delete_diffusion_records ?? true
 
 	// create the instance of the section called by the row of the portal,
 	// section will be in list because it's not necessary get all data, only the instance context to be deleted it.
@@ -3295,10 +3296,8 @@ component_portal.prototype.delete_linked_record = async function(options) {
 
 	// call to the section and delete it
 		const delete_section_result = await section.delete_section({
-			sqo							: sqo,
-			delete_mode					: 'delete_record',
-			// caller_dataframe			: caller_dataframe,
-			delete_diffusion_records	: delete_diffusion_records
+			sqo			: sqo,
+			delete_mode	: 'delete_record'
 		})
 
 	// destroy section after use it

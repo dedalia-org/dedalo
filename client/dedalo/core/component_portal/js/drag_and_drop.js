@@ -675,6 +675,9 @@ const perform_drop = async function(self, decision, payload) {
 		// locator it is given (it stamps from_component_tipo with the TARGET's tipo).
 			const source_locator	= Object.assign({}, decision.locator)
 			const link_locator		= Object.assign({}, decision.locator)
+			// the relation type is the SOURCE portal's: without it the server gives the
+			// link the one the target declares (its item id is dropped by link_records)
+			delete link_locator.type
 
 			const outcome = await self.link_records([link_locator])
 			if (outcome.linked.length===0) {

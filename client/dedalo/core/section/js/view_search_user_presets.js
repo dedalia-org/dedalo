@@ -673,9 +673,8 @@ export const render_column_remove = function(options) {
 					limit				: 1
 				}
 				const result = await section.delete_section({
-					sqo							: sqo,
-					delete_mode					: 'delete_record',
-					delete_diffusion_records	: false
+					sqo			: sqo,
+					delete_mode	: 'delete_record'
 				})
 
 				if (result) {

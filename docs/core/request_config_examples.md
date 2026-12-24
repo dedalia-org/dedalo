@@ -933,26 +933,26 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
     "tipo"       : "numisdata3",
     "section_tipo" : "numisdata3",
     "mode"       : "list",
-    "lang"       : "lg-eng"
+    "lang"       : "lg-eng",
+    "delete_mode"  : "delete_record"
   },
   "sqo" : {
     "filter_by_locators" : [
       { "section_tipo": "numisdata3", "section_id": 1042 },
       { "section_tipo": "numisdata3", "section_id": 1043 }
-    ]
+    ],
+    "limit" : null
   },
   "options" : {
-    "delete_mode"               : "delete_record",
-    "delete_with_children"      : true,
-    "delete_diffusion_records"  : true
+    "delete_with_children" : true
   }
 }
 ```
 
 **Explanation**:
-- `delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself.
+- `source.delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself.
 - `delete_with_children: true` — also delete the record's hierarchy children.
-- `delete_diffusion_records: true` — also remove the published diffusion rows for these records.
+- A `delete_record` always withdraws the published copy of each record. A `delete_data` leaves it as it is until the record is published again.
 - `delete` is section-model only and requires write (≥ 2). Using `filter_by_locators` deletes several records in one call: for a global administrator only. One pin, with no filter, is one record, which any user with write on the section deletes inside their projects.
 
 !!! note "Delete option flags"
@@ -960,10 +960,9 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
     the caller explicitly accept subtree orphaning, bypassing the
     children-exist refusal for the ontology/hierarchy registry cascade (only
     those registry sections cascade their whole TLD on delete — an arbitrary
-    section's hierarchy-children are not recursively deleted). `options.delete_diffusion_records`
-    is accepted on the wire but not read anywhere: diffusion unpublish runs
-    unconditionally as a post-commit step of every `delete_record`, with no
-    opt-out. `delete_mode` and `filter_by_locators`-based multi-delete are
+    section's hierarchy-children are not recursively deleted). The published
+    copy is withdrawn after the commit of every `delete_record`: there is no
+    option to keep it. `delete_mode` and `filter_by_locators`-based multi-delete are
     fully implemented.
 
 **Count** without blocking the session (forces `full_count` and refuses a section the caller cannot read with `perm.denied` (403), as `read` does). It counts the SQO it is sent — nothing is merged in from the session's stored SQO:

@@ -98,6 +98,26 @@ export const is_non_tools_section = function(self) {
 
 
 /**
+* RENDER_PUBLISHED_COPY_NOTE
+* The sentence every delete dialog owes the user about the published copy. Until RDA-887 a
+* 'Delete diffusion records' checkbox stood here, which no server code read.
+* @param {HTMLElement} parent
+* @param {Object} [options]
+* @param {boolean} [options.data_only=false] - the note of 'delete data only'
+* @returns {HTMLElement}
+*/
+export const render_published_copy_note = (parent, {data_only=false}={}) => ui.create_dom_element({
+	element_type	: 'div',
+	class_name		: 'published_copy_note',
+	text_content	: data_only
+		? (get_label.delete_data_keeps_published || 'Deleting only the data leaves the published copy as it is until the record is published again.')
+		: (get_label.delete_withdraws_published || 'Deleting a record also withdraws its published copy.'),
+	parent			: parent
+})//end render_published_copy_note
+
+
+
+/**
 * RENDER_DELETE_RECORD_DIALOG
 * Builds and opens a <dd-modal> confirmation dialog for deleting section records.
 *
@@ -119,8 +139,8 @@ export const is_non_tools_section = function(self) {
 *   - "Delete record" (danger): removes both data and the record skeleton.
 *   - "Delete data only" (warning): wipes component data but leaves the record shell.
 *
-* A "Delete diffusion records" checkbox (checked by default) is shown in both modes and
-* forwarded to `section.delete_section` as `delete_diffusion_records`.
+* Both say what happens to the published copy: the record delete withdraws it, the
+* data-only delete leaves it (render_published_copy_note). It is not a choice.
 *
 * After successful deletion the section total is reset to null and the section is
 * refreshed before the modal is closed.
@@ -216,21 +236,9 @@ render_common_section.render_delete_record_dialog = async (options) => {
 					})
 			}
 
-		// delete diffusion records
-		// Checkbox (checked by default) that controls whether the corresponding
-		// diffusion/publication records are also purged by the server-side delete handler.
-			const delete_diffusion_records_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'block_label unselectable',
-				inner_html		: get_label.delete_diffusion_records || 'Delete diffusion records',
-				parent			: body
-			})
-			const delete_diffusion_records_checkbox = ui.create_dom_element({
-				element_type	: 'input',
-				type			: 'checkbox'
-			})
-			delete_diffusion_records_checkbox.checked = true
-			delete_diffusion_records_label.prepend(delete_diffusion_records_checkbox)
+		// what happens to the published copy (the server always withdraws it with the record)
+			render_published_copy_note(body)
+			render_published_copy_note(body, {data_only : true})
 
 	// footer
 		const footer = ui.create_dom_element({
@@ -263,9 +271,8 @@ render_common_section.render_delete_record_dialog = async (options) => {
 				footer.classList.add('loading')
 
 				section.delete_section({
-					sqo							: sqo,
-					delete_mode					: 'delete_record',
-					delete_diffusion_records	: delete_diffusion_records_checkbox.checked
+					sqo			: sqo,
+					delete_mode	: 'delete_record'
 				})
 				.then(async () => {
 					// force recalculation of total records
@@ -280,8 +287,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 
 		// button_delete_data
 		// "Warning" styled button: wipes component data only; the record shell is preserved.
-		// Does NOT forward delete_diffusion_records — diffusion cleanup is skipped for
-		// data-only deletes.
+		// The server does not touch the published copy here (render_published_copy_note).
 			const button_delete_data = ui.create_dom_element({
 				element_type	: 'button',
 				class_name		: 'warning remove',

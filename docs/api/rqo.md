@@ -432,12 +432,12 @@ Deep-copies record `2` and returns the new `section_id`. Two gates apply: sectio
 	"source" : { "typo":"source", "action":"delete", "model":"section", "tipo":"oh1",
 		"section_tipo":"oh1", "section_id":null, "mode":"list", "lang":"lg-eng",
 		"delete_mode":"delete_record" },
-	"options": { "delete_diffusion_records":true, "delete_with_children":false },
+	"options": { "delete_with_children":false },
 	"sqo"    : { "section_tipo":["oh1"], "filter_by_locators":[{"section_tipo":"oh1","section_id":127}], "limit":1 }
 }
 ```
 
-Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_diffusion_records` and `delete_with_children` live on **`options`**. Section model only, write (≥ 2).
+Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_with_children` lives on **`options`**. `delete_record` always withdraws the record's published copy too; `delete_data` leaves the published copy as it is until the record is published again. Section model only, write (≥ 2).
 
 An `sqo` delete always states its `limit`: a number is that many records, and `null`, `0` or `"all"` is every record found (the [client limit ceiling](sqo.md#limit) does not apply). A request without `limit` is refused with `search.invalid_sqo` and nothing is deleted.
 
