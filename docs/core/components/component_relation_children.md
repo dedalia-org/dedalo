@@ -316,24 +316,18 @@ DOM (edit / default), from the portal client alias:
 
 ## Import / export model
 
-**Import.** Handled by the shared related-component import path.
-The default format is a JSON array of locators; a bare `section_id` (or comma list)
-is also accepted when a single target section can be resolved. The column name may be
-the bare component tipo (`test201`) or a `tipo_targetsection` form (`test201_test3`):
-
-```json
-[{"section_tipo":"test3","section_id":2,"from_component_tipo":"test201"}]
-```
-
-Because this component is calculated, importing a children link ultimately writes the
-corresponding **parent** locator on the child record. An empty cell clears the
-relation. See [importing data](../../using/importing_data.md#related-data).
+**Import.** Refused. The children are calculated from each child's own Parent field, so
+there is nothing to store here: the import tool does not offer the component, and a CSV
+column mapped to it refuses the file, in *Replace* and in *Append* mode. To build a
+hierarchy, import a [component_relation_parent](component_relation_parent.md) column on
+the **child** records. See [importing data](../../using/importing_data.md#related-data).
 
 **Export.** Handled by the shared relation export path (the export atoms path,
 `src/diffusion/export/atoms.ts`): it iterates the resolved child locators and, per the
 `ddo_map`, resolves the named child component(s) against each `section_id`/`section_tipo`
 to produce the sub-columns; `records_separator` (default `" | "`) joins multiple children
-for flat output. See [exporting data](../../using/exporting_data.md).
+for flat output. A child the requester may not read (its section, its projects) exports
+as its address only, `<section name> <section_id>`. See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 

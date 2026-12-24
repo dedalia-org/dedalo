@@ -956,9 +956,11 @@ gates. The standing rule: no third resolution walker may ever be written.
    (RDA-117): `hopTargetPublishable` is the one judgement every hop asks of its
    target, the iconography fn's scenes and terms included. The
    iconography fn reads the scene's terms from the ONE ddo below its portal
-   (`iconographyOptionsOf`); a ddo_map with any other step, or whose step is not
-   a component of the scene's section, can never resolve: the field FAILS, the
-   record publishes with it empty, and the run says so (RDA-118).
+   (`iconographyOptionsOf`); a ddo_map with any other step, or whose step is
+   a component of NONE of the sections the record links, can never resolve: the
+   field FAILS, the record publishes with it empty, and the run says so (RDA-118).
+   With several linked sections, one that lacks the component lends nothing and is
+   logged once a run, `iconography_scene_foreign` (RDA-812).
    The value producers that still read another record WITHOUT the
    frontier are NAMED next to the code with their reason
    (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the norder ordinal,

@@ -41,7 +41,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { __test as widgetRegistryTest } from '../../src/core/area_maintenance/widgets/registry.ts';
+import {
+	ALL_WIDGET_MODULES,
+	__test as widgetRegistryTest,
+} from '../../src/core/area_maintenance/widgets/registry.ts';
 import type { WidgetModule } from '../../src/core/area_maintenance/widgets/support.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
@@ -119,6 +122,29 @@ describe('the maintenance page’s door table', () => {
 		const cells = Object.keys(DOOR_CLASSES).map(ruleCell);
 		expect(cells.filter((cell) => cell.startsWith('the superuser')).length).toBeGreaterThan(10);
 		expect(cells.filter((cell) => cell === 'a maintenance admin').length).toBeGreaterThan(10);
+	});
+
+	test('the widget table has a row for every widget, naming its category and every operation it registers (RDA-1194)', () => {
+		// `| ids | category | operations |`
+		const rows = page
+			.split('\n')
+			.filter((line) => line.startsWith('| `'))
+			.map((line) => line.split(' | '));
+		const missing: string[] = [];
+		for (const { spec, apiActions } of ALL_WIDGET_MODULES) {
+			const row = rows
+				.find(([ids, category]) => ids?.includes(`\`${spec.id}\``) && category === spec.category)
+				?.join(' | ');
+			if (row === undefined) {
+				missing.push(`${spec.id}: no row in category ${spec.category}`);
+				continue;
+			}
+			// the five address moves share one row, which says each action has the widget's name
+			for (const action of Object.keys(apiActions ?? {})) {
+				if (!row.includes(`\`${action}\``)) missing.push(`${spec.id}.${action}`);
+			}
+		}
+		expect(missing).toEqual([]);
 	});
 
 	test('3. the page no longer says the state-writing operations are root-only', () => {

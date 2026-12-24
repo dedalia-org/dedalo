@@ -135,7 +135,7 @@ flowchart LR
 | --- | --- | --- |
 | **ontology main** | `matrix_ontology_main` = `ontology35` (`ONTOLOGY_MAIN_SECTION`) | One record per TLD. Holds the TLD code (`hierarchy6`), `target_section_tipo`, name/term, main lang, typology, order and active flags. |
 | **target section tipo** | derived: `<tld>0` | The section under which a TLD's nodes live. `dd` → `dd0`, `oh` → `oh0`. The mapping is purely string concatenation (`mapTldToTargetSectionTipo()`, `src/core/ontology/tld.ts`). |
-| **node record** | `matrix_ontology` under `<tld>0` | One editable record per node, with definition components: tld (`ontology7`), parent (`ontology15`), model (`ontology6`), order (`ontology41`), translatable (`ontology8`), relations (`ontology10`), term (`ontology5`), properties (`ontology18` + css `ontology16` + rqo `ontology17` + v5 `ontology19`). All named in `src/core/ontology/ontology_tipos.ts`. |
+| **node record** | `matrix_ontology` under `<tld>0` | One editable record per node, with definition components: tld (`ontology7`), parent (`ontology15`), model (`ontology6`), order (`ontology41`), translatable (`ontology8`), relations (`ontology10`), term (`ontology5`), machine name (`ontology43`), use machine name (`ontology44`), properties (`ontology18` + css `ontology16` + rqo `ontology17` + v5 `ontology19`). All named in `src/core/ontology/ontology_tipos.ts`. |
 | **dd_ontology row** | `dd_ontology` table | The compiled, flat runtime node keyed by `tipo`. Read by `resolver.ts`, written by `src/core/db/dd_ontology.ts`. |
 | **tipo** | `<tld><section_id>` | A node's runtime id, built from its TLD + the editable record's `section_id` (`` `${tld}${sectionId}` ``). |
 | **overwrite (local ontology)** | section `localontology0` | A local record linked to a shared node through `ontology42` (Overwrite) that overrides selected fields when that node is parsed. `getOverwriteLocator()` (`parser.ts`) finds it. **Canonical-only**: tld, `is_model`, `is_translatable`, order. **Term** merges per language. **Properties** go per top-level key (`css` and `source` included): a key the override states replaces the shared key whole, unstated keys are kept, and `null` in the override's `ontology18` removes a key. Parent, model/model_tipo, relations and propiedades are replaced when the override fills them. An override record is never a node itself. |
@@ -144,8 +144,10 @@ flowchart LR
     For each node it reads (overwrite-favoured where applicable): **TLD**
     (mandatory, canonical-only — returns `null` if empty), **parent** (term-id of the parent
     locator; `null` for the `dd1`/`dd2` roots), **is_model** (canonical-only),
-    **model** + **model_tipo** (overwrite-aware; `model` = strict `lg-spa` term
-    of the model node, no lang fallback), **order_number** (canonical-only,
+    **model** + **model_tipo** (overwrite-aware; `model` = the
+    [machine name](machine_names.md) of the model node. Only when a node carried from an
+    older ontology has none yet does the engine take its `lg-spa` term instead, and it counts
+    each case), **machine_name** + **use_machine_name** (`ontology43`, `ontology44`), **order_number** (canonical-only,
     integer-cast, empty → `null`), **is_translatable** (canonical-only, default
     `true` when missing), **is_main** (`tipo === <tld>0`), **relations** (each resolved to
     `{tipo}`), **properties** (merging css and source/`request_config`
@@ -272,7 +274,8 @@ activation and the TLD teardown all go through it. This replaced the retired
 | `importOntologyFile(...)` · `importPrivateListsFile(...)` | `ontology/data_io_import.ts` | Import a downloaded ontology / private-lists file. Enforces hard caps (max file size, max decompressed size, decompression ratio, manifest file count) and a confined destination path. |
 | `checkRemoteServer(server)` · `downloadRemoteOntologyFile(...)` | `ontology/data_io_import.ts` | Preflight and fetch an ontology file from a shared-ontology master. TLS verification is asserted on. |
 | `updateOntology(options)` | `ontology/ontology_update.ts` | The update orchestrator: download per file → per-TLD import → `dd_ontology` reindex per TLD → schema snapshot → cache purge. Everything is staged and validated **before** the first destructive statement; a per-table snapshot is taken before import and auto-restored on failure; each file's load is one transaction, so the update is all-or-nothing. |
-| `buildRecoveryVersionFile(...)` · `restoreDdOntologyRecoveryFromFile(...)` | `ontology/recovery_file.ts` | Build (and restore) the compressed `dd_ontology` recovery slice under `install/db/`. Restoring recreates a `dd_ontology_recovery` table; it deliberately does **not** overwrite `dd_ontology` — the merge is an explicit operator step. |
+| `buildRecoveryVersionFile(...)` · `restoreDdOntologyRecoveryFromFile(...)` | `ontology/recovery_file.ts` | Build (and restore) the compressed `dd_ontology` recovery slice, `<private>/db/dd_ontology_recovery.sql.gz` (`DEDALO_ONTOLOGY_RECOVERY_PATH`). This restore recreates a `dd_ontology_recovery` table and does **not** touch `dd_ontology`. |
+| `restoreAndSwapRecoverySlice(...)` | `ontology/recovery_file.ts` | The repair of a damaged ontology: restore the slice and put its rows into `dd_ontology`, all under one lock. The replacement is one transaction: if it fails, `dd_ontology` stays as it was. Behind `scripts/ontology_recover.ts`: see [recovery mode](../../administration/recovery_mode.md). |
 
 ### Cache invalidation
 

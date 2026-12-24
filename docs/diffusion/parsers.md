@@ -26,7 +26,7 @@ Five things explain every recipe on this page:
 - **Chaining.** Steps run **in order**; each step's output is the next step's input. After the last step, the engine's *default completion* collapses any remaining array-valued results into the final cell (column-aware merge, or a per-lang join using the last step's `records_separator`) — so a parser that emits row arrays still publishes as one string unless `output_format` says otherwise. Several values of one language (one per linked record) are collapsed the same way: a list with `output_format: "json"`, joined otherwise. A column that holds one number or date takes no list and keeps the last value.
 - **The `id` handle.** Every `ddo_map` entry (a source component in the field's resolution chain) may declare an `id` (`"a"`, `"b"`, …). Pattern options reference values by handle — `"pattern": "${a}, ${b}"`. A parser **step** with an `id` consumes only the values carrying that handle and parks its result under it; a later id-less step consumes all parked results combined. When the step yields nothing (an empty paragraph, a root term without itself), the handle is empty: the unparsed value never comes back. This lets you transform one source, then compose it with the others.
 - **Per-language grouping.** Parsers receive the atoms of *all* output languages at once, and emit one result per language (language-neutral values are `lang: null`). A parser that composes several sources (`text_format`, `parser_map::custom`, `merge`) fills each language from **every** source of every linked record: its value in that language, else the language-neutral one, else the main language's, else any. So a neutral code stands beside the translated name in every row. Projection then builds one published row per configured language, filling gaps with the fallback ladder: exact lang → language-neutral → main lang → any available.
-- **Runtime vs compile time.** Of the 33 registered fn names, **23 run at runtime** as pure value transforms and **10 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 33 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
+- **Runtime vs compile time.** Of the 34 registered fn names, **24 run at runtime** as pure value transforms and **10 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 34 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
 
 !!! danger "`validate` is your safety net"
     An `fn` not in the registry is a **loud compile error** naming the field — never a silent skip:
@@ -209,7 +209,7 @@ input : (none of its own — reads the record's other resolved columns)
 output: 'Code-001 — Manuel González'
 ```
 
-`columns` lists the **field node tipos** of the source columns; per column the value is picked language-neutral first, then main language, then any. Empty columns are skipped; the default separator is a single space. The compiler turns this field into a deferred synthetic column — it resolves **after** all normal fields of the record.
+`columns` lists the **field node tipos** of the source columns; each published language has its own row, and per column the value is picked in this order: the language of the row, the language-neutral value, the main language, any other. Empty columns are skipped; the default separator is a single space. The compiler turns this field into a deferred synthetic column — it resolves **after** all normal fields of the record.
 
 ### Publish the run's stable publish timestamp
 
@@ -299,7 +299,7 @@ Why: the `ddo_map` hops through the portal (`oh24`) into each linked person reco
 
 ## Reference — runtime parsers
 
-The 23 runtime fns, by family. Every example is taken from the engine's test suite (`test/unit/diffusion_parsers.test.ts`); input lines show the resolved values a step receives (references appear as `{section_tipo, section_id}` link lists, dates as dd date objects).
+The 24 runtime fns, by family. Every example is taken from the engine's test suite (`test/unit/diffusion_parsers.test.ts`); input lines show the resolved values a step receives (references appear as `{section_tipo, section_id}` link lists, dates as dd date objects).
 
 ### parser_helper
 
@@ -443,7 +443,7 @@ These 10 fn names are **still written in ontologies exactly as before** — but 
 
 | fn | The compiler turns it into | Author-visible effect |
 | --- | --- | --- |
-| `parser_locator::get_locator` | The resolved chain itself, projected to reference objects. | Publishes `[{section_tipo, section_id}, …]` (usually with `output_format: "json"`). `with_meta:true` adds `from_component_tipo`/`type`; `index_meta:true` emits the relation-index key order (`type, section_id, section_tipo, from_component_tipo, from_component_top_tipo`). Results sort by the first reference's `section_tipo`. |
+| `parser_locator::get_locator` | The resolved chain itself, projected to reference objects. | Publishes `[{section_tipo, section_id}, …]` (usually with `output_format: "json"`). `with_meta:true` adds `from_component_tipo`/`type`; `index_meta:true` emits the relation-index key order (`type, tag_id, section_id, section_tipo, component_tipo, section_top_id, section_top_tipo, from_component_tipo, from_component_top_tipo`; `section_id` and `section_tipo` always, as text, and each other key only when the link has it). Results sort by the first reference's `section_tipo`. |
 | `parser_locator::parents` | The reference's ancestor chain, with per-language terms prefetched. | The term-ladder output of the [ancestor recipe](#publish-the-ancestor-path-of-a-hierarchy-term). Options: `value` (`'term'` default, `'term_id'`, `'section_id'`), `include_self` (default `true`), `include_parents` (default `true`), `fields_separator` (`', '`), `records_separator` (`' - '`), `merge` (`'string'` default for terms; `'unique'` → one label per node, **not** deduplicated; `'flat'` → array of ladder strings) — plus all chain-filter options below, applied in order: end-by-term, end-by-typology, tipo filter, term-id filter, splice, slice. |
 | `parser_locator::truncate_by_term_id` | A chain-truncation option on the resolve step. | Cuts the chain before the first node whose term id is in `parent_end_by_term_id` (node excluded). |
 | `parser_locator::filter_parents_by_term_id` | A chain-filter option. | Keeps only nodes whose term id is in `parent_term_id`. |

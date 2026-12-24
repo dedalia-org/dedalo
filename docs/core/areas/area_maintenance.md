@@ -48,7 +48,7 @@ In the area behavior taxonomy (`src/core/concepts/area.ts`) it carries the
 | `src/core/area_maintenance/widgets/registry.ts` | The catalog assembly and the three dispatchers (`buildMaintenanceDataItem`, `dispatchWidgetRequest`, `dispatchGetWidgetValue`). |
 | `src/core/area_maintenance/widgets/support.ts` | The shared contract: `WidgetModule`, `WidgetSpec`, `WidgetHandler`, `WidgetResponse`. |
 | `src/core/area_maintenance/widgets/<widget_id>.ts` | One module per widget — the unit of work. |
-| `src/core/api/handlers/dd_area_maintenance_api.ts` | The three API actions, registered under the `dd_area_maintenance_api` key. |
+| `src/core/api/handlers/dd_area_maintenance_api.ts` | The four API actions, registered under the `dd_area_maintenance_api` key. |
 | `src/core/area_maintenance/backup.ts`, `user_stats.ts` | Heavier operations the widgets call into. |
 
 ## The widget model
@@ -145,7 +145,7 @@ Adding a widget is **one new module file plus one import line** in
 3. **The widget id must be in the catalog** — checked against the static module
    list, so an action never pays for the catalog's eager values.
 4. **The method must be registered** in that widget's `apiActions` — otherwise
-   `unauthorized_method`.
+   `tool.method_not_allowed`.
 
 `dispatchGetWidgetValue` applies the maintenance rule, validates the widget id against
 an identifier pattern, and calls the widget's `getValue`.
@@ -320,7 +320,7 @@ Every widget carries a `category`; the client groups and filters by it.
 | `migration` | The bulk transforms — `move_tld`, `move_locator`, `move_to_portal`, `move_to_table`, `move_lang` — and `legacy_passwords`, the conversion of v6 passwords. |
 | `config` | Configuration and code: `check_config`, `config_areas`, `menu_skip_tipos`, `update_ontology`, `serve_ontology`, `register_tools`, `update_code`, `serve_code`. |
 | `integrity` | `lock_components`, `sequences_status`, `media_control`, `counters_status`, `reconcile_status`, `dataframe_control`. |
-| `system` | Environment, database info, system info, the runtime panel, error reports. |
+| `system` | Environment, database info, system info, the runtime panel, the AI models, error reports. |
 | `diffusion` | `publication_api`, `diffusion_server_control`. |
 | `publication` | `site_builder_status`, `publication_hosts` — the site builder and the separate publication servers. |
 | `dev` | The API and SQO test consoles, the unit-test runner. |
@@ -336,34 +336,37 @@ read-only panel: it reports state through `getValue` or an eager catalog value.
 | `build_database_version` | data | `build_install_version` — compile the install seed from the repository's own sources plus a chosen ontology release (this master's export, a configured master, or the shipped one) and verify it with a fresh install, as a background job into `<private>/seed_builds/` or this checkout; reads no database (same as `bun run seed:build [--from <master>]`, see [the seed](../../development/ts_install_internals.md#the-install-seed)) · `seed_preflight` — what a build needs, each failed check with its fix · download: `GET /dedalo/install/seed_build/<file>` (the newest private build's seed, manifest or `build.json`; maintenance-area callers only) · `build_recovery_version_file` (superuser only) — rebuild the dd_ontology recovery file the offline repair restores from; the file it replaces is kept (the newest 3 generations, `<file>.<time>.prev`), and a build whose ontology looks degraded against the previous file's per-TLD counts (`<file>.counts.json`: rows left out, `dd` empty, a TLD emptied, a TLD shrunk below half) is refused and leaves the file untouched — `accept_shrink: true` lets a shrink through, never an emptied TLD · `restore_dd_ontology_recovery_from_file` |
 | `update_data_version` | data | `update_data_version` |
 | `export_hierarchy` | data | `sync_hierarchy_active_status`, `export_hierarchy` (an explicit list of section tipos of ACTIVE hierarchies; the core `lg` is refused), `export_hierarchy_json` (writes the `hierarchy.json` manifest: active hierarchies + the sha256 of the data files present) — everything lands in the engine's own `install/import/hierarchy`, the directory `add_hierarchy` imports from; see [moving a hierarchy between installations](../../administration/install_new_hierarchies.md#moving-a-hierarchy-between-installations) |
-| `add_hierarchy` | data | `install_hierarchies`, `reset_hierarchies` — import + activate the selected TLDs; `reset` is the destructive re-import (Import with an installed TLD ticked, behind an acknowledged warning; optional `waive_backup`) |
+| `add_hierarchy` | data | `install_hierarchies`, `reset_hierarchies` — import + activate the selected TLDs; `reset` is the destructive re-import (Import with an installed TLD ticked, behind an acknowledged warning; optional `waive_backup`). `getValue` also answers `root_profile_grants`, read only: the hierarchies on which the profile of root has level `2`, that profile and how many other users have it ([why](../ontology/hierarchy.md)); `null` when root has no profile or the list could not be read |
 | `move_tld`, `move_locator`, `move_to_portal`, `move_to_table`, `move_lang` | migration | one transform action each, named after the widget; the panel value carries the explanation body and the JSON definition files to pick from, so both halves of the `getValue` pair are wired |
 | `check_config` | config | `set_maintenance_mode`, `set_notification` |
 | `config_areas` | config | `save_config_areas` |
 | `menu_skip_tipos` | config | `save_menu_skip_tipos` |
-| `update_ontology` | config | `update_ontology` — PULL: replace the selected (common/shared) ontologies from a master; the local ontology is kept |
+| `update_ontology` | config | `get_ontology_update_info`, `update_ontology` — PULL: replace the selected (common/shared) ontologies from a master; the local ontology is kept · `export_to_translate`, `rebuild_lang_files` — closed by design, always refused: this engine's labels are files of the code |
 | `serve_ontology` | config | *(read-only panel)* — SERVE: whether other installations can pull from here (`IS_AN_ONTOLOGY_SERVER`, the access codes in `ONTOLOGY_SERVERS`, `DEDALO_CORS_ALLOWED_ORIGINS`) and the endpoint they register |
 | `register_tools` | config | `register_tools` |
-| `update_code` | config | `update_code`, `restore_code`, `delete_restore_point` — PULL: install a release from a code server |
+| `update_code` | config | `get_code_update_info`, `update_code`, `restore_code`, `delete_restore_point` — PULL: install a release from a code server · `request_image_update`, `cancel_image_update_request` — the same for a Docker installation: leave or withdraw the request that the Docker host attends |
 | `serve_code` | config | `build_version_from_git_master` — SERVE: the code-server readout and the release builds; catalogued only on a code server or the `development` entity |
 | `legacy_passwords` | migration | `migrate` — the accounts still on a Dédalo v6 password (reversible AES, refused by the login) and their conversion to Argon2id with the v6 key values the administrator types; dry unless `execute:true`, in batches; the same door as `bun run dedalo:migrate-passwords`. `getValue` is the count. No password value, plaintext or typed key is ever answered or logged. Every batch, dry or executed, is recorded in the [activity log](../system/logger.md) by the door itself — `SAVE` on `dd88`, `action: 'legacy_passwords.migrate'`, the actor, `execute`, the converted user `section_id`s and the counts (never a credential); the batches of one click share one `run_id` |
 | `lock_components` | integrity | *(area-level action — see the dispatch table)* |
 | `sequences_status` | integrity | *(read-only panel)* |
-| `media_control` | integrity | `set_media_access_mode`, `rebuild_media_index` |
-| `counters_status` | integrity | `modify_counter` |
+| `media_control` | integrity | `get_value`, `set_media_access_mode`, `rebuild_media_index` |
+| `counters_status` | integrity | `get_value`, `modify_counter`, `repair_all_counters`, `reconcile_media_counters` |
 | `reconcile_status` | integrity | `run_reconcile` — the one door onto the cross-store reconcile registry (`src/core/reconcile`): lists every registered reconcile with its last verdict and runs one, dry unless `apply:true` |
 | `dataframe_control` | integrity | `get_value`, `run_check`, `run_fix` — and NO module `getValue`, so the panel loads nothing (WC-071); `run_check` reports per-table `coverage` and can never claim a completeness it did not earn (WC-072) |
 | `database_info` | system | `analyze_db`, `analyze_statistics`, `optimize_tables`, `consolidate_tables`, `recreate_db_assets`, `backfill_search_stores`, `rebuild_db_indexes`, `rebuild_db_functions`, `rebuild_db_constraints`, `rebuild_user_stats`, `relation_integrity_report` |
 | `environment`, `system_info` | system | *(read-only panels)* |
+| `runtime_info` | system | `clear_cache_files`, `clear_session_files` — see below |
+| `ai_models` | system | *(read-only panel)* — each local AI model the transcription tool uses: whether it is installed and its files are whole, and its size on disk. The transcription tool downloads and repairs them |
 | `error_reports` | system | `get_reports` |
 | `publication_api` | diffusion | *(read-only panel)* |
-| `diffusion_server_control` | diffusion | `cancel_process`, `requeue_job`, `purge_jobs`, `set_scheduler`, `retry_pending_deletions` |
-| `publication_hosts` | publication | `apply_rules`, `probe`, `rollback_api`, `set_host_fields`, `remove_host` — all root-only; `getValue` reports whether each host's secrets are present, never their values; hosts are added only by the pairing command on the work host ([operator page](../../install/publication_host_manual.md#pair-it-with-the-work-system)) |
+| `diffusion_server_control` | diffusion | `get_value`, `cancel_process`, `requeue_job`, `purge_jobs`, `set_scheduler`, `retry_pending_deletions` |
+| `site_builder_status` | publication | *(read-only panel)* — whether the site builder is configured and answers, its drivers, and its latest publications |
+| `publication_hosts` | publication | `apply_rules`, `probe`, `probe_public`, `push_apis`, `rollback_api`, `reconcile_media_copy`, `set_host_fields`, `remove_host` · the setup of a new host: `propose_probe`, `propose_draft`, `save_draft`, `remove_draft`, `build_kit`, `download_kit`, `pair_package` — all root-only; `getValue` reports whether each host's secrets are present, never their values; a host is added by completing its saved draft with the sealed pairing package (`pair_package`), or by the pairing command on the work host ([operator page](../../install/publication_host_manual.md#pair-it-with-the-work-system)) |
 | `dedalo_api_test_environment`, `sqo_test_environment` | dev | *(interactive consoles)* |
 | `unit_test` | dev | `create_test_record`, `long_process_stream` (development servers only: both refused unless `DEDALO_DEV_MODE` is on) |
 
-The `system` category also carries a **runtime panel** reporting the running
-engine's version, pid, memory and uptime, and offering real cache and session
+The **runtime panel** (`runtime_info`) reports the running
+engine's version, pid, memory and uptime, and offers real cache and session
 clears. The cache clear runs the engine's invalidation hub, so it drops every
 registered in-memory cache — including the UI-label dictionaries, which is what
 makes a label deploy visible without a restart.
@@ -491,6 +494,10 @@ subsystem card in the maintenance map carries the same verdict — both read one
 classification served with the panel data, so the map can never report health
 over a panel showing drift.
 
+The button writes the **Active** box of every row the panel sent. A registered tool
+that the request does not name keeps the state it has; a tool registered for the
+first time takes the one its `register.json` declares.
+
 !!! note "The registry is what runs"
     Tool metadata is served from the registry, not by re-reading `register.json`
     — see [register.json](../../development/tools/register_json.md) for what that
@@ -505,7 +512,7 @@ over a panel showing drift.
 !!! warning "Extend a widget in its own module"
     When you add an operation to a widget, add it to **that widget's**
     `apiActions` — nowhere else. If you do not, `dispatchWidgetRequest` rejects
-    it at gate 4 with `unauthorized_method`.
+    it at gate 4 with `tool.method_not_allowed`.
 
 ### Runtime state the widgets write
 

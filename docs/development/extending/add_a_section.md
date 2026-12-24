@@ -72,8 +72,17 @@ A section does not invent a table — the engine resolves one with
 a **related term of model `matrix_table`** off the section node; its term value
 *is* the physical table name. If you author no `matrix_table` relation it
 **falls back to the shared `matrix` table**, which is the normal case for an
-ordinary section. Author a `matrix_table` term only when the section must live
-in its own physical table.
+ordinary section. Relate the section to a `matrix_table` term only when its records
+belong in **another record table that the engine already has**, for example
+`matrix_activities`, `matrix_list` or `matrix_hierarchy`.
+
+!!! warning "The list of tables is closed"
+    The name must be one of the tables in `MATRIX_TABLE_ALLOWLIST`
+    (`src/core/db/matrix.ts`; see [the matrix tables](../../core/system/db.md)).
+    With any other name, every read and write of the section is refused with
+    `ontology.invalid_node` ("is not a record table in this version"). No ontology
+    edit can add a table: a new one needs a change in the engine and a database
+    migration.
 
 !!! note "Built-in exceptions"
     Two core sections short-circuit this lookup by tipo constant:
@@ -240,7 +249,8 @@ component (its `descriptor.ts` `column`), not in the section engine — see
   `section_tab` / `tab` are layout only — they hold no value and emit no tools.
 - **Authoring a `matrix_table` relation you did not mean to.** Without it the
   section correctly defaults to the shared `matrix` table. Add it only for a
-  section that needs its own physical table.
+  section whose records belong in another of the engine's record tables; a name
+  outside that list is refused.
 - **Setting `model` to `section` on a node meant to be something else.** The
   section-read engine dispatches by the node's resolved model; a mismatched
   model routes the record into the wrong engine path (or refuses it), and

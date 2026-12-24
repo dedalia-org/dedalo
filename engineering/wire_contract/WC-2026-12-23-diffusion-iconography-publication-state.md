@@ -36,3 +36,12 @@ SILENT outcome of a definition that cannot work.
 `test/unit/diffusion_frontier_scope_native.test.ts` LAW 5 legs (e) and (f): scene flag off, term flag
 off, missing and foreign `inner_relation`. Each guard removed → red. The producer census
 (`diffusion_reached_target_frontier`) now carries a `publication` axis with its own pin.
+
+## Addendum 2026-12-24 — the verdict of point 2 covers the whole field (RDA-812, RDA-1354)
+
+Point 2 judged each scene; a portal may link several sections. Now the field FAILS only when no scene of the
+record gave a term AND the inner component belongs to none of the linked sections. When it belongs to some of
+them, the field publishes their terms; the scenes of the other sections add nothing, the run report has no line
+for them, and the server log names each such section once a run: event `iconography_scene_foreign`.
+
+Gate: `diffusion_frontier_scope_native` LAW 5 leg (g).

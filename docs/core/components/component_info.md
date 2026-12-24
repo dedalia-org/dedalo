@@ -208,7 +208,7 @@ carries a value, a single `detail` of 50% therefore yields a `total` of 25%.
 ### The derived-value rule
 
 A `component_info` value is **derived**: what its widgets compute for this
-record, for this principal, at read time. The emit hook therefore **always**
+record, at read time. The emit hook therefore **always**
 serves the live compute and **never** a stored `misc` array — whatever shape it
 has (v5 residue, a modern entry array, a Time Machine restore of an observer
 row). An ignored stored value is counted on `/api/v1/counters`
@@ -217,10 +217,24 @@ row). An ignored stored value is counted on `/api/v1/counters`
 
 Why not "stored wins, live as fallback": nothing
 authors a `component_info` value — no client widget saves, and the server-side
-observer writes only history — so a stored array could only ever freeze a
-per-principal computation at somebody's stale snapshot, which a Time Machine
+observer writes only history — so a stored array could only ever freeze the
+value at a stale snapshot, which a Time Machine
 restore of an observer-written row did, permanently. Ledgered in
 `WC-2026-09-03-info-stored-value-never-served`.
+
+### What a reader sees
+
+A widget shows its **whole set** to every user who may read the record and the
+`component_info`: every linked record, term, option and total, the same as an
+administrator sees. The user's projects, section grants and record allow-list
+decide only whether they may open the record and the block; past that, nothing is
+left out, in the record, in a list or in an export. The one thing that depends on
+the user is which **tools** `media_icons` offers.
+
+A **publication** is different, because its result becomes public: `descriptors`,
+`media_icons` and `get_coins_by_period` leave out the linked records that the user
+who runs it may not open. Ledgered in
+`WC-2026-12-24-info-widgets-show-everything`.
 
 ### Edit-mode datalist
 
@@ -292,9 +306,9 @@ byte-identical client (`client/dedalo/core/widgets/<tld>/<name>/js/`).
 | `get_archive_states` | `dmm` | `/dmm/get_archive_states` | Aggregate radio_button state values (`answer`/`closed`, affirmative/negative counts + %) over linked records; 14 keyed outputs. | shape-gated (no instance declares it) |
 | `sum_dates` | `mdcat` | `/mdcat/sum_dates` | Sum date_in/date_out spans into a `DateInterval`-shaped total, with estimate/bridge handling. | **`computeDataParsed`** (grid/export humanizer) |
 | `get_archive_weights` | `numisdata` | `/numisdata/get_archive_weights` | Weight/diameter mean/max/min/count over the coins linked via the source portal. | — |
-| `get_coins_by_period` | `numisdata` | `/numisdata/get_coins_by_period` | Count/group coins by chronological period (thesaurus-driven). A term with several parents is listed once per path; a period thesaurus that flattens to more than 200 000 rows is refused (`relation.subtree_too_large`). A term outside the reader's records (their projects) is never named: its coins are counted under `?`. | — |
-| `descriptors` | `oh` | `/oh/descriptors` | Oral-history indexation count + merged descriptor **term grid** for a record. | edit-only (`list` mode → `[]`). A recording outside the reader's records is one row marked as restricted; a term outside them keeps its row, marked the same |
-| `media_icons` | `oh` | `/oh/media_icons` | One row per linked media record: id + tc value columns + one tool-launch column per declared tool. The tc is the duration stored in the AV component's `target_duration`, else the file's measured duration (read-only), else empty — never `00:00:00.000`. A recording outside the reader's records shows its id and *restricted*. | row objects; user-scoped tools |
+| `get_coins_by_period` | `numisdata` | `/numisdata/get_coins_by_period` | Count/group coins by chronological period (thesaurus-driven). A term with several parents is listed once per path; a period thesaurus that flattens to more than 200 000 rows is refused (`relation.subtree_too_large`). | — |
+| `descriptors` | `oh` | `/oh/descriptors` | Oral-history indexation count + merged descriptor **term grid** for a record. | edit-only (`list` mode → `[]`) |
+| `media_icons` | `oh` | `/oh/media_icons` | One row per linked media record: id + tc value columns + one tool-launch column per declared tool. The tc is the duration stored in the AV component's `target_duration`, else the file's measured duration (read-only), else empty — never `00:00:00.000`. | row objects; user-scoped tools |
 | `tags` | `oh` | `/oh/tags` | Transcription tag statistics over the current record's transcription text. | leads with raw text items (a legacy quirk) |
 | `test_info` | `test` | `/test/test_info` | Minimal reference widget used by tests/samples; emits both `id` and `widget_id` natively. | reference stub |
 
@@ -438,8 +452,8 @@ collects the widget's own items whose `id` or `widget_id` equals the output
 - **Dédalo raw** — `{"dedalo_data": [...]}` holding the live computed items;
 - the relation_list panel shows every output's values.
 
-Async widgets (`user_activity`) are skipped exactly as in the read, so their
-outputs export empty. See [exporting data](../../using/exporting_data.md).
+Every export format computes the async widgets (`user_activity`) too. Only the
+section read and the relation_list panel skip them. See [exporting data](../../using/exporting_data.md).
 
 **Publication.** A diffusion field that reads a `component_info` publishes the
 live compute too: one language-neutral item per computed entry, the whole
