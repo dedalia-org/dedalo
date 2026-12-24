@@ -317,6 +317,17 @@ export function unfinished(records: readonly JournalRecord[]): JournalRecord[] {
   return [...last.values()].filter(record => record.phase === 'begin').sort((a, b) => a.seq - b.seq);
 }
 
+/**
+ * An earlier run put a Bun in place and no restart has finished since (RDA-1664): the instances that
+ * share it may still run their copy of the old one, though the Bun is now the pinned version. A Bun
+ * step a run died in counts too (`--resume` closes it as skipped). provision.restart settles it: it
+ * applies the instances the operator chose to update, then restarts this one.
+ */
+export function bunUnconfirmed(records: readonly JournalRecord[]): boolean {
+  const restarted = records.map(record => record.item === 'provision.restart' && record.phase === 'done').lastIndexOf(true);
+  return records.slice(restarted + 1).some(record => record.item === 'bun.install' && (record.phase === 'done' || record.phase === 'skipped'));
+}
+
 /** The next sequence number after `records`. */
 export function nextSeq(records: readonly JournalRecord[]): number {
   return records.reduce((max, record) => Math.max(max, record.seq), 0) + 1;

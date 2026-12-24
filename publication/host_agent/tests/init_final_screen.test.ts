@@ -459,6 +459,36 @@ describe('the last screen', () => {
 		expect(finalScreenParts(input, ports()).at(-1)?.at(-1)).toStartWith('Next step: none on this host.');
 	});
 
+	// RDA-1687: with every address answering, the last line said "none on this host" under a WARNING.
+	test('every address answers, and something above still wants the operator: the last line names it, never "none on this host"', () => {
+		const excess: ExecResult = { code: 0, stdout: 'GRANT ALL PRIVILEGES ON *.* TO `web_ro`@`localhost`\n', stderr: '' };
+		const cases: [string, Partial<Parameters<typeof finalScreenParts>[0]>, Parameters<typeof ports>[0], string][] = [
+			['too many rights', {}, { grants: () => excess }, 'the rights of the MariaDB account web_ro'],
+			['a database that is not there', {}, { databases: () => ({ code: 0, stdout: 'information_schema\n', stderr: '' }) }, 'the MariaDB database web'],
+			['an account MariaDB refuses', {}, { grants: () => ({ code: 1, stdout: '', stderr: 'ERROR 1045 (28000): Access denied' }) }, 'the MariaDB account web_ro, which was not checked'],
+			['a door that throws', {}, { grants: () => { throw new Error('exec: no such socket'); } }, 'the MariaDB account web_ro, which was not checked'],
+			['a configuration file not read', { unchecked: [{ path: '/x/v2.env', why: 'it is not ours' }] }, {}, 'the MariaDB account in /x/v2.env, which was not checked'],
+			['a restart still owed', { restartOwed: ['Dédalo runs without the group'] }, {}, 'the restart of Dédalo'],
+			[
+				'a certificate nobody trusts',
+				{},
+				{ probe: (request) => (request.insecure ? good(URLS.find((entry) => entry.path === request.path) as PublicUrl) : { code: 60, stdout: '000\t\t', stderr: '' }) },
+				"the site's certificate",
+			],
+		];
+		for (const [what, over, doors, named] of cases) {
+			for (const pairing of ['paired', { recordedAt: '2026-10-08T12:00:00.000Z' }] as const) {
+				const last = finalScreenParts({ ...input, ...over, pairing }, ports(doors)).at(-1)?.at(-1) ?? '';
+				expect(last, what).toStartWith(`Next step: settle what this screen says above about ${named}, then run init again to see it settled: sh /x/install.sh demo`);
+				expect(jargonIn(last), what).toEqual([]);
+			}
+			// Another step is next: what is open comes before it.
+			const first = finalScreenParts({ ...input, ...over }, ports({ ...doors, installed: [] })).at(-1)?.at(-1) ?? '';
+			if (what !== 'a certificate nobody trusts') expect(first, what).toEndWith(`Before that, settle what this screen says above about ${named}.`); // nothing is fetched yet
+			expect(first, what).toContain('press First use');
+		}
+	});
+
 	test('the next step follows what is on the host: nothing pushed, one API missing, an address that does not answer', () => {
 		const next = (over: Parameters<typeof ports>[0]) =>
 			finalScreenLines(buildFinalScreen(input, ports(over))).at(-1) as string;

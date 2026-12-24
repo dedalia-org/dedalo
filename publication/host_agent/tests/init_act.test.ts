@@ -1235,6 +1235,49 @@ describe('Apache modules (§5.9, Debian only)', () => {
     expect(w.host.units.get('apache2')?.active).toBe(true);
   });
 
+  // RDA-1476: the undo's order, its own result, and the undo line of a run that stops later.
+  test('a2dismod takes the modules that need another first; what it could not disable is said, never "put back"', () => {
+    const all = item({ kind: 'apache_modules', mods: ['proxy', 'proxy_http', 'proxy_fcgi'] }, 'change', 'web.modules');
+    const undo = ['a2dismod proxy_fcgi proxy_http proxy && systemctl reload apache2'];
+    const broken = () => {
+      const w = makeWorld();
+      w.host.apacheMods.clear();
+      w.host.configtestBreakers.push('ServerName example.org');
+      w.host.seedFile('/etc/apache2/sites-enabled/x.conf', 'ServerName example.org');
+      return w;
+    };
+    const w = broken();
+    const back = executeItems([all], w.ctx);
+    expect([...w.host.apacheMods]).toEqual([]);
+    expect(back.outcomes[0]?.detail).toContain("init's change was put back");
+    expect(back.undoIfAbandoned).toEqual([]);
+    const stuck = broken();
+    stuck.host.failOn = 'a2dismod proxy_fcgi proxy_http proxy';
+    const left = executeItems([all], stuck.ctx);
+    expect(left.outcomes[0]?.detail).toContain('NOT put back whole — a2dismod exited 1: some of proxy_fcgi, proxy_http, proxy may still be enabled');
+    expect(left.undoIfAbandoned).toEqual(undo);
+    // Enabled, then a later step fails: they stay, and the way back is given.
+    const later = makeWorld();
+    later.behave.verify = 'failed';
+    expect(executeItems([all, item({ kind: 'verify_agent' })], later.ctx).undoIfAbandoned).toEqual(undo);
+  });
+
+  test('a2enmod failing half way: what it had enabled is disabled again', () => {
+    const w = makeWorld();
+    const exec = w.ctx.exec;
+    (w.ctx as { exec: ActContext['exec'] }).exec = {
+      ...exec,
+      enableApacheModules: mods => {
+        exec.enableApacheModules(mods.slice(0, 1));
+        return { code: 1, stdout: '', stderr: 'ERROR: Module proxy_fcgi does not exist!' };
+      },
+    };
+    const report = executeItems([mods()], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(report.outcomes[0]?.detail).toContain('disabled again');
+    expect(w.host.apacheMods.has('rewrite')).toBe(false);
+  });
+
   test('EL is refused (conf.modules.d is the operator’s); nothing to enable is a noop; a2enmod failing is FAILED', () => {
     const el = makeWorld({ os: 'el' });
     expect(executeItems([mods()], el.ctx).exit).toBe(3);

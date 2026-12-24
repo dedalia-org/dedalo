@@ -321,7 +321,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | 1 | a dry run (or no terminal without `--yes`) found something to change; nothing it compared was changed (see `--dry-run` below for the one file it withdraws) |
 | 2 | the command line is wrong |
 | 3 | refused: a decision is still open, a blocking item needs your action, you declined, a check failed, a secret was needed without a terminal, or another run holds the instance |
-| 4 | a change failed: what was rolled back, and how, is printed. A web server change its configuration test refused is put back, and the test's own error lines are printed under it; when the test fails with the previous file too, init says the configuration was already broken elsewhere. What the run had already changed stays (a re-run keeps it and goes on); the commands that would take it back (the accounts, groups and databases it created, newest first, and the owners and booleans it changed, also those of the step that failed) are printed apart, under *to undo what this run changed*, and are only for abandoning the install, never steps to finish it |
+| 4 | a change failed: what was rolled back, and how, is printed. A web server change its configuration test refused is put back, and the test's own error lines are printed under it; when the test fails with the previous file too, init says the configuration was already broken elsewhere. What the run had already changed stays (a re-run keeps it and goes on); the commands that would take it back (the accounts, groups and databases it created, newest first, the Apache modules it enabled, and the owners and booleans it changed, also those of the step that failed) are printed apart, under *to undo what this run changed*, and are only for abandoning the install, never steps to finish it. The list does not name the services, the files `provision apply` wrote nor the lines in the virtual host: when the run got that far, stop the services and take those away first, because an account that still runs a process cannot be removed |
 | 5 | `provision check` only: init or `provision apply` is changing the instance; nothing was checked |
 | 130 | you pressed Ctrl-C at a question. init stops there: no later question is asked or answered for you, nothing is changed after that point, and the journal records where it stopped. Run the same command again to go on (Ctrl-D only leaves the one question unanswered). At the one question asked after the install converged, whether to remove the kit, the install stays done and the kit stays in place. On a host with fapolicyd, init still removes the rule file of the install's own Bun on the way out |
 
@@ -443,7 +443,10 @@ Next step: fix what is marked NOT OK above (each line says what to do), then run
 The last line is the next true step, read from the host at that moment. While no API release
 was pushed it names the panel's **First use**. When one API has a release and another has
 not, it names **Push API releases** and the API that is missing. When every API is installed
-and every address answers, it says `Next step: none on this host`: First use is done.
+and every address answers, it says `Next step: none on this host`: First use is done. It
+never says so while the screen still asks something of you above: rights the database account
+should not have, a database that is not there, an account that could not be checked, a
+certificate that browsers do not trust, or a restart of Dédalo. It then names those first.
 
 What is fetched: API v2's health answer, its documentation page, the OpenAPI description, the
 Swagger UI and Scalar pages **and every style sheet and script those two pages load**, and,

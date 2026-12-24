@@ -155,6 +155,13 @@ export interface InstallerMap {
   readonly inEffect?: string;
 }
 
+/** A vhost whose ServerName is not the draft's domain: only what tells whose directory it serves from. */
+export interface OtherSite {
+  readonly serverName: string;
+  readonly file: string;
+  readonly documentRoot: string;
+}
+
 /**
  * ONE ROW PER VHOST AND PORT, never per listen address: a block on several addresses of one port
  * (Apache `<VirtualHost 192.0.2.1:443 [2001:db8::1]:443>`, nginx `listen 443; listen [::]:443;`)
@@ -346,7 +353,10 @@ export interface HostFacts {
     readonly foreignMaps: readonly MapDef[];
     /** nginx: the work system's own media maps, placed by Dédalo's installer (never moved); empty on apache. */
     readonly installerMaps: readonly InstallerMap[];
+    /** The vhosts that claim the draft's domain, by ServerName, alias, wildcard or regex (Vhost.matchedBy). */
     readonly vhosts: readonly Vhost[];
+    /** Where every OTHER site of the server is served from (RDA-1748: a home that holds one is not this site's alone). */
+    readonly otherSites: readonly OtherSite[];
     /**
      * The web server package's own log rotation (parse/logrotate.ts): the file read and the path
      * patterns of its stanzas. Null/absent: no such file — nothing but this install's own stanza
@@ -596,6 +606,8 @@ export interface CompareCtx {
   readonly args: InitArgs;
   /** Journal records of an unfinished run (`begin` without a terminal record). */
   readonly journalOpen: readonly JournalRecord[];
+  /** An earlier run replaced the Bun and stopped before a restart (journal_format.ts bunUnconfirmed); absent: no. */
+  readonly bunUnconfirmed?: boolean;
   readonly lock: LockState;
   /**
    * Root's kept install.sh when it exists BEFORE this run (run.ts keptInstallOf), else

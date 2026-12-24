@@ -170,7 +170,8 @@ import type {
   InitIo,
   InstallerMap,
   MapDef,
-  MariadbAdmin,OsFamily, 
+  MariadbAdmin,OsFamily,
+  OtherSite,
   PasswdRow,
   SecretFileMeta,
   UnitSandbox,
@@ -752,6 +753,12 @@ function siteFileReader(ports: ObservePorts): (path: string, ours: boolean) => S
   };
 }
 
+/** Another site of the server (one that answers the draft's domain only by an alias or a wildcard is one too), once per file and directory: one block may answer on several ports. */
+function noteOtherSite(sites: OtherSite[], serverName: string | null, file: string, documentRoot: string | null): void {
+  if (documentRoot === null || sites.some(site => site.file === file && site.documentRoot === documentRoot)) return;
+  sites.push(Object.freeze({ serverName: serverName ?? '(no server name)', file, documentRoot }));
+}
+
 function observeWeb(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -795,6 +802,7 @@ function observeWeb(
     foreignMaps: Object.freeze([]),
     installerMaps: Object.freeze([]),
     vhosts: Object.freeze([]),
+    otherSites: Object.freeze([]),
   } satisfies HostFacts['web'];
   if (server === null) return Object.freeze(empty);
 
@@ -835,6 +843,7 @@ function observeWeb(
       }
     }
     const vhosts: Vhost[] = [];
+    const otherSites: OtherSite[] = [];
     // What a `${NAME}` in a log path expands to: a Define (`-S` lists them), else — Debian — the
     // environment apache2ctl gives the server (parse/apache.ts parseApacheEnvvars).
     const variables = apacheVariables(ports, flavor, vhostsS.defines);
@@ -847,6 +856,7 @@ function observeWeb(
         const block = readVhostBlock(file.text, sEntry.line, { referencePath });
         const aliases = [...new Set([...block.aliases, ...sEntry.aliases.map(alias => alias.toLowerCase())])];
         const matchedBy = matchVhost(block.serverName, aliases, domain);
+        if (matchedBy !== 'servername') noteOtherSite(otherSites, block.serverName ?? sEntry.serverName, file.realpath, block.documentRoot);
         if (matchedBy === null) continue;
         vhosts.push(
           Object.freeze({
@@ -882,6 +892,7 @@ function observeWeb(
       phpModuleOnly: servesV1 && flavor === 'el' && phpModule && globalPhpHandler === null,
       globalPhpHandler,
       vhosts: Object.freeze(vhosts),
+      otherSites: Object.freeze(otherSites),
     });
   }
 
@@ -898,11 +909,13 @@ function observeWeb(
   const theirs = new Set(installerMaps.map(map => map.file));
   const foreignMaps: MapDef[] = foreignMapFacts(ports, maps.filter(map => !theirs.has(map.file)), loadedBy);
   const vhosts: Vhost[] = [];
+  const otherSites: OtherSite[] = [];
   if (domain !== null) {
     const servers = findServers(tree, files, { referenceInclude: webReferenceInclude(configBase, draft.instance) });
     const read = siteFileReader(ports);
     for (const server of servers) {
       const matchedBy = matchServerNames(server.names, domain);
+      if (matchedBy !== 'servername') noteOtherSite(otherSites, server.names[0] ?? null, server.file, server.root);
       if (matchedBy === null) continue;
       const file = read(server.file, true);
       if (file === null) continue;
@@ -950,6 +963,7 @@ function observeWeb(
     foreignMaps: Object.freeze(foreignMaps),
     installerMaps: Object.freeze(installerMaps),
     vhosts: Object.freeze(vhosts),
+    otherSites: Object.freeze(otherSites),
   });
 }
 

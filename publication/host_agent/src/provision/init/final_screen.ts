@@ -222,10 +222,13 @@ function pairedNextStep(
 	pairName: string,
 	apis: ReturnType<typeof apisState>,
 	rerun: string,
+	open: readonly string[],
 ): string {
 	const panel = `in the work system, open ${PANEL_PLACE}, find '${pairName}'`;
 	switch (apis.state) {
 		case 'answering':
+			if (open.length > 0)
+				return `Next step: ${settleWords(open)}, then run init again to see it settled: ${rerun}`;
 			return `Next step: none on this host. The work system has pushed the API releases (${FIRST_USE} is done) and every address above answers. Publish from the work system; its panel (${PANEL_PLACE}, '${pairName}') shows the state of this host from now on.`;
 		case 'not_answering':
 			return `Next step: fix what is marked NOT OK above (each line says what to do), then run init again to see it fetched: ${rerun}`;
@@ -236,16 +239,40 @@ function pairedNextStep(
 	}
 }
 
+/** What the screen warned about, or could not check, in the words the next step names it with. */
+function settleWords(open: readonly string[]): string {
+	return `settle what this screen says above about ${[...new Set(open)].join(', ')}`;
+}
+
+/**
+ * The pairing and the next step, the screen's last lines. `open`: what the screen said above that
+ * still wants something of the operator — while there is any, the last line never says that nothing
+ * is left on this host (RDA-1687), and another step names it as what comes first.
+ */
+function closingLines(
+	state: PairingState,
+	pairName: string,
+	apis: ReturnType<typeof apisState>,
+	rerun: string,
+	open: readonly string[],
+): string[] {
+	const lines = pairingLines(state, pairName, apis, rerun, open);
+	const paired = state === 'paired' || (typeof state === 'object' && 'recordedAt' in state);
+	if (open.length === 0 || (paired && apis.state === 'answering')) return lines;
+	return [...lines.slice(0, -1), `${lines.at(-1)} Before that, ${settleWords(open)}.`];
+}
+
 function pairingLines(
 	state: PairingState,
 	pairName: string,
-	apis: ReturnType<typeof apisState> = NO_APIS,
-	rerun = '',
+	apis: ReturnType<typeof apisState>,
+	rerun: string,
+	open: readonly string[],
 ): string[] {
 	if (typeof state === 'object' && 'recordedAt' in state) {
 		return [
 			`Pairing: a run of ${state.recordedAt} paired this host with the work system as '${pairName}'; this run did not verify it, and the work system can remove a host without telling this one.`,
-			`${pairedNextStep(pairName, apis, rerun)} If it does not hold '${pairName}', pair again (re-adding this agent): ${rerun} --decide pair.engine=replace`,
+			`${pairedNextStep(pairName, apis, rerun, open)} If it does not hold '${pairName}', pair again (re-adding this agent): ${rerun} --decide pair.engine=replace`,
 		];
 	}
 	if (typeof state === 'object' && 'rotatedAudit' in state) {
@@ -269,7 +296,7 @@ function pairingLines(
 	if (state === 'paired') {
 		return [
 			`Pairing: this host is paired with the work system as '${pairName}'.`,
-			pairedNextStep(pairName, apis, rerun),
+			pairedNextStep(pairName, apis, rerun, open),
 		];
 	}
 	const how =
@@ -290,6 +317,20 @@ export interface AccountVerdicts {
 	/** The host part the account connects from (api_config.ts accountHostPart): what a printed GRANT names. */
 	readonly hostPart: string;
 }
+
+/** What one account leaves open, in a few words each: too many rights, a database not there or not readable, no answer. */
+function accountOpen(account: AccountVerdicts): string[] {
+	const rights =
+		account.verdict.kind === 'excess'
+			? [`the rights of the MariaDB account ${account.user}`]
+			: account.verdict.kind === 'note'
+				? [`the MariaDB account ${account.user}, which was not checked`]
+				: [];
+	const missing = account.databases.kind === 'missing' ? account.databases.missing : [];
+	return [...rights, ...missing.map((row) => `the MariaDB database ${row.name}`)];
+}
+
+const CERTIFICATE_OPEN = "the site's certificate";
 
 /** The lines of one account: its grants, then any named database it cannot see. */
 function accountLines(account: AccountVerdicts): string[] {
@@ -345,7 +386,10 @@ export function finalScreenLines(screen: FinalScreen): string[] {
 	return [
 		...addressLines(screen),
 		...screen.grants.flatMap(accountLines),
-		...pairingLines(screen.pairing, screen.pairName, apisState(screen), screen.rerun),
+		...closingLines(screen.pairing, screen.pairName, apisState(screen), screen.rerun, [
+			...(screen.probed.certificateUntrusted ? [CERTIFICATE_OPEN] : []),
+			...screen.grants.flatMap(accountOpen),
+		]),
 	];
 }
 
@@ -501,34 +545,45 @@ function part(build: () => string[], missing: (message: string) => string[]): st
 export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPorts): string[][] {
 	// What the next step depends on is read with the addresses; when they cannot be built it is unknown.
 	let apis = NO_APIS;
+	const open: string[] = [];
 	const addresses = part(
 		() => {
 			const screen = buildFinalScreen({ ...input, accounts: [] }, ports);
 			apis = apisState(screen);
+			if (screen.probed.certificateUntrusted) open.push(CERTIFICATE_OPEN);
 			return addressLines(screen);
 		},
 		(message) => [`the public addresses were not fetched: ${message}`],
 	);
 	const grants = input.accounts.map((account) =>
 		part(
-			() => accountLines(accountVerdicts(account, ports)),
-			(message) =>
-				grantsLines(account.request.user, {
+			() => {
+				const verdicts = accountVerdicts(account, ports);
+				open.push(...accountOpen(verdicts));
+				return accountLines(verdicts);
+			},
+			(message) => {
+				open.push(`the MariaDB account ${account.request.user}, which was not checked`);
+				return grantsLines(account.request.user, {
 					kind: 'note',
 					reason: `init could not ask MariaDB (${message})`,
-				}),
+				});
+			},
 		),
 	);
 	const unchecked = (input.unchecked ?? []).map((row) => [uncheckedAccountLine(row)]);
+	for (const row of input.unchecked ?? [])
+		open.push(`the MariaDB account in ${row.path}, which was not checked`);
 	const restart =
 		input.restartOwed === undefined || input.restartOwed.length === 0
 			? []
 			: [[...input.restartOwed]];
+	if (restart.length > 0) open.push('the restart of Dédalo');
 	return [
 		addresses,
 		...grants,
 		...unchecked,
 		...restart,
-		pairingLines(input.pairing, input.pairName, apis, input.rerun),
+		closingLines(input.pairing, input.pairName, apis, input.rerun, open),
 	];
 }

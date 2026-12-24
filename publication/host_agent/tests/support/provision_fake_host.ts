@@ -1227,8 +1227,15 @@ export class FakeInitHost extends FakeHost implements InitIo {
       disableApacheModules: mods => {
         debianOnly('a2dismod');
         const result = this.command(`a2dismod ${mods.join(' ')}`);
-        if (result.code === 0) for (const mod of mods) this.apacheMods.delete(mod);
-        return result;
+        if (result.code !== 0) return result;
+        // Debian's script: one by one, each refused while an enabled module still needs it.
+        const needed = (mod: string) => mod === 'proxy' && [...this.apacheMods].some(other => other.startsWith('proxy_'));
+        const refused = mods.filter(mod => {
+          if (needed(mod)) return true;
+          this.apacheMods.delete(mod);
+          return false;
+        });
+        return refused.length === 0 ? result : { code: 1, stdout: '', stderr: `ERROR: The following modules depend on ${refused[0]} and need to be disabled first` };
       },
       unzipBun: (zip, asset, dest) => this.command(`unzip ${zip} ${asset} ${dest}`),
       bunVersion: bin => this.bunVersionRun(bin),

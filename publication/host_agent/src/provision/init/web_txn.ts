@@ -35,6 +35,7 @@ import { basename, dirname, join } from 'node:path';
 import { contributionOf, isMapRefusal, parseNginxMap, SEED_CONTRIBUTION } from '../../rules/directives';
 import { canonicalRecord, HOST_MAP_FILE, renderHostMap } from '../../rules/host_map';
 import type { ExecResult } from '../exec_contract';
+import { APACHE_MODULES } from '../exec_contract';
 import type { AgentLayout, WebServer } from '../layout';
 import { MODES } from '../layout';
 import type { LockHandle, LockIo } from '../lock';
@@ -163,6 +164,23 @@ function staysActive(ports: WebTxnPorts): boolean {
   return ports.exec.unitState(ports.web.unit).active;
 }
 
+/**
+ * The modules in the order a2dismod takes them: a module others need (proxy) goes after them, the
+ * reverse of APACHE_MODULES' order. In a2enmod's order Debian refuses it and leaves it enabled.
+ */
+export function modulesToDisable(mods: readonly string[]): string[] {
+  const rank = (mod: string) => (APACHE_MODULES as readonly string[]).indexOf(mod);
+  return [...mods].sort((a, b) => rank(b) - rank(a));
+}
+
+/** Disables again the modules this run enabled (absent before it). Null, or what stayed as it was: a2dismod's exit is never assumed. */
+export function disableModulesAgain(exec: Pick<WebTxnExec, 'disableApacheModules'>, mods: readonly string[]): string | null {
+  if (mods.length === 0) return null;
+  const order = modulesToDisable(mods);
+  const { code } = exec.disableApacheModules(order);
+  return code === 0 ? null : `a2dismod exited ${code}: some of ${order.join(', ')} may still be enabled`;
+}
+
 /** Removes a file this transaction created, through init's one removal door (rename to its init temp). */
 function removeCreated(io: InitIo, path: string): void {
   const temp = join(dirname(path), `.${basename(path)}${INIT_TEMP_SUFFIX}`);
@@ -190,18 +208,18 @@ export function configtestLines(result: { readonly stdout: string; readonly stde
  * relabels); it runs on a failing configtest (then configtest again) and on a unit that dies at the
  * reload (then configtest, restart, confirm). Never throws: the outcome says what happened.
  */
-function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<TxnResult> = {}, onFail: () => void = () => {}): TxnResult {
+function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<TxnResult> = {}, onFail: () => string | null = () => null): TxnResult {
   const first = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
   if (first.code !== 0) {
     restore();
-    onFail();
+    const left = onFail();
     const again = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
     // Failing again with the previous file: the error is not in init's lines (another file, C9 S4 F6).
     const before = again.code === 0 ? '' : '. The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added — fix it, then run init again';
     return {
       ...extra,
       outcome: 'rolled_back',
-      reason: `the configtest failed with the new file (exit ${first.code}); the previous file was restored (configtest after the restore: exit ${again.code}); nothing was reloaded${before}`,
+      reason: `the configtest failed with the new file (exit ${first.code}); the previous file was restored (configtest after the restore: exit ${again.code}); nothing was reloaded${before}${left === null ? '' : `. ${left}`}`,
       configtestSaid: configtestLines(first),
       exit1: first.code,
       exit2: again.code,
@@ -210,7 +228,7 @@ function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<T
   const reload = ports.exec.reloadUnit(ports.web.unit);
   if (reload.code === 0 && staysActive(ports)) return { ...extra, outcome: 'done' };
   restore();
-  onFail();
+  const left = onFail();
   const test = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
   const restart = ports.exec.restartUnit(ports.web.unit);
   const back = restart.code === 0 && ports.exec.unitState(ports.web.unit).active;
@@ -220,7 +238,7 @@ function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<T
     reason:
       `rolled_back{reload}: ${ports.web.unit} ${reload.code === 0 ? 'was not active after the reload' : `reload exited ${reload.code}`}; ` +
       `the previous file was restored, configtest exited ${test.code}, restart exited ${restart.code}, ` +
-      `${ports.web.unit} is ${back ? 'active again' : 'STILL NOT ACTIVE'}`,
+      `${ports.web.unit} is ${back ? 'active again' : 'STILL NOT ACTIVE'}${left === null ? '' : `; ${left}`}`,
     exit1: reload.code,
     exit2: test.code,
   };
@@ -252,23 +270,24 @@ export function editOperatorFile(request: OperatorEditRequest, ports: WebTxnPort
     let modsEnabled: readonly string[] = [];
     if (request.mods.length > 0) {
       const enabled = ports.exec.enableApacheModules(request.mods);
-      if (enabled.code !== 0) return { outcome: 'failed', reason: `a2enmod exited ${enabled.code}; nothing was written` };
+      if (enabled.code !== 0) {
+        const left = disableModulesAgain(ports.exec, request.mods); // a2enmod takes them one by one: some may be on
+        return { outcome: 'failed', reason: `a2enmod exited ${enabled.code}; nothing was written${left === null ? '' : `; ${left}`}` };
+      }
       modsEnabled = [...request.mods];
     }
     const restore = (): void => {
       ports.io.writeBytesAtomic(request.target, before.bytes, before.mode, before.uid, before.gid);
       relabel(ports, [request.target]);
     };
-    const dismod = (): void => {
-      if (modsEnabled.length > 0) ports.exec.disableApacheModules(modsEnabled);
-    };
+    const dismod = (): string | null => disableModulesAgain(ports.exec, modsEnabled);
     try {
       ports.io.writeBytesAtomic(request.target, request.after, before.mode, before.uid, before.gid);
       relabel(ports, [request.target]);
     } catch (error) {
       restore();
-      dismod();
-      return { outcome: 'failed', reason: `the write failed (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); the previous file was restored` };
+      const left = dismod();
+      return { outcome: 'failed', reason: `the write failed (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); the previous file was restored${left === null ? '' : `; ${left}`}` };
     }
     const result = testAndReload(ports, restore, { modsEnabled }, dismod);
     return result.outcome === 'done' ? result : { ...result, modsEnabled: [] };

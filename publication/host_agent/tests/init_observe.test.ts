@@ -807,6 +807,77 @@ function debianNginxHost(): FakeHost {
   return host;
 }
 
+/* RDA-1748 / RDA-1749: from the web server's own words to the item, never from a row written by hand. */
+describe('what else the web server serves, observed and then judged', () => {
+  const V2 = { apis: 'v2_only', instance: 'museum_org', engine_group: 'dedalo', media: { mode: 'copy', root: '/srv/dedalo_media' } } as const;
+  /** The host with `sites` as its whole web server configuration: [names, DocumentRoot]. */
+  function serving(server: 'apache' | 'nginx', sites: readonly (readonly [readonly string[], string])[]): FakeHost {
+    if (server === 'nginx') {
+      const host = debianNginxHost();
+      put(host, '/etc/nginx/conf.d/sites.conf', 'server {}\n');
+      const blocks = sites.map(([names, root]) => `server {\n    listen 443 ssl;\n    server_name ${names.join(' ')};\n    root ${root};\n}\n`).join('');
+      const dump = `# configuration file /etc/nginx/nginx.conf:\nuser www-data;\nevents {}\nhttp {\n    include /etc/nginx/conf.d/*.conf;\n}\n\n# configuration file /etc/nginx/conf.d/sites.conf:\n${blocks}`;
+      host.handlers.nginxDump = () => r(dump);
+      return host;
+    }
+    const host = debianApacheHost();
+    const lines = sites.map(([names, root], index) => {
+      const path = `/etc/apache2/sites-enabled/site${index}.conf`;
+      put(host, path, `<VirtualHost *:443>\n  ServerName ${names[0]}\n${names.slice(1).map(name => `  ServerAlias ${name}\n`).join('')}  DocumentRoot ${root}\n  SSLEngine on\n</VirtualHost>\n`);
+      return `         port 443 namevhost ${names[0]} (${path}:1)\n${names.slice(1).map(name => `                 alias ${name}\n`).join('')}`;
+    });
+    host.handlers.apacheVhosts = () => r('', 0, `VirtualHost configuration:\n*:443                  is a NameVirtualHost\n${lines.join('')}ServerRoot: "/etc/apache2"\nUser: name="www-data" id=33\nGroup: name="www-data" id=33\n`);
+    return host;
+  }
+  const homeItem = (host: FakeHost, site: { domain: string; home?: string }) => {
+    const draft = { ...V2, site };
+    const facts = observeHostWide(draft, ports(host));
+    const completion = completeDraft(draft, facts);
+    return { completion, item: compare(facts, completion, null, compareCtx()).find(row => row.id === 'declaration.home') };
+  };
+  const OURS = [['museum.org'], '/srv/museum/www'] as const;
+  const SHOP = [['shop.org'], '/srv/museum/shop'] as const;
+
+  for (const server of ['apache', 'nginx'] as const) {
+    test(`${server}: a directory another site is served from is never read as this site's home, and refused when it is typed`, () => {
+      const alone = homeItem(serving(server, [OURS]), { domain: 'museum.org' });
+      expect(alone.completion.declaration?.site?.home).toBe('/srv/museum');
+      // The same directory under another name is this site.
+      expect(homeItem(serving(server, [OURS, [['archive.org'], '/srv/museum/www']]), { domain: 'museum.org' }).completion.homeFromVhost).toBe(true);
+      const shared = homeItem(serving(server, [OURS, SHOP]), { domain: 'museum.org' });
+      expect(shared.completion.declaration?.site?.home).toBeUndefined(); // /home/<domain>, the default
+      expect(shared.item?.list).toBe('right');
+      const typed = homeItem(serving(server, [OURS, SHOP]), { domain: 'museum.org', home: '/srv/museum' });
+      expect(typed.item?.blocking).toBe(true);
+      expect(typed.item?.facts.join('\n')).toContain('shop.org (/etc/');
+    });
+
+    test(`${server}: a site that answers this name only by a wildcard is another site of the home`, () => {
+      const every = [['shop.museum.org', '*.museum.org'], '/srv/museum/shop'] as const;
+      const own = [['www.museum.org'], '/srv/museum/www'] as const;
+      expect(homeItem(serving(server, [own, every]), { domain: 'www.museum.org' }).completion.declaration?.site?.home).toBeUndefined();
+      const typed = homeItem(serving(server, [own, every]), { domain: 'www.museum.org', home: '/srv/museum' });
+      expect(typed.item?.blocking).toBe(true);
+      expect(typed.item?.facts.join('\n')).toContain('shop.museum.org (/etc/');
+    });
+  }
+
+  test('a vhost that claims the domain only by an alias or a wildcard is named, file and line', () => {
+    const named = (server: 'apache' | 'nginx', names: readonly string[]) => {
+      const draft = { ...V2, site: { domain: 'museum.org' } };
+      const row = completeDraft(draft, observeHostWide(draft, ports(serving(server, [[names, '/srv/museum/www']])))).decisions.find(entry => entry.id === 'declaration.vhost');
+      expect(row?.blocking).toBe(true);
+      return row?.facts.join('\n');
+    };
+    const alias = named('apache', ['www.museum.org', 'museum.org']);
+    expect(alias).toContain('/etc/apache2/sites-enabled/site0.conf:1');
+    expect(alias).toContain('matches museum.org only by alias');
+    const wildcard = named('nginx', ['.museum.org']);
+    expect(wildcard).toContain('/etc/nginx/conf.d/sites.conf:1');
+    expect(wildcard).toContain('matches museum.org only by wildcard');
+  });
+});
+
 describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', () => {
   const SOCKET: PathFacts = { type: 'other', uid: 0, gid: 0, mode: 0o777 };
   test('the first candidate that is a socket; a file there is not one; none → null; TCP 3306 from /proc/net/tcp', () => {

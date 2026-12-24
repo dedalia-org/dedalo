@@ -345,8 +345,8 @@ describe("the site's home, when the draft names none, is READ from its vhost", (
     expect(homeOfVhost('example.org', { documentRoot: '/var/www/vhosts/example.org/httpdocs' })).toBe('/var/www/vhosts/example.org');
     // Another site served from the same directory: it is not this site's alone.
     const others = [
-      { serverName: 'example.org', documentRoot: '/srv/museum/www' },
-      { serverName: 'other.example', documentRoot: '/srv/museum/other' },
+      { serverName: 'www.example.org', file: 'a.conf', documentRoot: '/srv/museum/www/' }, // this site under another name
+      { serverName: 'other.example', file: 'b.conf', documentRoot: '/srv/museum/other' },
     ];
     expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' }, others)).toBeNull();
     expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' }, others.slice(0, 1))).toBe('/srv/museum');
@@ -667,7 +667,7 @@ describe('completeDraft: fields', () => {
     expect(completion.vhost?.port).toBe(443);
     const port80 = `v-${vhostSha8(vhost({ port: 80, ssl: false, realpath: '/etc/apache2/sites-available/example.org.conf' }))}`;
     expect(completeDraft(draft(), two, { answers: answers({ 'declaration.vhost': port80 }) }).vhost?.port).toBe(80);
-    const alias = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ matchedBy: 'alias' })] } });
+    const alias = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ matchedBy: 'alias', serverName: 'www.example.org' })] } });
     expect(decision(alias, 'declaration.vhost')?.blocking).toBe(true);
     expect(decision(alias, 'declaration.vhost')?.facts.join(' ')).toMatch(/only by alias/);
     expect(alias.vhost).toBeNull();

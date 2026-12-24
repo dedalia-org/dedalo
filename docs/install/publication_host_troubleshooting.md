@@ -276,7 +276,8 @@ them, or give them to root by hand.
 *code shared with other instances*. Another install on this server runs the same agent code or
 Bun. Each install's services run root's own copy of that code and Bun, so after the update the
 other install keeps running its copy of the old code until its `provision apply` runs; a
-restart alone does not change it. Let init update them too (it runs each one's `provision
+restart alone does not change it. The question comes again in the next run when a run put a new Bun in
+place and stopped before its restart. Let init update them too (it runs each one's `provision
 apply`, which copies the new code for it and restarts its agent), or do it yourself (the
 default).
 
@@ -436,7 +437,11 @@ when v1 reaches MariaDB over TCP.
 
 #### `selinux.media_access` {#init-selinux-media-access}
 
-The web server reads the media only when they are labelled for it. On a local filesystem the
+The web server reads the media only when they are labelled for it. A directory that already has
+a label the web server reads, such as `httpd_sys_rw_content_t` or `public_content_t` (a tree shared
+with Samba, NFS or FTP), is listed as already right and stays as it is. For a label init does not
+know, it says so, prints the `sesearch` command that answers it, and recommends to leave the label
+alone. On a local filesystem the
 answer labels the media root (it asks you to type `yes`, and init records
 `media.selinux_label: true`); on a network mount the recommended answer is the mount option,
 the alternative a boolean for every mount of that kind
@@ -553,7 +558,9 @@ again.
 
 *enable …*: the Apache modules the include needs (`a2enmod`). On RHEL, Rocky and Alma it
 stops, naming the `LoadModule` line commented out in `/etc/httpd/conf.modules.d/`, or
-`dnf install mod_ssl`: init never edits those files.
+`dnf install mod_ssl`: init never edits those files. When a later step stops the run, the modules
+stay enabled and a new run goes on from there. The list of what to undo then holds the
+`a2dismod` line that disables them.
 
 #### `web.nginx_map` {#init-web-nginx-map}
 

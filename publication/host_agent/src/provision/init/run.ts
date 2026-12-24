@@ -132,7 +132,7 @@ import { initHostIo, readStageFileAt } from './host_io';
 import { restartByHandLine } from './item_text';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
-import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
+import { bunUnconfirmed, decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
 import type { SocketState } from './mariadb_prerequisite';
 import { asIfMariadbInstalled, MARIADB_ITEM, THIS_MACHINE_HOSTS } from './mariadb_prerequisite';
 import type { DeclaredPorts, ObserveFs } from './observe';
@@ -749,6 +749,7 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     bunArchive: inputs.args.bunArchive,
     args: inputs.args,
     journalOpen: inputs.journalOpen,
+    bunUnconfirmed: bunUnconfirmed(inputs.history),
     lock: inputs.lockState,
     keptInstall: keptInstallOf(world, inputs.initDir),
     account: { refused: lastAccountRefusal(inputs.history), held: heldAccounts(world, completion.layout, declared, facts.mariadb.socket), configuredHere: configuredHere(world, completion.layout, declared) },
@@ -1403,7 +1404,7 @@ async function askReplace(a: ActWorld, items: readonly Item[], report: ActReport
   a.replacePairing = true;
   const again = executeItems(items.slice(at), ctx);
   const kept = report.outcomes.filter(outcome => !items.slice(at).some(item => item.id === outcome.item));
-  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], undoIfAbandoned: [...report.undoIfAbandoned, ...again.undoIfAbandoned] };
+  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], undoIfAbandoned: [...again.undoIfAbandoned, ...report.undoIfAbandoned] };
 }
 
 const B4_ITEMS = new Set(['verify.agent', 'pair.engine', 'pair.package', 'init.keep_ref']);
@@ -1430,7 +1431,7 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
     ok: after.ok,
     exit: after.exit,
     outcomes: [...before.outcomes, ...after.outcomes],
-    undoIfAbandoned: [...before.undoIfAbandoned, ...after.undoIfAbandoned],
+    undoIfAbandoned: [...after.undoIfAbandoned, ...before.undoIfAbandoned],
   };
 }
 
@@ -2225,7 +2226,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (!dry) sweepLeftovers(world, sinks);
 
     // 3. Inputs.
-    const inputs = readInputs(world, args, names, initDir, journal, lockState);
+    let inputs = readInputs(world, args, names, initDir, journal, lockState);
     if (inputs.journalOpen.length > 0 && !args.resume) {
       const open = [...new Set(inputs.journalOpen.map(record => record.item))].join(', ');
       if (dry) sinks.out(`provision init: an earlier run did not finish (${open}); a real run needs --resume`);
@@ -2253,6 +2254,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         sinks.out(`resume: ${item} is re-run below`);
       }
       for (const row of resumed.decisions) await settleChangedFile(world, sinks, ctx, row);
+      inputs = { ...inputs, history: journal.records() }; // what the resume just closed counts below
       computed = compute(world, inputs, observe(), answers);
     }
     const problems = unknownAnswers(computed.items, answers);
@@ -2390,7 +2392,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.out('still to do:');
       for (const line of still) sinks.out(`  ${line}`);
     }
-    printUndo(sinks, report.undoIfAbandoned);
+    printUndo(sinks, report.ok ? [] : report.undoIfAbandoned);
     // The non-blocking needs_action decisions (a blocking one refused above): last, with their facts
     // and commands, and how to run init again once they are done (the kept copy is looked for NOW:
     // this run's keep_ref may just have written it).

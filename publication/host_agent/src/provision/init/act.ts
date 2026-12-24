@@ -64,7 +64,7 @@ import { commitTree, installTree, newPathOf, prevPathOf, restoreTree, treeDigest
 import type { GroupRow, InitAction, InitIo, Item, JournalRecord, PairInvocation, SelinuxMode } from './types';
 import type { OperatorFileText } from './web_edit';
 import { operatorFileText } from './web_edit';
-import { configtestLines, hostMapSeedFiles, seedAfterSha } from './web_txn';
+import { configtestLines, disableModulesAgain, hostMapSeedFiles, modulesToDisable, seedAfterSha } from './web_txn';
 
 /* ── the ports (other packages' modules, wired at integration) ───────────────────────── */
 
@@ -226,7 +226,9 @@ export interface ActReport {
   readonly exit: 0 | 3 | 4;
   readonly outcomes: readonly ActOutcome[];
   /**
-   * Commands that UNDO what a run that then failed left changed (home.root, booleans) — for an
+   * Commands that UNDO what these items changed, newest first, whether they all finished or not:
+   * the run acts in more than one call, and a later one may fail (RDA-1738). run.ts prints them
+   * only for a run that did not finish — for an
    * operator who abandons the install, never steps of it: a re-run keeps those changes and goes on
    * (C8 campaign S4 F3: printed under "still to do", they read as steps, and running them undid two
    * decisions just taken). run.ts prints them under their own heading.
@@ -941,13 +943,14 @@ export function accountDoneLine(plan: Pick<AdminProvisionRequest, 'databases' | 
 /**
  * configtest → reload → active poll, the caller holding the host web lock. On a failed
  * configtest `undo()` runs and configtest is repeated; on an inactive master after the reload
- * `undo()` runs, then configtest and restart (the EL AVC case, spec §5.9).
+ * `undo()` runs, then configtest and restart (the EL AVC case, spec §5.9). `undo` answers null, or
+ * what it could not put back: the reason says that instead of claiming everything is as it was.
  */
-function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'done' | 'rolled_back'; reason?: string; said?: readonly string[]; exit1?: number; exit2?: number } {
+function configtestAndReload(ctx: ActContext, undo: () => string | null): { outcome: 'done' | 'rolled_back'; reason?: string; said?: readonly string[]; exit1?: number; exit2?: number } {
   const server = ctx.layout.web.server;
   const first = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
   if (first.code !== 0) {
-    undo();
+    const left = undo();
     const second = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
     // Failing again without init's change: the error is in a file init does not manage (C11 S1#1:
     // "configtest failed (exit 1); restored, configtest again exit 1" said no cause). As the vhost
@@ -958,7 +961,7 @@ function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'don
         : 'the configuration was already broken before this change: it fails without it too, so the error below is not in what init changed — fix it, then run init again';
     return {
       outcome: 'rolled_back',
-      reason: `the web server's configtest failed (exit ${first.code}); init's change was put back (configtest after that: exit ${second.code}); nothing was reloaded: ${cause}`,
+      reason: `the web server's configtest failed (exit ${first.code}); init's change was ${left === null ? 'put back' : `NOT put back whole — ${left}`} (configtest after that: exit ${second.code}); nothing was reloaded: ${cause}`,
       said: configtestLines(first),
       exit1: first.code,
       exit2: second.code,
@@ -966,32 +969,44 @@ function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'don
   }
   const reload = ctx.exec.reloadUnit(ctx.layout.web.unit);
   if (reload.code === 0 && pollActive(ctx, ctx.layout.web.unit)) return { outcome: 'done' };
-  undo();
+  const left = undo();
   const second = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
   const restart = ctx.exec.restartUnit(ctx.layout.web.unit);
   const back = restart.code === 0 && pollActive(ctx, ctx.layout.web.unit);
   return {
     outcome: 'rolled_back',
-    reason: `${ctx.layout.web.unit} was not active after the reload; restored, configtest exit ${second.code}, restart ${back ? 'brought it back' : 'did NOT bring it back'}`,
+    reason: `${ctx.layout.web.unit} was not active after the reload; ${left === null ? 'restored' : `NOT restored whole — ${left}`}, configtest exit ${second.code}, restart ${back ? 'brought it back' : 'did NOT bring it back'}`,
     exit1: reload.code,
     exit2: second.code,
   };
 }
 
-function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apache_modules' }>): StepDone {
+/**
+ * A step of its own, before the vhost edit: a later step that fails leaves the modules enabled (a
+ * re-run goes on from them), so their undo is recorded here, and again when a2dismod did not do it.
+ */
+function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apache_modules' }>, undo: RecordUndo): StepDone {
   if (ctx.family !== 'debian') throw new StepError('apache modules are enabled by init on Debian/Ubuntu only (EL: conf.modules.d is the operator\'s)', { refused: true });
   if (ctx.layout.web.server !== 'apache') throw new StepError('apache modules on a non-apache host', { refused: true });
   if (action.mods.length === 0) return { outcome: 'noop', detail: { mods: [] } };
+  const undoLine = `a2dismod ${modulesToDisable(action.mods).join(' ')} && systemctl reload ${ctx.layout.web.unit}`;
+  const disableAgain = (): string | null => {
+    const left = disableModulesAgain(ctx.exec, action.mods);
+    if (left !== null) undo(undoLine);
+    return left;
+  };
   const lock = ctx.webLock();
   try {
     const enabled = ctx.exec.enableApacheModules(action.mods);
-    if (enabled.code !== 0) throw new StepError(`a2enmod exited ${enabled.code}`, { detail: { mods: action.mods, exit: enabled.code } });
-    const result = configtestAndReload(ctx, () => {
-      ctx.exec.disableApacheModules(action.mods);
-    });
+    if (enabled.code !== 0) {
+      const left = disableAgain(); // a2enmod takes them one by one: some may be on
+      throw new StepError(`a2enmod exited ${enabled.code}; ${left ?? 'the modules it had enabled were disabled again'}; nothing was reloaded`, { detail: { mods: action.mods, exit: enabled.code } });
+    }
+    const result = configtestAndReload(ctx, disableAgain);
     if (result.outcome === 'rolled_back') {
       throw new StepError(result.reason as string, { rolledBack: true, said: result.said ?? [], detail: { mods: action.mods, exit1: result.exit1 ?? 0, exit2: result.exit2 ?? 0 } });
     }
+    undo(undoLine);
     return { outcome: 'done', detail: { mods: action.mods, modsEnabled: action.mods } };
   } finally {
     lock.release();
@@ -1294,7 +1309,7 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
     case 'v1_config':
       return withUndo(state, apiConfig(ctx, action));
     case 'apache_modules':
-      return apacheModules(ctx, action);
+      return apacheModules(ctx, action, undo);
     case 'vhost_reference':
     case 'vhost_manual_removal':
       return operatorEdit(ctx, item, action);
@@ -1465,7 +1480,7 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
   }
   if (exit === EXIT_OK) commitTrees(ctx, state);
   // Newest first: what a later step built on (an account in a group) is taken back before it.
-  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: exit === EXIT_OK ? [] : [...state.undo].reverse() };
+  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: [...state.undo].reverse() };
 }
 
 /**
@@ -1555,8 +1570,8 @@ function restoreBackup(ctx: ActContext, target: string, backup: string, previous
   if (ctx.selinux.mode === 'permissive' || ctx.selinux.mode === 'enforcing') ctx.exec.restorecon([{ path: target, recursive: false }], false);
 }
 
-function dismod(ctx: ActContext, mods: readonly string[]): void {
-  if (ctx.family === 'debian' && mods.length > 0) ctx.exec.disableApacheModules(mods);
+function dismod(ctx: ActContext, mods: readonly string[]): string | null {
+  return ctx.family === 'debian' ? disableModulesAgain(ctx.exec, mods) : null;
 }
 
 /**
@@ -1587,10 +1602,10 @@ function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'd
   const isSeed = record.item.startsWith('web.nginx_manual_map') || 'standalone' in d;
   const current = shaOf(ctx, target);
   const backupExists = ctx.lstat(backup) !== null;
-  const undo = (): void => {
+  const undo = (): string | null => {
     if (backupExists && current !== beforeSha) restoreBackup(ctx, target, backup, d.previous);
     for (const path of seeded) if (ctx.lstat(path) !== null) ctx.io.removeTree(path, dirname(path));
-    dismod(ctx, mods);
+    return dismod(ctx, mods);
   };
   const lock = ctx.webLock();
   try {
@@ -1602,9 +1617,9 @@ function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'd
     }
     if (current === beforeSha) {
       for (const path of seeded) if (ctx.lstat(path) !== null) ctx.io.removeTree(path, dirname(path));
-      dismod(ctx, mods);
+      const left = dismod(ctx, mods);
       const test = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, ctx.layout.web.server);
-      return { phase: 'rolled_back', detail: `the file was untouched; configtest exit ${test.code}` };
+      return { phase: 'rolled_back', detail: `the file was untouched; ${left === null ? '' : `${left}; `}configtest exit ${test.code}` };
     }
     return 'decision';
   } finally {

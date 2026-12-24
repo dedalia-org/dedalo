@@ -233,6 +233,7 @@ export function debianHost(): HostFacts {
       foreignMaps: [],
       installerMaps: [],
       vhosts: [vhost()],
+      otherSites: [],
     },
     fpm: [debianFpm()],
     ports: [22, 80, 443, 3306],

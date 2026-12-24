@@ -59,7 +59,7 @@ import { unitOptionId, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { isNetworkFs, mountOf } from './parse/mounts';
 import { sandboxHides } from './parse/systemd';
-import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, Vhost, WorkUnit } from './types';
+import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, OtherSite, Vhost, WorkUnit } from './types';
 import { judgeSiteLogs } from './web_logs';
 
 export { isNetworkFs, mountOf, sandboxHides, unitOptionId };
@@ -446,11 +446,22 @@ export const SHARED_SITE_DIRS: readonly string[] = Object.freeze([
 
 const inside = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`);
 
-/** Is `home` a directory init may take as a site's own without asking? (The rule above.) */
-export function dedicatedSiteDir(home: string, domain: string, others: readonly Pick<Vhost, 'serverName' | 'documentRoot'>[]): boolean {
+const withoutSlash = (path: string): string => path.replace(/\/+$/, '') || '/';
+
+/**
+ * The other sites served from `home` or below it (HostFacts.web.otherSites). A vhost serving the
+ * SAME directory as this site's own is this site under another name, never another one.
+ */
+export function otherSitesIn<T extends Pick<OtherSite, 'documentRoot'>>(home: string, ownRoot: string | null, others: readonly T[]): T[] {
+  const own = ownRoot === null ? null : withoutSlash(ownRoot);
+  return others.filter(row => withoutSlash(row.documentRoot) !== own && inside(withoutSlash(row.documentRoot), withoutSlash(home)));
+}
+
+/** Is `home`, the directory that holds `ownRoot`, one init may take as a site's own without asking? (The rule above.) */
+function dedicatedSiteDir(home: string, ownRoot: string, others: readonly OtherSite[]): boolean {
   if (!SITE_TREES.some(tree => home !== tree && inside(home, tree))) return false;
   if (FORBIDDEN_HOMES.includes(home) || SHARED_SITE_DIRS.includes(home)) return false;
-  return !others.some(row => row.serverName !== domain && row.documentRoot !== null && inside(row.documentRoot.replace(/\/+$/, ''), home));
+  return otherSitesIn(home, ownRoot, others).length === 0;
 }
 
 /**
@@ -459,18 +470,18 @@ export function dedicatedSiteDir(home: string, domain: string, others: readonly 
  * nothing to read (no vhost, no DocumentRoot), when that directory is the default anyway, or when
  * it is not positively the site's own directory (dedicatedSiteDir: a DocumentRoot of
  * `/var/www/html` or `/usr/share/nginx/html` says nothing of a home) — the default
- * `/home/<domain>` then stands. `others`: every vhost of the host (another site under the same
+ * `/home/<domain>` then stands. `others`: the host's other sites (one under the same
  * directory makes it shared).
  */
 export function homeOfVhost(
   domain: string,
   vhost: Pick<Vhost, 'documentRoot'> | null,
-  others: readonly Pick<Vhost, 'serverName' | 'documentRoot'>[] = [],
+  others: readonly OtherSite[] = [],
 ): string | null {
   const root = vhost?.documentRoot ?? null;
   if (root === null || !ABSOLUTE_PATH_PATTERN.test(root) || root.split('/').includes('..')) return null;
-  const home = dirname(root.replace(/\/+$/, '') || '/');
-  if (home === join('/home', domain) || !dedicatedSiteDir(home, domain, others)) return null;
+  const home = dirname(withoutSlash(root));
+  if (home === join('/home', domain) || !dedicatedSiteDir(home, root, others)) return null;
   return home;
 }
 
@@ -635,7 +646,7 @@ function chooseVhost(domain: string, facts: HostFacts, answer: string | undefine
   const exactAll = facts.web.vhosts.filter(vhost => vhost.serverName === domain && vhost.matchedBy === 'servername');
   const redirects = exactAll.filter(vhost => vhost.redirectOnly);
   const exact = exactAll.filter(vhost => !vhost.redirectOnly);
-  const loose = facts.web.vhosts.filter(vhost => vhost.serverName === domain && vhost.matchedBy !== 'servername');
+  const loose = facts.web.vhosts.filter(vhost => vhost.matchedBy !== 'servername');
   const title = `the vhost that serves ${domain}`;
   const redirectFacts = redirects.map(vhost => `${describeVhost(vhost)} only redirects every request: it never receives the APIs include`);
   const blocking = (facts_: string[]): VhostChoice => ({
@@ -870,7 +881,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     if (site.home === undefined && installed !== null) {
       if (existing?.site?.domain === site.domain && existing.site.home !== undefined) site = { ...site, home: existing.site.home };
     } else if (site.home === undefined) {
-      const read = homeOfVhost(site.domain, vhost, facts.web.vhosts);
+      const read = homeOfVhost(site.domain, vhost, facts.web.otherSites);
       if (read !== null) {
         site = { ...site, home: read };
         homeFromVhost = true;

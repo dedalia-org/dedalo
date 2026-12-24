@@ -52,6 +52,7 @@ import {
   escapeSpec,
   HOME_TRAVERSE_TYPE,
   HTTPD_READABLE_TYPES,
+  HTTPD_UNREADABLE_TYPES,
   isHomeLayout,
   moduleNeeded,
 } from '../selinux';
@@ -71,10 +72,12 @@ import {
   describeVhost,
   fpmCandidates,
   homeCannotBeRoot,
+  installedHome,
   isNetworkFs,
   layoutDecisionFor,
   modeText,
   mountOf,
+  otherSitesIn,
   sandboxHides,
   selinuxRegisters,
   versionAtLeast,
@@ -87,6 +90,7 @@ import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, restartByHandLine, 
 import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing, socketWhere } from './mariadb_prerequisite';
 import type { MediaAccess } from './media_access';
 import { aclCommands, aclUnprintable } from './media_access';
+import { shownOperatorLines } from './operator_lines';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { unsupportedReason } from './parse/os';
@@ -1144,19 +1148,21 @@ function declarationItems(env: Env): ComparedItem[] {
     if (env.vhost?.documentRoot && !env.vhost.documentRoot.startsWith(`${home}/`) && env.vhost.documentRoot !== home) {
       homeFacts.push(`the vhost's DocumentRoot ${env.vhost.documentRoot} lies outside ${home}`);
     }
-    const sharers = facts.web.vhosts.filter(
-      row => row.serverName !== site.domain && row.documentRoot !== null && (row.documentRoot === home || row.documentRoot.startsWith(`${home}/`)),
-    );
+    // Judged before the home is taken: once this site is installed there, a run never moves it, so
+    // another site in it is said, never a refusal of every later run. The system layout puts nothing in it.
+    const sharers = env.homeLayout ? otherSitesIn(home, env.vhost?.documentRoot ?? null, facts.web.otherSites) : [];
+    const sharing = sharers.map(row => `${row.serverName} (${row.file}) also serves from under ${home}`);
+    const taken = completion.existing?.site?.domain === site.domain && installedHome(completion.existing) === home;
     const grammar = completion.layoutError?.startsWith('site.home') ? completion.layoutError : null;
-    if (sharers.length > 0 || grammar !== null) {
+    if ((sharing.length > 0 && !taken) || grammar !== null) {
       out.push(
         blocked('declaration.home', 'declaration', 'the site home', [
           ...homeFacts,
-          ...sharers.map(row => `${row.serverName} (${row.realpath}) also serves from under ${home}: a home shared with other vhosts cannot become this instance's`),
+          ...sharing.map(fact => `${fact}: a home shared with other vhosts cannot become this instance's`),
           ...(grammar === null ? [] : [grammar]),
         ]),
       );
-    } else out.push(right('declaration.home', 'declaration', 'the site home', homeFacts));
+    } else out.push(right('declaration.home', 'declaration', 'the site home', [...homeFacts, ...sharing]));
   }
 
   // declaration.v1_user
@@ -1243,7 +1249,7 @@ function declarationItems(env: Env): ComparedItem[] {
     } else {
       out.push(
         item('declaration.shared_code', 'declaration', 'decision', 'code shared with other instances', {
-          facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs the code this run installs`),
+          facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs ${row.layout.agentDir !== decl.agent_dir && env.ctx.bunUnconfirmed === true ? 'its own copy of it, not updated yet (an earlier run stopped before that)' : 'the code this run installs'}`),
             options: [
               act(
                 'Update them too',
@@ -1948,6 +1954,7 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
     return item('selinux.media_access', 'selinux', 'decision', title, {
       facts: [
         `${root} is on ${mount.mountPoint} (${mount.fsType}) without seclabel: httpd_t reads it only through the mount's context= or a boolean`,
+        ...(contextType === null ? [] : [`it is mounted context=…${contextType}: init does not know whether the web server can read that type`]),
         `the alternative, turning on ${boolean}, lets httpd read every ${mount.fsType} mount on this server`,
       ],
       commands: [
@@ -1983,9 +1990,13 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
       `${root} is ${label ?? 'unlabelled'}; the declaration consents (media.selinux_label): provision apply registers M(/.*)? httpd_sys_content_t and relabels it`,
     ]);
   }
+  // A type init does not know may be another service's (Samba, an application that writes there): relabelling is never the recommended answer.
+  const unknown = label !== null && !HTTPD_UNREADABLE_TYPES.includes(label);
   return item('selinux.media_access', 'selinux', 'decision', title, {
     facts: [
-      `${root} is ${label === null ? 'not labelled' : `labelled ${label}`}: the web server cannot read it. It is your media directory, so init asks before it relabels it`,
+      unknown
+        ? `${root} is labelled ${label}: init does not know whether the web server can read that type. It is your media directory, and another service may need this label. Before you change it, look at what the policy says: sesearch -A -s httpd_t -t ${label} -c file -p read (package setools-console)`
+        : `${root} is ${label === null ? 'not labelled' : `labelled ${label}`}: the web server cannot read it. It is your media directory, so init asks before it relabels it`,
     ],
     commands: [`semanage fcontext -a -f a -t httpd_sys_content_t '${specOf(env, root)}(/.*)?'`, `restorecon -R -v ${root}`],
     options: [
@@ -1995,7 +2006,7 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
       ),
       BY_HAND,
     ],
-    defaultOption: 'act',
+    defaultOption: unknown ? 'manual' : 'act',
     hostWide: true,
     operatorFile: true,
   });
@@ -2283,6 +2294,7 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
   );
   if (unitWrites.length > 0) why.push('the unit files change');
   if (declared?.agentTreeUnconfirmed === true) why.push(`an earlier run replaced the code at ${layout.agentDir} and stopped before the services ran it: its previous copy goes once they do`);
+  if (env.ctx.bunUnconfirmed === true) why.push(`an earlier run replaced the Bun at ${layout.bunBin} and stopped before the restart`);
   out.push(restartItem(env, why, layout, declared));
   return out;
 }
@@ -2321,12 +2333,12 @@ function siblingsToApply(env: Env, layout: AgentLayout, declared: DeclaredFacts 
   return siblingsOnChangedCode(env, layout.agentDir, layout.bunBin, declared).map(row => row.layout.instance);
 }
 
-/** The siblings whose agent_dir or bun_bin this run changes, or an earlier run changed and never confirmed (RDA-508). */
+/** The siblings whose agent_dir or bun_bin this run changes, or an earlier run changed and never confirmed (the code: RDA-508; the Bun: RDA-1664). */
 function siblingsOnChangedCode(env: Env, agentDir: string, bunBin: string, declared: DeclaredFacts): DeclaredFacts['siblings'] {
   const { source, pin } = env.ctx;
   const code = declared.agentTreeUnconfirmed || (source !== null && declared.agentTreeDigest !== source.agentDigest);
   const wanted = pin ?? source?.pin ?? null;
-  const bun = wanted !== null && declared.bunVersion !== wanted;
+  const bun = env.ctx.bunUnconfirmed === true || (wanted !== null && declared.bunVersion !== wanted);
   return declared.siblings.filter(({ layout }) => (code && layout.agentDir === agentDir) || (bun && layout.bunBin === bunBin));
 }
 
@@ -2908,7 +2920,7 @@ function webItems(env: Env): ComparedItem[] {
     else if (facts.web.flavor !== 'el') {
       out.push(
         item('web.modules', 'web', 'change', `enable ${missing.join(', ')}`, {
-          facts: ['enabled inside the vhost transaction (configtest, then reload; disabled again on failure)'],
+          facts: ['a step of its own, before the site file is edited: the configuration is tested, then reloaded; if that test or reload fails the modules are disabled again. If a later step fails they stay enabled, and the end of the run prints the command that disables them'],
           commands: [`a2enmod -q ${missing.join(' ')}`],
           action: { kind: 'apache_modules', mods: missing },
           after: ['provision.apply'],
@@ -2937,7 +2949,8 @@ function webItems(env: Env): ComparedItem[] {
   const manualIds: string[] = [];
   const mergedManual = new Map<string, readonly { readonly line: number; readonly text: string }[]>();
   for (const { lead, rows } of groups) {
-    const manualLines = rows.flatMap(row => row.manualLines).sort((x, y) => x.line - y.line);
+    // As shown: a hand-written line may hold a credential under any name (RDA-1551, ./operator_lines).
+    const manualLines = shownOperatorLines(rows.flatMap(row => row.manualLines).sort((x, y) => x.line - y.line), server);
     if (manualLines.length === 0) continue;
     if (lead.fileTrust.length === 0 && rows.some(row => !row.ourReference)) {
       mergedManual.set(lead.realpath, manualLines);

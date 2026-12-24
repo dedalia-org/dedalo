@@ -423,12 +423,16 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['layout: symlinked home seen by the second pass', () => ({ draft: draft({ layout: 'home' }), declared: { ...declaredFresh(), home: { ...declaredFresh().home, facts: { type: 'symlink', uid: 1002, gid: 1002, mode: 0o777 } } } }), 'declaration.layout', { blocking: true, options: ['system', 'manual'], fact: /symlink/ }],
   ['fpm several', () => ({ facts: { ...elHost(), fpm: [appStreamFpm('8.1'), remiFpm('8.4')] } }), 'declaration.fpm', { list: 'decision', options: ['el-8-1', 'remi-8-4'], defaultOption: 'remi-8-4' }],
   ['fpm one', () => ({}), 'declaration.fpm', { list: 'right' }],
-  ['vhost alias only', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ matchedBy: 'alias' })] } } }), 'declaration.vhost', { blocking: true, options: ['manual'] }],
+  ['vhost alias only', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ matchedBy: 'alias', serverName: 'www.example.org' })] } } }), 'declaration.vhost', { blocking: true, options: ['manual'], fact: /only by alias/ }],
   ['vhost right', () => ({}), 'declaration.vhost', { list: 'right' }],
   ['work unit several', () => ({ facts: { ...debianHost(), work: [workUnit(), workUnit({ unit: 'dedalo-ts@b', group: 'dedalo' })] } }), 'declaration.work_unit', { list: 'decision', options: ['dedalo-ts', 'dedalo-ts_b'] }],
   ['work unit none (unix)', () => ({ facts: { ...debianHost(), work: [] } }), 'declaration.work_unit', { blocking: true }],
   ['work unit tls: absent', () => ({ draft: draft({ listen: { kind: 'tls', host: '10.8.0.2', port: 7443 } }) }), 'declaration.work_unit', { absent: true }],
-  ['home shared with another vhost', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost(), vhost({ serverName: 'other.example.org', documentRoot: `${HOME}/other` })] } } }), 'declaration.home', { blocking: true, fact: /other\.example\.org/ }],
+  ['home shared with another vhost', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, otherSites: [{ serverName: 'other.example.org', file: '/etc/apache2/sites-available/other.conf', documentRoot: `${HOME}/other` }] } } }), 'declaration.home', { blocking: true, fact: /other\.example\.org/ }],
+  ['home shared, the site already installed there', () => {
+    const facts = withInstanceAccounts(debianHost());
+    return converged({ ...facts, web: { ...facts.web, otherSites: [{ serverName: 'other.example.org', file: '/etc/apache2/sites-available/other.conf', documentRoot: `${HOME}/other` }] } });
+  }, 'declaration.home', { list: 'right', fact: /other\.example\.org/ }],
   ['home documentroot elsewhere', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: '/var/www/example' })] } } }), 'declaration.home', { list: 'right', fact: /outside/ }],
   ['home forbidden', () => ({ draft: draft({ site: { domain: DOMAIN, home: '/srv' }, layout: 'system' }) }), 'declaration.home', { blocking: true, fact: /holds other sites/ }],
   ['v1 user www-data', () => ({ draft: draft({ v1: { user: 'www-data' } }) }), 'declaration.v1_user', { blocking: true, options: ['act', 'manual'] }],
@@ -521,6 +525,13 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['media mount context=', () => ({ facts: { ...elHost(), mounts: [...elHost().mounts, { mountPoint: '/mnt/dedalo_media', fsType: 'nfs4', readOnly: true, noexec: false, seclabel: false, context: '"system_u:object_r:httpd_sys_content_t:s0"' }] } }), 'selinux.media_access', { list: 'right' }],
   ['media local shared unlabelled', () => ({ facts: elHost() }), 'selinux.media_access', { list: 'decision', hostWide: true, operatorFile: true, options: ['act', 'manual'] }],
   ['media local labelled', () => ({ facts: withSelinux(elHost(), { labels: new Map([['/mnt/dedalo_media', 'httpd_sys_content_t']]) }) }), 'selinux.media_access', { list: 'right' }],
+  // RDA-1631: another type the web server reads is right as it is, and an unknown one is never called unreadable.
+  ...['httpd_sys_rw_content_t', 'public_content_t'].flatMap((type): (typeof ROWS)[number][] => [
+    [`media local labelled ${type}`, () => ({ facts: withSelinux(elHost(), { labels: new Map([['/mnt/dedalo_media', type]]) }) }), 'selinux.media_access', { list: 'right' }],
+    [`media mount context=${type}`, () => ({ facts: { ...elHost(), mounts: [...elHost().mounts, { mountPoint: '/mnt/dedalo_media', fsType: 'nfs4', readOnly: true, noexec: false, seclabel: false, context: `"system_u:object_r:${type}:s0"` }] } }), 'selinux.media_access', { list: 'right' }],
+  ]),
+  ['media local with a type init does not know', () => ({ facts: withSelinux(elHost(), { labels: new Map([['/mnt/dedalo_media', 'samba_share_t']]) }) }), 'selinux.media_access', { list: 'decision', options: ['act', 'manual'], defaultOption: 'manual', fact: /init does not know whether/ }],
+  ['media local with the default type', () => ({ facts: withSelinux(elHost(), { labels: new Map([['/mnt/dedalo_media', 'mnt_t']]) }) }), 'selinux.media_access', { list: 'decision', defaultOption: 'act', fact: /labelled mnt_t: the web server cannot read it/ }],
   // The consent folds into the declaration (media.selinux_label), so provision apply labels it.
   ['media local shared, answered act: the consent is declared', () => ({ facts: elHost(), answers: { 'selinux.media_access': 'act' } }), 'selinux.media_access', { list: 'right', fact: /media\.selinux_label/ }],
   ['media local shared, consent in the draft', () => ({ facts: elHost(), draft: draft({ media: { mode: 'shared', root: '/mnt/dedalo_media', selinux_label: true } }) }), 'selinux.media_access', { list: 'right', fact: /provision apply registers/ }],

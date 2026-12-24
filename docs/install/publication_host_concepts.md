@@ -205,12 +205,14 @@ finds it by itself: when the draft names no home, it takes the directory that ho
 the first install only, and only when that directory is clearly the site's own: inside `/home`,
 `/srv` or `/var/www`, not a directory that holds many sites (`/var/www/html`, `/var/www/vhosts`,
 `/srv/www`), and with no other site's `DocumentRoot` inside it. A `DocumentRoot` in a system
-directory (`/usr/share/nginx/html`, `/usr/local/apache2/htdocs`) says nothing of a home. In
+directory (`/usr/share/nginx/html`, `/usr/local/apache2/htdocs`) says nothing of a home. A
+virtual host that serves the same directory under another name is the same site, not another. In
 every other case `/home/<domain>` is used and nothing is asked. Once the site is installed, its
 home never changes by itself: a later run keeps the home of the existing declaration, wherever
 the virtual host serves from. To install somewhere else, set `site.home` in the
 declaration, or fill **Site home** in the panel's draft form. It applies to the `home` layout
-only; with `system` it is refused.
+only; with `system` it is refused. On a first install, init stops when another site is served from
+the home you set, and names that site and its file.
 
 Root runs the Bun and the agent code from beneath the home, so the home must belong to root.
 A home that does not exist yet is created root's. A home that exists and belongs to another
