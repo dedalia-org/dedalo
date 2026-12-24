@@ -101,10 +101,18 @@
  *     before the map exists (G2, G3), the drawn layers (G4–G7) and the Save button's
  *     outcome (G8, G9).
  *  T. the "Reuse tag" list of the reference and draw dialogs reads both wire slices.
+ *  V. the marks of a text: one locator by mark in both dialogs, the note record before its
+ *     mark, one language mark whatever inserts it.
+ *  Y. the activity tray: a dismissed job stays out; a dropped stream is no outcome.
+ *  X. the indexation panel ticks the sections its query asks.
+ *  P. a page mark of a PDF with no saved offset cites the page that was typed.
+ *  Q. the number and record id search boxes send the condition as typed or pasted.
  *  A. the permission matrix sends back the stored grants its tree does not list.
  *  L. component_filter_records stores one entry per section, however fast a row is edited.
  *  B. the autocomplete's filter boxes come up ticked unless the user unticked them.
  *  N2. the "+" of a drop-down list: one save, and drawn at the level the server sent.
+ *  J. component_json reads the stored value inside its {id, value} entry: Save on an untouched
+ *     field sends nothing, and false, 0 and "" are values.
  *  K. the edit lock's heartbeat answer is read: a lost lock takes its holder off the field.
  *
  * NOT GATED HERE (uncovered until the row-window views stage lands its browser
@@ -2122,6 +2130,719 @@ else {
 				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
 				globals.DocumentFragment = saved_fragment;
 			}
+		});
+	});
+
+	// ─────────────────────────────────────────────────────────────────────────
+	// J. COMPONENT_JSON READS THE VALUE, NOT ITS ENTRY
+	// ─────────────────────────────────────────────────────────────────────────
+	describe('J. component_json', () => {
+		const JSON_JS = join(CLIENT_ROOT, 'core', 'component_json', 'js');
+		const make_json = async (entries: unknown[]): Promise<Any> => {
+			const { component_json } = await import(join(JSON_JS, 'component_json.js'));
+			const self = make_instance({ model: 'component_json', change_timers: {}, editors: [] });
+			Object.setPrototypeOf(self, component_json.prototype);
+			self.data.entries = structuredClone(entries);
+			self.db_data.entries = structuredClone(entries);
+			return self;
+		};
+		/** an editor in text mode showing `text` */
+		const showing = (text: string) => ({ validate: () => undefined, get: () => ({ text }) });
+
+		test('J1. Save on an untouched field sends nothing, whatever JSON it stores', async () => {
+			for (const value of [{ a: 1 }, [1, 2], false, 0, '', null]) {
+				const self = await make_json([{ id: 1, value }]);
+				const text = value === null ? '' : JSON.stringify(value);
+				expect(await self.save_sequence(showing(text))).toBe(false);
+				expect(await self.set_value(value)).toBe(false);
+			}
+			const empty = await make_json([]);
+			expect(await empty.save_sequence(showing(''))).toBe(false);
+			expect(requests).toEqual([]);
+		});
+
+		test('J2. an edit is sent; typed back, its waiting edit goes too; a refused one is sent again', async () => {
+			const self = await make_json([{ id: 1, value: false }]);
+			await self.set_value(true);
+			expect(await self.save_sequence(showing('false'))).toBe(false);
+			expect(self.data.changed_data).toEqual([]);
+			responders = [() => failure('client.aborted')];
+			await self.save_sequence(showing('0'));
+			await self.save_sequence(showing('0'));
+			expect(requests.map((body) => body.data.changed_data.at(-1))).toEqual(
+				Array(2).fill({ action: 'update', id: 1, key: 0, value: { id: 1, value: 0 } }),
+			);
+			expect(self.data.changed_data ?? []).toEqual([]);
+		});
+
+		test('J3. the read-only view and the download show the bare value; false is not an empty field', async () => {
+			const { view_default_edit_json } = await import(join(JSON_JS, 'view_default_edit_json.js'));
+			const texts: string[] = [];
+			const clicks: Record<string, (e: unknown) => void> = {};
+			const saved_globals = {
+				DocumentFragment: globals.DocumentFragment,
+				document: globals.document,
+			};
+			const real_url = URL.createObjectURL;
+			const files: Blob[] = [];
+			globals.DocumentFragment = class {};
+			globals.document = {
+				createElement: () => ({ setAttribute() {}, click() {}, remove() {} }),
+				body: { appendChild() {} },
+			};
+			URL.createObjectURL = (file: Blob) => {
+				files.push(file);
+				return 'blob:zz';
+			};
+			ui_overrides.create_dom_element = (options: Any) => {
+				if (options.class_name === 'value') texts.push(options.text_content);
+				return {
+					addEventListener: (_type: string, handler: (e: unknown) => void) => {
+						clicks[options.class_name] = handler;
+					},
+					appendChild: () => {},
+				};
+			};
+			try {
+				for (const value of [false, { a: 1 }]) {
+					const self = await make_json([{ id: 1, value }]);
+					self.show_interface = {};
+					self.permissions = 1;
+					await view_default_edit_json.render(self, { render_level: 'content' });
+					expect(JSON.parse(String(texts.pop()))).toEqual(value);
+					Object.defineProperty(self, 'permissions', {
+						// the content is drawn read-only, the buttons as an editor's
+						get: () => (texts.length > 0 ? 2 : 1),
+					});
+					await view_default_edit_json.render(self, {});
+					clicks['button download']?.({ stopPropagation() {} });
+					expect(JSON.parse(String(await files.pop()?.text()))).toEqual(value);
+					texts.length = 0;
+				}
+			} finally {
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+				Object.assign(globals, saved_globals);
+				URL.createObjectURL = real_url;
+			}
+		});
+
+		test('J4. the sample asks first when the editor shows something, and is loaded as JSON', async () => {
+			const { load_sample_data } = await import(join(JSON_JS, 'view_default_edit_json.js'));
+			const saved_confirm = globals.confirm;
+			let asked = 0;
+			globals.confirm = () => {
+				asked += 1;
+				return false;
+			};
+			const loaded: unknown[] = [];
+			const editor = (content: unknown) => ({
+				get: () => content,
+				set: (sample: unknown) => loaded.push(sample),
+			});
+			try {
+				expect(load_sample_data(editor({ text: ' ' }), [1])).toBe(true);
+				expect(loaded).toEqual([{ json: [1] }]);
+				expect(asked).toBe(0);
+				for (const content of [{ text: '{"half' }, { json: false }]) {
+					expect(load_sample_data(editor(content), [1])).toBe(false);
+				}
+				expect(asked).toBe(2);
+				expect(loaded.length).toBe(1);
+				expect(load_sample_data(undefined, [1])).toBe(false);
+			} finally {
+				globals.confirm = saved_confirm;
+			}
+		});
+	});
+
+	// ─────────────────────────────────────────────────────────────────────────
+	// V. THE MARKS OF A TEXT
+	// ─────────────────────────────────────────────────────────────────────────
+	describe('V. text marks', () => {
+		const TEXT_JS = join(CLIENT_ROOT, 'core', 'component_text_area', 'js');
+		const actions = (): Promise<Any> => import(join(TEXT_JS, 'tag_actions.js'));
+		const mark = (tag_type: string, section_id: string | number, tag_id = '7') => ({
+			section_tipo: 'zzmark1',
+			section_id,
+			tag_id,
+			tag_type,
+		});
+
+		/** the portal that stores the locators, recording what it is asked */
+		const make_store = (entries: Any[], answer: Any = true) => {
+			const asked: Any[] = [];
+			return {
+				asked,
+				tipo: 'zzmark2',
+				section_tipo: 'test2',
+				section_id: '1',
+				data: { entries },
+				datum: { data: [] },
+				unlink_record: async (locators: Any) => {
+					asked.push(['unlink', locators]);
+					return answer;
+				},
+				link_records: async (added: Any, options: Any) => {
+					asked.push(['link', added, options]);
+					return answer === true
+						? { linked: added, refused: [] }
+						: { linked: [], refused: [{ reason: answer }] };
+				},
+			};
+		};
+
+		test('V1. RDA-1174: the draw dialog replaces the concept of the mark, and its Delete unlinks all of them', async () => {
+			const { render_draw } = await import(join(TEXT_JS, 'render_draw.js'));
+			const A = { id: 1, ...mark('draw', '1') };
+			const B = { id: 2, ...mark('draw', '2') };
+			const other = { id: 3, ...mark('draw', '1', '8') };
+			const picked = { section_tipo: 'zzmark1', section_id: '3' };
+			/** the dialog open on mark 7 with `entries` shown by its picker; what its two buttons ask */
+			const press = async (button: 'success apply check' | 'danger remove', entries: Any[]) => {
+				const store = make_store([A, B, other]);
+				const nodes: Any[] = [];
+				const picker: Any = {
+					permissions: 2,
+					show_interface: {},
+					data: { entries },
+					build: async () => true,
+					render: async () => ({}),
+					change_value: async () => ({ ok: true }),
+					refresh: async () => true,
+				};
+				const picker_options = {
+					model: 'component_portal',
+					tipo: 'zzmark3',
+					section_tipo: 'zzmark4',
+					section_id: 1,
+					mode: 'edit',
+					lang: 'lg-nolan',
+				};
+				const picker_key = instances.key_instances_builder({
+					...picker_options,
+					is_temporal: true,
+				});
+				const store_options = { ...picker_options, tipo: 'zzmark2', section_tipo: 'test2' };
+				const store_key = instances.key_instances_builder({ ...store_options, section_id: '1' });
+				instances.add_instance(picker_key, picker);
+				instances.add_instance(store_key, Object.assign(store, { mode: 'edit', lang: 'lg-nolan' }));
+				const saved_globals = { ...(globals.page_globals as Any) };
+				globals.page_globals = { ...saved_globals, dedalo_data_nolan: 'lg-nolan' };
+				const saved_confirm = globals.confirm;
+				globals.confirm = () => true;
+				const saved_fragment = globals.DocumentFragment;
+				globals.DocumentFragment = class {
+					appendChild() {}
+				};
+				ui_overrides.create_dom_element = (options: Any) => {
+					const node: Any = {
+						...options,
+						appendChild: () => {},
+						setAttribute: () => {},
+						hasAttribute: () => true,
+						getAttribute: () => null,
+						classList: fake_node().classList,
+						addEventListener: (type: string, handler: (e: unknown) => unknown) => {
+							if (type === 'click') node.press = handler;
+						},
+					};
+					nodes.push(node);
+					return node;
+				};
+				try {
+					await render_draw({
+						self: {
+							properties: { tags_draw: { tipo: 'zzmark2' } },
+							node: {},
+							section_tipo: 'test2',
+							section_id: '1',
+							context: {
+								features: {
+									references_section_tipo: 'zzmark4',
+									references_component_tipo: 'zzmark3',
+									references_component_model: 'component_portal',
+								},
+							},
+						},
+						text_editor: {},
+						i: 0,
+						tag: { tag_id: '7', label: '7:1', state: 'n', layers: [] },
+					});
+					await nodes
+						.find((node) => node.class_name === button)
+						?.press({
+							stopPropagation() {},
+							preventDefault() {},
+						});
+				} finally {
+					Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+					globals.page_globals = saved_globals;
+					globals.confirm = saved_confirm;
+					globals.DocumentFragment = saved_fragment;
+					instances.delete_instance(picker_key);
+					instances.delete_instance(store_key);
+				}
+				return store.asked;
+			};
+			expect(await press('success apply check', [picked])).toEqual([
+				['link', [mark('draw', '3')], { replace_entries: [A, B] }],
+			]);
+			expect(await press('danger remove', [picked])).toEqual([['unlink', [A, B]]]);
+		});
+
+		test('V2. a locator the mark has already: only the others go; a refusal is not a success', async () => {
+			const { set_tag_locator } = await actions();
+			const A = mark('draw', '1');
+			const B = mark('draw', '2');
+			const set = async (previous: Any[], next: Any, answer: Any = true) => {
+				const store = make_store([], answer);
+				return [await set_tag_locator(store, previous, next), store.asked.map(([verb]) => verb)];
+			};
+			expect(await set([A], mark('draw', 1))).toEqual([true, []]);
+			expect(await set([A, B], mark('draw', 1))).toEqual([true, ['unlink']]);
+			expect(await set([A, B], mark('draw', 1), false)).toEqual([false, ['unlink']]);
+			expect(await set([A], B, 'duplicate')).toEqual([true, ['link']]);
+			expect(await set([A], B, 'data_limit')).toEqual([false, ['link']]);
+		});
+
+		test('V3. RDA-1128: a note the server did not delete keeps its mark in the text', async () => {
+			const { delete_note } = await actions();
+			for (const deleted of [true, false]) {
+				const asked: Any[] = [];
+				const outcome = await delete_note({
+					note_section: {
+						section_tipo: 'zzmark1',
+						section_id: '4',
+						delete_section: async ({ sqo, delete_mode }: Any) => {
+							asked.push([delete_mode, sqo.filter_by_locators]);
+							return deleted;
+						},
+					},
+					text_editor: {
+						delete_tag: async (tag: Any) => asked.push(['mark', tag.tag_id]),
+						set_dirty: () => asked.push(['dirty']),
+					},
+					view_tag: { tag_id: '9', type: 'note' },
+				});
+				expect(outcome).toBe(deleted);
+				expect(asked).toEqual([
+					['delete_record', [{ section_tipo: 'zzmark1', section_id: '4' }]],
+					...(deleted ? [['mark', '9'], ['dirty']] : []),
+				]);
+			}
+		});
+
+		test('V4. RDA-1127: the language mark holds its language, and an older one without it is still named', async () => {
+			const { build_lang_tag, lang_of_tag } = await actions();
+			const { component_text_area } = await import(join(TEXT_JS, 'component_text_area.js'));
+			const langs = [
+				{ value: 'lg-eng', label: 'English' },
+				{ value: 'lg-spa', label: 'Castellano' },
+			];
+			const self = Object.assign(Object.create(component_text_area.prototype), {
+				get_last_tag_id: () => 2,
+			});
+			const tag = build_lang_tag(self, {}, langs[1]);
+			expect([tag.type, tag.tag_id, tag.label, tag.data]).toEqual([
+				'lang',
+				'3',
+				'spa',
+				"['lg-spa']",
+			]);
+			expect(lang_of_tag(tag, langs)).toBe('Castellano');
+			for (const data of ['', null, 'null'])
+				expect(lang_of_tag({ ...tag, data }, langs)).toBe('Castellano');
+			expect(lang_of_tag({ label: 'fra', data: "['lg-fra']" }, langs)).toBe('lg-fra');
+		});
+	});
+
+	// ─────────────────────────────────────────────────────────────────────────
+	// Y. THE ACTIVITY TRAY
+	// ─────────────────────────────────────────────────────────────────────────
+	describe('Y. activity tray', () => {
+		/**
+		 * The real tray on a real follower: `answer` is what get_activity states (null = the
+		 * read fails), `streams` the open streams of the followed jobs, `pass(n)` n seconds.
+		 */
+		const with_tray = async (body: (tray: Any) => Promise<void>) => {
+			const { render_job_tray } = await import(
+				join(CLIENT_ROOT, 'core', 'page', 'js', 'job_tray.js')
+			);
+			const timers: { fn: () => void; every: number }[] = [];
+			const later: (() => void)[] = [];
+			const saved_globals = {
+				page_globals: globals.page_globals,
+				document: globals.document,
+				setInterval: globals.setInterval,
+				setTimeout: globals.setTimeout,
+			};
+			const transport = data_manager as Any;
+			const real_stream = transport.request_stream;
+			const real_tray_request = data_manager.request;
+			const shown = new Map<string, Any>();
+			ui_overrides.create_dom_element = (options: Any) => {
+				const node: Any = {
+					...options,
+					classList: Object.assign(fake_node().classList, { toggle() {} }),
+					style: {},
+					setAttribute() {},
+					remove: () => {
+						for (const [label, row] of shown) if (row.node === node) shown.delete(label);
+					},
+					querySelector: () => ({}),
+					addEventListener: (_type: string, handler: () => void) => {
+						node.press = handler;
+					},
+				};
+				if (options.class_name === 'job_tray_label') {
+					// the row is found by the text of its label
+					Object.defineProperty(node, 'textContent', {
+						set: (label: string) => shown.set(label, { node: options.parent }),
+					});
+				}
+				if (options.class_name === 'job_tray_action') options.parent.action = node;
+				return node;
+			};
+			const tray: Any = {
+				answer: [],
+				streams: [],
+				shown: () =>
+					[...shown].map(([label, { node }]) => [
+						label,
+						['running', 'done', 'error', 'interrupted'].find((status) =>
+							node.classList.contains(`state_${status}`),
+						),
+					]),
+				press: (label: string) => shown.get(label)?.node.action.press(),
+				pass: async (seconds: number) => {
+					for (let n = 0; n < seconds; n++) {
+						for (const timer of timers) timer.fn();
+						await flush();
+					}
+				},
+				fade: () => {
+					for (const fn of later.splice(0)) fn();
+				},
+				reads: 0,
+			};
+			const real_timeout = globals.setTimeout as typeof setTimeout;
+			const flush = () => new Promise((done) => real_timeout(done, 0));
+			globals.page_globals = { is_logged: true, user_id: 1 };
+			globals.document = {
+				getElementById: () => ({ appendChild() {} }),
+				body: { appendChild() {} },
+			};
+			globals.setInterval = (fn: () => void, every: number) => timers.push({ fn, every });
+			// the 8 s fade is run by hand; every other timer is the transport's own
+			globals.setTimeout = (fn: () => void, ms: number) =>
+				ms === 8000 ? later.push(fn) : real_timeout(fn, ms);
+			data_manager.request = async () => {
+				tray.reads += 1;
+				return tray.answer === null
+					? failure('client.offline')
+					: { ok: true, data: true, jobs: structuredClone(tray.answer) };
+			};
+			transport.request_stream = async () =>
+				new ReadableStream({
+					start: (controller) => {
+						tray.streams.push(controller);
+					},
+				});
+			try {
+				tray.controller = render_job_tray();
+				await flush();
+				tray.flush = flush;
+				await body(tray);
+			} finally {
+				for (const stream of tray.streams) {
+					try {
+						stream.close();
+					} catch {
+						// swallow:cleanup the body closed this stream itself
+					}
+				}
+				data_manager.request = real_tray_request;
+				transport.request_stream = real_stream;
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+				Object.assign(globals, saved_globals);
+			}
+		};
+		const job = (label: string, status: string, source = 'media') => ({
+			job_id: `zz_${label}`,
+			label,
+			status,
+			source,
+			stream: source === 'media' ? 'job_events' : 'diffusion',
+			progress: null,
+			errors: [],
+		});
+
+		test('Y1. RDA-1216: a dismissed failure and a faded success stay out while the server still states them', async () => {
+			await with_tray(async (tray) => {
+				tray.answer = [
+					job('failed', 'error'),
+					job('finished', 'done'),
+					job('publication', 'running', 'diffusion'),
+				];
+				await tray.controller.refresh();
+				expect(tray.shown().length).toBe(3);
+				tray.press('failed');
+				tray.fade();
+				await tray.pass(20);
+				expect(tray.shown()).toEqual([['publication', 'running']]);
+				// a job of that name that runs again is new work
+				tray.answer = [job('failed', 'running')];
+				await tray.controller.refresh();
+				expect(tray.shown()).toContainEqual(['failed', 'running']);
+			});
+		});
+
+		test('Y2. RDA-1217: a dropped stream paints no outcome; the server says it, and a running job is followed again', async () => {
+			await with_tray(async (tray) => {
+				tray.answer = [job('video', 'running')];
+				await tray.controller.refresh();
+				await tray.flush();
+				expect(tray.streams.length).toBe(1);
+				tray.streams[0].close();
+				await tray.flush();
+				expect(tray.shown()).toEqual([['video', 'running']]);
+				await tray.pass(10);
+				expect(tray.shown()).toEqual([['video', 'running']]);
+				expect(tray.streams.length).toBe(2);
+				// a server that does not answer is asked again, less and less often
+				tray.streams[1].close();
+				await tray.flush();
+				tray.answer = null;
+				tray.reads = 0;
+				await tray.pass(160);
+				expect(tray.shown()).toEqual([['video', 'running']]);
+				expect(tray.reads).toBeLessThan(7);
+				expect(tray.reads).toBeGreaterThan(2);
+				// it is back, and states the end of the job
+				tray.answer = [job('video', 'done')];
+				await tray.pass(160);
+				expect(tray.shown()).toEqual([['video', 'done']]);
+				expect(tray.streams.length).toBe(2);
+			});
+		});
+
+		test('Y3. a lost job the server does not know any more was interrupted', async () => {
+			await with_tray(async (tray) => {
+				tray.answer = [job('video', 'running')];
+				await tray.controller.refresh();
+				await tray.flush();
+				tray.streams[0].close();
+				await tray.flush();
+				tray.answer = [];
+				await tray.pass(10);
+				expect(tray.shown()).toEqual([['video', 'interrupted']]);
+			});
+		});
+	});
+
+	// ─────────────────────────────────────────────────────────────────────────
+	// X. THE SECTIONS FILTER OF THE INDEXATION PANEL
+	// ─────────────────────────────────────────────────────────────────────────
+	test('X1. RDA-1265: a panel opened again shows unticked the section its query leaves out', async () => {
+		const { view_indexation_dd_grid } = await import(
+			join(CLIENT_ROOT, 'core', 'dd_grid', 'js', 'view_indexation_dd_grid.js')
+		);
+		const saved_globals = {
+			DocumentFragment: globals.DocumentFragment,
+			ResizeObserver: globals.ResizeObserver,
+			MutationObserver: globals.MutationObserver,
+		};
+		const observer = class {
+			observe() {}
+			disconnect() {}
+		};
+		Object.assign(globals, {
+			DocumentFragment: class {
+				appendChild() {}
+			},
+			ResizeObserver: observer,
+			MutationObserver: observer,
+		});
+		let boxes: Any[] = [];
+		ui_overrides.create_dom_element = (options: Any) => {
+			const classes = new Set<string>();
+			const node: Any = {
+				...options,
+				classes,
+				classList: {
+					add: (name: string) => classes.add(name),
+					remove: (name: string) => classes.delete(name),
+					toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)),
+				},
+				appendChild: () => {},
+				prepend: (box: Any) => boxes.push([box, node]),
+				addEventListener: (_type: string, handler: () => void) => {
+					node.change = handler;
+				},
+			};
+			return node;
+		};
+		const self: Any = {
+			tipo: 'zzgrid1',
+			data: [],
+			rqo: { sqo: { section_tipo: ['zzgrid2', 'zzgrid3'] } },
+			totals_group: [
+				{ key: 'zzgrid2', label: 'A', value: 3 },
+				{ key: 'zzgrid3', label: 'B', value: 5 },
+			],
+			events_tokens: [],
+			paginator: { id: 'zz_paginator', render: async () => ({}), invalidate_total() {} },
+			refresh: async () => true,
+		};
+		const open = async () => {
+			boxes = [];
+			self.node = await view_indexation_dd_grid.render(self, { render_level: 'full' });
+			await tick();
+			return boxes.map(([box, label]) => [box.key, box.checked, label.classes.has('unchecked')]);
+		};
+		try {
+			expect(await open()).toEqual([
+				['zzgrid2', true, false],
+				['zzgrid3', true, false],
+			]);
+			const box = boxes[1][0];
+			box.checked = false;
+			box.change();
+			expect(await open()).toEqual([
+				['zzgrid2', true, false],
+				['zzgrid3', false, true],
+			]);
+		} finally {
+			for (const token of self.events_tokens) event_manager.unsubscribe(token);
+			Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+			Object.assign(globals, saved_globals);
+		}
+	});
+
+	// ─────────────────────────────────────────────────────────────────────────
+	// P. THE PAGE MARKS OF A PDF
+	// ─────────────────────────────────────────────────────────────────────────
+	test('P1. RDA-1173: with no saved offset page 5 is page 5, the last page is accepted, and no text is a page', async () => {
+		const { component_pdf } = await import(
+			join(CLIENT_ROOT, 'core', 'component_pdf', 'js', 'component_pdf.js')
+		);
+		const { render_page_selector } = await import(
+			join(CLIENT_ROOT, 'core/component_text_area/js/render_edit_component_text_area.js')
+		);
+		/** what typing `text` in the dialog of a ten-page PDF puts in the text */
+		const mark = (lib_data: unknown, text: string): Any => {
+			const data_tag = component_pdf.prototype.get_data_tag.call({
+				data: { entries: lib_data === null ? [] : [{ id: 1, lib_data }] },
+				pdf_viewer: { pagesCount: 10 },
+			});
+			const nodes: Any[] = [];
+			ui_overrides.create_dom_element = (options: Any) => {
+				const node: Any = {
+					...options,
+					addEventListener: (_type: string, handler: (e: unknown) => void) => {
+						node.click = () => handler({ preventDefault() {}, stopPropagation() {} });
+					},
+				};
+				nodes.push(node);
+				return node;
+			};
+			let inserted: Any = null;
+			try {
+				render_page_selector({ build_view_tag_obj: (tag: Any) => ({ ...tag }) }, data_tag, '1', {
+					save() {},
+					set_content: (tag: Any) => {
+						inserted = tag;
+					},
+				});
+			} finally {
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+			}
+			nodes.find((node) => node.element_type === 'input').value = text;
+			nodes
+				.filter((node) => node.element_type === 'button')
+				.at(-1)
+				.click();
+			return inserted && { label: inserted.label, data: inserted.data };
+		};
+		for (const unset of [undefined, null, {}, { offset: null }, { offset: 'x' }]) {
+			expect(mark(unset, '5')).toEqual({ label: '5', data: [5] });
+			expect(mark(unset, '10')).toEqual({ label: '10', data: [10] });
+			for (const refused of ['0', '11', 'abc', '', '2.5']) expect(mark(unset, refused)).toBe(null);
+		}
+		expect(mark({ offset: 101 }, '105')).toEqual({ label: '105', data: [5] });
+		expect(mark({ offset: '101' }, '110')).toEqual({ label: '110', data: [10] });
+	});
+
+	// ─────────────────────────────────────────────────────────────────────────
+	// Q. THE SEARCH BOXES SEND WHAT WAS TYPED OR PASTED
+	// ─────────────────────────────────────────────────────────────────────────
+	describe('Q. search boxes', () => {
+		/** the box of `model` in the search panel, `put(text)` typing or pasting in it */
+		const make_box = async (model: string) => {
+			const module = (await import(
+				join(CLIENT_ROOT, 'core', model, 'js', `render_search_${model}.js`)
+			)) as Any;
+			const handlers: Record<string, (e: unknown) => void> = {};
+			const input: Any = {
+				value: '',
+				selectionStart: 0,
+				selectionEnd: 0,
+				addEventListener: (type: string, handler: (e: unknown) => void) => {
+					handlers[type] = handler;
+				},
+				removeEventListener: () => {},
+				setRangeText: (text: string, start: number, end: number) => {
+					input.value = input.value.slice(0, start) + text + input.value.slice(end);
+				},
+			};
+			const self = make_instance({ model, mode: 'search' });
+			self.data.entries = [];
+			ui_overrides.create_dom_element = (options: Any) =>
+				options.element_type === 'input' ? input : { appendChild: () => {} };
+			try {
+				await module[`render_search_${model}`].prototype.search.call(self, {
+					render_level: 'content',
+				});
+			} finally {
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+			}
+			const sent = () => self.data.entries[0]?.value ?? null;
+			return {
+				type: (text: string) => {
+					input.value = text;
+					handlers.input?.({ target: input });
+					handlers.change?.({ target: input });
+					return sent();
+				},
+				paste: (text: string, over = '') => {
+					self.data.entries = [];
+					input.value = over;
+					input.selectionStart = input.selectionEnd = over.length;
+					handlers.paste?.({ preventDefault() {}, clipboardData: { getData: () => text } });
+					return sent();
+				},
+			};
+		};
+
+		test('Q1. RDA-1709: a number condition keeps its signs; what asks nothing is not sent', async () => {
+			const box = await make_box('component_number');
+			for (const text of ['-10...-5', '...-5', '-1.5...', '!=5', '>=-5', '*', '!*', '5-3']) {
+				expect(await box.type(text)).toBe(text);
+			}
+			expect(await box.type('m 12,5')).toBe('12.5');
+			for (const text of ['...', '-', '>=', 'roma']) expect(await box.type(text)).toBe(null);
+		});
+
+		test('Q2. RDA-1313: a pasted cell or column keeps its lists, ranges and comparisons', async () => {
+			const box = await make_box('component_section_id');
+			for (const text of ['1,5,8', '100...200', '>=50', '!=7']) {
+				for (const end of ['', '\n', '\r\n', '\n\n']) expect(box.paste(text + end)).toBe(text);
+			}
+			expect(box.paste('1,5\r\n8,9\r\n')).toBe('1,5,8,9');
+			expect(box.paste('1\n\nx\n-3\n4,\n')).toBe('1,4');
+			expect(box.paste('1\t2 \n')).toBe('1,2');
+			expect(box.paste('5\n6', '4')).toBe('4,5,6');
+			expect(box.paste('x\n', '4')).toBe(null);
 		});
 	});
 }

@@ -13,6 +13,7 @@
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 	import {lazy_load_media} from '../../component_media_common/js/component_media_common.js'
 	import {get_media_url, media_file_ready} from '../../component_media_common/js/media_url.js'
+	import {get_page_offset} from './component_pdf.js'
 
 
 
@@ -213,14 +214,7 @@ const get_content_value = function(i, current_value, self) {
 
 	// short vars
 		const quality		= self.quality || self.context.features.quality
-		// (!) Offset guard: lib_data.offset!=='undefined' is a string comparison that
-		//     always evaluates to true because typeof returns a string, not undefined itself.
-		//     The intent is to check for a defined, non-null offset; the condition works as
-		//     expected only because lib_data itself is also checked first. Do not "fix" this —
-		//     document only.
-		const offset_value	= current_value && current_value.lib_data && current_value.lib_data.offset!=='undefined' && current_value.lib_data.offset!==null
-			? current_value.lib_data.offset
-			: 1
+		const offset_value	= get_page_offset(current_value)
 		const data			= self.data || {}
 		const entries		= data.entries || []
 		// (!) files_info is always taken from entries[0], regardless of index i.

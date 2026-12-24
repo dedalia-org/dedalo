@@ -160,3 +160,11 @@ what the cell withholds.
 Gates: `search_deep_semantics_native`, `search_section_id_open_between_native`, `search_bounds_linear_native`,
 `search_operators`, `search_date_and_ancestors_native`, `search_order_identity_native`, `builder_shallow_snapshot` (27
 counted rewrites), `tm_filter`, `tm_history_visibility_native`, `tm_inspector_access_native`.
+
+## Addendum 2026-12-24 (RDA-1709/1313)
+
+**`!=` is listed for a number too.** `search_operators_info` / `search_options_title` of `component_number` carry
+`'!=' : 'different_from'` after `!*`. The number search box keeps every sign the builder reads: it turned `-10...-5`
+into `-10...5` and `!=5` into `5`. A text pasted in the record id box keeps the list, range or comparison of each line.
+
+Gates: `search_operators`, `section_elements_context_native`, `component_settle_native`.

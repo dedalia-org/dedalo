@@ -71,7 +71,9 @@ The `page` instance consumes both.
   each row over that row's OWN push stream, so neither job system's wire had to
   change. A row can be cancelled while it runs (media only — the diffusion
   cancel is admin-scoped and stays in Maintenance) and dismissed once terminal;
-  failures never auto-fade. Absence from the server's answer is never read as
+  a dismissed row does not come back, and failures never auto-fade. A row whose push
+  stream drops keeps its state: within seconds the tray asks the server again and follows
+  the job if it still runs. Absence from the server's answer is never read as
   success — an earlier version did, and painted failed publications green. It lives in the
   document-level dock rather than in the page wrapper on purpose — the wrapper is
   rebuilt on every navigation, and a tray that died with it would lose sight of a

@@ -186,6 +186,10 @@ else {
 					const matched = args.path.match(pattern);
 					if (matched && existsSync(base + matched[1])) return { path: base + matched[1] };
 				}
+				// a lib whose served id is not its npm name (iro, svgedit)
+				const lib = args.path.match(/(?:^|\/)lib\/([^/]+)\/(.+)$/);
+				const served = lib && resolveClientLibPath(String(lib[1]), String(lib[2]));
+				if (served) return { path: served };
 				return undefined;
 			});
 		},
@@ -1128,6 +1132,271 @@ else {
 		});
 	});
 
+	describe('image vector editor (the real editor on a fake canvas)', () => {
+		type Layer = { layer_id: number; name: string; visible: boolean; layer_data: unknown[] };
+		type Any = Record<string, unknown>;
+		const CORE = join(CLIENT_ROOT, 'dedalo/core');
+		afterEach(async () => {
+			const { reset_unsaved_data } = await import(join(CORE, 'common/js/events.js'));
+			reset_unsaved_data();
+		});
+		/** the canvas library probes the browser while it loads; nothing here draws with it */
+		const load_editor = async () => {
+			const saved = { document: globals.document, SVGPathElement: globals.SVGPathElement };
+			const createElement = () => ({ style: {} });
+			globals.SVGPathElement = class {};
+			globals.document = { createElement, createElementNS: createElement, documentElement: {} };
+			try {
+				return await import(join(CORE, 'component_image/js/vector_editor.js'));
+			} finally {
+				Object.assign(globals, saved);
+			}
+		};
+		const make = async (layers: Pick<Layer, 'layer_id' | 'visible'>[]) => {
+			const { vector_editor } = await load_editor();
+			const stored = layers.map((el) => ({ ...el, name: `layer_${el.layer_id}`, layer_data: [] }));
+			// the canvas: its layers by position, and the group opacity of each
+			const groups: { name: string; opacity: number }[] = [{ name: 'Layer 1', opacity: 1 }];
+			const group = (name: string) => groups.find((el) => el.name === name);
+			const drawing = {
+				current: '',
+				all_layers: [],
+				createLayer(name: string) {
+					groups.push({ name, opacity: 1 });
+					drawing.current = name;
+					return {};
+				},
+				getCurrentLayer: () => ({}),
+				getNumLayers: () => groups.length,
+				getLayerName: (i: number) => groups[i]?.name ?? '',
+				getLayerOpacity: (name: string) => group(name)?.opacity ?? 0,
+				setLayerOpacity(name: string, opacity: number) {
+					const found = group(name);
+					if (found) found.opacity = opacity;
+				},
+				setCurrentLayer: (name: string) => {
+					drawing.current = name;
+				},
+			};
+			const undoMgr = {
+				undoStack: [] as unknown[],
+				undoStackPointer: 0,
+				getUndoStackSize: () => undoMgr.undoStackPointer,
+				undo: () => undoMgr.undoStackPointer--,
+			};
+			let selected: unknown[] = [];
+			const stage = {
+				undoMgr,
+				getCurrentDrawing: () => drawing,
+				renameCurrentLayer: (name: string) => {
+					(groups[0] as { name: string }).name = name;
+				},
+				setCurrentLayer: drawing.setCurrentLayer,
+				getSelectedElements: () => selected,
+				getSvgString: () => groups.map((el) => `${el.name}:${el.opacity}`).join(' '),
+				setColor() {},
+				// (!) the library records it and reports nothing ('changed' comes from setColor only)
+				setOpacity: (alpha: number) => record('opacity', alpha),
+			};
+			/** a user action on the canvas, as the library reports it */
+			const record = (...command: unknown[]) => {
+				undoMgr.undoStack.splice(undoMgr.undoStackPointer);
+				undoMgr.undoStackPointer = undoMgr.undoStack.push(command);
+			};
+			const run = (...command: unknown[]) => {
+				record(...command);
+				editor.changed_handler();
+			};
+			const answers: Any[] = [];
+			const component: Any = {
+				id: 'zz_vector',
+				ar_layers: [],
+				data: { entries: [{ id: 1, lib_data: stored }] },
+				get_lib_data: () => stored,
+				vector_editor_tools: { classList: { contains: () => false } },
+				change_value: async (sent: Any) => {
+					saves.push(sent);
+					return answers.shift() ?? { ok: true };
+				},
+			};
+			const saves: Any[] = [];
+			const editor = Object.assign(new vector_editor(), {
+				stage,
+				image_definition: {},
+				component,
+				sync_layer_descriptors() {},
+			});
+			editor.load_data(component);
+			editor._saved_mark = editor.canvas_mark();
+			const shown = () => groups.map((el) => el.opacity);
+			const saved_svg = () => {
+				const [item] = (saves.at(-1) as { changed_data: { value: Any }[] }).changed_data;
+				return item?.value.svg_file_data;
+			};
+			return {
+				editor,
+				component,
+				stored,
+				groups,
+				drawing,
+				shown,
+				run,
+				saved_svg,
+				answers,
+				select: (...nodes: unknown[]) => {
+					selected = nodes;
+				},
+			};
+		};
+
+		test('RDA-1072: the eye hides its own layer when the ids are not the positions', async () => {
+			const seen = [];
+			for (const last of [[2, 3], [2]]) {
+				const ids = [0, ...last].map((layer_id) => ({ layer_id, visible: true }));
+				const { editor, component, stored, shown } = await make(ids);
+				editor.toggle_layer(component, stored[1]);
+				seen.push(shown());
+				editor.toggle_layer(component, stored[1]);
+				expect(shown().every((opacity) => opacity === 1)).toBe(true);
+			}
+			expect(seen).toEqual([
+				[1, 0, 1],
+				[1, 0],
+			]);
+		});
+
+		test('RDA-1410: a layer stored hidden opens hidden, is not the drawing target, and stays out of the next save', async () => {
+			const vector = await make([
+				{ layer_id: 0, visible: true },
+				{ layer_id: 1, visible: true },
+				{ layer_id: 2, visible: false },
+			]);
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			expect(vector.drawing.current).toBe('layer_1');
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:1 layer_2:0');
+			// the first click shows it
+			vector.editor.toggle_layer(vector.component, vector.stored[2]);
+			expect(vector.shown()).toEqual([1, 1, 1]);
+			// a hidden raster is dimmed
+			expect((await make([{ layer_id: 0, visible: false }])).shown()).toEqual([0.5]);
+		});
+
+		test('RDA-1448: a draw mark shows one layer on screen; the save writes every visible one', async () => {
+			const vector = await make([0, 1, 2].map((layer_id) => ({ layer_id, visible: true })));
+			vector.editor.activate_layer(1, vector.component);
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:1 layer_2:1');
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			// one click on the eye of the layer put aside brings it back
+			vector.editor.toggle_layer(vector.component, vector.stored[2]);
+			expect(vector.shown()).toEqual([1, 1, 1]);
+		});
+
+		test('RDA-1447: clicking a shape is not a step of the undo history; a colour the user picks is', async () => {
+			const { editor, component } = await make([{ layer_id: 0, visible: true }]);
+			const { get_unsaved_instances } = await import(join(CORE, 'common/js/events.js'));
+			const iro = await import(join(REPO_ROOT, 'node_modules/@jaames/iro/dist/iro.min.js'));
+			const color = new iro.default.Color('#ff0000', (picked: unknown) =>
+				editor.color_selected(picked),
+			);
+			editor.button_color_picker = { style: {} };
+			editor.color_picker = { color };
+			const shape = { nodeName: 'rect', fill: '#00ff00', opacity: '0.3' } as Record<string, string>;
+			editor.selected_changed(null, [
+				Object.assign(shape, { getAttribute: (name: string) => shape[name] }),
+			]);
+			expect(editor.stage.undoMgr.undoStack).toEqual([]);
+			expect(get_unsaved_instances()).not.toContain(component);
+			expect(editor.button_color_picker.style).toEqual({
+				backgroundColor: '#00ff00',
+				opacity: 0.3,
+			});
+			color.alpha = 0.8;
+			expect(editor.stage.undoMgr.undoStack).toEqual([['opacity', 0.8]]);
+			expect(get_unsaved_instances()).toContain(component);
+		});
+
+		test('RDA-1405: a copy is the canvas’ only when a shape is selected on it, its tools are open and no text is selected', async () => {
+			const { editor, component, select } = await make([{ layer_id: 0, visible: true }]);
+			const real_selection = globals.getSelection;
+			let text = '';
+			globals.getSelection = () => ({ toString: () => text });
+			const copy = (target: unknown) => {
+				const taken: string[] = [];
+				editor.copy_handler({
+					target,
+					clipboardData: { setData: (_type: string, value: string) => taken.push(value) },
+					preventDefault: () => taken.push('prevented'),
+				});
+				return taken;
+			};
+			const body = { nodeName: 'BODY' };
+			try {
+				expect(copy(body)).toEqual([]);
+				select({});
+				expect(copy(body)).toEqual(['layer_0:1', 'prevented']);
+				expect(copy({ nodeName: 'INPUT' })).toEqual([]);
+				expect(copy({ nodeName: 'DIV', isContentEditable: true })).toEqual([]);
+				text = 'a title';
+				expect(copy(body)).toEqual([]);
+				text = '';
+				component.vector_editor_tools = { classList: { contains: () => true } };
+				expect(copy(body)).toEqual([]);
+			} finally {
+				globals.getSelection = real_selection;
+			}
+		});
+
+		test('RDA-1407: a drawing is unsaved until its own save is answered, and what is drawn meanwhile still is', async () => {
+			const { get_unsaved_instances } = await import(join(CORE, 'common/js/events.js'));
+			const vector = await make([0, 1].map((layer_id) => ({ layer_id, visible: true })));
+			const { editor, component, run, answers } = vector;
+			const unsaved = () => get_unsaved_instances().includes(component);
+			const save = () => editor.save_data(component);
+			expect(unsaved()).toBe(false);
+			editor.activate_layer(1, component);
+			expect(unsaved()).toBe(false);
+			run('draw');
+			expect(unsaved()).toBe(true);
+			editor.undo();
+			expect(unsaved()).toBe(false);
+			run('draw');
+			answers.push({ ok: false, error: {} });
+			await save();
+			expect(unsaved()).toBe(true);
+			const saving = save();
+			run('draw again');
+			await saving;
+			expect(unsaved()).toBe(true);
+			await save();
+			expect(unsaved()).toBe(false);
+			// what the canvas history does not hold: names, colours, visibility
+			editor.toggle_layer(component, vector.stored[1]);
+			expect(unsaved()).toBe(true);
+			// a refused save that the unsaved-data sweep sends again: its answer comes as an event
+			const { event_manager } = await import(join(CORE, 'common/js/event_manager.js'));
+			const { create_scope } = await import(join(CORE, 'common/js/lifecycle.js'));
+			editor.scope = create_scope({ label: 'vector_editor', event_manager });
+			component.id_base = 'zz_vector_base';
+			editor.watch_saves(component);
+			answers.push({ ok: false, error: {} });
+			await save();
+			expect(unsaved()).toBe(true);
+			const answered = { api_response: { ok: true } };
+			event_manager.publish('save_zz_vector_base', { ...answered, instance: {} });
+			expect(unsaved()).toBe(true);
+			event_manager.publish('save_zz_vector_base', { ...answered, instance: component });
+			expect(unsaved()).toBe(false);
+			// the editor is gone, and its drawing with it
+			run('draw');
+			expect(unsaved()).toBe(true);
+			editor.destroy();
+			expect(unsaved()).toBe(false);
+		});
+	});
+
 	describe('geolocation and its neighbours (the real components, no map drawn)', () => {
 		type Place = { section_tipo: string; section_id: number | string };
 		type Change = Record<string, unknown>;
@@ -1200,6 +1469,67 @@ else {
 				expect(await tell(self, [place(9)], insert(place(9)))).toBe(1);
 			} finally {
 				ui.confirm = real_confirm;
+			}
+		});
+
+		test('RDA-1124: Reload drops what was drawn from the save queue and from the map', async () => {
+			const { component_geolocation } = await import(
+				join(CORE, 'component_geolocation/js/component_geolocation.js')
+			);
+			const { get_unsaved_instances, register_unsaved_instance } = await import(
+				join(CORE, 'common/js/events.js')
+			);
+			type Layer = { layer_id: number; layer_data: string };
+			for (const stored of [
+				{ id: 1, lat: 41, lib_data: [{ layer_id: 1, layer_data: 'stored shapes' }] },
+				null,
+			]) {
+				const controls = new Set<unknown>();
+				const loaded: string[] = [];
+				const drawn = {
+					id: 1,
+					lib_data: [{ layer_id: 1, layer_data: 'stored shapes and a new one' }],
+				};
+				const queued = { action: 'update', id: 1, value: drawn };
+				/** geoman ends the edition of a shape taken off the map, and reports it as an edit */
+				const group = (layer_id: number) => {
+					const made = {
+						toGeoJSON: () => ({}),
+						eachLayer() {},
+						remove: () => map.update_draw_data(layer_id),
+					};
+					controls.add(made);
+					return made;
+				};
+				const map = {
+					...component_geolocation.prototype,
+					data: { entries: stored ? [stored] : [], changed_data: [queued] },
+					current_value: [drawn],
+					is_data_changed: true,
+					active_layer_id: 1,
+					ar_layer_loaded: drawn.lib_data,
+					FeatureGroup: { 1: group(1), 2: group(2) } as Record<number, unknown>,
+					map: { getContainer: () => ({ dataset: { key: '0' } }) },
+					node: { classList: { contains: () => true, remove() {}, toggle() {} } },
+					db_data: { entries: stored ? [structuredClone(stored)] : [] },
+					layer_control: { removeLayer: (el: unknown) => controls.delete(el) },
+					load_layer(layer: Layer) {
+						map.FeatureGroup[layer.layer_id] = group(layer.layer_id);
+						loaded.push(String(layer.layer_data));
+					},
+				};
+				register_unsaved_instance(map);
+				map.discard_edit(0);
+				expect(map.data.changed_data).toEqual([]);
+				expect(get_unsaved_instances()).not.toContain(map);
+				expect(map.is_data_changed).toBe(false);
+				expect(map.current_value[0]).toEqual(stored ?? undefined);
+				// one layer, the stored one or an empty one to draw in, and no other left to draw in
+				expect(loaded).toEqual([stored ? 'stored shapes' : '']);
+				expect(Object.keys(map.FeatureGroup)).toEqual(['1']);
+				expect(controls.size).toBe(1);
+				// what is drawn next does not reach the stored entry
+				expect(map.ar_layer_loaded).not.toBe(stored?.lib_data);
 			}
 		});
 
@@ -1325,7 +1655,7 @@ else {
 		});
 
 		test('RDA-1319: every way of leaving a field releases its lock; moving on within the record does not', async () => {
-			const { lock_release_handler } = await import(join(CORE, 'page/js/page.js'));
+			const { page } = await import(join(CORE, 'page/js/page.js'));
 			const { data_manager } = await import(join(CORE, 'common/js/data_manager.js'));
 			const { ui } = await import(join(CORE, 'common/js/ui.js'));
 			const { deactivate_components, run_escape_ladder } = await import(
@@ -1346,11 +1676,17 @@ else {
 			Object.assign(globals, {
 				page_globals,
 				DEDALO_LOCK_COMPONENTS: true,
-				document: { activeElement: null, querySelector: () => null },
+				document: {
+					activeElement: null,
+					querySelector: () => null,
+					getElementById: () => ({}),
+				},
 				requestIdleCallback: (run: () => void) => setTimeout(run, 0),
 			});
-			// as the page subscribes it
-			const token = event_manager.subscribe('deactivate_component', lock_release_handler);
+			// the subscription under test is the page's OWN: its real init makes it
+			const booted = new page();
+			booted.add_events = () => {};
+			await booted.init({ context: [], menu_data: null });
 			const field = (extra: Change = {}) => ({
 				id: 'zz_lock_a',
 				tipo: 'zzrelmv21',
@@ -1387,7 +1723,8 @@ else {
 				// a field that never took one releases none
 				expect(await leave(field({ permissions: 1 }), click)).toEqual([]);
 			} finally {
-				event_manager.unsubscribe(token);
+				for (const token of booted.events_tokens) event_manager.unsubscribe(token);
+				Reflect.deleteProperty(globals, 'dd_page');
 				data_manager.request = real_request;
 				data_manager.delete_local_db_data = real_delete;
 				Object.assign(globals, saved);
@@ -1598,6 +1935,110 @@ else {
 	// ────────────────────────────────────────────────────────────────────────────────────
 	// RDA-1775: a pick the server refuses FOR GOOD is not an unsent edit. Here the REAL
 	// change_value / save run; only the transport is replaced.
+	test('RDA-1312: a thesaurus picker whose build failed says why, and the next open asks the server again', async () => {
+		const CORE = join(CLIENT_ROOT, 'dedalo/core');
+		const { component_portal } = await import(
+			join(CORE, 'component_portal/js/component_portal.js')
+		);
+		const { add_instance, delete_instance } = await import(join(CORE, 'common/js/instances.js'));
+		const { ApiError } = await import(join(CORE, 'common/js/api_error.js'));
+		type Node = { textContent: string };
+		const saved = {
+			document: globals.document,
+			addEventListener: globals.addEventListener,
+			removeEventListener: globals.removeEventListener,
+			get_label: globals.get_label,
+			console_error: console.error,
+		};
+		const listeners = { addEventListener() {}, removeEventListener() {} };
+		Object.assign(globals, listeners);
+		globals.document = {
+			...listeners,
+			createElement: () => ({ textContent: '', classList: { add() {} } }),
+		};
+		globals.get_label = {
+			picker_no_hierarchy: 'no hierarchy',
+			picker_not_authorized: 'not authorized',
+			error: 'Error',
+		};
+		console.error = () => {};
+		const children: Node[] = [];
+		const classes = new Set(['hide']);
+		const pane = {
+			classList: {
+				contains: (name: string) => classes.has(name),
+				add: (name: string) => classes.add(name),
+				remove: (name: string) => classes.delete(name),
+			},
+			get firstChild() {
+				return children[0] ?? null;
+			},
+			replaceChildren: (...nodes: Node[]) => children.splice(0, children.length, ...nodes),
+			appendChild: (node: Node) => children.push(node),
+		};
+		const self = Object.assign(Object.create(component_portal.prototype), {
+			id: 'zz_picker_portal',
+			tipo: 'test111',
+			section_tipo: 'test3',
+			section_id: 1,
+			lang: 'lg-nolan',
+			node: null,
+			thesaurus_pane: pane,
+			picker: null,
+		});
+		const key = `area_thesaurus_dd100_picker_${self.id}`;
+		/** the area get_instance answers with: `outcome` is what its read did */
+		const destroyed: unknown[] = [];
+		const offer = (outcome: unknown) => {
+			const area = {
+				context: {},
+				build_error: outcome instanceof ApiError ? outcome : null,
+				build: async () => {
+					if (outcome instanceof ApiError) return false;
+					if (outcome instanceof Error) throw outcome;
+					return true;
+				},
+				render: async () => ({ textContent: 'the tree' }),
+				destroy: async () => {
+					destroyed.push(area);
+					delete_instance(key);
+				},
+			};
+			add_instance(key, area);
+			return area;
+		};
+		const open = async () => {
+			if (!classes.has('hide')) await self.toggle_thesaurus_pane();
+			const answer = await self.toggle_thesaurus_pane();
+			return [answer, children.map((node) => node.textContent)];
+		};
+		try {
+			for (const [outcome, text] of [
+				[new ApiError({ code: 'resource.conflict', status: 409 }), 'no hierarchy'],
+				[new ApiError({ code: 'perm.denied', status: 403 }), 'not authorized'],
+				[new ApiError({ code: 'client.offline', message: 'no connection' }), 'no connection'],
+				[new Error('zz broken'), 'Error'],
+			] as const) {
+				const area = offer(outcome);
+				expect(await open()).toEqual([false, [text]]);
+				expect(destroyed.pop()).toBe(area);
+				expect(self.thesaurus_area).toBe(null);
+			}
+			const area = offer(null);
+			expect(await open()).toEqual([true, ['the tree']]);
+			expect(self.thesaurus_area).toBe(area);
+			// a live tree is kept: opening it again builds nothing
+			offer(new Error('zz never built'));
+			expect(await open()).toEqual([true, ['the tree']]);
+			await self.toggle_thesaurus_pane();
+		} finally {
+			delete_instance(key);
+			const { console_error, ...rest } = saved;
+			console.error = console_error;
+			Object.assign(globals, rest);
+		}
+	});
+
 	describe('a refused pick leaves nothing behind (real change_value and save)', () => {
 		type Sent = { action: string; id: unknown; value: Locator | null };
 		type Answer = { code: string; category: string; retryable?: boolean } | null;

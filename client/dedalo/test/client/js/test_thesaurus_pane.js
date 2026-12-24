@@ -44,6 +44,7 @@
 	import {buttons} from '../../../core/component_portal/js/buttons.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {ApiError} from '../../../core/common/js/api_error.js'
 	import {PICKER_LINK_CHANNEL_PREFIX} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
 
 
@@ -423,6 +424,32 @@ describe('THESAURUS PANE (the inline picker surface)', function() {
 				'a failed build must leave the pane visible so its reason can be read')
 			assert.notEqual(pane.querySelector('.thesaurus_pane_error'), null,
 				'the refusal is told to the operator, not only to the console')
+		})
+
+		it('a refused first read names its reason, and the next open asks the server again', async function() {
+
+			const portal = make_portal({ id:'pane_refused_read', with_pane:true })
+			const pane = pane_of(portal)
+			const real_request = data_manager.request
+			data_manager.request = async () => ({
+				ok		: false,
+				error	: new ApiError({ code:'resource.conflict', status:409 })
+			})
+			try {
+				assert.equal(await portal.toggle_thesaurus_pane(), false)
+			} finally {
+				data_manager.request = real_request
+			}
+			assert.equal(pane.children.length, 1, 'only the reason is in the pane')
+			assert.equal(
+				pane.querySelector('.thesaurus_pane_error')?.textContent,
+				get_label.picker_no_hierarchy || 'picker_no_hierarchy'
+			)
+
+			await portal.toggle_thesaurus_pane() // close
+			assert.equal(await portal.toggle_thesaurus_pane(), true, 'the server answers now')
+			assert.isNull(pane.querySelector('.thesaurus_pane_error'))
+			assert.isOk(portal.picker, 'the tree is wired')
 		})
 
 		it('a component naming no record declares no picker and still explains itself', async function() {

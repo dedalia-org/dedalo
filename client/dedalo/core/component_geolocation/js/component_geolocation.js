@@ -114,7 +114,7 @@
 	import {common} from '../../common/js/common.js'
 	import {ui} from '../../common/js/ui.js'
 	import {clone, get_json_langs, is_equal, load_style, load_script} from '../../common/js/utils/index.js'
-	import {component_common} from '../../component_common/js/component_common.js'
+	import {component_common, drop_unsaved_edit} from '../../component_common/js/component_common.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
 	import {drain_body, request_failed, skip_reason} from '../../common/js/api_error.js'
 	import {event_manager} from '../../common/js/event_manager.js'
@@ -990,6 +990,73 @@ component_geolocation.prototype.update_changed_indicator = function(key=0) {
 
 	return changed
 }//end update_changed_indicator
+
+
+
+/**
+* DISCARD_EDIT
+* The Reload icon's work: the entry at `key` is what the record stores again, or nothing when
+* it stores nothing. (!) A drawing is QUEUED when it is made (update_draw_data) and leaving the
+* field saves the queue, so the queued items go too; without that the discarded shape was saved
+* a moment later.
+* @param {number} key - Index into `current_value` (and `data.entries`).
+* @returns {void}
+*/
+component_geolocation.prototype.discard_edit = function(key) {
+
+	const self = this
+
+	drop_unsaved_edit(self)
+
+	// (!) a deep CLONE: `sources`, `legend` and `lib_data` shared with data.entries would let an
+	// edit of the buffer rewrite the baseline the unchanged-guard compares against
+	const stored_entry = self.get_stored_entry(key)
+	if (stored_entry) {
+		self.current_value[key] = clone(stored_entry)
+	}else{
+		delete self.current_value[key]
+	}
+	self.is_data_changed = false
+	self.update_changed_indicator(key)
+
+	self.restore_stored_layers(stored_entry)
+}//end discard_edit
+
+
+
+/**
+* RESTORE_STORED_LAYERS
+* Draws the stored shapes again over a built map, and only them. Every layer is built anew: one
+* the record does not store would stay in the layer control, and what is drawn in it is not
+* saved (update_draw_data finds no layer data for it). With none stored, the active one is
+* built empty, as when the map opens.
+* @param {Object|null} stored_entry
+* @returns {void}
+*/
+component_geolocation.prototype.restore_stored_layers = function(stored_entry) {
+
+	const self = this
+
+	// the map is not built yet: get_map takes the layers from the entry
+	if (!self.ar_layer_loaded) {
+		return
+	}
+
+	self.ar_layer_loaded = clone(stored_entry?.lib_data ?? [])
+	// (!) emptied BEFORE the groups leave the map: geoman ends the edition of a shape it takes
+	// off and reports it ('pm:update'), which would queue the discarded drawing again
+	const drawn_groups = Object.values(self.FeatureGroup)
+	self.FeatureGroup = {}
+	drawn_groups.forEach(group => {
+		group.remove()
+		self.layer_control?.removeLayer(group)
+	})
+	self.layers_loader({load:'full'})
+
+	if (self.ar_layer_loaded.length < 1) {
+		self.layers_loader({load:'layer', layer_id:self.active_layer_id})
+	}
+}//end restore_stored_layers
 
 
 

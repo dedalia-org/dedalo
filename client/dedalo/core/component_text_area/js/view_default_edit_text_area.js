@@ -13,6 +13,7 @@
 	import {pause, url_vars_to_object, same_section_id} from '../../common/js/utils/index.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {render_draw} from './render_draw.js'
+	import {build_lang_tag, delete_note, lang_of_tag} from './tag_actions.js'
 
 
 
@@ -1259,22 +1260,13 @@ const get_custom_events = (self, i, text_editor) => {
 						// Show note info
 						event_manager.publish('click_tag_lang_'+ self.id_base, {tag: tag_obj, caller: self, text_editor: text_editor})
 
-						const ar_project_langs		= page_globals.dedalo_projects_default_langs
-						const tag_data_lang_string	= tag_obj.data
-						// rebuild the correct data with the " instead '
-						const data_lang			= tag_data_lang_string.replace(/\'/g, '"')
-						// parse the string to object or create new one
-						const tag_data_lang		= JSON.parse(data_lang) || []
-						// get the object of the lang clicked from all project_langs
-						const lang_obj 			= ar_project_langs.find(el => el.value===tag_data_lang[0]) || {label: data_lang}
-
 						// save editor changes to prevent conflicts with modal components changes
 							// text_editor.save()
 
 						// modal tag lang info
 							ui.attach_to_modal({
 								header	: 'Lang info',
-								body	: render_value(lang_obj.label, 'text'), // a string body is parsed as HTML
+								body	: render_value(lang_of_tag(tag_obj, page_globals.dedalo_projects_default_langs), 'text'), // a string body is parsed as HTML
 								footer	: null,
 								size	: 'small'
 							})
@@ -1438,18 +1430,7 @@ const get_custom_events = (self, i, text_editor) => {
 					if (!current_lang) {
 						break;
 					}
-					// create the new lang tag
-					const tag_type			='lang'
-					const last_tag_id		= self.get_last_tag_id(tag_type, text_editor)
-					const lang_number		= parseInt(last_tag_id) + 1
-					const lang_tag			= {
-						type	: tag_type,
-						label	: current_lang.value.split('-')[1],
-						tag_id	: String(lang_number),
-						state	: 'a',
-						data	: current_lang.value
-					}
-					const node_tag_lang = self.build_view_tag_obj(lang_tag, lang_tag.tag_id)
+					const node_tag_lang = build_lang_tag(self, text_editor, current_lang)
 					// set the new tag at caret position in the text.
 					text_editor.set_content(node_tag_lang)
 					break;
@@ -1702,57 +1683,29 @@ const render_note = async function(options) {
 				text_content	: get_label.delete || 'Delete',
 				parent			: footer
 			})
-			// When the user click on remove button, two actions happens:
-			// first, delete the section in the server
-			// second, remove the tag from the text_area
-			const fn_remove = function(e){
+			const fn_remove = async function(e){
 				e.stopPropagation()
 
 				// ask to user if really want delete the note
-				const delete_label = get_label.are_you_sure_to_delete_note || 'Are you sure you want to delete this note?' +' '+ view_tag.tag_id
-				// if yes, delete the note section in the server
-				if(window.confirm(delete_label)) {
-					// remove the tag of the note in the component_text_area
-					text_editor.delete_tag(view_tag)
-					.then(function(){
-
-						// note section instance not loaded yet (Delete clicked before the async
-						// load resolved): the tag is already removed, nothing to delete server side
-							if (!note_section) {
-								text_editor.set_dirty(true)
-								modal.remove()
-								return
-							}
-
-						// Delete the server note data in the DDBB
-							// create sqo the the filter_by_locators of the section to be deleted
-							const sqo = {
-								section_tipo		: [note_section.section_tipo],
-								filter_by_locators	: [{
-									section_tipo	: note_section.section_tipo,
-									section_id		: note_section.section_id
-								}],
-								limit				: 1
-							}
-							// create the request to delete the record
-							// telling the section to do the action
-							note_section.delete_section({
-								sqo			: sqo,
-								delete_mode	: 'delete_record'
-							})
-							// destroy the instance of the note section
-							// (cleared so modal.on_close does not destroy it a second time)
-							note_section.destroy(true,true,true)
-							note_section = null
-
-						// text_area. Prepare the text_editor to save setting it in dirty mode and save the change
-							text_editor.set_dirty(true)
-							// text_editor.save()
-
-						// remove the modal
-							modal.remove()
-					})
+				const delete_label = (get_label.are_you_sure_to_delete_note || 'Are you sure you want to delete this note?') +' '+ view_tag.tag_id
+				if(!note_section || !window.confirm(delete_label)) {
+					return
 				}
+
+				button_remove.disabled = true
+				if (await delete_note({note_section, text_editor, view_tag})!==true) {
+					// nothing was deleted: the note and its mark stay as they are
+					button_remove.disabled = false
+					return
+				}
+
+				// destroy the instance of the note section (null when the modal was closed meanwhile)
+				// (cleared so modal.on_close does not destroy it a second time)
+					note_section?.destroy(true,true,true)
+					note_section = null
+
+				// remove the modal
+					modal.remove()
 			}//end fn_remove
 			button_remove.addEventListener('click', fn_remove)
 
@@ -1817,7 +1770,10 @@ const render_note = async function(options) {
 					const created_date			= note_section.data.entries[0].created_date || ''
 					section_info.textContent	= created_label + ' ' + date_label + ': '+ created_date
 					section_info.classList.remove('hide')
-					button_remove.classList.remove('hide')
+					// deleting a record needs the write level, as the server asks
+					if (parseInt(note_section.permissions)>=2) {
+						button_remove.classList.remove('hide')
+					}
 			}
 		})
 
@@ -2105,19 +2061,7 @@ const render_langs_list = function(self, text_editor, i) {
 					evt.preventDefault()
 					evt.stopPropagation()
 
-					// create the new lang tag
-					const tag_type		= 'lang'
-					const last_tag_id	= self.get_last_tag_id(tag_type, text_editor)
-					const lang_number	= parseInt(last_tag_id) + 1
-					const lang_tag		= {
-						type	: tag_type,
-						label	: current_lang.value.split('-')[1], //.substring(0, 3),
-						tag_id	: String(lang_number),
-						state	: 'a',
-						data	: [current_lang.value]
-					}
-
-					const tag = self.build_view_tag_obj(lang_tag, lang_tag.tag_id)
+					const tag = build_lang_tag(self, text_editor, current_lang)
 					// set the new lang tag at caret position of the text_editor.
 
 					text_editor.set_content(tag)

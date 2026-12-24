@@ -77,7 +77,8 @@
 	// the ONE picker module: its channel prefix and its wiring call. Nothing about the
 	// picker (mode, channel name, publisher, selection cap) is re-declared here.
 	import {PICKER_LINK_CHANNEL_PREFIX, attach_picker} from '../../area_thesaurus/js/thesaurus_picker.js'
-	import {response_data, request_failed, request_skipped} from '../../common/js/api_error.js'
+	import {is_api_error, response_data, request_failed, request_skipped} from '../../common/js/api_error.js'
+	import {error_text} from '../../common/js/render_api_error.js'
 	import {has_ended} from '../../common/js/lifecycle.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {max_page_limit} from '../../common/js/sqo_limit.js'
@@ -3892,6 +3893,9 @@ const position_thesaurus_pane = function(self, pane, options={}) {
 *
 * @param {Object} self - The `component_portal` instance (module-private function).
 * @param {HTMLElement} pane - The `.thesaurus_pane` node built by the tree view.
+* A build that fails, whichever way, is DROPPED with its reason left in the pane: the next open
+* asks the server again (toggle_thesaurus_pane reuses only an area that was mounted).
+*
 * @returns {Promise<boolean>} true when the pane holds a wired picker.
 */
 const build_thesaurus_pane = async function(self, pane) {
@@ -3913,10 +3917,11 @@ const build_thesaurus_pane = async function(self, pane) {
 		// one picker area per caller; what it builds carries the same scope
 		const area_key		= `${area_model}_${area_tipo}_picker_${self.id}`
 
+	let area = null
 	try {
 
 		// instance. The standard door — same as any declared element
-			const area = await get_instance({
+			area = await get_instance({
 				model			: area_model,
 				tipo			: area_tipo,
 				section_tipo	: area_tipo,
@@ -3954,7 +3959,12 @@ const build_thesaurus_pane = async function(self, pane) {
 					tree_scope		: area_key
 				}
 			})
-			await area.build(true)
+			// (!) a refused or lost read does not throw: build answers false and keeps the
+			// reason in build_error
+			if (await area.build(true)!==true) {
+				await drop_failed_pane(self, pane, area, area.build_error)
+				return false
+			}
 
 		// (!) NOT in self.ar_instances. The area's lifetime is the PANE's, not the
 		// component's refresh cycle. Every successful pick runs self.refresh(), and
@@ -3983,25 +3993,59 @@ const build_thesaurus_pane = async function(self, pane) {
 		// picker that just fails to open teaches nothing; the second case in
 		// particular is an ontology configuration the operator can act on.
 		console.error('Error building the thesaurus pane:', error);
-		// (!) plain DOM, not ui.create_dom_element: `ui` is not imported in this
-		// module, and reaching for it here threw a ReferenceError from inside the
-		// very catch meant to report the failure — turning a named refusal into a
-		// second, uglier crash.
-		const status = error?.status ?? error?.response?.status ?? null
-		const message = document.createElement('div')
-		message.classList.add('thesaurus_pane_error','warning')
-		message.textContent = status===409
-			? (get_label.picker_no_hierarchy || 'picker_no_hierarchy')
-			: status===403
-				? (get_label.picker_not_authorized || 'picker_not_authorized')
-				: (get_label.error || 'Error')
-		pane.append(message)
+		await drop_failed_pane(self, pane, area, error)
 		return false
 	}
 
 
 	return true
 }//end build_thesaurus_pane
+
+
+
+/**
+* PANE_FAILURE_TEXT
+* @param {Error|null} error - the ApiError of the refused read, or what the build threw
+* @returns {string}
+*/
+const pane_failure_text = (error) => {
+
+	// the two refusals of the server's picker (area/read.ts emptyPickerRefusal)
+	if (error?.code==='resource.conflict') {
+		return get_label.picker_no_hierarchy || 'picker_no_hierarchy'
+	}
+	if (error?.code==='perm.denied') {
+		return get_label.picker_not_authorized || 'picker_not_authorized'
+	}
+
+	return is_api_error(error)
+		? error_text(error)
+		: (get_label.error || 'Error')
+}//end pane_failure_text
+
+
+
+/**
+* DROP_FAILED_PANE
+* Leaves the pane with the reason of the failure and nothing else: no area, no picker.
+* (!) plain DOM, not ui.create_dom_element: `ui` is not imported in this module.
+* @param {Object} self - The `component_portal` instance (module-private function).
+* @param {HTMLElement} pane
+* @param {Object|null} area - The area instance, null when it was never made
+* @param {Error|null} error
+* @returns {Promise<void>}
+*/
+const drop_failed_pane = async function(self, pane, area, error) {
+
+	const message = document.createElement('div')
+	message.classList.add('thesaurus_pane_error','warning')
+	message.textContent = pane_failure_text(error)
+	pane.replaceChildren(message)
+
+	self.thesaurus_area	= null
+	self.picker			= null
+	await area?.destroy(true, true, true)
+}//end drop_failed_pane
 
 
 

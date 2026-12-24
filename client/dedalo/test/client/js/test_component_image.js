@@ -483,7 +483,8 @@ describe(`COMPONENT_IMAGE VECTOR EDITOR`, function() {
 		editor.stage = {
 			getCurrentDrawing : () => ({
 				createLayer			: () => ({}),
-				getCurrentLayer		: () => ({})
+				getCurrentLayer		: () => ({}),
+				setLayerOpacity		: () => {}
 			}),
 			renameCurrentLayer		: () => {},
 			addSVGElementsFromJson	: () => image_node
@@ -824,6 +825,63 @@ describe(`COMPONENT_IMAGE VECTOR EDITOR`, function() {
 		assert.isOk(document.getElementById('undo_test'), 'redo expected to restore the shape')
 
 		container.remove()
+	})
+
+
+
+	it(`init_canvas: opening is not an edit, a change on the canvas asks before it is lost, undoing it does not`, async function() {
+
+		const {vector_editor} = await import('../../../core/component_image/js/vector_editor.js')
+		const {get_unsaved_instances} = await import('../../../core/common/js/events.js')
+
+		const make_div = (parent) => {
+			const div = document.createElement('div')
+			div.style.width		= '200px'
+			div.style.height	= '100px'
+			parent.appendChild(div)
+			return div
+		}
+		const node				= make_div(document.body)
+		const image_container	= make_div(node)
+		image_container.object_node		= make_div(image_container)
+		image_container.object_node.url	= 'data:,'
+
+		const component = {
+			id					: 'vector_editor_wiring_test',
+			id_base				: 'vector_editor_wiring_test',
+			node				: node,
+			image_container		: image_container,
+			vector_editor_tools	: make_div(node),
+			events_tokens		: [],
+			ar_layers			: [{ layer_id:0, name:'layer_0', visible:true }],
+			data				: { entries: [] },
+			get_lib_data		: () => null
+		}
+		const is_unsaved = () => get_unsaved_instances().includes(component)
+
+		const editor = new vector_editor()
+		try {
+			await editor.init_canvas(component)
+			assert.isFalse(is_unsaved(), 'opening the editor must not mark the image')
+
+			// a tool pressed with the pointer leaves the keys to the canvas; with the keyboard, it keeps them
+			const tool = component.vector_editor_tools.querySelector('.button.pointer')
+			for (const [detail, keeps] of [[1, false], [0, true]]) {
+				tool.focus()
+				tool.dispatchEvent(new MouseEvent('click', {bubbles : true, detail}))
+				assert.strictEqual(document.activeElement===tool, keeps, `click with detail ${detail}`)
+			}
+
+			editor.add_layer(component)
+			assert.isTrue(is_unsaved(), 'a new layer is an unsaved drawing')
+
+			editor.undo()
+			assert.isFalse(is_unsaved(), 'nothing is left to lose after the undo')
+		} finally {
+			editor.destroy()
+			component.events_tokens.forEach(token => event_manager.unsubscribe(token))
+			node.remove()
+		}
 	})
 })
 

@@ -3658,13 +3658,14 @@ export const save_unsaved_components = async function() {
 				// save every dirty component, not just the first one (otherwise
 				// later unsaved edits are silently dropped on navigation/unload)
 				await item.save()
-			} else if (orphaned_unsaved.has(item) && item.model!=='component_password') {
+			} else if (orphaned_unsaved.has(item) && item.model!=='component_password' && item.unsaved_draft!==true) {
 				// an orphan with nothing left to send can never be retried, so it
 				// could never leave orphaned_unsaved and would pin the unsaved
 				// guard for the page's life: retire it. (!) Not a password: its
 				// failed edit is registered WITHOUT changed_data on purpose
 				// (register_failed_save) and only its own Save or the user's
-				// discard may end it.
+				// discard may end it. Nor an image with an unsaved drawing
+				// (vector_editor.js update_unsaved_mark), for the same reason.
 				console.warn('[component_common] save_unsaved_components: retiring an orphan with nothing left to send', item.id)
 				retire_orphan(item)
 			}

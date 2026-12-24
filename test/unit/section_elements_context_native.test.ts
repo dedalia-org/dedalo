@@ -430,6 +430,7 @@ const DATE_OPERATORS: [string, string][] = [
 const NUMBER_OPERATORS: [string, string][] = [
 	['*', 'no_empty'],
 	['!*', 'empty'],
+	['!=', 'different_from'],
 	['...', 'between'],
 	['>=', 'greater_than_or_equal'],
 	['<=', 'less_than_or_equal'],

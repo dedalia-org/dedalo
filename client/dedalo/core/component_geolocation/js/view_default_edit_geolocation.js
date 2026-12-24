@@ -9,7 +9,6 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {render_scope_of} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
-	import {clone} from '../../common/js/utils/index.js'
 	import {mark_coordinate_field, parse_coordinate, read_coordinate} from './coordinate_field.js'
 
 
@@ -300,8 +299,8 @@ export const get_content_value = (i, stored_entry, self) =>{
 
 		// refresh
 			// Clicking the refresh button discards unsaved in-memory changes and restores the last
-			// persisted state of self.data.entries[i].  It also resets is_data_changed so the
-			// "unsaved changes" indicator disappears and triggers a full layer reload.
+			// persisted state of self.data.entries[i]: the inputs and the camera here, the value,
+			// the edits queued to be saved and the drawn shapes in self.discard_edit.
 			// (!) "the last persisted state" includes ABSENCE: when the record stores
 			// nothing, refresh must clear the value and the inputs, not re-fabricate a
 			// coordinate. The map then returns to the camera (default_view).
@@ -339,13 +338,10 @@ export const get_content_value = (i, stored_entry, self) =>{
 				if (!entry) {
 					// no stored value → restore absence (camera FIRST, see above)
 						fn_move_camera()
-						delete self.current_value[i]
 						inputs_container.querySelectorAll('input[data-name]').forEach(
 							(input) => { input.value = ''; mark_coordinate_field(input, true) }
 						)
-						self.is_data_changed = false
-						self.update_changed_indicator(i)
-						self.layers_loader({load:'full'})
+						self.discard_edit(i)
 					return
 				}
 
@@ -383,20 +379,9 @@ export const get_content_value = (i, stored_entry, self) =>{
 						map_container
 					)
 
-				// Update current_value — restore the stored entry verbatim, including lib_data
-				// (!) a deep CLONE, never a shallow copy: the stored entry's `sources`,
-				// `legend` and `lib_data` are arrays/objects, and sharing them with
-				// data.entries would let an edit of the buffer rewrite the baseline the
-				// unchanged-guard compares against
-					self.current_value[i] = clone(entry)
-
-				// Reset changed flag
+				// the value, the pending edits and the drawing
 				// (!) must come AFTER update_input_values, which marks the component dirty
-					self.is_data_changed = false
-					self.update_changed_indicator(i)
-
-				// load all layers
-					self.layers_loader({load:'full'})
+					self.discard_edit(i)
 			}//end fn_refresh
 
 		// create point

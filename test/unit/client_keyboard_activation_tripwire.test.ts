@@ -337,4 +337,17 @@ describe('client_keyboard_activation_tripwire', () => {
 		fire('keydown', { key: 'a', target: element, preventDefault: () => {} });
 		expect(activations).toBe(2);
 	});
+
+	test('a control pressed with the pointer can give the focus back; pressed with the key it keeps it', async () => {
+		const { release_pointer_focus } = await import('../../client/dedalo/core/common/js/a11y.js');
+		let blurred = 0;
+		const target = { closest: () => ({ blur: () => blurred++ }) };
+		const press = (detail: number, on: unknown) =>
+			release_pointer_focus({ detail, target: on } as unknown as Event);
+		press(1, target);
+		expect(blurred).toBe(1);
+		press(0, target);
+		press(1, { closest: () => null });
+		expect(blurred).toBe(1);
+	});
 });

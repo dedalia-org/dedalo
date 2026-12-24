@@ -5,11 +5,13 @@
 
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {get_instance, find_instances} from '../../common/js/instances.js'
 	import {clone, same_section_id} from '../../common/js/utils/index.js'
 	import {get_display_value, get_reuse_values} from './tag_reuse_values.js'
+	import {set_tag_locator} from './tag_actions.js'
 
 
 
@@ -371,7 +373,7 @@ export const render_reference = async function(options) {
 				existing_value_node.activated = false
 				existing_value_node.key = i
 				ar_existing_value_node.push(existing_value_node)
-				existing_value_node.addEventListener("mouseup", async function(e) {
+				const existing_value_node_handler = async function(e) {
 					e.stopPropagation()
 					// remove all selected node classes
 					for (let i = ar_existing_value_node.length - 1; i >= 0; i--) {
@@ -409,7 +411,8 @@ export const render_reference = async function(options) {
 						action	: 'set_data',
 						value	: temp_value
 					})])
-				})
+				}
+				a11y.make_activable(existing_value_node, {on_activate : existing_value_node_handler})
 			}
 
 	// footer
@@ -481,7 +484,7 @@ export const render_reference = async function(options) {
 				text_content	: get_label.apply || 'Apply',
 				parent			: footer
 			})
-			button_apply.addEventListener('mouseup', async function(e) {
+			const button_apply_handler = async function(e) {
 				e.stopPropagation()
 
 				// reuse check. The temporal portal shows the reused term, but the user can still
@@ -524,48 +527,11 @@ export const render_reference = async function(options) {
 					// see the ontology node properties
 					delete new_locator.type
 
-					// Persist the locator into the tags_reference portal. `link_records`
-					// is the v7 relation verb (it stamps from_component_tipo and saves
-					// through the normal portal change_value path); the v6 `add_value`
-					// this code shipped with never existed in the v7 client, so Apply
-					// crashed here and the reference never reached the text.
-					// THE OUTCOME IS READ. `link_record`'s bare boolean cannot tell the
-					// one benign non-landing — `duplicate`, the locator is ALREADY linked,
-					// and the span must still be stamped — from a real refusal
-					// (data_limit, api_error, refused_by_server), which must NOT stamp
-					// anything: a reference attribute over an unsaved relation points the
-					// prose at a link the database does not hold. So the door is called by
-					// its outcome-returning name and the refusal reason decides.
-					// (!) No toast here: a refusal that came from the server travelled
-					// through change_value -> data_manager.request, which published its
-					// ApiError, and error_dispatch's deduped_toast rendered it ONCE. A
-					// direct render_error_toast would double-notice the same failure.
-					// ONE LOCATOR BY TAG. The previous tag locators are replaced, not kept:
-					// keeping them piled up every pick of the tag in the tags_reference
-					// portal, and a value deleted in this modal (temporal) never left it.
-					// - new locator already linked to the tag: only the others are unlinked
-					//   (link_records would refuse it as `duplicate` before its removes run).
-					// - else: `replace_entries` removes them in the SAME save as the insert.
-					const same_locator = (el) => el.section_tipo===new_locator.section_tipo
-						&& same_section_id(el.section_id, new_locator.section_id)
-					const already_in_tag = locator.some(same_locator)
-					if (already_in_tag) {
-						const stale_entries = locator.filter(el => !same_locator(el))
-						if (stale_entries.length > 0) {
-							const unlinked = await component_tags_reference.unlink_record(stale_entries)
-							if (unlinked!==true) {
-								return
-							}
-						}
-					}else{
-						const link_outcome	= await component_tags_reference.link_records([new_locator], {
-							replace_entries : locator
-						});
-						const already_linked	= link_outcome.refused.some(el => el.reason==='duplicate')
-						if (link_outcome.linked.length!==1 && already_linked===false) {
-							console.error('(!) [render_reference] reference NOT stamped: link refused', link_outcome.refused);
-							return
-						}
+					// Persist the locator into the tags_reference portal, in place of the ones
+					// the tag had. THE OUTCOME IS READ: a refusal must NOT stamp anything, or the
+					// prose points at a link the database does not hold.
+					if (await set_tag_locator(component_tags_reference, locator, new_locator)!==true) {
+						return
 					}
 
 					// get the data from the new locator
@@ -628,7 +594,8 @@ export const render_reference = async function(options) {
 
 				// remove the modal
 					modal.remove()
-			})
+			}
+			a11y.make_activable(button_apply, {on_activate : button_apply_handler})
 
 	// save editor changes to prevent conflicts with modal components changes
 		// text_editor.save()

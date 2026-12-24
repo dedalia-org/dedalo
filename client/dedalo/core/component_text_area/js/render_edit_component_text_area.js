@@ -300,10 +300,6 @@ export const render_layer_selector = function(options){
 *   data        : {Array}   (mutated) single-element array with the relative page index
 * }
 *
-* (!) The 'ok' handler contains `modal.renove()` (line with typo — missing 'a')
-* at the null-value guard path, which is never reached because body_input.value
-* is always a string. The real removal is done by `modal.remove()` further down.
-*
 * @param {Object}  self        - component_text_area instance (provides build_view_tag_obj)
 * @param {Object}  data_tag    - tag descriptor with page range metadata (mutated in place)
 * @param {string}  tag_id      - identifier for the tag being created
@@ -396,19 +392,17 @@ export const render_page_selector = function(self, data_tag, tag_id, text_editor
 	user_option_ok.addEventListener('click', (e) =>{
 		e.preventDefault()
 		e.stopPropagation()
-		const user_value = body_input.value
-		if(user_value === null) {
-			modal.renove()
-		}
-		if(user_value > page_out || user_value < page_in){
+		// a whole number of the range; an empty or mistyped text is no page
+		const user_value = /^\s*-?\d+\s*$/.test(body_input.value) ? Number(body_input.value) : NaN
+		if(!(user_value >= page_in && user_value <= page_out)){
 			error_input.textContent = get_label.value_out_of_range || 'Value out of range'
 			return
 		}
 		// Convert the absolute user-entered page number to a relative page index
 		// by subtracting (offset - 1).  The editor stores relative indices so
 		// the PDF viewer can navigate correctly regardless of document start page.
-		const data		= body_input.value - (offset -1)
-		data_tag.label	= body_input.value
+		const data		= user_value - (offset -1)
+		data_tag.label	= String(user_value)
 		data_tag.data	= [data]
 		const tag		= self.build_view_tag_obj(data_tag, tag_id)
 		text_editor.set_content(tag)

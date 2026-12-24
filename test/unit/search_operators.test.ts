@@ -23,11 +23,13 @@ const CANONICAL_COMPONENT_MODELS = new Set<string>(
 	allComponentModels().map((descriptor) => descriptor.alias ?? descriptor.model),
 );
 
-describe('the operators of a record id (RDA-649)', () => {
-	const offered = searchOperatorsInfo('component_section_id').map(([operator]) => operator);
-	const typed = [...offered.filter((operator) => operator !== ','), '1,2', '1...2'].map((sign) =>
-		/\d/.test(sign) ? sign : `${sign}5`,
-	);
+// every model whose search box drops characters while the user types
+describe.each([
+	['component_section_id', ['1,2', '1...2']],
+	['component_number', ['-10...-5', '...-5', '!=-1.5', '*', '!*']],
+] as const)('the operators of %s (RDA-649, RDA-1709)', (model, spellings) => {
+	const offered = searchOperatorsInfo(model).map(([operator]) => operator);
+	const signs = offered.filter((operator) => !/[,*]/.test(operator)).map((sign) => `${sign}5`);
 
 	test('the panel offers what the field is searched by, `different` included', () => {
 		expect(offered).toContain('!=');
@@ -35,15 +37,12 @@ describe('the operators of a record id (RDA-649)', () => {
 
 	test('the search box keeps every sign the panel offers, and nothing else', async () => {
 		const client = await Bun.file(
-			new URL(
-				'../../client/dedalo/core/component_section_id/js/render_search_component_section_id.js',
-				import.meta.url,
-			),
+			new URL(`../../client/dedalo/core/${model}/js/render_search_${model}.js`, import.meta.url),
 		).text();
 		const filter = /NOT_SEARCHABLE\s*=\s*\/(.+)\/g/.exec(client)?.[1];
-		if (filter === undefined) throw new Error('the record id search box has no character filter');
+		if (filter === undefined) throw new Error(`the search box of ${model} has no character filter`);
 		const kept = (text: string) => text.replace(new RegExp(filter, 'g'), '');
-		for (const text of typed) expect(kept(text)).toBe(text);
+		for (const text of [...signs, ...spellings]) expect(kept(text)).toBe(text);
 		expect(kept('ab !=5 c')).toBe('!=5');
 	});
 });

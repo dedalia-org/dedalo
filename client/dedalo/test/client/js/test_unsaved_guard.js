@@ -78,7 +78,7 @@ const assert_refused = (answer, reason) => {
 		component_filter_master		: 'checkbox only — the click is the commit',
 		component_publication		: 'checkbox only — the click is the commit',
 		component_radio_button		: 'radio only — the click is the commit',
-		component_image				: 'select only — the click is the commit',
+		component_image				: 'select only — the click is the commit; a drawing registers itself (test_component_image, vector editor)',
 		component_relation_model	: 'select only — the click is the commit',
 		component_select			: 'select only — the click is the commit',
 		component_select_lang		: 'select only — the click is the commit',

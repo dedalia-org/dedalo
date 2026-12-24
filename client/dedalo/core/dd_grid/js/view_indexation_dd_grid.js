@@ -913,7 +913,7 @@ const init_paginator = async function(self){
 * Each entry in `self.totals_group` represents one section type present in
 * the current result set. The function iterates those entries (sorted
 * alphabetically by label) and creates a <label>/<input type="checkbox"> pair
-* for each one. Every checkbox starts checked (all section types visible).
+* for each one, ticked when `self.rqo.sqo.section_tipo` holds its section.
 *
 * When a checkbox changes state, the handler:
 *   1. Adds the 'loading' CSS class to both the filter container and the
@@ -985,7 +985,11 @@ const get_filter_section = async function (self, filter_section_container) {
 				type			: 'checkbox',
 				name			: 'checkbox_active'
 			})
-			checkbox_input.checked = true
+			// (!) what the query asks, not 'all': a reopened panel draws a new wrapper over the
+			// same instance, whose earlier filter still applies
+			const is_included = self.rqo.sqo.section_tipo.includes(current_section.key)
+			checkbox_input.checked = is_included
+			checkbox_label.classList.toggle('unchecked', !is_included)
 			// Store the section tipo key directly on the input element so the
 			// change handler can read it without a closure over `current_section`.
 			checkbox_input.key = current_section.key
