@@ -160,7 +160,8 @@ describe(`COMPONENT_TEXT_AREA WITH COMPONENT_GEOLOCATION TEST`,  function() {
 
 		await pause(pause_time)
 
-		ui.component.deactivate(component)
+		// async: the editor hands over its text first
+		await ui.component.deactivate(component)
 
 		assert.deepEqual(
 			component.active,

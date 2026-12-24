@@ -6,6 +6,7 @@
 
 // imports
 	import {
+		clone,
 		strip_tags,
 		prevent_open_new_window,
 		same_section_id,
@@ -1178,8 +1179,9 @@ export const ui = {
 		*
 		* Side effects (in order):
 		*  1. No-op if component.active !== true.
-		*  2. Blurs the currently focused DOM element to flush any pending input events
-		*     (e.g., the 500 ms debounce in component_text_area).
+		*  2. Blurs the currently focused DOM element to flush any pending input events,
+		*     and has the component hand over the text its editor still debounces
+		*     (commit_typing).
 		*  3. Removes the 'active' CSS class from component.node.
 		*  4. Saves changed_data via component.change_value if applicable (see above).
 		*  5. Sets component.active = false.
@@ -1207,6 +1209,14 @@ export const ui = {
 					const owner = input_active.closest('.wrapper_component')
 					if (!owner || component.node?.contains(input_active)) {
 						input_active.blur()
+					}
+				}
+
+			// text the editor has not handed over yet (component_text_area and component_json debounce it)
+				if (typeof component.commit_typing==='function') {
+					await component.commit_typing()
+					if (component.active!==true) {
+						return false // deactivated meanwhile by another caller
 					}
 				}
 
@@ -4020,13 +4030,16 @@ export const ui = {
 
 					// update rqo (removed way. navigate from page directly wit a user_navigation event bellow)
 					// note that navigate only refresh current instance content_data, not the whole page
-						return self.navigate({
+						const navigate_options = {
 							callback : async () => { // callback
 								self.request_config_object.sqo.order	= order
 								self.rqo.sqo.order						= order
+								// sqo after the change, for the history entry (as update_pagination)
+								navigate_options.sqo = clone(self.rqo.sqo)
 							},
 							navigation_history : true // bool navigation_history save
-						})
+						}
+						return self.navigate(navigate_options)
 				}
 			}
 

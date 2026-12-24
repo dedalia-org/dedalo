@@ -46,7 +46,7 @@
 
 // imports
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {dd_request_idle_callback} from '../../common/js/events.js'
+	import {dd_request_idle_callback, register_unsaved_instance, deregister_unsaved_instance} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
 	import {dd_console} from '../../common/js/utils/index.js'
@@ -55,7 +55,7 @@
 	import {safe_tag_label} from './tag_label.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
-	import {component_common, switch_component_lang} from '../../component_common/js/component_common.js'
+	import {component_common, has_pending_edit, switch_component_lang} from '../../component_common/js/component_common.js'
 	import {service_ckeditor} from '../../services/service_ckeditor/js/service_ckeditor.js'
 	import {
 			render_edit_component_text_area,
@@ -693,8 +693,9 @@ component_text_area.prototype.next_editor_turn = function(i) {
 /**
 * COMMIT_TYPING
 * Every live editor hands over what it has not yet (service_ckeditor commit_typing).
-* Called by component_common settle: the text typed in the last half second is part
-* of what is being written.
+* Called by every door that decides whether there is something to write (component_common
+* settle and check_unsaved_data, ui.component.deactivate): the text typed in the last
+* half second is part of it.
 *
 * @returns {Promise<void>}
 */
@@ -704,6 +705,34 @@ component_text_area.prototype.commit_typing = async function() {
 		await editor?.commit_typing?.()
 	}
 }//end commit_typing
+
+
+
+/**
+* TYPING_STARTED
+* The editor changed and has not handed the text over yet: unsaved from this moment
+* (commit_typing decides later whether the text really differs from the stored one).
+* @returns {void}
+*/
+component_text_area.prototype.typing_started = function() {
+
+	register_unsaved_instance(this)
+}//end typing_started
+
+
+
+/**
+* TYPING_ENDED
+* The editor ended with text it never handed over (its render was replaced): nothing is
+* left to save, unless an earlier edit is still pending.
+* @returns {void}
+*/
+component_text_area.prototype.typing_ended = function() {
+
+	if (!has_pending_edit(this)) {
+		deregister_unsaved_instance(this)
+	}
+}//end typing_ended
 
 
 

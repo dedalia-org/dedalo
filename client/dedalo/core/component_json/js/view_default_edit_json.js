@@ -6,7 +6,7 @@
 
 // imports
 	import {ui} from '../../common/js/ui.js'
-	import {dd_request_idle_callback, lazy_in_viewport, fade_in_on_reveal} from '../../common/js/events.js'
+	import {dd_request_idle_callback, lazy_in_viewport, fade_in_on_reveal, register_unsaved_instance} from '../../common/js/events.js'
 	import {handle_json_change, stored_json_value} from './component_json.js'
 	import {run_escape_ladder} from '../../component_common/js/component_common.js'
 
@@ -387,9 +387,8 @@ const get_content_value = (key, current_value, self) => {
 							],
 							onChange	: (updatedContent, previousContent, { contentErrors, patchResult }) => {
 								// debounced: parsing + cloning a large value on every keystroke lags typing
-								clearTimeout(self.change_timers[key])
-								// typed while active and deactivated (click-out) before the debounce
-								// fired: deactivate found no change to save, so save it here, as it would have
+								// typed while active and handed over after the deactivation: deactivate
+								// found no change to save, so save it here, as it would have
 								const was_active = self.active===true
 								const apply_change = (content) => {
 									const changed = handle_json_change(self, content, key)
@@ -401,12 +400,18 @@ const get_content_value = (key, current_value, self) => {
 									}
 								}
 								// an emptied editor is a parse error, but it means "no value" (null)
-								if (updatedContent.text !== undefined && updatedContent.text.trim() === '') {
-									self.change_timers[key] = setTimeout(() => apply_change({ json : null }), CHANGE_DEBOUNCE_MS)
-								}
-								else if (typeof contentErrors === 'undefined') {
-									self.change_timers[key] = setTimeout(() => apply_change(updatedContent), CHANGE_DEBOUNCE_MS)
-								}
+								const emptied	= updatedContent.text !== undefined && updatedContent.text.trim() === ''
+								const valid		= typeof contentErrors === 'undefined'
+								// unsaved from the first key, and while the text does not parse:
+								// only the editor holds it. set_changed_data settles the entry
+								register_unsaved_instance(self)
+								self.hold_change(
+									key,
+									emptied || valid
+										? () => apply_change(emptied ? { json : null } : updatedContent)
+										: null,
+									CHANGE_DEBOUNCE_MS
+								)
 							}
 						}
 					});

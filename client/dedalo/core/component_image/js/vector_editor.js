@@ -114,6 +114,8 @@ export const vector_editor = function() {
 	this._sent_mark				= null
 	// counts the changes the canvas history does not record (layer names, colours, visibility)
 	this._layer_edits			= 0
+	// the newest command of the canvas history when it last changed (show_drawn_layer)
+	this._last_command			= undefined
 	this.shortcuts = [
 		// Shortcuts not associated with buttons
 		{ key: ['meta+z/ctrl+z', true], fn: () => { this.undo() } },
@@ -388,8 +390,36 @@ vector_editor.prototype.changed_handler = function() {
 	// drop the transient opacity changes the library records before inserting a
 	// new shape, so one draw is one undo
 	this.compact_history()
+	this.show_drawn_layer()
 	this.update_unsaved_mark()
 }//end changed_handler
+
+
+
+/**
+* SHOW_DRAWN_LAYER
+* A draw mark puts its layer on screen even when it is stored hidden (activate_layer), and
+* looking at it changes nothing. Drawing on it does: a layer that was drawn on is stored
+* visible, or the new shape would be saved hidden. An undo or redo draws nothing.
+* @returns {void}
+*/
+vector_editor.prototype.show_drawn_layer = function() {
+
+	const undoMgr	= this.stage.undoMgr
+	const steps		= undoMgr.undoStack.length
+	const drawn		= undoMgr.undoStackPointer===steps && this._last_command!==undoMgr.undoStack[steps - 1]
+	this._last_command = undoMgr.undoStack[steps - 1]
+
+	const layer	= this.active_layer
+	if (!drawn || layer?.visible!==false || layer.layer_id===0) {
+		return
+	}
+	if (this.stage.getCurrentDrawing().getLayerOpacity(canvas_layer_name(layer)) > 0) {
+		layer.visible = true
+		this._layer_edits++
+		this.refresh_layer_selector(this.component)
+	}
+}//end show_drawn_layer
 
 
 

@@ -522,6 +522,35 @@ describe('CLIENT_ACTION_OUTCOME', function () {
 			}
 		});
 
+		it('a registry record is not offered an emptying the server refuses (RDA-1426)', async () => {
+			for (const [tipo, buttons] of [
+				['test3', 2],
+				['hierarchy1', 1],
+				['ontology35', 1],
+			]) {
+				const modal = await render_common_section.render_delete_record_dialog({
+					section: {
+						label: 'zz',
+						section_tipo: tipo,
+						get_total: async () => 3, // batch mode: the list's Delete button
+						ar_instances: [],
+						events_tokens: [],
+						delete_section: async () => true,
+					},
+					section_id: null,
+					section_tipo: tipo,
+					sqo: {},
+				});
+				try {
+					assert.lengthOf([...modal.querySelectorAll('button.remove')], buttons, tipo);
+					assert.isOk(modal.querySelector('button.danger.remove'), `${tipo}: the record delete stays`);
+					assert.lengthOf([...modal.querySelectorAll('.published_copy_note')], buttons, tipo);
+				} finally {
+					modal.remove();
+				}
+			}
+		});
+
 		it('the thesaurus dialog states it too, and the request carries no choice (RDA-887)', async () => {
 			const self = Object.create(ts_object.prototype);
 			Object.assign(self, {

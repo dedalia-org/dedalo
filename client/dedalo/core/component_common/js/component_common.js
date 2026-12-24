@@ -1066,7 +1066,6 @@ const run_save = async function(self, new_changed_data, own) {
 
 				// data_manager API request
 					const api_response = await data_manager.request({
-						use_worker		: false,
 						body			: rqo,
 						// this door asks for the password itself (recover_save_error): a page
 						// toast beside that dialog would say it twice. ONLY here: any other
@@ -3529,6 +3528,7 @@ component_common.prototype.set_changed_data = function(changed_data_item) {
 * proceeds.
 *
 * Two-phase approach:
+*  0. Every live editor hands over the text it still debounces (commit_typing).
 *  1. If window.unsaved_data === true, call save_unsaved_components() to auto-save
 *     any component instances that still carry non-empty changed_data. This handles
 *     the common text-area debounce window (500 ms delay before the component marks
@@ -3567,6 +3567,12 @@ export const check_unsaved_data = async function(options={}) {
 	// options
 		const confirm_msg = options.confirm_msg ||
 							(get_label.discard_changes || 'Discard unsaved changes?')
+
+	// text typed in the last half second and not handed over yet (component_text_area,
+	// component_json) counts as unsaved: it is handed over before the flag is read
+		for (const instance of get_all_instances()) {
+			await instance.commit_typing?.()
+		}
 
 	// unsaved_data case
 	// Checks for unsaved components usually happens in component_text_area editions

@@ -298,10 +298,10 @@ the *exported?* column marks ES-module exports usable by other files.
 
 | method | exported? | purpose |
 | --- | --- | --- |
-| `navigate(user_navigation_options)` | (module-private) | Menu navigation: unsaved-data check, destroy outgoing element (keep `menu`), refresh into new source, push history, clear locks. Guarded by `navigation_in_progress`. |
+| `navigate(user_navigation_options)` | (module-private) | Menu navigation: unsaved-data check, destroy outgoing element (keep `menu`), refresh into new source, push history, clear locks. Guarded by `navigation_in_progress`. A **Back** or **Forward** that is refused (unsaved data kept) writes the entry of the view on screen again. The entry of the page load gets the same state as every pushed one, and the section adds its search and position once read. |
 | `page.prototype.restore_section_selection(section_tipo)` | (prototype) | Re-activate the last selected component for a section, from local-DB `last_section_selection_*`. |
 | `page.prototype.set_document_title(title)` | (prototype) | Set `document.title` (called by section/area). |
-| `page.prototype.delete_cache()` | (prototype) | Remove `page_cache_*` local-DB entries (fired on `quit` / `change_lang`). |
+| `page.prototype.delete_cache()` | (prototype) | Remove `page_cache_*` local-DB entries (fired on `quit` / `change_lang`). On `quit` also the stored list positions and page sizes, which name no user. |
 
 ### render layer (`render_page.js`)
 

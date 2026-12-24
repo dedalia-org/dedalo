@@ -45,6 +45,7 @@ export const paginator = function() {
 	this.mode				= null
 	this.events_tokens		= null
 	this.node				= null
+	this.end_turn			= null // {Function|null} unlocks the strip of a page turn in course (paginate)
 
 	this.caller				= null
 
@@ -543,9 +544,10 @@ const smooth_page_swap = function(node, height_from) {
 * - Publishes the 'paginator_goto_<id>' event with the new offset; the owning
 *   section subscribes to this event via event_manager and calls update_pagination().
 * - Adds a 'loading' CSS class to self.node immediately for visual feedback, then
-*   subscribes a one-time handler to 'render_<caller.id>' that removes it.
-* - (!) The 'render_<self.id>' subscription at the end of this method is intentionally
-*   NOT added to events_tokens and therefore will NOT be cleaned up by destroy().
+*   subscribes one-time handlers to 'render_<caller.id>' and 'render_<self.id>' that remove it.
+* - Sets `self.end_turn`: the owner calls it when it REFUSES the turn (unsaved data kept),
+*   where no render ever comes and the strip would stay locked (RDA-1213).
+* - (!) The 'render_<self.id>' subscription is intentionally NOT added to events_tokens.
 *
 * @param {number} offset - Zero-based absolute record offset to navigate to.
 * @returns {Promise<boolean>} true when the navigation event was dispatched,
@@ -601,21 +603,25 @@ paginator.prototype.paginate = async function(offset) {
 
 	// paginator content data update
 		// Note that caller refresh the paginator too, adding loading class feels more responsive for user
+		self.end_turn?.() // a turn still waiting for its render: this one replaces it
 		self.node.classList.add('loading')
 
-		const render_handler = () => {
-			self.node.classList.remove('loading')
+		// ONE-SHOT: a repeating listener would replay the stale `height_from`
+		// on every later render of the caller (a save, a mode change).
+		const caller_token = event_manager.subscribe_once('render_'+self.caller.id, () => {
+			self.end_turn?.()
+			smooth_page_swap(height_node, height_from)
+		})
+		// (!) not in events_tokens: the 'loading' class goes after a destroy too
+		const own_token = event_manager.subscribe_once('render_'+self.id, () => self.end_turn?.())
+		self.events_tokens.push(caller_token)
+
+		self.end_turn = () => {
+			self.end_turn = null
+			event_manager.unsubscribe(caller_token)
+			event_manager.unsubscribe(own_token)
+			self.node?.classList.remove('loading')
 		}
-		self.events_tokens.push(
-			// ONE-SHOT: a repeating listener would replay the stale `height_from`
-			// on every later render of the caller (a save, a mode change).
-			event_manager.subscribe_once('render_'+self.caller.id, () => {
-				render_handler()
-				smooth_page_swap(height_node, height_from)
-			})
-		)
-		// on destroy, remove loading class to the node	(! do not include this subscription into events_tokens)
-		event_manager.subscribe('render_'+self.id, render_handler)
 
 
 	return true

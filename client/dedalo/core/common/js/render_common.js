@@ -142,8 +142,13 @@ export const render_components_list = function(options) {
 			case element.model==='section': {
 				// section title bar
 				// a chooser level is named by its CHOICE (a group spans several sections,
-				// the representative section's own label would name only one of them)
-				section_label = (current_choice && current_choice.label) || element.label || element.tipo
+				// the representative section's own label would name only one of them).
+				// A choice the server did not name carries its tipo as label
+				// (get_target_choices without groups): the section's own label is better
+				const choice_label = current_choice && current_choice.label!==current_choice.section_tipo
+					? current_choice.label
+					: null
+				section_label = choice_label || element.label || element.tipo
 				// Full navigation path (ancestors + this level). A drilled level REPLACES its
 				// parents on a phone, so this path is the user's only context there.
 				ar_path_labels = ar_section_path.concat([section_label])

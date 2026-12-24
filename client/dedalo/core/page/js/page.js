@@ -41,7 +41,14 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {get_instance,get_all_instances} from '../../common/js/instances.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
-	import {common, push_browser_history, set_environment} from '../../common/js/common.js'
+	import {
+		adopt_history_entry,
+		common,
+		keep_shown_entry,
+		push_browser_history,
+		replace_browser_history,
+		set_environment
+	} from '../../common/js/common.js'
 	import {create_scope, has_ended, instance_scope} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {
@@ -497,7 +504,6 @@ export const lock_activation_handler = function(self) {
 					return // a newer activation (or a blur) before the idle tick: no lock asked
 				}
 				data_manager.request({
-					use_worker	: true,
 					body		: {
 						dd_api			: 'dd_utils_api',
 						action			: 'update_lock_components_state',
@@ -543,7 +549,6 @@ export const lock_release_handler = function(component_instance) {
 				return
 			}
 			data_manager.request({
-				use_worker	: true,
 				body		: {
 					dd_api			: 'dd_utils_api',
 					action			: 'update_lock_components_state',
@@ -628,7 +633,6 @@ export const send_lock_heartbeat = function(self) {
 	}
 
 	return data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_utils_api',
 			action			: 'update_lock_components_state',
@@ -672,7 +676,6 @@ export const on_lock_answer = function(component_instance, activation, api_respo
 
 		// clean previous locks of current user in current section
 			data_manager.request({
-				use_worker	: true,
 				body		: {
 					dd_api			: 'dd_utils_api',
 					action			: 'update_lock_components_state',
@@ -714,7 +717,6 @@ export const on_lock_answer = function(component_instance, activation, api_respo
 						return
 					}
 					data_manager.request({
-						use_worker	: true,
 						body		: {
 							dd_api			: 'dd_utils_api',
 							action			: 'get_lock_status',
@@ -1004,6 +1006,7 @@ page.prototype.build = async function(autoload=false) {
 				// set context and data to current instance
 				self.context	= start_data.context
 				self.data		= {}
+				stamp_first_entry(self.context)
 			}
 		}//end if (autoload===true)
 
@@ -1030,6 +1033,28 @@ page.prototype.build = async function(autoload=false) {
 
 	return true
 }//end build
+
+
+
+/**
+* STAMP_FIRST_ENTRY
+* Give the history entry of the page load the state every later navigation writes, or Back
+* to it changes the address bar and leaves the other view on screen (RDA-1266). A reloaded
+* entry keeps the state it has. The section adds its sqo once read (section.js).
+* @param {Array<Object>} context - page context from `start`
+* @returns {void}
+*/
+const stamp_first_entry = function(context) {
+
+	const source = context.find(el => el.model!=='menu')
+	if (page_globals.is_logged!==true || !source || history.state?.user_navigation_options) {
+		adopt_history_entry()
+		return
+	}
+	replace_browser_history({
+		user_navigation_options : {source: source, sqo: null, event_in_history: false}
+	}, location.href)
+}//end stamp_first_entry
 
 
 
@@ -1083,6 +1108,7 @@ const navigate = async function(user_navigation_options) {
 		})
 		if (!result) {
 			// user selects 'cancel' in dialog confirm. Stop navigation
+			keep_shown_entry()
 			return false
 		}
 
@@ -1095,9 +1121,13 @@ const navigate = async function(user_navigation_options) {
 	// navigation lock
 		if (self.navigation_in_progress) {
 			console.warn('Navigation already in progress. Ignored call:', user_navigation_options);
+			keep_shown_entry()
 			return false
 		}
 		self.navigation_in_progress = true
+		if (event_in_history) {
+			adopt_history_entry() // Back or Forward accepted: the old view goes now
+		}
 
 	// page error. A NEW page element is being loaded: the previous element's
 	// page-level failure is no longer the page's state. Left set, every render
@@ -1265,7 +1295,6 @@ const navigate = async function(user_navigation_options) {
 			dd_request_idle_callback(
 				() => {
 					data_manager.request({
-						use_worker	: true,
 						body		: {
 							dd_api			: 'dd_utils_api',
 							action			: 'update_lock_components_state',
@@ -1403,6 +1432,139 @@ export const send_lock_release_beacon = function(options) {
 
 
 /**
+* TURN_SECTION_PAGE
+* Shift+Left / Shift+Right: the previous or next page of the page's own section.
+* @param {Object} self - page instance
+* @param {string} key - 'ArrowLeft' | 'ArrowRight'
+* @returns {void}
+*/
+const turn_section_page = function(self, key) {
+
+	const paginator = self.ar_instances?.find(el => el.model==='section')?.paginator
+	if (!paginator) {
+		return
+	}
+	if (key==='ArrowLeft') {
+		paginator.navigate_to_previous_page()
+	}else{
+		paginator.navigate_to_next_page()
+	}
+}//end turn_section_page
+
+
+
+/**
+* KEY_TARGET
+* The node a key was pressed in, a shadow tree included (evt.target names only its host).
+* @param {KeyboardEvent} evt
+* @returns {EventTarget|null}
+*/
+const key_target = (evt) => evt.composedPath?.()[0] ?? evt.target ?? null
+
+
+
+/**
+* IS_EDITABLE_TARGET
+* The key was pressed in a control that takes keys itself: a page shortcut on an arrow or a
+* letter would act on the record while the user selects or formats text (RDA-1109, RDA-1186).
+* @param {KeyboardEvent} evt
+* @returns {boolean}
+*/
+const is_editable_target = function(evt) {
+
+	const node = key_target(evt)
+
+	return ['INPUT', 'TEXTAREA', 'SELECT'].includes(node?.nodeName) || node?.isContentEditable===true
+}//end is_editable_target
+
+
+
+/**
+* OWNS_ENTER
+* Enter already did something where it was pressed, so the page's own Enter (search, open or
+* close the search panel) must not follow: a listener handled it, or the node is a control
+* with its own activation. The one-line boxes of the search panel are the exception: Enter
+* there is how the search runs (RDA-1413, RDA-1450).
+* @param {KeyboardEvent} evt
+* @param {HTMLElement|null} [search_node] - the open list's search panel
+* @returns {boolean}
+*/
+const owns_enter = function(evt, search_node) {
+
+	const node = key_target(evt)
+	if (evt.defaultPrevented || node?.isContentEditable===true) {
+		return true
+	}
+	if (['INPUT', 'SELECT'].includes(node?.nodeName)) {
+		return !search_node?.contains(node)
+	}
+
+	return !!node?.closest?.('button, a[href], textarea, summary, [role="button"]')
+}//end owns_enter
+
+
+
+/**
+* ENTER_IS_TAKEN
+* Whether the page's Enter shortcut must stay out: the key belongs to the control it was
+* pressed in, to a modal, to the paginator's page box or to the active component.
+* @param {KeyboardEvent} evt
+* @param {Object|undefined} list - the instance with a search panel
+* @returns {boolean}
+*/
+const enter_is_taken = function(evt, list) {
+
+	if (owns_enter(evt, list?.filter?.node)) {
+		return true
+	}
+	// parent recursive check on document.activeElement: inside a modal, or the paginator box
+	const focused = document.activeElement
+	if (focused && (find_up_node(focused, 'DD-MODAL') || focused.classList.contains('input_go_to_page'))) {
+		return true
+	}
+	// active component case. A stale one (destroyed, or its node removed,
+	// e.g. a closed tree term editor) must not swallow Enter
+	const component = page_globals.component_active
+
+	return !!component && component.mode!=='search'
+		&& component.status!=='destroyed' && component.node?.isConnected!==false
+}//end enter_is_taken
+
+
+
+/**
+* RUN_PAGE_ENTER
+* Enter on a list: run the open search panel's search, and open or close the panel.
+* @param {Object} self - page instance
+* @param {KeyboardEvent} evt
+* @returns {void}
+*/
+const run_page_enter = function(self, evt) {
+
+	// search with current section/area_thesaurus/area_graph/area_ontology filter
+	const with_filter_models	= ['section','area_thesaurus','area_graph','area_ontology']
+	const list					= self.ar_instances?.find(el => with_filter_models.includes(el.model))
+	if (enter_is_taken(evt, list) || !list?.filter || list.mode!=='list') {
+		return
+	}
+	if (list.filter.search_panel_is_open===true) {
+		// always blur active component to force set dato (!)
+		document.activeElement.blur()
+
+		dd_request_idle_callback(
+			() => {
+				// exec search
+				list.filter.exec_search()
+			}
+		)
+	}
+	// toggle filter search container
+	event_manager.publish('toggle_search_panel_' + list.id)
+}//end run_page_enter
+
+
+
+/**
 * ADD_EVENTS
 * Attaches the global window- and document-level event listeners for the page shell.
 * Handlers are stored as named properties (e.g. `self.popstate_handler`) so that
@@ -1429,10 +1591,13 @@ export const send_lock_release_beacon = function(options) {
 *                              Shift+Left  → paginator previous page
 *                              Shift+Right → paginator next page
 *                              Ctrl+I      → toggle inspector panel
+*                                            (all three: not while the key goes to an
+*                                            input, a select or an editable text)
 *                              ⌘K / Ctrl+K → command palette (sections + current
 *                                            section tools; common/js/command_palette.js)
 *                              Enter       → execute section search or open search panel
-*                                            (blocked inside modals and paginator inputs)
+*                                            (blocked inside modals, paginator inputs and
+*                                            any control that uses Enter itself)
 *   document 'mousedown'   — Calls `deactivate_components()` to blur the active component
 *                            when the user clicks outside it.
 *
@@ -1461,6 +1626,7 @@ page.prototype.add_events = function() {
 				// publish the event normally as usual
 				event_manager.publish('user_navigation', new_user_navigation_options)
 			}
+			// no state: an in-page '#' link. Every entry of a view has one (stamp_first_entry)
 		}
 		window.addEventListener('popstate', self.popstate_handler)
 
@@ -1563,24 +1729,11 @@ page.prototype.add_events = function() {
 					break;
 				}
 
-				case 'ArrowLeft': {
-					if (evt.shiftKey) {
-						// paginator left arrow <
-						const section_prev = self.ar_instances.find(el => el.model==='section')
-						if (section_prev && section_prev.paginator) {
-							section_prev.paginator.navigate_to_previous_page()
-						}
-					}
-					break;
-				}
-
+				case 'ArrowLeft':
 				case 'ArrowRight': {
-					if (evt.shiftKey) {
-						// paginator right arrow >
-						const section_next = self.ar_instances.find(el => el.model==='section')
-						if (section_next && section_next.paginator) {
-							section_next.paginator.navigate_to_next_page()
-						}
+					// paginator arrows < >
+					if (evt.shiftKey && !is_editable_target(evt)) {
+						turn_section_page(self, evt.key)
 					}
 					break;
 				}
@@ -1596,7 +1749,7 @@ page.prototype.add_events = function() {
 				}
 
 				case 'i': {
-					if (evt.ctrlKey) {
+					if (evt.ctrlKey && !is_editable_target(evt)) {
 						// inspector toggle
 						ui.toggle_inspector()
 					}
@@ -1604,48 +1757,7 @@ page.prototype.add_events = function() {
 				}
 
 				case 'Enter': {
-					// parent recursive check on document.activeElement
-					if (document.activeElement) {
-						// find_up_node returns node|null
-						const top_node = find_up_node(
-							document.activeElement, // DOM node selected
-							'DD-MODAL' // only capital letters
-						)
-						// we are inside modal. Stop actions
-						if (top_node) {
-							return
-						}
-						// when the event is fired by paginator stop it
-						if(document.activeElement.classList.contains('input_go_to_page')){
-							return
-						}
-					}
-					// active component case. A stale one (destroyed, or its node removed,
-				// e.g. a closed tree term editor) must not swallow Enter
-					const component_active = page_globals.component_active
-					if (component_active && component_active.mode!=='search'
-						&& component_active.status!=='destroyed' && component_active.node?.isConnected!==false) {
-						// stop here if a component is active
-						return
-					}
-					// search with current section/area_thesaurus/area_graph/area_ontology filter
-					const with_filter_models	= ['section','area_thesaurus','area_graph','area_ontology']
-					const with_filter_instance	= self.ar_instances.find(el => with_filter_models.includes(el.model))
-					if (with_filter_instance && with_filter_instance.filter && with_filter_instance.mode==='list') {
-						if (with_filter_instance.filter.search_panel_is_open===true) {
-							// always blur active component to force set dato (!)
-							document.activeElement.blur()
-
-							dd_request_idle_callback(
-								() => {
-									// exec search
-									with_filter_instance.filter.exec_search()
-								}
-							)
-						}
-						// toggle filter search container
-						event_manager.publish('toggle_search_panel_' + with_filter_instance.id)
-					}
+					run_page_enter(self, evt)
 					break;
 				}
 
@@ -1750,6 +1862,12 @@ export const instantiate_page_element = async function(self, source) {
 		// request_config
 			if (request_config) {
 				instance_options.request_config = request_config
+			}
+
+		// asked_section_id. A record is opened by its position in the list; its id says
+		// whether that position still holds it (section.js correct_position)
+			if (model==='section' && mode==='edit') {
+				instance_options.asked_section_id = section_id ?? source.section_id_selected ?? null
 			}
 
 		// view
@@ -1964,7 +2082,8 @@ const dd_garbage_collector = function () {
 *
 * @param {object} [options]
 * @param {boolean} [options.logout] - true from `quit` only: also purges the
-*   assistant threads, synchronously, before the first await
+*   assistant threads, synchronously, before the first await, and the stored
+*   list positions
 * @returns {Promise<void>}
 */
 page.prototype.delete_cache = async function (options = {}) {
@@ -2006,6 +2125,12 @@ page.prototype.delete_cache = async function (options = {}) {
 	// key now carries the principal (tool_transcription.js::partial_id), which
 	// stops the OFFER; this stops the DATA outliving the session at all.
 	await data_manager.delete_local_db_data_by_prefix('status', 'transcription_partial_')
+
+	// The stored list positions and page sizes name no user: the next one would open a
+	// section on this one's page (RDA-1318). LOGOUT ONLY: a language change keeps them.
+	if (options.logout === true) {
+		await data_manager.delete_local_db_data_by_prefix('pagination', '')
+	}
 }//end delete_cache
 
 

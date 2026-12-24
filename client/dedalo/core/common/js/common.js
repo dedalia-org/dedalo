@@ -4086,6 +4086,7 @@ export const push_browser_history = function(options) {
 			title, // string unused (only Safari)
 			url // string url optional
 		)
+		adopt_history_entry()
 		if(SHOW_DEBUG===true) {
 			console.log("[common.push_browser_history] -> navigation history state push:", state, title, url);
 		}
@@ -4093,6 +4094,56 @@ export const push_browser_history = function(options) {
 
 	return true
 }//end push_browser_history
+
+
+
+/**
+* SHOWN_ENTRY
+* The browser history entry of the view on screen, {state, url}. Back and Forward move the
+* address bar BEFORE the page agrees to leave; this is what it goes back to when it does not.
+*/
+let shown_entry = null
+
+
+
+/**
+* ADOPT_HISTORY_ENTRY
+* The current history entry is the one of the view on screen.
+* @returns {void}
+*/
+export const adopt_history_entry = function() {
+	shown_entry = {state: history.state, url: location.href}
+}//end adopt_history_entry
+
+
+
+/**
+* REPLACE_BROWSER_HISTORY
+* Rewrite the current entry in place (no new entry): its state, its URL or both.
+* @param {Object|null} state
+* @param {string} url
+* @returns {void}
+*/
+export const replace_browser_history = function(state, url) {
+	history.replaceState(state, '', url)
+	adopt_history_entry()
+}//end replace_browser_history
+
+
+
+/**
+* KEEP_SHOWN_ENTRY
+* A Back or Forward the page refused (unsaved data kept, another navigation running): the
+* browser moved already, so the entry of the view still on screen is written again on top.
+* @returns {void}
+*/
+export const keep_shown_entry = function() {
+	if (!shown_entry || (history.state===shown_entry.state && location.href===shown_entry.url)) {
+		return // nothing moved
+	}
+	history.pushState(shown_entry.state, '', shown_entry.url)
+	adopt_history_entry()
+}//end keep_shown_entry
 
 
 

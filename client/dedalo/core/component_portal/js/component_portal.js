@@ -2409,6 +2409,7 @@ component_portal.prototype.navigate = async function(options) {
 	// owner row lock, before the first mutation (the callback)
 		const release_rows = await lock_rows(self)
 		if (!release_rows) {
+			self.paginator?.end_turn?.() // no render comes to unlock the strip
 			return false
 		}
 		try {
@@ -2455,6 +2456,7 @@ const navigate_locked = async function(self, options) {
 
 		if (!container) {
 			console.error('Error on navigate: container not found. self.node:', self.node);
+			self.paginator?.end_turn?.()
 			return false
 		}
 

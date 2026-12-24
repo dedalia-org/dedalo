@@ -66,6 +66,7 @@ export const component_json = function(){
 
 	this.editors			= []
 	this.change_timers		= {} // pending debounced onChange per editor key
+	this.held_changes		= {} // what each of those timers will hand over (hold_change)
 
 	// save_on_deactivate. Like every component, a pending (parse-valid) edit is
 	// saved when the component is deactivated. With false it was skipped on
@@ -323,7 +324,49 @@ component_json.prototype.set_value = async function(value, key=0) {
 component_json.prototype.cancel_pending_changes = function() {
 	for (const key in this.change_timers) clearTimeout(this.change_timers[key])
 	this.change_timers = {}
+	this.held_changes = {}
 }//end cancel_pending_changes
+
+
+
+/**
+* HOLD_CHANGE
+* Debounce one editor's change: the newest replaces the one waiting.
+* @param {number} key - editor key
+* @param {Function|null} hand_over - hands the edit to the component; null: nothing to hand over
+* @param {number} wait - ms
+* @returns {void}
+*/
+component_json.prototype.hold_change = function(key, hand_over, wait) {
+
+	clearTimeout(this.change_timers[key])
+	delete this.held_changes[key]
+	if (!hand_over) {
+		return
+	}
+	this.held_changes[key]	= hand_over
+	this.change_timers[key]	= setTimeout(() => {
+		delete this.held_changes[key]
+		hand_over()
+	}, wait)
+}//end hold_change
+
+
+
+/**
+* COMMIT_TYPING
+* Hand over NOW the changes still waiting for their timer: every door that asks whether
+* there is something to save calls it (see component_text_area commit_typing).
+* @returns {Promise<void>}
+*/
+component_json.prototype.commit_typing = async function() {
+
+	const waiting = Object.values(this.held_changes)
+	this.cancel_pending_changes()
+	for (const hand_over of waiting) {
+		hand_over()
+	}
+}//end commit_typing
 
 
 

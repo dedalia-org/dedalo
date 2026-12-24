@@ -188,7 +188,7 @@ describe('FIELDS_TARGET_CHOOSER : the drilled level offers every target', () => 
 				'.target_list_container .section_bar_section_name',
 				'Immovables',
 			);
-			assert.ok(name, 'the plain level name renders');
+			assert.equal(name?.textContent, 'Immovables', 'the section is named, never by its tipo');
 			assert.equal(target_div.querySelector('select.section_chooser'), null);
 		} finally {
 			target_div.remove();

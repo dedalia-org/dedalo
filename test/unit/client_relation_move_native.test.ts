@@ -115,7 +115,16 @@
  * functions, which is why it is decidable — and mutation-proved — at this seam.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { plugin } from 'bun';
@@ -1294,6 +1303,26 @@ else {
 			expect(vector.shown()).toEqual([1, 1, 1]);
 		});
 
+		test('RDA-1448: what is drawn on a layer stored hidden that a draw mark shows is saved visible; a look changes nothing', async () => {
+			const vector = await make([
+				{ layer_id: 0, visible: true },
+				{ layer_id: 1, visible: false },
+				{ layer_id: 2, visible: true },
+			]);
+			vector.editor.activate_layer(1, vector.component);
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:0 layer_2:1');
+			vector.run('insert', 'rect');
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:1 layer_2:1');
+			// hidden again by its eye: a drawing on another layer leaves it so
+			vector.editor.toggle_layer(vector.component, vector.stored[1]);
+			vector.run('insert', 'rect');
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:0 layer_2:1');
+		});
+
 		test('RDA-1447: clicking a shape is not a step of the undo history; a colour the user picks is', async () => {
 			const { editor, component } = await make([{ layer_id: 0, visible: true }]);
 			const { get_unsaved_instances } = await import(join(CORE, 'common/js/events.js'));
@@ -1729,6 +1758,662 @@ else {
 				data_manager.delete_local_db_data = real_delete;
 				Object.assign(globals, saved);
 			}
+		});
+	});
+
+	// THE PAGE AND ITS OWN SECTION: keys, browser history, and which record a position opens.
+	describe('page navigation', () => {
+		// biome-ignore lint/suspicious/noExplicitAny: untyped client modules
+		type Any = any;
+		const core = join(CLIENT_ROOT, 'dedalo/core');
+		const HERE = 'https://zz.test/dedalo/core/page/';
+		const TIPO = 'zzrelmv1';
+		let page_module: Any;
+		let section_module: Any;
+		let data_manager: Any;
+		let saved: Record<string, unknown> = {};
+		let real: Record<string, unknown> = {};
+		let store: Map<string, Any>;
+		let browser: Any;
+		let answer: (body: Any) => unknown;
+		const DOORS = ['request', 'get_local_db_data', 'set_local_db_data', 'delete_local_db_data'];
+		const NAMES = [
+			'document',
+			'page_globals',
+			'history',
+			'location',
+			'addEventListener',
+			'fetch',
+			'confirm',
+			'unsaved_data',
+			'setInterval',
+			'requestIdleCallback',
+			'DEDALO_ENVIRONMENT',
+			'DEDALO_LOCK_COMPONENTS',
+			'dd_page',
+		];
+
+		/** the browser's own rules: Back moves the address first, then tells the page */
+		const make_browser = (search: string) => {
+			const entries: Any[] = [{ state: null, url: `${HERE}${search}` }];
+			let at = 0;
+			const listeners: Record<string, (event: Any) => void> = {};
+			const resolve_url = (url: string) => new URL(url, entries[at].url).href;
+			return {
+				entries,
+				listeners,
+				history: {
+					get state() {
+						return entries[at].state;
+					},
+					pushState(state: unknown, _title: string, url: string) {
+						const entry = { state: structuredClone(state), url: resolve_url(url) };
+						entries.splice(at + 1, entries.length, entry);
+						at += 1;
+					},
+					replaceState(state: unknown, _title: string, url: string) {
+						entries[at] = { state: structuredClone(state), url: resolve_url(url) };
+					},
+				},
+				location: {
+					get href() {
+						return entries[at].url;
+					},
+					get search() {
+						return new URL(entries[at].url).search;
+					},
+				},
+				back() {
+					at -= 1;
+					listeners.popstate?.({ state: entries[at].state });
+				},
+			};
+		};
+
+		beforeEach(async () => {
+			page_module = await import(join(core, 'page/js/page.js'));
+			section_module = await import(join(core, 'section/js/section.js'));
+			({ data_manager } = await import(join(core, 'common/js/data_manager.js')));
+			saved = Object.fromEntries(NAMES.map((name) => [name, globals[name]]));
+			real = Object.fromEntries(DOORS.map((name) => [name, data_manager[name]]));
+			browser = make_browser(`?tipo=${TIPO}&mode=list`);
+			store = new Map();
+			const node = () => ({
+				classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+				style: { setProperty() {} },
+				dataset: {},
+				setAttribute() {},
+				appendChild() {},
+				append() {},
+				addEventListener() {},
+				querySelector: () => null,
+			});
+			Object.assign(globals, {
+				document: {
+					title: '',
+					body: node(),
+					head: node(),
+					documentElement: node(),
+					activeElement: null,
+					createElement: node,
+					querySelector: () => null,
+					getElementById: () => node(),
+					addEventListener: (type: string, fn: (event: Any) => void) => {
+						browser.listeners[type] = fn;
+					},
+				},
+				addEventListener: (type: string, fn: (event: Any) => void) => {
+					browser.listeners[type] = fn;
+				},
+				page_globals: { is_logged: true, user_id: 1, stream_readers: [] },
+				history: browser.history,
+				fetch: async () => new Response('{}'),
+				unsaved_data: false,
+				setInterval: () => 0,
+				requestIdleCallback: (run: () => void) => setTimeout(run, 0),
+				DEDALO_ENVIRONMENT: true,
+				DEDALO_LOCK_COMPONENTS: false,
+			});
+			Object.defineProperty(globals, 'location', { value: browser.location, configurable: true });
+			data_manager.request = async ({ body }: Any) => answer(structuredClone(body));
+			data_manager.get_local_db_data = async (id: string) => store.get(id);
+			data_manager.set_local_db_data = async (row: Any) => {
+				store.set(row.id, structuredClone(row));
+			};
+		});
+		afterEach(() => {
+			Object.assign(data_manager, real);
+			Object.defineProperty(globals, 'location', {
+				value: saved.location,
+				configurable: true,
+				writable: true,
+			});
+			for (const name of NAMES.filter((el) => el !== 'location')) {
+				if (saved[name] === undefined) Reflect.deleteProperty(globals, name);
+				else globals[name] = saved[name];
+			}
+		});
+
+		test('RDA-1109, 1186, 1413, 1450: a key pressed in a control is not a page shortcut', async () => {
+			const turned: string[] = [];
+			const toggled: unknown[] = [];
+			const panel = {
+				model: 'section',
+				id: 'zz_list',
+				mode: 'list',
+				paginator: {
+					navigate_to_next_page: () => turned.push('next'),
+					navigate_to_previous_page: () => turned.push('previous'),
+				},
+				filter: { node: { contains: (el: Any) => el.in_panel === true } },
+			};
+			page_module.page.prototype.add_events.call({ ar_instances: [panel] });
+			const token = event_manager.subscribe('toggle_search_panel_zz_list', (el) =>
+				toggled.push(el),
+			);
+			/** `nodeName` pressed: the page listens at the document, a shadow tree included */
+			const press = (key: string, target: Any = {}, event: Any = {}) => {
+				turned.length = toggled.length = 0;
+				const el = { closest: () => null, ...target };
+				browser.listeners.keydown({
+					key,
+					target: { nodeName: 'DIV' },
+					composedPath: () => [el],
+					...event,
+				});
+				return [...turned, ...toggled.map(() => 'panel')];
+			};
+			const shift = { shiftKey: true };
+			const editable = [
+				{ nodeName: 'INPUT' },
+				{ nodeName: 'TEXTAREA' },
+				{ nodeName: 'SELECT' },
+				{ nodeName: 'DIV', isContentEditable: true },
+			];
+			const button = { nodeName: 'SPAN', closest: (query: string) => /button/.test(query) };
+			try {
+				expect(press('ArrowRight', { nodeName: 'BODY' }, shift)).toEqual(['next']);
+				expect(press('ArrowLeft', { nodeName: 'BODY' }, shift)).toEqual(['previous']);
+				expect(press('ArrowRight', { nodeName: 'BODY' })).toEqual([]);
+				expect(press('Enter', { nodeName: 'BODY' })).toEqual(['panel']);
+				expect(press('Enter', { nodeName: 'INPUT', in_panel: true })).toEqual(['panel']);
+				for (const target of editable) {
+					expect(press('ArrowRight', target, shift)).toEqual([]);
+					expect(press('ArrowLeft', target, shift)).toEqual([]);
+				}
+				for (const target of [button, { nodeName: 'INPUT' }, editable[3]]) {
+					expect(press('Enter', target)).toEqual([]);
+				}
+				expect(press('Enter', { nodeName: 'BODY' }, { defaultPrevented: true })).toEqual([]);
+			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
+		test('RDA-1266: Back to the first page opens it; a refused Back leaves the address on the view shown', async () => {
+			const first = { model: 'section', tipo: TIPO, mode: 'list', section_tipo: TIPO };
+			answer = ({ action }) => ({
+				ok: true,
+				data:
+					action === 'start' ? { context: [{ model: 'menu', tipo: 'zzrelmv23' }, first] } : null,
+				environment: { result: { page_globals: {} } },
+			});
+			const booted = new page_module.page();
+			await booted.init({ context: null, menu_data: null });
+			const opened: Any[] = [];
+			const token = event_manager.subscribe('user_navigation', (el) => opened.push(el));
+			try {
+				await booted.build(true);
+				const { push_browser_history } = await import(join(core, 'common/js/common.js'));
+				push_browser_history({ source: { ...first, mode: 'edit' }, sqo: null, url: '?id=7' });
+				const shown = browser.location.href;
+				// another navigation is running: the page stays where it is
+				booted.navigation_in_progress = true;
+				browser.back();
+				await Bun.sleep(5);
+				expect(opened.map((el) => el.source)).toEqual([first]);
+				expect(browser.location.href).toBe(shown);
+				expect(browser.history.state.user_navigation_options.source.mode).toBe('edit');
+				browser.back();
+				expect(browser.location.search).toBe(`?tipo=${TIPO}&mode=list`);
+			} finally {
+				event_manager.unsubscribe(token);
+				for (const el of booted.events_tokens) event_manager.unsubscribe(el);
+			}
+		});
+
+		/** a found set of `ids` behind the read, count and start doors */
+		const serve = (ids: () => number[], asked: Any[] = []) => {
+			answer = (body) => {
+				asked.push(body);
+				if (body.action === 'count') return { ok: true, data: { total: ids().length } };
+				if (body.action === 'start') {
+					const id = Number(body.options.search_obj.id);
+					const offset = ids().indexOf(id);
+					const placed = {
+						section_id_selected: id,
+						request_config: [{ api_engine: 'dedalo', type: 'main', sqo: { limit: 1, offset } }],
+					};
+					return {
+						ok: true,
+						data: {
+							context: [
+								{ model: 'section', tipo: TIPO, ...(offset < 0 ? { section_id: id } : placed) },
+							],
+						},
+					};
+				}
+				const { offset, limit, filter_by_locators: pins } = body.sqo;
+				const rows = pins?.length
+					? ids().filter((id) => id === Number(pins[0].section_id))
+					: ids().slice(offset ?? 0, (offset ?? 0) + (limit ?? 10));
+				return {
+					ok: true,
+					data: {
+						context: [
+							{ model: 'section', tipo: TIPO, mode: body.source.mode, sqo_session: body.sqo },
+						],
+						data: [
+							{
+								tipo: TIPO,
+								typo: 'sections',
+								entries: rows.map((section_id) => ({ section_tipo: TIPO, section_id })),
+							},
+						],
+					},
+				};
+			};
+			return asked;
+		};
+		const open_section = async (mode: string, sqo: Any, extra: Any = {}) => {
+			const self = new section_module.section();
+			await self.init({
+				model: 'section',
+				tipo: TIPO,
+				section_tipo: TIPO,
+				mode,
+				lang: 'lg-eng',
+				filter: false,
+				inspector: false,
+				paginator: false,
+				caller: { model: 'page', id: 'zz_page' },
+				request_config: [
+					{ api_engine: 'dedalo', type: 'main', sqo: { section_tipo: [TIPO], ...sqo } },
+				],
+				...extra,
+			});
+			await self.build(true);
+			for (const token of self.events_tokens) event_manager.unsubscribe(token);
+			return self;
+		};
+
+		test('RDA-1317: a record opened by its position is the record that was clicked', async () => {
+			let ids = [5, 99, 100, 101];
+			const asked = serve(() => ids);
+			const click = { limit: 1, offset: 2, filter: { $and: [{ q: 'x', path: [] }] } };
+			const open = () => open_section('edit', click, { asked_section_id: 100 });
+			expect((await open()).section_id).toBe(100);
+			expect(asked.map((body) => body.action)).toEqual(['read']);
+			// a colleague deletes a lower record: found again at its new position, still paging
+			ids = [99, 100, 101];
+			const moved = await open();
+			expect([moved.section_id, moved.rqo.sqo.offset]).toEqual([100, 1]);
+			expect(moved.rqo.sqo.filter_by_locators).toEqual([]);
+			moved.rqo.sqo.offset = 2;
+			await moved.build(true);
+			expect(moved.section_id).toBe(101);
+			// it left the set: alone, never a neighbour, and no filter beside the pin
+			ids = [99, 101];
+			const gone = await open();
+			expect(gone.section_id).toBe(null);
+			expect(gone.rqo.sqo.filter_by_locators).toEqual([{ section_tipo: TIPO, section_id: 100 }]);
+			expect(gone.rqo.sqo.filter).toBeUndefined();
+			// the page hands the clicked id over
+			const element = await page_module.instantiate_page_element(
+				{ id: 'zz_page', model: 'page' },
+				{ model: 'section', tipo: TIPO, mode: 'edit', lang: 'lg-eng', section_id_selected: 100 },
+			);
+			expect(element.asked_section_id).toBe(100);
+			await element.destroy(true, true, false);
+		});
+
+		test('RDA-1318: a position past the end opens the last page there is, and stores that one', async () => {
+			let ids = Array.from({ length: 21 }, (_, at) => at + 1);
+			serve(() => ids);
+			const list = await open_section('list', { limit: 10, offset: 20 });
+			expect(list.data.entries.length).toBe(1);
+			ids = ids.slice(0, 20);
+			list.total = 21;
+			await list.build(true);
+			expect(list.data.entries.length).toBe(10);
+			expect(list.rqo.sqo.offset).toBe(10);
+			expect(store.get(`${TIPO}_list`).value).toEqual({ limit: 10, offset: 10 });
+			store.set(`${TIPO}_list`, { value: { limit: 10, offset: 500 } });
+			expect((await open_section('list', {})).data.entries.length).toBe(10);
+			ids = [];
+			const empty = await open_section('list', { limit: 10, offset: 20 });
+			expect(empty.rqo.sqo.offset).toBe(0);
+		});
+
+		test('RDA-1266: the entry on show carries the search and the record it shows', async () => {
+			serve(() => [7, 8, 9]);
+			const state = { source: { tipo: TIPO, mode: 'edit', section_id_selected: 7 }, sqo: null };
+			browser.history.replaceState({ user_navigation_options: state }, '', '');
+			const self = await open_section('edit', { limit: 1, offset: 1 });
+			const entry = () => browser.history.state.user_navigation_options;
+			expect(entry().sqo.offset).toBe(1);
+			expect(entry().source.section_id_selected).toBe(8);
+			// an entry is about to be pushed: this one is still the view being left
+			self.pushes_entry = true;
+			self.rqo.sqo.offset = 2;
+			await self.build(true);
+			expect(entry().sqo.offset).toBe(1);
+		});
+
+		test('RDA-1268: a record created from the edit view keeps the page size of the list', async () => {
+			const self = {
+				model: 'section',
+				tipo: TIPO,
+				section_tipo: TIPO,
+				mode: 'edit',
+				session_save: true,
+				rqo: { sqo: { section_tipo: [TIPO], limit: 1, offset: 4 } },
+			};
+			const create = () => section_module.section.prototype.navigate_to_new_section.call(self, 9);
+			await create();
+			expect(store.has(`${TIPO}_list`)).toBe(false);
+			store.set(`${TIPO}_list`, { value: { limit: 100, offset: 300 } });
+			await create();
+			expect(store.get(`${TIPO}_list`).value).toEqual({ limit: 100, offset: 0 });
+		});
+
+		test('RDA-1213: a page turn the user refuses unlocks the paginator', async () => {
+			const { paginator } = await import(join(core, 'paginator/js/paginator.js'));
+			const { register_unsaved_instance, reset_unsaved_data } = await import(
+				join(core, 'common/js/events.js')
+			);
+			const classes = new Set<string>();
+			const owner: Any = { model: 'section', id: 'zz_owner', status: 'rendered' };
+			const strip = Object.assign(new paginator(), {
+				id: 'zz_strip',
+				caller: owner,
+				status: 'rendered',
+				events_tokens: [],
+				node: {
+					classList: {
+						add: (name: string) => classes.add(name),
+						remove: (name: string) => classes.delete(name),
+					},
+				},
+			});
+			owner.paginator = strip;
+			globals.confirm = () => false;
+			const pending = {
+				id: 'zz_pending',
+				status: 'rendered',
+				data: { changed_data: [{ action: 'update', id: 1, value: 'typed' }] },
+				save: async () => false,
+			};
+			register_unsaved_instance(pending);
+			try {
+				await strip.paginate(10);
+				expect(classes.has('loading')).toBe(true);
+				expect(await section_module.section.prototype.navigate.call(owner, {})).toBe(false);
+				expect(classes.has('loading')).toBe(false);
+				// the portal's strip too, when no render comes to unlock it
+				const { component_portal } = await import(
+					join(core, 'component_portal/js/component_portal.js')
+				);
+				await strip.paginate(10);
+				const portal = Object.assign(new component_portal(), owner, { node: {} });
+				expect(await portal.navigate({})).toBe(false);
+				expect(classes.has('loading')).toBe(false);
+				// a turn that renders unlocks it once, and leaves no listener behind
+				await strip.paginate(20);
+				const events = event_manager as Any;
+				events.publish('render_zz_owner', {});
+				expect(classes.has('loading')).toBe(false);
+				expect(events.event_name_exists('render_zz_strip')).toBeFalsy();
+			} finally {
+				reset_unsaved_data();
+			}
+		});
+
+		test('RDA-1015: the marks of a second incomplete record are still watched after a content render', async () => {
+			const banner = await import(join(core, 'section/js/ontology_config_banner.js'));
+			const { renew_render_scope } = await import(join(core, 'common/js/lifecycle.js'));
+			const live = new Set<unknown>();
+			const real_observer = globals.MutationObserver;
+			globals.MutationObserver = class {
+				observe() {
+					live.add(this);
+				}
+				disconnect() {
+					live.delete(this);
+				}
+			};
+			const real_create = (globals.document as Any).createElement;
+			const make = (): Any => ({ ...real_create(), insertBefore() {}, remove() {} });
+			(globals.document as Any).createElement = make;
+			const wrapper = make();
+			const config_state = {
+				defects: [{ kind: 'required', components: ['zzrelmv23'] }],
+				held: true,
+			};
+			const self: Any = { id: 'zz_marks', mode: 'edit', section_tipo: TIPO };
+			const turn_to = (section_id: number) => {
+				Object.assign(self, {
+					section_id,
+					data: { entries: [{ section_tipo: TIPO, section_id, config_state }] },
+				});
+				renew_render_scope(self, event_manager);
+				banner.sync_config_banner_from_data(self, wrapper);
+			};
+			try {
+				turn_to(1);
+				expect(live.size).toBe(1);
+				turn_to(2);
+				expect(live.size).toBe(1);
+				banner.release_config_banner(self);
+				expect(live.size).toBe(0);
+			} finally {
+				globals.MutationObserver = real_observer;
+			}
+		});
+
+		test('RDA-1125: text typed in the last half second is unsaved work at once, and leaving the field or a guard saves it', async () => {
+			const { component_text_area } = await import(
+				join(core, 'component_text_area/js/component_text_area.js')
+			);
+			const { service_ckeditor } = await import(
+				join(core, 'services/service_ckeditor/js/service_ckeditor.js')
+			);
+			const { check_unsaved_data } = await import(
+				join(core, 'component_common/js/component_common.js')
+			);
+			const { ui } = await import(join(core, 'common/js/ui.js'));
+			const { reset_unsaved_data } = await import(join(core, 'common/js/events.js'));
+			data_manager.delete_local_db_data = async () => true;
+			const sent: string[] = [];
+			const confirms: string[] = [];
+			globals.confirm = (text: string) => {
+				confirms.push(text);
+				return false;
+			};
+			let serial = 0;
+			const make_field = (stored = 'A') => {
+				serial++;
+				const field: Any = new component_text_area();
+				const entry = { id: 1, lang: 'lg-eng', value: stored };
+				Object.assign(field, {
+					id: `zz_text_${serial}`,
+					type: 'component',
+					model: 'component_text_area',
+					tipo: 'zzrelmv23',
+					section_tipo: TIPO,
+					section_id: serial,
+					mode: 'edit',
+					lang: 'lg-eng',
+					status: 'rendered',
+					active: true,
+					permissions: 2,
+					node: (globals.document as Any).createElement(),
+					data: { entries: [entry], changed_data: [] },
+					db_data: { entries: [structuredClone(entry)] },
+					preprocess_text_to_save: async (text: string) => text,
+				});
+				const store_pending = async () => {
+					for (const item of field.data.changed_data) sent.push(item.value.value);
+					field.data.changed_data = [];
+					field.typing_ended();
+					return { ok: true, data: {} };
+				};
+				field.save = store_pending;
+				field.change_value = store_pending;
+				let changed = () => {};
+				let text = stored;
+				const editor: Any = new service_ckeditor();
+				Object.assign(editor, {
+					key: 0,
+					caller: field,
+					is_dirty: false,
+					editor: {
+						getData: () => text,
+						destroy: async () => {},
+						model: { document: { on: (_name: string, fn: () => void) => (changed = fn) } },
+					},
+				});
+				editor.init_status_changes();
+				field.text_editor = [editor];
+				add_instance(field.id, field);
+				return {
+					field,
+					editor,
+					type: (value: string) => {
+						text = value;
+						changed();
+					},
+				};
+			};
+			const made = [make_field(), make_field(), make_field(), make_field()];
+			const [left, guarded, reverted, replaced] = made as [Any, Any, Any, Any];
+			try {
+				left.type('left');
+				expect(globals.unsaved_data).toBe(true);
+				await ui.component.deactivate(left.field);
+				expect(sent).toEqual(['left']);
+				expect(globals.unsaved_data).toBe(false);
+
+				guarded.type('guarded');
+				expect(await check_unsaved_data()).toBe(true);
+				expect(sent).toEqual(['left', 'guarded']);
+				expect(confirms).toEqual([]);
+
+				// typed and taken back: nothing to save, nothing to ask
+				reverted.type('Ax');
+				reverted.type('A');
+				expect(await check_unsaved_data()).toBe(true);
+				expect(sent).toHaveLength(2);
+
+				// the render that held it is replaced: no unsaved mark is left behind
+				replaced.type('gone');
+				await replaced.editor.destroy();
+				expect(globals.unsaved_data).toBe(false);
+			} finally {
+				for (const { field, editor } of made) {
+					clearTimeout(editor.change_timer);
+					delete_instance(field.id);
+				}
+				reset_unsaved_data();
+			}
+		});
+
+		test('RDA-1362, 1482: an applied preset becomes the current search, and its row stays marked', async () => {
+			const { select_preset, view_search_user_presets } = await import(
+				join(core, 'section/js/view_search_user_presets.js')
+			);
+			const stored = { $and: [{ q: ['preset'], path: [] }] };
+			const writes: Any[] = [];
+			answer = (body) => {
+				if (body.action === 'save') writes.push(body);
+				const { tipo, section_tipo, section_id, mode } = body.source;
+				const item = { tipo, section_tipo, section_id, mode, entries: [{ id: 1, value: stored }] };
+				return {
+					ok: true,
+					data: {
+						context: [{ tipo, section_tipo, mode, model: body.source.model, permissions: 2 }],
+						data: [item],
+					},
+				};
+			};
+			const search: Any = {
+				id: 'zz_search',
+				semantic: {},
+				node: null,
+				leaf_builds: [],
+				component_json_data: {
+					section_tipo: 'dd655',
+					section_id: 4,
+					entries: [{ id: 1, value: { $and: [{ q: ['older'], path: [] }] } }],
+				},
+				search_group_container: { hasChildNodes: () => false, append() {}, appendChild() {} },
+				render_search_buttons() {},
+				// its rows are drawn when their components answer
+				build_dom_group(preset: Any) {
+					search.leaf_builds.push(
+						Bun.sleep(5).then(() => {
+							search.filter_model = preset;
+						}),
+					);
+				},
+				parse_dom_to_json_filter: ({ filter_model }: Any) => ({ filter: filter_model }),
+			};
+			await select_preset({ self: search, section_id: 31 });
+			expect(search.user_preset_section_id).toBe(31);
+			expect(writes.map((body) => [body.source.section_tipo, body.source.section_id])).toEqual([
+				['dd655', 4],
+			]);
+			expect(writes[0].data.changed_data[0].value[0].value).toEqual(stored);
+			// the list drawn again (a page turn, a preset saved) marks the applied row
+			const rows = [30, 31].map((section_id) => {
+				const classes = new Set<string>();
+				const node = { classList: { add: (name: string) => classes.add(name) } };
+				return { section_id: String(section_id), classes, render: async () => node };
+			});
+			globals.DocumentFragment = class {
+				appendChild() {}
+			};
+			try {
+				await view_search_user_presets.render(
+					{ caller: search, ar_instances: rows, columns_map: [], mode: 'list', type: 'section' },
+					{ render_level: 'content' },
+				);
+			} finally {
+				Reflect.deleteProperty(globals, 'DocumentFragment');
+			}
+			expect(rows.map((row) => row.classes.has('selected'))).toEqual([false, true]);
+		});
+
+		test('RDA-1014: the graph button of a row opens the section its field names', async () => {
+			(globals.document as Any).createElement = () => ({
+				set innerHTML(html: string) {
+					this.content = { textContent: html };
+				},
+				content: { textContent: '' },
+			});
+			const { graph_target_tipo } = await import(
+				join(core, 'section/js/view_graph_list_section.js')
+			);
+			const item = (section_id: number, entries: unknown) => ({
+				tipo: 'zzrelmv23',
+				section_tipo: TIPO,
+				section_id,
+				entries,
+			});
+			const data = [item(1, [{ id: 1, value: 'zzrelmv2', lang: 'lg-nolan' }]), item(2, null)];
+			const target = (section_id: number) =>
+				graph_target_tipo(data, { tipo: 'zzrelmv23', section_tipo: TIPO, section_id });
+			expect([target(1), target(2), target(3)]).toEqual(['zzrelmv2', '', '']);
 		});
 	});
 

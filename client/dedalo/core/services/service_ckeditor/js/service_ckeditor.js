@@ -803,7 +803,8 @@ export const service_ckeditor = function() {
 	* The debounce delay (waitTime = 500 ms) prevents marking the editor dirty
 	* on every individual keystroke; set_dirty() is only called after the user
 	* pauses typing for half a second.  This avoids excessive save triggers and
-	* UI thrashing in component_text_area.
+	* UI thrashing in component_text_area.  The component is told at the first
+	* change (typing_started), so every unsaved-data guard sees it at once.
 	*
 	* @returns {void}
 	*/
@@ -820,6 +821,12 @@ export const service_ckeditor = function() {
 
 			// Clear timer every time than keyup
 				clearTimeout(self.change_timer);
+
+			// the first change of a pause: the component is unsaved from now on, not
+			// from the end of the timer (a guard asked in between saw nothing)
+				if (!self.change_timer) {
+					self.caller.typing_started?.();
+				}
 
 			// Wait for X ms and then process data and setup dirty
 				self.change_timer = setTimeout(() => {
@@ -2598,8 +2605,11 @@ export const service_ckeditor = function() {
 		// the body listener and the observer go first (P2-24)
 		this.scope.dispose()
 		// a late debounce would read the editor of a render that is gone
-		clearTimeout(this.change_timer);
-		this.change_timer = null;
+		if (this.change_timer) {
+			clearTimeout(this.change_timer);
+			this.change_timer = null;
+			this.caller?.typing_ended?.();
+		}
 		// Check if an editor instance exists
 		if (this.editor) {
 			try {
