@@ -304,7 +304,7 @@ the `save` action of `dd_core_api`):
 
 | Field | Meaning |
 | --- | --- |
-| `action` | `insert` · `update` · `remove` · `set_data` · `sort_data` · `sort_by_column` · `add_new_element` · `force_save` |
+| `action` | `insert` · `update` · `remove` · `clear` · `set_data` · `sort_data` · `sort_by_column` · `add_new_element` |
 | `id` | the stable item id targeted (`null` for `insert` → new id minted; `null` for `remove` → remove all) |
 | `value` | the payload: a single item object, an array for `set_data`, or `null` |
 

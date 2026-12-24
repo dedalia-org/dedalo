@@ -31,8 +31,10 @@ This page is for **administrators** who maintain an installation's ontology.
 The override is applied **when the shared node is processed** into the runtime
 table, by the [Ontology tool](../../using/tools/using_ontology.md) or by a
 **Regenerate** in the [Ontology parser tool](../../using/tools/using_ontology_parser.md).
-Saving the override record alone changes nothing visible: you always finish by
-processing the **shared** node.
+Saving the override record alone changes nothing visible: you finish by
+processing the **shared** node. **Deleting** an override, emptying it or restoring a
+deleted one is different: done by a developer, it changes the running application at
+once, for every user.
 
 ```mermaid
 flowchart LR
@@ -194,10 +196,13 @@ Result: the runtime node has no `css` and no `mandatory`; every other key is kep
 
 ### Sample 5: remove an override
 
-1. Delete the override record (or clear its **Overwrite** link).
-2. Process the shared node again.
+1. Delete the override record. When a **developer** deletes it, the shared definition is
+   live at once and there is nothing else to do.
+2. Process the shared node again only if you cleared the **Overwrite** link instead of
+   deleting the record, or if the user who deleted it is not a developer.
 
-The runtime node goes back to the shared definition.
+The runtime node goes back to the shared definition. If another override points at the
+same node, that one (the next lowest record id) applies instead.
 
 ## How the CSS is applied
 
@@ -247,7 +252,8 @@ reason to keep overrides small.
 - **Override as little as possible.** Every field you fill stops following the
   shared ontology. Fill one language, one key — not a copy of the whole node.
 - **One override per node.** If several override records point at the same node,
-  only the one with the **lowest record id** is used. Keep one, delete the rest.
+  only the one with the **lowest record id** is used. Keep one, delete the rest: when the lowest one is deleted, the next one
+  takes effect.
 - **Name the record after what it changes**, e.g. *rsc85 — highlight Name*, in
   its term or description, so the local ontology list reads as a change log.
 - **Do not override the model** of a field that already holds data. The stored

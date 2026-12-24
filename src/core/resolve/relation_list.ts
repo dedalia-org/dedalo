@@ -1669,8 +1669,9 @@ export async function buildRelationList(
 	// related search's own SQL (security/record_scope.ts rowScopeFor): the window
 	// is cut from the SCOPED owner sequence, so a page is full while more of the
 	// caller's records exist, and it is the same set the paginator count counts.
-	// Global admins are unscoped inside the predicate; no principal (internal /
-	// test callers) = no scope.
+	// A global admin is unscoped inside the predicate unless their own user record
+	// holds a Records filter list (dd478, RCY-163); no principal (internal / test
+	// callers) = no scope.
 	const scope =
 		options.principal === undefined
 			? undefined

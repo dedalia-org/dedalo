@@ -118,7 +118,7 @@ The `Rqo` shape (`src/core/concepts/rqo.ts`) carries: `id`, `api_engine`, `dd_ap
 **Documented as mandatory:** `dd_api`, `action`, `source` — **documented as optional:** everything else. If only a `source` is sent, the server derives the SQO and layout from the user preset or the ontology `request_config` (see *RQO and request_config* below).
 
 !!! note "What is actually enforced"
-	`rqoSchema` (`src/core/concepts/rqo.ts`) enforces its declared shape via `safeParse()` at the HTTP boundary (`src/server.ts`) — a body that fails validation is rejected outright with HTTP 400, `errors` carrying the zod issue list. Only `action` is a required (non-optional) field in the schema; everything else, including `dd_api`, is `.optional()`, with `dd_api` defaulting to `dd_core_api` inside `dispatchRqo()` when absent. `read` separately requires a non-empty `source.section_tipo`. The schema is `.passthrough()`, so an unrecognized top-level key is kept, not rejected.
+	`rqoSchema` (`src/core/concepts/rqo.ts`) enforces its declared shape via `safeParse()` at the HTTP boundary (`src/server.ts`) — a body that fails validation is rejected outright with HTTP 400 and `error.code` `request.invalid_rqo`; `error.details.issue_paths` names the failing fields, joined with commas (at most 200 characters). Only `action` is a required (non-optional) field in the schema; everything else, including `dd_api`, is `.optional()`, with `dd_api` defaulting to `dd_core_api` inside `dispatchRqo()` when absent. `read` separately requires a non-empty `source.section_tipo`. The schema is `.passthrough()`, so an unrecognized top-level key is kept, not rejected.
 
 ### id : `string` *Optional*
 
@@ -232,7 +232,7 @@ Security: the HTTP API is the only untrusted SQO source. `sanitize_client_sqo()`
 
 What to display and how — the layout of section lists and portal columns.
 
-- **ddo_map** : `array` — chains of ddo objects (`{tipo, section_tipo, parent, mode, ...}`) linked by `parent` to form resolution paths. The server resolves each chain into context and data. A **portal's columns are sibling ddos** carrying `parent: <portal_tipo>` (+ `column_id`); a portal regenerates its *own* request_config server-side, so a nested `request_config`/`sqo` on a portal ddo is **not** honored — see the chain resolution in [dd_object.md](dd_object.md#how-a-ddo_map-resolves-the-chain). A per-ddo **`limit`** sets that component's *output pagination slice* (a portal loads all references then slices; `limit: 0` = all rows, the read equivalent of "show all").
+- **ddo_map** : `array` — chains of ddo objects (`{tipo, section_tipo, parent, mode, ...}`) linked by `parent` to form resolution paths. The server resolves each chain into context and data. A **portal's columns are sibling ddos** carrying `parent: <portal_tipo>` (+ `column_id`); a portal regenerates its *own* request_config server-side, so a nested `request_config`/`sqo` on a portal ddo is **not** honored — see the chain resolution in [dd_object.md](dd_object.md#how-a-ddo_map-resolves-the-chain). A per-ddo **`limit`** sets that component's *output pagination slice* (a portal loads all references then slices). A value outside 1 to `DEDALO_SEARCH_CLIENT_MAX_LIMIT` (default 1000), `0` included, becomes that ceiling: when `pagination.total` is greater, ask for the rest with `offset`.
 - **get_ddo_map** : `object` *Optional* — compute the ddo_map dynamically from the ontology instead of listing it: `{model: 'section_map', columns: [...]}`. Lets different sections share common search/columns (mint, type, etc.).
 - **fields_separator** / **records_separator** : `string` — used when values are flattened to strings (e.g. `" | "`, `"<br>"`).
 - **sqo_config** : `object` — display-specific SQO tuning (`operator`, `limit`, `offset`, `full_count`).
@@ -484,7 +484,7 @@ Returns only the structure context (no data) for one element — used to lazily 
 }
 ```
 
-Advancing `offset` requests the second page. The server persists the resolved SQO into the session after every list/edit read (`setSessionSqo()`) and exposes the previous value back as `sqo_session` on the section context — but the client is still responsible for resending its filter/window on each call; there is no automatic server-side replay if it omits one (see [request_config.md → Session override](../core/request_config.md#session-override)).
+Advancing `offset` requests the second page. The server persists the resolved SQO into the session after every list/edit read (`setSessionSqo()`) and exposes the previous value back as `sqo_session` on the section context. A follow-up read that omits a navigation key (`filter`, `order`, `limit`, `offset`…) gets the stored one, so send every key you mean, or `source.session_save: false` for none of the stored ones (see [request_config.md → Session override](../core/request_config.md#session-override)).
 
 ### Multi-clause search-panel filter
 
@@ -657,7 +657,7 @@ The per-action result of both sets is generated into the [action index](dedalo_a
 
 ## Troubleshooting
 
-- **`Invalid RQO`** (HTTP 400) — the body failed `rqoSchema.safeParse()`; the response `errors` array carries the zod issue list — check the exact field/path it names.
+- **`Invalid RQO`** (HTTP 400) — the body failed `rqoSchema.safeParse()`; `error.code` is `request.invalid_rqo` and `error.details.issue_paths` names the fields that failed: check those.
 - **`Undefined or unauthorized method (action)`** — the `(dd_api, action)` pair is not registered in `ACTION_REGISTRY` (`src/core/api/dispatch.ts`) — check for a typo, or that the action is actually in the registry (see the `dd_api`/`action` tables above).
 - **`Empty source 'section_tipo'`** — `read` requires it; verify `create_source()` received a fully initialized instance.
 - **Empty result with no error** — likely a dropped/failed ddo resolution (invalid tipo, inactive TLD, no permissions) inside `processSingleDdo()` (`src/core/relations/request_config/explicit.ts`). There is no warnings field to inspect — step through the builder/read path directly.

@@ -41,13 +41,15 @@ the kind of thing that leaks across requests in a long-lived process.
 Two guarantees are load-bearing and are called out here because breaking either
 one corrupts data:
 
-> **COUNTER LAW** — component item-ids are allocated under a PostgreSQL
-> advisory lock keyed `"{table}_{section_tipo}_{section_id}_{tipo}"`; the base
-> is `max(persisted meta counter, in-memory)` — **raise, never lower** — so a
-> seeded or imported id can never be re-allocated. The allocators
-> (`allocateComponentItemId` / `absorbComponentItemIds` /
-> `insertMatrixRecordWithCounter`, all in `src/core/db/matrix_write.ts`)
-> implement this; the section engine reuses them.
+> **COUNTER LAW** — component item-ids come from the persisted counter in the
+> `meta` column, raised by **one** `UPDATE` whose row lock serializes concurrent
+> writers. An explicit id (a seed, an import) raises the counter to at least that
+> id and never lowers it — **raise, never lower** — so it can never be
+> re-allocated. Never read the counter and write it back yourself: call the
+> allocators (`allocateComponentItemId` / `absorbComponentItemIds`, in
+> `src/core/db/matrix_write.ts`). A new `section_id` is another matter: it is
+> allocated under an advisory lock per section
+> (`insertMatrixRecordWithCounter`, same file).
 
 > **DELETE PIPELINE ORDER** (the sequence is the guarantee): ONE transaction runs
 > (1) Time Machine snapshot via `SELECT … FOR UPDATE`; (2) Time Machine audit row
@@ -115,8 +117,8 @@ Every writer that persists component keys **must** route through
 
 | operation | function | DB op |
 | --- | --- | --- |
-| whole-column write | `persistRecordColumns(target, columns, audit?)` | `updateMatrixRecord` — replaces the given columns wholesale; fires the save event **and** the RAG `'index'` seam. |
-| one or more `{column, key}` writes, value + modified-audit stamp in ONE update | `persistRecordKeys(target, savePath, audit)` | `updateMatrixKeysData` — `value: null` removes the key (removing the last key leaves `'{}'`; a `NULL` column stays `NULL`); fires the save event. |
+| whole-column write | `persistRecordColumns(target, columns, audit, derived)` | `updateMatrixRecord` — replaces the given columns wholesale; fires the save event **and** the RAG `'index'` seam. |
+| one or more `{column, key}` writes, value + modified-audit stamp in ONE update | `persistRecordKeys(target, savePath, audit, derived)` | `updateMatrixKeysData` — `value: null` removes the key (removing the last key leaves `'{}'`; a `NULL` column stays `NULL`); fires the save event. |
 | modified-audit stamp only, no data write | `persistModifiedStamp(target, audit)` | Same underlying write, savePath built purely from the audit stamp. |
 | the per-component entry point a save request calls | `saveComponentData(request)` — `src/core/section/record/save_component.ts` | Refuses a component the record's section does not store (`assertSectionStoresTipo`, `section/record/stored_members.ts`: the real section's definitions walk — hidden-box components included — its composed `request_config`, the section-info fields, a member's dataframe slot; `request.invalid_data`, nothing written, whatever the caller's level). Then reads the component's current items, applies the changed-data ops, writes the full updated array back via `persistRecordKeys`, and appends a Time Machine audit row. |
 
@@ -128,10 +130,16 @@ import { persistRecordKeys } from '../section_record/index.ts';
 // separate "stage in memory" step to call first)
 await persistRecordKeys(
   { table: 'matrix', sectionTipo: 'oh1', sectionId: 5 },
-  [{ column: 'string', key: 'oh25', value: ['Hello world'] }],
+  [{ column: 'string', key: 'oh25', value: [{ id: 1, lang: 'lg-eng', value: 'Hello world' }] }],
   { userId: 42 },
+  { actor: 42 },
 );
 ```
+
+Both arguments after the data are mandatory. `audit` stamps the record as modified by
+that user; `false` writes no stamp. `derived.actor` names the user the recalculations
+caused by this write belong to (the observers that run after it, their Time Machine
+rows), also when `audit` is `false`.
 
 `buildModifiedAuditWrites(sectionTipo, audit)` produces the audit half of that
 update: `[]` for the `Activity` section or a missing user, otherwise the `dd197`
@@ -143,7 +151,7 @@ user-locator write into `relation` and the `dd201` virtual-date write into
 | operation | function | effect |
 | --- | --- | --- |
 | full record delete | `deleteSectionRecord(sectionTipo, sectionId, userId, now?)` — `src/core/section/record/delete_record.ts` | In ONE transaction: (1) Time Machine snapshot (`SELECT … FOR UPDATE`); (2) Time Machine audit row (state `'deleted'`); (3) remove inverse references held by other records; (4) remove the row (`deleteMatrixRecord`); (5) RAG delete enqueue. Post-commit: (6) move media files to the deleted folder (`removeSectionMediaFiles`); (7) diffusion unpublish (per-target, non-blocking); (8) fire the save event. Refuses `section_id < 1`. |
-| empty data, keep the row (the default `delete_data` mode) | `deleteSectionData(sectionTipo, sectionId, userId, now?)` | Empties the data of every component in the section's edit scope in place (a virtual section's FIRST `exclude_elements` set and its subtrees are left untouched, with an excluded component's dataframe entries; a component parked under a `box elements` container, a `component_semantic_node` or an area is not a component of the section and keeps its data, as in v6; skipping `component_section_id` / `component_external` / `component_inverse`; `component_filter` resets to the default project instead of `null`), backfills a Time Machine pair per emptied component, refreshes the modified stamp. The row itself survives; meta counters are **kept**. |
+| empty data, keep the row (the default `delete_data` mode) | `deleteSectionData(sectionTipo, sectionId, userId, now?)` | Empties the data of every component in the section's edit scope in place (a virtual section's FIRST `exclude_elements` set and its subtrees are left untouched, with an excluded component's dataframe entries; a component parked under a `box elements` container, a `component_semantic_node` or an area is not a component of the section and keeps its data, as in v6; skipping `component_section_id` / `component_external` / `component_inverse`; `component_filter` takes the projects a new record of the wiping user would get instead of `null`), backfills a Time Machine pair per emptied component, refreshes the modified stamp. The row itself survives; meta counters are **kept**. |
 
 ### Duplicate
 
@@ -229,8 +237,8 @@ uncached, so there is nothing to invalidate for them.
 | `cloneRecord(record)` | same | Deep-copy before substituting (never mutate a shared row). |
 | `injectComponentData(record, tipo, model, items)` | same | Route items into the model's mapped column, keyed by tipo (`null` removes the key). |
 | `injectColumnData(record, column, value)` | same | Replace one whole column. |
-| `persistRecordKeys(target, savePath, audit)` | `section_record/record_write.ts` | Persist `{column,key}` writes + modified-audit stamp in one update. |
-| `persistRecordColumns(target, columns, audit?)` | same | Persist whole columns + audit merge; fires the RAG index seam. |
+| `persistRecordKeys(target, savePath, audit, derived)` | `section_record/record_write.ts` | Persist `{column,key}` writes + modified-audit stamp in one update. |
+| `persistRecordColumns(target, columns, audit, derived)` | same | Persist whole columns + audit merge; fires the RAG index seam. |
 | `persistModifiedStamp(target, audit)` | same | Persist only the modified-audit stamp. |
 | `buildModifiedAuditWrites(sectionTipo, audit)` | same | The audit savePath items (pure, no I/O). |
 | `fireSaveEvent(sectionTipo)` | `section_record/save_event.ts` | Post-write cache invalidation. |
@@ -265,8 +273,9 @@ if (record !== null) {
 // persist a new value + modified-audit stamp in ONE update
 await persistRecordKeys(
   { table, sectionTipo: 'oh1', sectionId: 5 },
-  [{ column: 'string', key: 'oh25', value: ['Hello world'] }],
+  [{ column: 'string', key: 'oh25', value: [{ id: 1, lang: 'lg-eng', value: 'Hello world' }] }],
   { userId: 42 },
+  { actor: 42 },
 );
 ```
 

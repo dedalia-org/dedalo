@@ -62,7 +62,9 @@ is no instance identity, no chainable setters, and no cache to purge.
     about that same set, through one shared scope (`rowScopeFor`,
     `src/core/security/record_scope.ts`). So a page is full while more of the
     caller's records exist, and walking `ceil(count / limit)` pages returns
-    exactly `count` records. A global administrator sees every referrer.
+    exactly `count` records. A global administrator sees every referrer,
+    except in a section restricted by a [Records filter](../components/component_filter_records.md)
+    list on their own user record: there, only the listed records.
 
 !!! note "The edit panel resolves every referencing component"
     `buildRelationList()` — the panel you see in the record editor — resolves

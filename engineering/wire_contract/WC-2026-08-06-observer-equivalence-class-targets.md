@@ -115,7 +115,7 @@ the saving request (a term used by thousands of records, a large class). New ope
 `OBSERVER_INLINE_TARGETS_MAX` (catalog `src/config/catalog/db.ts`; min 1; default 200, owner
 ruling 2026-12-17 — the measurements and derivation are in the catalog doc): the mirror
 recomputes ONE save's propagation runs inline, counted over every edge and its cascade
-(`CascadeGuard.inlineTargets`). An edge that would pass it is deferred WHOLE (its class memo
+(`CascadeDeferral.inline`, `cascade_deferral.ts` `admitInline`). An edge that would pass it is deferred WHOLE (its class memo
 and convergence re-walk stay whole on the inline side): each target becomes a dd1604
 `observer_obligation` row — a `recompute` of that one covered slot — written in ONE
 transaction, ONE multi-row INSERT per 200 targets (`pending_task_store.ts insertPendingTasks`

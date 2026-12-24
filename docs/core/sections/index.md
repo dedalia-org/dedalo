@@ -93,7 +93,7 @@ non-component `section` pseudo-model through a small local map.
 | `relation` | locators grouped by component tipo | `component_portal`, `component_select`, `component_relation_*`, `component_check_box`, `component_dataframe`, `component_filter` |
 | `string` | string literals | `component_input_text`, `component_text_area`, `component_email`, `component_password` |
 | `date` | normalized dates | `component_date` |
-| `iri` | IRI objects `{title, uri}` | `component_iri` |
+| `iri` | IRI items `{id, lang, iri, title?}` (see [iri](../data_model/iri.md)) | `component_iri` |
 | `geo` | geo data | `component_geolocation` |
 | `number` | numeric values | `component_number` |
 | `media` | media references | `component_image`, `component_av`, `component_pdf`, `component_3d`, `component_svg` |
@@ -207,6 +207,7 @@ await persistRecordKeys(
   { table, sectionTipo, sectionId },
   [{ column: 'string', key: tipo, value }],
   { userId: principal.userId },
+  { actor: principal.userId }, // who the recalculations this write causes belong to
 );
 ```
 
@@ -264,11 +265,13 @@ refuses a write to an area. Because the `Activity` section is one of the
 `getSectionPermissions` clamps it to `1` via `isConsultationOnlySection`, so that
 one gate also refuses creating a new Activity row, with no special case needed.
 
-!!! warning "A new record gets no default project"
-    `createSectionRecord()` does **not** seed the new record's
-    `component_filter` with the creating user's default project. Until a project
-    is set on the record explicitly, project-scoped visibility cannot be relied
-    on for records created through the API.
+!!! note "A new record always has a project"
+    `createSectionRecord()` writes the record's `component_filter` in the same insert,
+    whichever door asks for it: the creating user's **first authorized project**, or the
+    configured default project for a global admin or a user with no project. A record
+    created with a portal's "add new" takes the projects of its host record. Do not add a
+    project to keep a new record private: that shows it to more users. See
+    [component_filter](../components/component_filter.md#default-project-seeding).
 
 ### Save
 
@@ -530,7 +533,7 @@ One person, `section_id = 1`. There is no single payload object: the record is
         "from_component_tipo": "rsc1435" }
     ]
   },
-  "data": { "label": "Alicia Gutierrez" }
+  "data": { "label": "People" }
 }
 ```
 
@@ -538,8 +541,8 @@ One person, `section_id = 1`. There is no single payload object: the record is
   and each value an item with its own stable `id`,
 - the `relation` column holds the portal's locators under the portal's **own
   tipo** `rsc1435` — an object key, not a flat array,
-- the `data` column holds the record metadata (label, created/modified, …) and
-  no component value at all.
+- the `data` column holds the record metadata (the label of the **section**, not a
+  title of the record; created/modified, …) and no component value at all.
 
 ### 3. What happens at runtime
 
@@ -568,6 +571,7 @@ await persistRecordKeys(
   { table: 'matrix', sectionTipo: 'rsc197', sectionId },
   [{ column: 'relation', key: 'rsc1435', value: [locator] }],
   { userId: principal.userId },
+  { actor: principal.userId },
 );
 ```
 

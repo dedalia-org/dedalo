@@ -316,7 +316,7 @@ Both are resolved inside `buildExplicitRequestConfig()` (`explicit.ts`) whenever
 ### Limit priority (highest → lowest)
 
 1. the RQO's own `sqo.limit` (clamped client-side by `sanitizeClientSqo`, §7.5) — a key the client SENDS, `null` included (a first load sends `limit: null` to ask for the default)
-2. for a SECTION read with `session_save` on (the default) that is not pinned to one record: the session's stored value, read back for a key the client OMITTED (see [Session override](#session-override))
+2. for a SECTION read with `session_save` on (the default) that is not pinned to one record: the session's stored value, read back for a key the client OMITTED — never for an `edit` read, which does not inherit a list's page size (see [Session override](#session-override))
 3. the config's declared `sqo.limit` / `show.sqo_config.limit` (LAST request_config item wins — `ownEditLimit()`)
 4. mode/model heuristic default (below)
 
@@ -335,7 +335,7 @@ A component's edit-mode request_config that declares neither `sqo.limit` nor `sh
 
 ### Session override
 
-The per-session SQO store (`src/core/security/session_store.ts`, see [Per-call overlay](#per-call-overlay-session-sqo) above) carries the previous navigation state, and a SECTION read CONSULTS it. With `source.session_save` on (the default) and a read that is not pinned to one record (`filter_by_locators` with a single locator), `readSectionRows` (`src/core/section/read.ts`) fills every navigation key the client did not send — `filter`, `order`, `limit`, `offset`, `filter_by_locators`, `children_recursive` (`mergeSessionSqo`, `src/core/concepts/sqo.ts`) — from the value stored for that section, BEFORE the limit and order are taken. A key the client sends wins, `null` included; a stored `null` fills nothing.
+The per-session SQO store (`src/core/security/session_store.ts`, see [Per-call overlay](#per-call-overlay-session-sqo) above) carries the previous navigation state, and a SECTION read CONSULTS it. With `source.session_save` on (the default) and a read that is not pinned to one record (`filter_by_locators` with a single locator), `readSectionRows` (`src/core/section/read.ts`) fills every navigation key the client did not send — `filter`, `order`, `limit`, `offset`, `filter_by_locators`, `children_recursive` (`mergeSessionSqo`, `src/core/concepts/sqo.ts`) — from the value stored for that section, BEFORE the limit and order are taken. A key the client sends wins, `null` included; a stored `null` fills nothing. An `edit` read is the exception for one key: it never inherits the stored `limit`.
 
 So a follow-up read that omits its filter or offset gets the user's stored navigation, not the default first page: a read of section X with no filter and no offset, in a session that earlier browsed X filtered or on page 3, answers that filtered or offset subset (possibly empty). A caller that wants the default must send `source.session_save: false` (no read-back, no store) or send the keys explicitly (`offset: 0`, an empty `filter`). A read pinned to one record neither reads back nor stores (`WC-2026-12-13-pin-reads-no-navigation`). The client also reads the previous stored value as `sqo_session` from the section context.
 
@@ -374,7 +374,7 @@ The notice codes and the envelope's `notices[]` are described in [Errors](system
 3. **Prefer the `{source, value}` object form** for `sqo.section_tipo` — a bare `"self"` string still resolves, but the object form is the documented shape.
 4. **Define `show`, `search` and `choose` separately** for autocomplete components. Without a `choose.ddo_map` the search results reuse `search` (or `show`) as their columns; the client builds them read-only either way (`build_rqo_search`, `common.js`, turns a ddo `mode: "edit"` into `list`), so a column pinned to `edit` for in-cell editing in the caller's table renders as text in a result row, never as an editable field.
 5. **Prefer `get_ddo_map`** for column sets shared across sections.
-6. **Let the server own limits** (`limit: null`) so the mode/model default wins; client limits are clamped anyway. Do not rely on cross-request session-limit continuity — the client must resend `sqo_session` itself (see [Session override](#session-override)).
+6. **Let the server own limits** (`limit: null`) so the mode/model default wins; client limits are clamped anyway. Send the `null`: a list read that OMITS `limit` gets the user's stored page size, not the default. `source.session_save: false` also turns that off (see [Session override](#session-override)).
 7. **Test under multiple user permissions** — per-ddo permission gating only applies to SECTION-owned explicit configs; portal and other component-owned configs are not gated at the `processSingleDdo()` step.
 8. **Keep configs auditable by construction** — since there is no separate structural-validation pass, malformed `request_config` JSON fails at build time inside `processSingleDdo()` rather than at a dedicated audit step; test new configs against `test/parity/relation_corpus_config.test.ts`.
 

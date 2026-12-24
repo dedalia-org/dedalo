@@ -81,9 +81,10 @@ it never narrows into a plausible-looking default.
 when the two disagree (`400 read: source.model '…' does not match tipo '…'`). An
 unvalidated client string must not be able to choose a server code path.
 
-`area_ontology` carries an additional, deliberate hard gate: it is
-**superuser-only and fail-closed** — a non-superuser read is refused with `403`
-before the ontology is touched at all.
+`area_ontology` carries an additional, deliberate hard gate, **fail-closed**: it
+opens for the superuser, or for a global admin whose profile grants the area.
+Any other read is refused with `403` before the ontology is touched at all (see
+[area_ontology](area_ontology.md)).
 
 ## The menu roster
 

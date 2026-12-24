@@ -86,11 +86,8 @@ speakers, time codes) is required.
 (titles, codes, names) — use [component_input_text](component_input_text.md). For
 strictly numeric values use [component_number](component_number.md); for
 controlled vocabularies use [component_select](component_select.md) or a relation
-component. If you need a richer HTML subset (strikethrough, code, sub/superscript)
-use `component_html_text`, which shares this text-handling logic but keeps
-more HTML tags on import/sanitization; in the TS server `component_html_text` is
-an alias that resolves to the same `component_text_area` descriptor
-(`src/core/components/component_text_area/descriptor.ts`).
+component. `component_html_text` is not a richer alternative: it is an alias of this
+component and stores the same HTML.
 
 !!! note "Legacy aliases"
     Two legacy v5/v6 model names — `component_html_text` and
@@ -99,19 +96,14 @@ an alias that resolves to the same `component_text_area` descriptor
     storage or resolver of their own; each is resolved to `component_text_area`
     at runtime, so everything on this page applies to them too.
 
-!!! warning "Transcription tooling: storage only, no tag machinery yet"
-    The TS server stores, reads and saves the HTML value like any other
-    string-family component (`descriptor.ts` → `column: 'string'`,
-    `classSupportsTranslation: true`, resolved through
-    `src/core/resolve/component_data.ts` /
-    `src/core/section/record/save_component.ts`). The **transcription-specific**
-    behaviour described below — `tags_*` inline-tag resolution/repair, the
-    `dd_component_text_area_api` actions, time-code → `component_av` sync,
-    plain-text extraction and annotation extraction — is **not ported**: no module under
-    `src/` or `tools/` references `tags_index`, `tags_reference`, `tags_notes`,
-    `tags_persons`, `tags_draw` or `fix_broken_index_tags` (verified by grep,
-    2026-07-05). A plain description field works end-to-end; a transcription
-    node's inline-tag tooling does not yet.
+!!! note "How it is stored, and where the tags live"
+    The value is stored, read and saved like any other string-family component
+    (`descriptor.ts` → `column: 'string'`, `classSupportsTranslation: true`, resolved
+    through `src/core/resolve/component_data.ts` /
+    `src/core/section/record/save_component.ts`). The **transcription** behaviour
+    described below (`tags_*` resolution and repair, deleting a tag in every language,
+    the tag badges) is in `src/core/components/component_text_area/`; see
+    [Notes](#notes).
 
 ## Data model
 
@@ -399,20 +391,19 @@ with arrays of HTML strings.
 ```
 
 The v7 per-item shape is also accepted (`[{"value":"<p>Hello</p>"}]`), as is a
-single flat string (auto-wrapped into `{value}`; `component_text_area` is a
-`VALUE_PROPERTY_MODELS` member in `src/core/tools/import_data.ts`). The
-`conformImportData()` normalizes all of these into the v7 `{value}` item shape, so
-a bare title imported into a text area still becomes a valid item — whether the
-`<p>…</p>` paragraph-wrapping and `\n`/`<br>` → paragraph-break
-normalization is reproduced has not been independently verified in this path. A cell that
-looks like JSON but fails to parse is rejected and reported as
-`IGNORED: JSON decode failed`.
+single flat string. The import (`conformTextArea` in
+`src/core/tools/import_conform.ts`) wraps a text that has no paragraph in `<p>…</p>`,
+and turns each `<br>` and line break into a new paragraph. A cell of bare numbers in
+brackets (`[1987]`) is plain text, brackets kept. A cell that opens like Dédalo data
+(`{"`, `[{`, `["`) or ends in `"]` but does not parse is refused and reported as
+`IGNORED: malformed data <cell>`; the record keeps its value.
 
-!!! note "text_area vs html_text on import"
-    Both components use the same import format and data structure; the difference
-    is which HTML tags survive sanitization. `text_area` keeps the basic set
-    (`<p>`, `<strong>`, `<i>`, `<u>`) and strips the rest, while `component_html_text`
-    preserves the wider set (`<s>`, `<code>`, `<sub>`, `<sup>`, …).
+!!! note "Which HTML is kept"
+    `component_text_area` and `component_html_text` are the same component and keep the
+    same HTML: every formatting tag, `<s>`, `<code>`, `<sub>` and `<sup>` included.
+    The save removes only what can run or is dangerous (`<script>`, `<iframe>`,
+    `on…` attributes, `javascript:` addresses…); the list is in
+    `src/core/security/html_sanitize.ts`.
 
 See the full formatted-text import definition in
 [Importing data → Formatted text](../../using/importing_data.md#formatted-text).
@@ -426,7 +417,7 @@ exports through. Finer-grained export refinements — an atoms contract emitting
 one atom per non-empty item, on-the-fly inline image tag resolution, an
 `is_fallback` flag — are not independently
 verified in this path; the legacy `indexation_list` grid mode has no
-equivalent here (not implemented).
+equivalent here.
 
 See [Exporting data](../../using/exporting_data.md).
 
@@ -439,14 +430,18 @@ See [Exporting data](../../using/exporting_data.md).
   `src/core/resolve/component_data.ts` (read),
   `src/core/section/record/save_component.ts` (save). See
   [component model descriptors](base_classes.md) for the descriptor model.
-- **Save sanitization — gap.** No HTML sanitizer (the stored-XSS hardening step
-  tracked as SEC-034) runs over a value before it is persisted: no such sanitizer
-  runs in the save path (verified by grep).
-- **Tag repair — not ported.** Auto-repair of broken inline in/out tag pairs,
-  deleting a tag across every language, and the whole `tags_*` reconciliation layer
-  have no TS equivalent yet.
-- **Plain text — not ported.** Stripping tags/HTML down to a plain-text body for
-  publication search has no TS equivalent.
+- **Save sanitization.** Every save cleans the HTML before it is stored
+  (`sanitizeRichText`, `src/core/security/html_sanitize.ts`, called by
+  `src/core/section/record/write_value_gates.ts`): what can run or is dangerous is
+  removed, formatting and Dédalo tags stay. See
+  [Which HTML is kept](#import).
+- **Tag repair.** When a record is opened for editing, a text whose component
+  declares `tags_index` or `tags_draw` is served with its broken tags repaired
+  (`tag_integrity.ts`): a tag that lost its opening or closing half gets it back, and
+  a stored locator whose tag is no longer in the text gets its tag at the start of the
+  text. Repaired tags show in blue. Nothing is written until the user saves.
+- **Plain text.** The stored value is always the HTML. Publication removes the tags
+  where the diffusion element asks for it (a parser of `src/diffusion/parsers/`).
 - **API actions (WC-077).** `dd_component_text_area_api` is registered in
   `src/core/api/dispatch.ts`, with two actions:
     - `get_tags_info` (read) — resolves a transcription's marks into the
@@ -483,14 +478,14 @@ See [Exporting data](../../using/exporting_data.md).
   language (the upload shows a notice; Time Machine keeps the previous
   version); `tool_update_cache` and **Regenerate files** fill it only when it
   is empty. See [component_pdf › Transcription and OCR](component_pdf.md#transcription-and-ocr).
-- **Observer example (AV sync) — not ported.** The `[TC_…]` time-code →
-  `component_av` jump relies on the client-side observer wiring plus the
-  transcription tag machinery above; since the tag layer is unported, this
-  interaction is currently non-functional against the TS server.
-- **Gotcha — tags vs locators.** Conceptually, the inline tags are meant to be a
-  synchronised *copy* of the locators stored in the companion `tags_*` relation
-  components (documented here as the target contract); with the repair logic
-  unported, nothing currently keeps them in sync on the TS server.
+- **Observer example (AV sync).** Clicking a `[TC_…]` time code moves the related
+  `component_av` player to that position. It happens in the browser: the text area
+  publishes `click_tag_tc` and the player subscribes to it, as its own ontology
+  `properties` declare.
+- **Gotcha — tags vs locators.** An inline tag is a *copy* of the locator stored in
+  the companion `tags_*` relation component. Deleting a tag removes it from the text of
+  every language (`delete_tag`) and, in a second call, removes the locator; the
+  repair above covers a tag lost from the text for `tags_index` and `tags_draw` only.
 
 ### See also
 

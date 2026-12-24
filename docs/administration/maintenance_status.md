@@ -95,13 +95,16 @@ To alert users, follow these steps:
 
     If you must set it headlessly (e.g. recovery, no UI access), you can edit
     the file directly — but note it is normally machine-written, so the UI is
-    the supported path. The notification value is a plain string (or `false`
-    to disable it):
+    the supported path. Change only the `notification` value and leave every
+    other key of the file as it is. It is a plain string (or `false` to disable
+    it):
 
     ```json
-    // ../private/ts_state.json
-    { "notification": "The system will shut down shortly for maintenance updates — please save your work and log out." }
+    "notification": "The system will shut down shortly for maintenance updates — please save your work and log out."
     ```
+
+    The file must stay valid JSON, without comments: a file that cannot be read puts
+    the server in maintenance mode until it is repaired.
 
 All users will see the message in all Dédalo pages:
 
@@ -141,12 +144,23 @@ To change the Dédalo status to maintenance follow this steps:
 
     If you must toggle it headlessly (e.g. recovery, no UI access), you can
     edit the file directly — but note it is normally machine-written, so the
-    UI is the supported path:
+    UI is the supported path. Change only the value of `maintenance_mode`
+    (`true` or `false`) and leave every other key of the file as it is:
 
     ```json
-    // ../private/ts_state.json
-    { "maintenance_mode": true }
+    "maintenance_mode": true
     ```
+
+    The file must stay valid JSON, without comments: a file that cannot be read
+    puts the server in maintenance mode, with media closed to anonymous visitors,
+    until it is repaired.
+
+    The server obeys the edit at the next request, but protected **media** does
+    not follow it at once: the button also removes or puts back the media markers
+    of the open sessions, and a hand edit does not. The server corrects them at
+    its next hourly check, or about five minutes after a restart. Until then an
+    editor already logged in may still read protected media after you switch
+    maintenance on, and may be refused it after you switch it off.
 
 While maintenance mode is active, non-superuser logins are refused and users are unable to log in. Only the root user is able to log in. Sessions already open when maintenance mode is switched on are not deleted, but every request they make is refused until maintenance mode is switched off.
 

@@ -59,8 +59,8 @@ Every area model resolves to exactly one of three **behaviors** —
 refused loudly rather than silently dashboarded. See
 [area → the behavior taxonomy](area.md#the-behavior-taxonomy).
 
-`area_ontology` is additionally **superuser-only and fail-closed** (see
-[area_ontology](area_ontology.md)).
+`area_ontology` is additionally **fail-closed**: it opens only for the superuser, or
+for a global admin whose profile grants it (see [area_ontology](area_ontology.md)).
 
 ## The area models
 
@@ -71,7 +71,7 @@ refused loudly rather than silently dashboarded. See
 | `area` | dashboard | The plain grouper — the model most areas in an installation use, and the reference for the whole family. | [area.md](area.md) |
 | `area_admin` | dashboard | Administration — users, profiles, projects, configuration and other system-administration sections. | [area_admin.md](area_admin.md) |
 | `area_thesaurus` | tree | Thesaurus — controlled vocabularies rendered as a hierarchical tree. | [area_thesaurus.md](area_thesaurus.md) |
-| `area_ontology` | tree | Ontology — the in-app editor over the ontology nodes themselves. Superuser-only. | [area_ontology.md](area_ontology.md) |
+| `area_ontology` | tree | Ontology — the in-app editor over the ontology nodes themselves. Superuser, or a global admin whose profile grants it. | [area_ontology.md](area_ontology.md) |
 | `area_maintenance` | maintenance | Maintenance — operational widgets (backups, caches, indexing, media control, integrity checks). | [area_maintenance.md](area_maintenance.md) |
 
 ### Grouping-only areas
