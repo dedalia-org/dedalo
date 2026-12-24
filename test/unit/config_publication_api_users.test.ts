@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
 import { extractDefines } from '../../src/config/php_defines.ts';
 import {
+	readList,
 	readPublicationApiUsers,
 	readPublicationApiV2Url,
 	readToolRoots,
@@ -258,4 +259,65 @@ describe('readPublicationApiV2Url', () => {
 			expect(readV2(bad)).toEqual({ url: null, logged: 1 });
 		}
 	});
+});
+
+describe('a list value the engine cannot read as written is said once, and not echoed', () => {
+	const linesOf = (work: () => void): string[] => {
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			work();
+			return errors.mock.calls.map((call) => String(call[0]));
+		} finally {
+			errors.mockRestore();
+		}
+	};
+
+	test('readList: broken JSON is cut at its commas, with one line per process', () => {
+		const KEY = 'DEDALO_AR_EXCLUDE_COMPONENTS';
+		const saved = process.env[KEY];
+		try {
+			process.env[KEY] = '["test17","test52"]';
+			expect(linesOf(() => expect(readList(KEY)).toEqual(['test17', 'test52']))).toEqual([]);
+			process.env[KEY] = 'test17, test52';
+			expect(linesOf(() => expect(readList(KEY)).toEqual(['test17', 'test52']))).toEqual([]);
+			process.env[KEY] = '["test17","test52"';
+			const lines = linesOf(() => {
+				readList(KEY);
+				readList(KEY);
+			});
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain(KEY);
+			expect(lines[0]).not.toContain('test17');
+		} finally {
+			if (saved === undefined) delete process.env[KEY];
+			else process.env[KEY] = saved;
+		}
+	});
+
+	test('DEDALO_LANG_EQUIVALENCES: each dropped group and value has its line; the good ones stay', () => {
+		const boot = (value: string) => {
+			const child = Bun.spawnSync(
+				[
+					process.execPath,
+					'-e',
+					"const { config } = await import('./src/config/config.ts'); console.log(JSON.stringify(config.lang.equivalences))",
+				],
+				{
+					cwd: join(import.meta.dir, '..', '..'),
+					env: { ...process.env, DEDALO_LANG_EQUIVALENCES: value },
+					stdout: 'pipe',
+					stderr: 'pipe',
+				},
+			);
+			const lines = child.stderr.toString().split('\n');
+			return {
+				groups: JSON.parse(child.stdout.toString()),
+				said: lines.filter((line) => line.includes('DEDALO_LANG_EQUIVALENCES')),
+			};
+		};
+		expect(boot('[["lg-cat","lg-vlca"]]')).toEqual({ groups: [['lg-cat', 'lg-vlca']], said: [] });
+		const { groups, said } = boot('[["lg-spa"],"lg-eng",["lg-cat","lg-vlca","cat"]]');
+		expect(groups).toEqual([['lg-cat', 'lg-vlca']]);
+		expect(said).toHaveLength(3);
+	}, 60_000);
 });

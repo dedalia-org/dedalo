@@ -144,8 +144,11 @@ to do.
 | `DATA_LANG_SYNC` | `DEDALO_DATA_LANG_SYNC` |
 | `APPLICATION_LANG` | `DEDALO_APPLICATION_LANG` |
 | `DATA_LANG` | `DEDALO_DATA_LANG` |
-| `DATA_NOLAN` | `DEDALO_DATA_NOLAN` |
 | `PROJECTS_DEFAULT_LANGS` | `DEDALO_PROJECTS_DEFAULT_LANGS` |
+
+A key retired **without** a replacement (`DEDALO_DATA_NOLAN` or `DEDALO_FILE_BIN_PATH`, for
+example) never stops the start: the server ignores the line and names it in the log at each
+start (`retired_key_ignored`), with what it does instead.
 
 Two cases still **refuse the boot**, naming every key at once: a retired key set in
 the *process* environment (a systemd unit's `Environment=`, a container's

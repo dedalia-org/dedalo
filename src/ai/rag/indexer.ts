@@ -32,7 +32,6 @@
 
 import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
-import { readString } from '../../config/readers.ts';
 import { incrementCounter } from '../../core/api/counter_store.ts';
 import {
 	isDedaloError,
@@ -43,6 +42,7 @@ import {
 	specOf,
 } from '../../core/errors/index.ts';
 import { reportDegraded } from '../../core/errors/swallow.ts';
+import { DATA_NOLAN } from '../../core/ontology/ontology_tipos.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
 import {
 	CLOSED_EGRESS_POLICY,
@@ -129,7 +129,7 @@ export interface RagIndexerDeps {
 	store: RagStore;
 	/** Data langs a lang-sensitive group resolves in. */
 	langs: readonly string[];
-	/** No-lang code for lang-independent groups (DEDALO_DATA_NOLAN). */
+	/** No-lang code for lang-independent groups (DATA_NOLAN). */
 	nolan: string;
 	/**
 	 * Resolve the record's embed documents (embed_source.resolveEmbedDocs in
@@ -897,7 +897,7 @@ export function defaultRagStore(): RagStore {
  * Wire the production RagIndexer: ontology port + config over the resolver,
  * the ddo_map/system-scope resolution seam (embed_source), the
  * deterministic/env-selected embedder, and the live vector store. Data langs
- * and nolan come from config (env-overridable).
+ * come from config; the no-language code is the fixed DATA_NOLAN.
  */
 export function buildRagIndexer(): RagIndexer {
 	const ontology = defaultOntologyPort();
@@ -907,10 +907,9 @@ export function buildRagIndexer(): RagIndexer {
 	// DEDALO_APPLICATION_LANGS and it is a JSON MAP, so a CSV split of it produces garbage.
 	// The read therefore ALWAYS fell through to a hardcoded 'lg-spa,lg-cat,lg-eng' literal —
 	// i.e. any install whose languages are not Spanish/Catalan/English was silently indexed
-	// and searched in the wrong ones. These are DATA languages (they pair with DEDALO_DATA_NOLAN), so
+	// and searched in the wrong ones. These are DATA languages (they pair with DATA_NOLAN), so
 	// they come from config, like every other language list (owner rule, 2026-07-09).
 	const langs = config.menu.projectsDefaultLangs;
-	const nolan = readString('DEDALO_DATA_NOLAN');
 	const provider = getEmbeddingProvider();
 	const egressPolicy = ragEgressPolicy(defaultRagEgressEnv());
 	return new RagIndexer({
@@ -919,7 +918,7 @@ export function buildRagIndexer(): RagIndexer {
 		ontology,
 		store: defaultRagStore(),
 		langs,
-		nolan,
+		nolan: DATA_NOLAN,
 		resolveDocs: resolveEmbedDocs,
 		recordTitle: async (sectionTipo, lang) => (await getTermByTipo(sectionTipo, lang)) ?? '',
 		egressPolicy: withheldTextWarning(provider, egressPolicy),

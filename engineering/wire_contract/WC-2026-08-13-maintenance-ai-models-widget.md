@@ -69,3 +69,5 @@
   over both groups, the unreadable-catalog case, and `toModelRow`'s size/state
   agreement against a scratch store.
 - **Fixture interaction (DEC-14b):** NO re-harvest.
+
+**Later (2026-12-24):** `hub_allowed` is removed from the value: see WC-2026-12-24-retired-config-wire-fields.

@@ -95,7 +95,7 @@ So the in-memory `data` produced by this component is the plain wrapper array:
 ```
 
 The component is **language-neutral**: it is instantiated as non-translatable and uses
-`lg-nolan` (`DEDALO_DATA_NOLAN`). There is no per-language storage, no transliteration
+`lg-nolan`. There is no per-language storage, no transliteration
 and no `with_lang_versions` handling — the id is the same in every language.
 
 The client datum carries the id inside `data.entries` (see the API data sample):

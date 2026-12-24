@@ -39,7 +39,7 @@ consolidated v7 value envelope:
 | field | type | meaning |
 | --- | --- | --- |
 | `id` | int | Stable, **server-minted per-item identity**, unique within this component's items in this record and never recycled. The pairing key for [dataframes](../components/component_dataframe.md), Time Machine playback and client edits (edits target the `id`, not the array index). |
-| `lang` | string | `lg-xxx` (e.g. `lg-spa`, `lg-eng`) for translatable strings, or `lg-nolan` (`DEDALO_DATA_NOLAN`) for non-language values. The flat array interleaves all languages. |
+| `lang` | string | `lg-xxx` (e.g. `lg-spa`, `lg-eng`) for translatable strings, or `lg-nolan` for non-language values. The flat array interleaves all languages. |
 | `value` | string | The literal text payload (a scalar string). Empty values (`{"value":""}`) are **deliberately preserved**, not pruned, so multivalue positions and dataframe attachments survive. |
 
 All four string components declare `importValueProperty: true`

@@ -329,28 +329,23 @@ function resolve_dtype(model, override) {
  * the wrong default twice over: it fails outright with no outbound internet, and
  * where there is internet it tells a third party when a record is being worked on.
  *
- * `model_host` is normally the engine's own model store (/dedalo/ai_models/). An
- * install that has internet and prefers on-demand downloads can opt back in to the
- * public hub — explicitly, never silently.
+ * `model_host` is the engine's own model store (/dedalo/ai_models/). There is no
+ * way back to the public hub: the page's security policy blocks it.
  *
  * @param {Object} [sources]
  * @param {string} [sources.model_host] - base URL of the model store
- * @param {boolean} [sources.allow_hub] - allow the public model hub as a fallback
- * @param {string} [sources.wasm_path] - base URL of the onnxruntime WASM binaries
  * @returns {void}
  */
 function configure_sources(sources) {
 	const options = sources || {};
 
-	// onnxruntime WASM binaries, served from the client-lib registry.
-	const wasm_path = options.wasm_path || '/dedalo/lib/onnxruntime/dist/';
+	// onnxruntime WASM binaries, served from the client-lib registry. Code, so not an option:
+	// its address is written here and nowhere else.
 	if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
-		env.backends.onnx.wasm.wasmPaths = new URL(wasm_path, self.location.origin).href;
-	}
-
-	if (options.allow_hub === true) {
-		// Explicit opt-in: leave the library's own hub defaults in place.
-		return;
+		env.backends.onnx.wasm.wasmPaths = new URL(
+			'/dedalo/lib/onnxruntime/dist/',
+			self.location.origin,
+		).href;
 	}
 
 	// Model weights from this install only. `remoteHost` + `remotePathTemplate`

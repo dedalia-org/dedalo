@@ -27,7 +27,7 @@
 * ---------
 *   init() → build() → load() [widget_common, on accordion open]
 *     → get_value() [area_maintenance] → dd_area_maintenance_api::get_widget_value
-*     → {store_path, store_available, hub_allowed,
+*     → {store_path, store_available,
 *        models:[{name,label,state,bytes}], usable_count, total_bytes}
 *
 * Prototype chain

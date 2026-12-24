@@ -7,10 +7,9 @@
  *     which is how an administrator seeds a model from the browser without shell
  *     access to the server.
  *
- * Downloading is an OPERATOR/ADMIN act, distinct from `DEDALO_AI_MODEL_ALLOW_HUB`:
- * that flag governs whether the BROWSER may stream weights from the hub at
- * inference time (a per-recording privacy leak); this module runs on the server,
- * once per model, on an explicit request. An air-gapped install simply gets a
+ * Downloading is an OPERATOR/ADMIN act: this module runs on the server, once per
+ * model, on an explicit request. The BROWSER never asks the hub (a per-recording
+ * privacy leak); it reads the local store alone. An air-gapped install simply gets a
  * clean failure here and seeds the store by rsync instead.
  *
  * Transport is `curl` (resume, retry, and — observed on this project's own dev
@@ -332,26 +331,13 @@ export interface DownloadReport {
 	refused: string[];
 }
 
-/** Whether curl is on PATH (checked once per process). */
-let curlChecked: boolean | null = null;
+/**
+ * Whether curl is on PATH. LOOKED UP, never spawned: `Bun.spawnSync` THROWS on a missing
+ * binary, which killed the seed on exactly the curl-less host `plainFetch` serves (and it
+ * would block the request path).
+ */
 function haveCurl(): boolean {
-	if (curlChecked === null) {
-		try {
-			curlChecked = Bun.spawnSync(['curl', '--version'], {
-				stdout: 'ignore',
-				stderr: 'ignore',
-			}).success;
-		} catch {
-			// (!) A MISSING BINARY THROWS, it does not return `{success:false}`.
-			// Measured: on a PATH without curl, `Bun.spawnSync(['curl','--version'])`
-			// raises `Executable not found in $PATH: "curl"`. Unguarded, that escaped
-			// `transport` → `fetchOneFile` → `downloadModel`, so the seed died before
-			// a single byte — on exactly the curl-less host `plainFetch` exists to
-			// serve. The fallback was correct and unreachable.
-			curlChecked = false;
-		}
-	}
-	return curlChecked;
+	return Bun.which('curl') !== null;
 }
 
 /** One file's identity on disk: which model, which file, where the store put it. */
@@ -655,9 +641,9 @@ export async function plainFetch(
 /**
  * The one transport door: curl when it exists, `fetch` otherwise.
  *
- * EXPORTED for its gate: `haveCurl()` is what decides here, and it is memoized
- * for the life of the process, so the only honest way to test the curl-less host
- * is a subprocess that reaches this door with curl absent from PATH.
+ * EXPORTED for its gate: `haveCurl()` is what decides here, from the process's own PATH,
+ * so the only honest way to test the curl-less host is a subprocess that reaches this
+ * door with curl absent from it.
  */
 export function transport(
 	target: string,

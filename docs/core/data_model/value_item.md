@@ -188,8 +188,8 @@ Translation is governed by the model's `classSupportsTranslation` flag, declared
 its descriptor (independent of the ontology's own `translatable` flag).
 
 - **Non-translatable** (no `classSupportsTranslation`): language methods
-  collapse to the full-data path, and the single item uses `lg-nolan`
-  (`DEDALO_DATA_NOLAN`). `component_date` and `component_geolocation`, for
+  collapse to the full-data path, and the single item uses `lg-nolan`.
+  `component_date` and `component_geolocation`, for
   example, always store `lg-nolan`.
 - **Translatable**: the array holds one logical position **per language**, all
   interleaved in the same flat array. `filterItemsByLang(items, lang)`

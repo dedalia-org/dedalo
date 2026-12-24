@@ -141,8 +141,8 @@ describe('tool_transcription module', () => {
 			// Admin-gated in-UI model seeding (validated against the catalog).
 			'download_model',
 			// Where the BROWSER engine may load its model from. The browser cannot
-			// read the install's configuration, so the operator's model-store and
-			// hub-fallback settings would otherwise be inert.
+			// read the install's configuration, so the operator's model-store
+			// setting would otherwise be inert.
 			'get_model_sources',
 			// Admin-gated: discard and re-fetch the files that fail their check.
 			'repair_model',
@@ -1837,6 +1837,24 @@ describe('model sources report a real state, and a download cannot claim a broke
 		else process.env.DEDALO_AI_MODEL_STORE = priorStore;
 	});
 
+	test('no answer sends the browser to a public hub, whatever a retired line says (OQ-4)', async () => {
+		const prior = process.env.DEDALO_AI_MODEL_ALLOW_HUB;
+		process.env.DEDALO_AI_MODEL_ALLOW_HUB = 'true';
+		try {
+			const response = await tool.apiActions.get_model_sources!.handler({
+				options: {},
+				principal: admin,
+				userId: 1,
+			} as unknown as ToolActionContext);
+			const result = response.data as Record<string, unknown>;
+			expect(result.model_host).toBe('/dedalo/ai_models/');
+			expect(result).not.toHaveProperty('allow_hub');
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_AI_MODEL_ALLOW_HUB;
+			else process.env.DEDALO_AI_MODEL_ALLOW_HUB = prior;
+		}
+	});
+
 	test('the speaker pair answers per half, and `installed` follows those states', async () => {
 		const response = await tool.apiActions.get_model_sources!.handler({
 			options: {},
@@ -1850,16 +1868,19 @@ describe('model sources report a real state, and a download cannot claim a broke
 				models: { role: string; name: string; state: string }[];
 			} | null;
 		};
-		if (result.diarization === null) return; // this install declares no speaker model
+		// The tool ships both halves (register.json), so the panel names both; "no speaker
+		// model" is buildModelSourcesPayload's own case.
+		expect(result.diarization?.models.map(({ role, name }) => [role, name])).toEqual([
+			['segmentation', 'onnx-community/pyannote-segmentation-3.0'],
+			['embedding', 'onnx-community/wespeaker-voxceleb-resnet34-LM'],
+		]);
+		if (result.diarization === null) throw new Error('unreachable: asserted above');
 
 		// ONE ENTRY PER HALF, each with its own name and its own state — a single
 		// boolean could not say WHICH half was broken, so the remedy could not be
 		// aimed and repaired the selected ASR model instead.
-		expect(result.diarization.models.length).toBeGreaterThan(0);
 		for (const part of result.diarization.models) {
-			expect(typeof part.name).toBe('string');
 			expect(['ready', 'unverified', 'incomplete', 'damaged', 'missing']).toContain(part.state);
-			expect(['segmentation', 'embedding']).toContain(part.role);
 		}
 		// The empty scratch store: nothing is on disk, so nothing is runnable.
 		expect(result.diarization.installed).toBe(false);
@@ -1917,7 +1938,7 @@ describe('model sources report a real state, and a download cannot claim a broke
  * gated without a database and without a mock that could leak into another file.
  */
 describe('the degraded answer: absent means "cannot tell", never "none"', () => {
-	const base = { model_host: '/dedalo/ai_models/', allow_hub: false, store_ready: true };
+	const base = { model_host: '/dedalo/ai_models/', store_ready: true };
 
 	test('an unreadable catalog OMITS installed / models / diarization', () => {
 		const payload = buildModelSourcesPayload({ readable: false, asr: [], diarization: [] }, base);
@@ -2661,7 +2682,7 @@ describe('tool_transcription browser run (automatic_transcription)', () => {
 			get_tool_label: () => null,
 			get_model_sources: async () => {
 				press('sources');
-				return { ok: true, data: { allow_hub: true } };
+				return { ok: true, data: { store_ready: true } };
 			},
 		});
 		g.window = {

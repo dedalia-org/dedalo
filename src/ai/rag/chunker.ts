@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
-import { readNumber, readString } from '../../config/readers.ts';
+import { readNumber } from '../../config/readers.ts';
 import { scanMarks } from '../../core/resolve/tr_mark_scan.ts';
 import { deleteMarks, PAGE_SHAPE } from '../../core/resolve/tr_marks.ts';
 import { CHUNK_TOKENS_CEILING } from '../bounds.ts';
@@ -95,9 +95,9 @@ export const COMPONENT_HEADER_PREFIX = '## ';
 // properties.rag config still overrides via ChunkOpts).
 const DEFAULT_MAX_TOKENS = readNumber('DEDALO_RAG_CHUNK_TOKENS');
 const DEFAULT_MIN_TOKENS = readNumber('DEDALO_RAG_CHUNK_MIN_TOKENS');
-const DEFAULT_BREAKPOINT = readNumber('DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD');
-const DEFAULT_STRATEGY: ChunkStrategy =
-	readString('DEDALO_RAG_CHUNK_STRATEGY') === 'structural' ? 'structural' : 'structural_semantic';
+// The cut by meaning runs only for a caller that passes an embedder; the indexer passes none.
+const DEFAULT_BREAKPOINT = 0.92;
+const DEFAULT_STRATEGY: ChunkStrategy = 'structural_semantic';
 
 const TC_DETECT = /\[TC_\d{1,2}:\d{1,2}:\d{1,2}(?:\.\d{1,3})?_TC\]/;
 /** Every timecode mark (a document read in a mode that has no use for them). */

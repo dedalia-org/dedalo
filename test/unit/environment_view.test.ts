@@ -96,7 +96,14 @@ describe('environment diagnostic view (dedicated GET, session-gated)', () => {
 		// Same payload the boot-time get_environment returns to this user.
 		const session = getSession(token);
 		const principal = await resolvePrincipal(-1);
-		const expected = await buildEnvironment(session, principal);
+		// A line of the retired key, with another code, reaches nobody (OQ-5).
+		const prior = process.env.DEDALO_DATA_NOLAN;
+		process.env.DEDALO_DATA_NOLAN = 'lg-eng';
+		const expected = await buildEnvironment(session, principal).finally(() => {
+			if (prior === undefined) delete process.env.DEDALO_DATA_NOLAN;
+			else process.env.DEDALO_DATA_NOLAN = prior;
+		});
+		expect(valuesOf(expected, 'dedalo_data_nolan')).toEqual(['lg-nolan']);
 		// The payload DOES carry an RSS sample (else the normalisation hides nothing and
 		// proves nothing) — and only the sample is normalised.
 		expect(JSON.stringify(body)).toMatch(/"\d+M rss"/);

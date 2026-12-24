@@ -47,7 +47,7 @@
     is literal (`is_literal: true`), it is not a relation locator (`is_related: false`),
     not media (`is_media: false`), and not translatable
     (`could_be_translatable: false`): its single static instance is loaded under
-    `DEDALO_DATA_NOLAN`.
+    `lg-nolan`.
 
 ## Definition
 
@@ -184,7 +184,7 @@ Ana's.
 
 **Storage:** the component stores its data in the matrix **`misc`** column (a *direct
 object*, not a relation locator). It is **not** translatable, so there is a single instance
-under `DEDALO_DATA_NOLAN` and no per-language rows.
+under `lg-nolan` and no per-language rows.
 
 Each entry pairs a target **section `tipo`** with the array of allowed **`section_id`s** for
 that section, plus the standard counter-assigned `id`:

@@ -49,7 +49,7 @@ The server resolves between codes, records and names by reading the `matrix_lang
 All of these read the `matrix_langs` table, resolving names through the `hierarchy25` term tipo and codes through the `hierarchy41` code tipo.
 
 !!! note "The `lg-nolan` sentinel"
-    `lg-nolan` (`DEDALO_DATA_NOLAN`) is **not** a real `lg1` record — it is the reserved *no language* code for data that is not language-tagged (codes, technical literals, `root`, relations). The resolver returns `null` for it rather than attempting a lookup. See the [glossary](../understanding/glossary.md#lg-nolan).
+    `lg-nolan` is **not** a real `lg1` record — it is the reserved *no language* code for data that is not language-tagged (codes, technical literals, `root`, relations). The resolver returns `null` for it rather than attempting a lookup. See the [glossary](../understanding/glossary.md#lg-nolan).
 
 ## The language config constants
 
@@ -65,7 +65,6 @@ All language behaviour is configured by the `lang` domain of the typed config ca
 | `DEDALO_DATA_LANG` | data | The **current** data language the cataloguer is editing/reading; also resolved **per request** from the session (install default `DEDALO_DATA_LANG`). Translatable components resolve in this language by default. |
 | `DEDALO_DATA_LANG_SELECTOR` | data | Whether the data-language picker is shown in the [menu](../core/ui/menu.md). |
 | `DEDALO_DATA_LANG_SYNC` | both | When `true`, forces `DEDALO_APPLICATION_LANG` and `DEDALO_DATA_LANG` to move together. |
-| `DEDALO_DATA_NOLAN` | data | The `lg-nolan` sentinel (above). Do not change it. |
 | `DEDALO_PROJECTS_DEFAULT_LANGS` | data | The list of `lg-*` codes the project actually catalogues in. This is the set of per-value slots offered for translatable components and the option list of [`component_select_lang`](../core/components/component_select_lang.md). |
 | `DEDALO_DIFFUSION_LANGS` | data | The languages published to diffusion targets. **Derived** from `DEDALO_PROJECTS_DEFAULT_LANGS` (verbatim, order included) when unset or empty; set it only to publish a narrower set than the project catalogues in. Accepts a JSON array or a comma-separated list. Every entry must be a `lg-xxx` code that is **one of the project languages** — a code outside them is reported at boot and refuses the publication plan. |
 
@@ -106,7 +105,7 @@ An instance in `lg-spa` sees only `El gato Raspa`. The available slots are exact
 
 ### Non-translatable components
 
-Some data has no language: a number, a date, a hashed password, a record's own id, an internal code. These components are declared `translatable: false` and are always instantiated with `lang = lg-nolan` (`DEDALO_DATA_NOLAN`). They store a single slot:
+Some data has no language: a number, a date, a hashed password, a record's own id, an internal code. These components are declared `translatable: false` and are always instantiated with `lang = lg-nolan`. They store a single slot:
 
 ```json
 [

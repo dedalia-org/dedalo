@@ -349,7 +349,7 @@ Each entry is a JSON object with \`name\`, \`url\` and \`code\`.
 **On an ontology server (\`IS_AN_ONTOLOGY_SERVER=true\`) this list is also the ONLY source of the access codes it accepts**: the \`code\` of every entry, whether or not the server pulls from it, plus the built-in \`localhost\` code of the *Local files* source. There is no separate server-code key (\`ONTOLOGY_SERVER_CODE\` is retired). An entry then has one of two roles:
 
 - **Code-only** (no \`tlds\`, or an empty one): it supplies an accepted code and nothing else. Nothing is pulled from it, the update panel does not offer it, and it is never refused. Set its \`url\` to the client's address (it must still be a valid \`https://\` one) and its \`code\` to the code that client presents.
-- **Provider** (with \`tlds\`): the automatic update takes exactly those TLDs from it (see *Several masters* below), and its code is accepted too. It never touches the server's own authored TLDs that no provider lists. The *Update ontology* panel does not follow \`tlds\`: it takes every ontology ticked in it. With no provider at all, the server updates from its own export (*Local files*), as before.
+- **Provider** (with \`tlds\`): the automatic update takes exactly those TLDs from it (see *Several masters* below), and its code is accepted too. It never touches the server's own authored TLDs that no provider lists. The *Update ontology* panel opens with those same TLDs ticked; the others can still be ticked by hand, and are then replaced. With no provider at all, the server updates from its own export (*Local files*), as before.
 
 A boot line names the code-only entries of an ontology server.
 
@@ -456,6 +456,8 @@ DEDALO_GEOIP_AUTO_UPDATE=true
 		heading: 'IP to Country database download URL override',
 		typeLabel: 'string',
 		doc: `Overrides the default monthly DB-IP download URL. Use it to point at a mirror or a pinned month. The default is \`https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.mmdb.gz\` (the current month, with a fallback to the previous month), computed automatically.
+
+The address must serve the **MMDB** edition of a **country** or **city** database, compressed as a plain \`.gz\` file. Any other file (a CSV edition, a zip or tar archive, an ASN database) is refused, and the database already in use stays.
 
 \`\`\`bash
 DEDALO_GEOIP_DB_URL="https://mirror.example.org/dbip-country-lite-2026-07.mmdb.gz"

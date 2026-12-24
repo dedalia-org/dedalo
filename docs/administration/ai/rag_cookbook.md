@@ -230,10 +230,8 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 
 | Key | Default | Notes |
 |---|---|---|
-| `DEDALO_RAG_CHUNK_STRATEGY` | `structural_semantic` | No effect today: every text is cut by its structure only. |
 | `DEDALO_RAG_CHUNK_TOKENS` | `450` | Target max tokens per chunk. |
 | `DEDALO_RAG_CHUNK_MIN_TOKENS` | `120` | Orphan-absorption floor. |
-| `DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD` | `0.92` | No effect today: there is no cut by meaning. |
 
 ### Retrieval fusion
 
@@ -249,7 +247,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | `DEDALO_RAG_LLM_API_KEY` | — | Bearer token. |
 | `DEDALO_RAG_LLM_MODEL` | `local-model` | |
 | `DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS` | `1024` | |
-| `DEDALO_RAG_LLM_TIMEOUT` | `60` | Seconds. Zero or less means the default; the longest wait is about 24 days. |
+| `DEDALO_RAG_LLM_TIMEOUT` | `60` | Seconds. Zero or less means the default. More than about 24 days stops the server at start. |
 | `DEDALO_RAG_LLM_TEMPERATURE` | `0` | |
 | `DEDALO_RAG_LLM_SYSTEM_PROMPT` | built-in safe default | Per-section section_map `rag.system_prompt` wins (node `properties.rag.system_prompt` as legacy fallback). |
 | `DEDALO_RAG_CONTEXT_TOKEN_BUDGET` | `12000` | Passage budget handed to the model. |
@@ -291,7 +289,6 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | Key | Notes |
 |---|---|
 | `APPLICATION_LANGS` | Data langs a translatable component is indexed in. |
-| `DEDALO_DATA_NOLAN` | The no-lang code for non-translatable components (`lg-nolan`). |
 
 ---
 

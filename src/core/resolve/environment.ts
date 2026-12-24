@@ -22,6 +22,7 @@ import { sql } from '../db/postgres.ts';
 import { getLabelsVersion, labelsServingLang } from '../labels/catalog.ts';
 import { resolveMediaAccessMode } from '../media/protection.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
+import { DATA_NOLAN } from '../ontology/ontology_tipos.ts';
 import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import type { Principal } from '../security/permissions.ts';
 import { SESSION_IDLE_TTL_SECONDS, type Session } from '../security/session_store.ts';
@@ -241,7 +242,7 @@ export async function buildPageGlobals(
 		dedalo_data_lang: currentDataLang(),
 		dedalo_data_lang_selector: config.lang.dataLangSelector,
 		dedalo_data_lang_sync: config.menu.dataLangSync,
-		dedalo_data_nolan: readString('DEDALO_DATA_NOLAN'),
+		dedalo_data_nolan: DATA_NOLAN,
 		dedalo_application_langs: APPLICATION_LANGS,
 		dedalo_projects_default_langs: projectsDefaultLangs,
 		// TS-ONLY (WC-2026-11-22-change-lang-declared-data-lang): the data-language

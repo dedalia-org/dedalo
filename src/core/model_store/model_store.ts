@@ -654,15 +654,6 @@ export function modelStoreAvailable(): boolean {
 }
 
 /**
- * True when the engine may fall back to a public model hub. Default FALSE: the
- * privacy promise is the default, and an install that wants the convenience of
- * on-demand downloads has to say so.
- */
-export function modelHubAllowed(): boolean {
-	return (readString('DEDALO_AI_MODEL_ALLOW_HUB') ?? '').trim() === 'true';
-}
-
-/**
  * A store path a request named, resolved: the NAME it asked for (store-relative,
  * `..` normalised — the name a pin or a manifest entry is keyed by) and the
  * canonical file that name currently points at (the bytes that get served).

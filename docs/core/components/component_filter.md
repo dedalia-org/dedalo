@@ -99,7 +99,7 @@
 }
 ```
 
-`component_filter` is **never translatable** (`could_be_translatable: false`). Its language slot is always `DEDALO_DATA_NOLAN`, so the locators carry no `lang`.
+`component_filter` is **never translatable** (`could_be_translatable: false`). Its language slot is always `lg-nolan`, so the locators carry no `lang`.
 
 !!! note "Client datum: entries + datalist"
     In the API payload the value items are surfaced under `data.entries` (the stored locators, each carrying a per-item counter `id`), and the choosable list under `data.datalist`. Each datalist item is a resolved project: `{type:"project", label, section_tipo, section_id, value:{section_tipo, section_id}, parent, order}`. `parent` lets the client render the projects as a collapsible **tree** (a project can be nested under a parent project); `order` controls sibling ordering before the alphabetical fallback. A record's `entries` are matched against the `datalist` by `section_tipo` + `section_id` to decide which checkboxes start checked. Note the displayed `datalist` is already **filtered to the projects the logged user is authorised for** (`src/core/relations/filter_projects.ts`).

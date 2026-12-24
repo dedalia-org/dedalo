@@ -990,6 +990,13 @@ that has decided otherwise can say so, and so that the deletion is performed by 
 (the retention scheduler, or \`bun scripts/reconcile.ts\`-style operator surfaces) rather than
 by hand-written SQL against the matrix.
 
+A day is removed only once each user's statistics of that day are saved
+(\`DEDALO_USER_STATS_SCHEDULER_ENABLED\`): they are computed from these rows, and they are what
+the user activity panel shows afterwards. The deletion stops at the first day still to be saved,
+the server log says which one (\`store_held\`), and the next daily pass goes on from there. On an
+installation that sets a window here and turns that scheduler off, the unsaved days are therefore
+never removed.
+
 \`\`\`bash
 DEDALO_ACTIVITY_RETENTION_DAYS=1095
 \`\`\``,
@@ -1005,7 +1012,8 @@ appends one row per record per publish run — republishing the same catalogue w
 again — so it grows linearly with how often you publish, not with how much you hold.
 
 PENDING rows (an unpublish still owed to a public target) are NEVER pruned, whatever this is
-set to: they are outstanding debt, not history.
+set to: they are outstanding debt, not history. The newest \`published\` row is never pruned
+either: it is the proof that this installation has published.
 
 The default is \`0\`: keep everything. Set a window if your publication history does not need
 to be permanent — but the inspector's *Published (first/last)* row reads this ledger, so with a
@@ -1043,9 +1051,10 @@ DEDALO_RETENTION_SCHEDULER_ENABLED=false
 		heading: 'User activity statistics scheduler',
 		typeLabel: 'bool',
 		doc: `Whether **this** server saves each user's daily activity statistics by itself: every night
-at 03:00 in the installation's time zone (\`DEDALO_TIMEZONE\`, the clock activity is recorded in),
-and once shortly after it starts, a background job adds the
-days each user has worked since their statistics were last saved, up to yesterday. These saved
+at 03:00 in the installation's time zone (\`DEDALO_TIMEZONE\`), and once shortly after it starts, a
+background job adds the days each user has worked since their statistics were last saved, up to
+yesterday. A day here is a day of the **database server's** clock, which is the clock that stamps
+the activity log. These saved
 days are what the user activity panel of a user record shows as the user's whole history; without
 them it shows only the last year, and it gets slower to open as the unsaved days pile up.
 
@@ -1053,7 +1062,8 @@ The job runs on the maintenance lane, one at a time, owned by the root user; it 
 like any other job, and the next one continues where it stopped.
 
 Set it to \`false\` on an instance that shares a database with the live installation — a
-maintenance or smoke-test copy — where it would write the live installation's statistics.
+maintenance or smoke-test copy — where it would write the live installation's statistics. With
+it off, \`DEDALO_ACTIVITY_RETENTION_DAYS\` removes no day whose statistics are not saved.
 
 \`\`\`bash
 DEDALO_USER_STATS_SCHEDULER_ENABLED=false

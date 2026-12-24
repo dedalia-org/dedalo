@@ -33,6 +33,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RAG_QUERY_MAX_BYTES } from '../../src/ai/bounds.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import { type AskDeps, fitTokenBudget, RESTRICTED_MSG, runAsk } from '../../src/ai/rag/ask.ts';
+import { askRuntimeConfigFromEnv, defaultRagEnv } from '../../src/ai/rag/ask_config.ts';
 import { defaultOntologyPort, type OntologyPort, RagConfig } from '../../src/ai/rag/config.ts';
 import { resolveEmbedDocs } from '../../src/ai/rag/embed_source.ts';
 import {
@@ -49,6 +50,7 @@ import {
 import { PassThroughReranker } from '../../src/ai/rag/reranker.ts';
 import type { RagPassageHit } from '../../src/ai/rag/retrieval.ts';
 import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { readAiSpend } from '../../src/core/security/ai_spend.ts';
@@ -702,6 +704,31 @@ describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
 		} finally {
 			if (prior === undefined) delete process.env.DEDALO_RAG_MEDIA_ENABLED;
 			else process.env.DEDALO_RAG_MEDIA_ENABLED = prior;
+		}
+	});
+
+	test('an answer runs with the limits the settings reference states as defaults (OQ-1)', () => {
+		const stated = (key: string) => CONFIG_CATALOG[key]?.default;
+		const running = askRuntimeConfigFromEnv({});
+		expect(running.contextTokenBudget).toBe(stated('DEDALO_RAG_CONTEXT_TOKEN_BUDGET') as number);
+		expect(running.maxOutputTokens).toBe(stated('DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS') as number);
+	});
+
+	test('a number key that is not a plain number reads as its default, never as its first digits (OQ-1)', () => {
+		// The log line is said once per process: config_number_reader_native holds it.
+		const KEY = 'DEDALO_RAG_CONTEXT_TOKEN_BUDGET';
+		const saved = process.env[KEY];
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			process.env[KEY] = '7 thousand';
+			const budget = askRuntimeConfigFromEnv(defaultRagEnv()).contextTokenBudget;
+			expect(budget).toBe(CONFIG_CATALOG[KEY]?.default as number);
+			process.env[KEY] = '7000';
+			expect(askRuntimeConfigFromEnv(defaultRagEnv()).contextTokenBudget).toBe(7000);
+		} finally {
+			errors.mockRestore();
+			if (saved === undefined) delete process.env[KEY];
+			else process.env[KEY] = saved;
 		}
 	});
 

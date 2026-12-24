@@ -130,12 +130,10 @@ describe('a closed-choice key: an empty line is its default, a value outside the
 		}
 	}
 
-	// RDA-946: the manual called every other value harmless. RDA-1118: another no-language
-	// code reached the browser and the semantic index while the stored data kept lg-nolan.
+	// RDA-946: the manual called every other value harmless.
 	for (const [key, byDefault] of [
 		['DEDALO_RAG_EMBEDDING_EGRESS', 'address'],
 		['DEDALO_RAG_LLM_EGRESS', 'address'],
-		['DEDALO_DATA_NOLAN', 'lg-nolan'],
 	] as const) {
 		test(key, () => {
 			expect(bootWith(key, '')).toEqual({ refused: null, reads: byDefault });
@@ -145,8 +143,18 @@ describe('a closed-choice key: an empty line is its default, a value outside the
 	}
 });
 
-describe('a key retired without a replacement is ignored, and said (J-2, J-3, J-4)', () => {
-	const KEYS = ['DEDALO_NOTIFICATIONS', 'DEDALO_SECTION_USERS_TIPO', 'DEDALO_SESSION_CACHE_EXPIRE'];
+describe('a key retired without a replacement is ignored, and said (J-2 to J-4, OQ-2 to OQ-5)', () => {
+	const KEYS = [
+		'DATA_NOLAN',
+		'DEDALO_AI_MODEL_ALLOW_HUB',
+		'DEDALO_DATA_NOLAN',
+		'DEDALO_FILE_BIN_PATH',
+		'DEDALO_NOTIFICATIONS',
+		'DEDALO_RAG_CHUNK_STRATEGY',
+		'DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD',
+		'DEDALO_SECTION_USERS_TIPO',
+		'DEDALO_SESSION_CACHE_EXPIRE',
+	];
 
 	test('none has a catalog entry; the v6 migration drops it with its reason', () => {
 		expect(Object.keys(RETIRED_IGNORED_KEYS).sort()).toEqual(KEYS);
@@ -196,7 +204,7 @@ describe('a key retired without a replacement is ignored, and said (J-2, J-3, J-
 		}
 	});
 
-	test('the configuration loads with all three set, and the users section stays dd128', () => {
+	test('the configuration loads with every one set to a value of its own; none configures anything', () => {
 		const boot = Bun.spawnSync(
 			[
 				'bun',
@@ -207,9 +215,7 @@ describe('a key retired without a replacement is ignored, and said (J-2, J-3, J-
 				cwd: REPO,
 				env: {
 					...process.env,
-					DEDALO_SECTION_USERS_TIPO: 'test1',
-					DEDALO_NOTIFICATIONS: 'yes',
-					DEDALO_SESSION_CACHE_EXPIRE: 'x',
+					...Object.fromEntries(KEYS.map((key) => [key, 'test1'])),
 				},
 				stdout: 'pipe',
 				stderr: 'pipe',

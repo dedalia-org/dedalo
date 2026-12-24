@@ -948,13 +948,12 @@ const run_browser_engine = async function(self, options, run) {
 		window.addEventListener('pagehide', page_cleanup)
 
 	// Where the browser may load the model from. The browser cannot read the
-	// install's configuration, so it asks: the store URL, whether a public hub is
-	// permitted (normally NOT — these are personal recordings), and whether the
+	// install's configuration, so it asks: the store URL, and whether the
 	// store actually holds anything. Without that last fact a missing model fails
 	// as an opaque 404 from inside the ONNX runtime.
 		const sources_response	= await self.get_model_sources()
 		const sources			= response_data(sources_response)
-			|| { model_host: '/dedalo/ai_models/', allow_hub: false, store_ready: true }
+			|| { model_host: '/dedalo/ai_models/', store_ready: true }
 
 		// Refuse EARLY and specifically when the chosen model cannot run.
 		// Left to the runtime, this fails as "Could not locate file: …/config.json"
@@ -965,7 +964,7 @@ const run_browser_engine = async function(self, options, run) {
 		// transcription_report.js — never re-derived here.
 		const model_ready	= installed_answer( sources, transcriber_quality )!=='no'
 
-		if (sources.allow_hub!==true && (sources.store_ready===false || !model_ready)) {
+		if (sources.store_ready===false || !model_ready) {
 
 			// WHY the state and not just `installed`: a DAMAGED model is absent from
 			// `installed` too, and announcing it as "not installed" sent the
@@ -1566,11 +1565,10 @@ export const read_partials = function( stored, recording ) {
 * Ask the server where in-browser models may be loaded from.
 *
 * The answer is install configuration the browser is about to act on: the model
-* store URL, whether falling back to a public model hub is allowed (off by
-* default — the recordings are personal data and an air-gapped archive must
-* work), and whether the store has been seeded at all.
+* store URL, and whether the store has been seeded at all. Never a public model
+* hub: the recordings are personal data and an air-gapped archive must work.
 *
-* @returns {Promise<Object>} { result: { model_host, allow_hub, store_ready } }
+* @returns {Promise<Object>} { result: { model_host, store_ready } }
 */
 tool_transcription.prototype.get_model_sources = async function() {
 

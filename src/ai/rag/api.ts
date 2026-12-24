@@ -38,12 +38,12 @@
 
 import { config } from '../../config/config.ts';
 import { envSnapshot } from '../../config/env.ts';
-import { readString } from '../../config/readers.ts';
 import type { ApiResult } from '../../core/api/response.ts';
 import { isValidTipo } from '../../core/concepts/ontology.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
 import { recordAddressOf } from '../../core/concepts/section_id.ts';
 import { DedaloError, ok } from '../../core/errors/index.ts';
+import { DATA_NOLAN } from '../../core/ontology/ontology_tipos.ts';
 import {
 	type AiSpendReservation,
 	chargeAiSpend,
@@ -558,14 +558,13 @@ async function characterizeObjectAction(rqo: Rqo, context: RagApiContext): Promi
 	// DEDALO_APPLICATION_LANGS and it is a JSON MAP, so a CSV split of it produces garbage.
 	// The read therefore ALWAYS fell through to a hardcoded 'lg-spa,lg-cat,lg-eng' literal —
 	// i.e. any install whose languages are not Spanish/Catalan/English was silently indexed
-	// and searched in the wrong ones. These are DATA languages (they pair with DEDALO_DATA_NOLAN), so
+	// and searched in the wrong ones. These are DATA languages (they pair with DATA_NOLAN), so
 	// they come from config, like every other language list (owner rule, 2026-07-09).
 	const langs = config.menu.projectsDefaultLangs;
-	const nolan = readString('DEDALO_DATA_NOLAN');
 	const characterizer = new RagCharacterizer({
 		config: new RagConfig(defaultOntologyPort()),
 		objectRetrieval: stack.objectRetrieval,
-		roleReader: buildRoleReader(langs, nolan),
+		roleReader: buildRoleReader(langs, DATA_NOLAN),
 	});
 	const result = await characterizer.characterize(principal, seed, {
 		topK: stack.cfg.characterizeTopK,

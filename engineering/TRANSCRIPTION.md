@@ -45,10 +45,10 @@ a public hub.
   `transcriber_quality` (seeded from `register.json` via the tools registry —
   re-import the registry after editing it, or the picker keeps serving the old
   list).
-- **`DEDALO_AI_MODEL_ALLOW_HUB` is not a working escape hatch** (RDA-1490): with
-  `true` the browser worker stops reading the local store and asks the public hub,
-  which the page's CSP blocks, so the transcription fails. Leave it `false`; a model
-  is added by downloading it into the store.
+- **The browser reads the local store, always.** There is no hub fallback: the page's CSP
+  blocks the hub, and a request to it would tell a third party when a record is worked on.
+  A model is added by downloading it into the store. (`DEDALO_AI_MODEL_ALLOW_HUB`, which
+  promised one and broke the transcription, is retired: OQ-4, 2026-12-24.)
 - The runtime itself is served through the client-lib registry, NOT a CDN: the
   transformers.js bundle is a digest-pinned vendored tree (`vendor/transformers`,
   since 2026-09-04 — the npm package shipped 567 MB of Node-side native code the
@@ -81,9 +81,9 @@ Notes that are not optional:
   box what it offers. The picker lists the tool's `transcriber_quality`, whose shipped entries
   are browser models (`onnx-community/whisper-large-v3-ONNX`…). So the administrator adds the
   box's own names there, each with `"tier": "server"` (without it the entry is taken for a
-  browser model and offered for download to the model store), or the box maps the names it
-  receives. The picker shows every entry for every engine: say in the `label` which ones are
-  the box's.
+  browser model and offered for download to the model store). The picker lists the entries
+  whose `tier` is the engine's `type` (RDA-1423): a server engine without any offers none, and
+  the panel says so.
 - **Segments carry `end` and, when the engine diarizes, `speaker`.** Both are
   what the paragraph grouper breaks on; an engine that returns only `start` will
   produce a readable transcript with worse paragraphs.
@@ -244,7 +244,7 @@ the whole tag UI). The server feed, restored 2026-07-29 (WC-065/WC-066):
   `source.action:'related_search'` read (read_facade.ts), same producer.
 
 Wire shapes and the deliberate divergences from PHP are ledgered in
-`engineering/wire_contract/` WC-065 (all-string section_ids, sections item always
+`engineering/wire_contract/` WC-065 (integer `section_id`s, sections item always
 present, `value: string[]` cells) and WC-066 (note-button gating).
 
 ## Speaker detection (diarization)

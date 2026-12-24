@@ -31,7 +31,7 @@ separate question from the work itself.
     targets.
 
 The value is **language-neutral**: it never carries `lg-*` keys. The producing
-component forces `lang = DEDALO_DATA_NOLAN`, so a position is the same in every
+component forces `lang = lg-nolan`, so a position is the same in every
 interface language.
 
 ## Canonical JSON shape

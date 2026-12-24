@@ -93,31 +93,6 @@ The default value is 'false', which allows the application language and data lan
 DEDALO_DATA_LANG_SYNC=false
 \`\`\``,
 	},
-	DEDALO_DATA_NOLAN: {
-		type: 'string',
-		scope: 'operator',
-		default: 'lg-nolan',
-		// ONE legal value (RDA-1118): the server stores and reads the literal NO_LANG
-		// (data_langs.ts), while this value goes to the browser and to the semantic index.
-		// Any other value split them; it refuses the boot instead.
-		choices: ['lg-nolan'],
-		emptyIsUnset: true,
-		heading: 'Defining data without language (no lang)',
-		typeLabel: 'string',
-		doc: `!!! info "Renamed — was \`DATA_NOLAN\`"
-    The key now carries its v6 name and the \`DEDALO_\` prefix of its siblings. The old spelling is retired — if it is still in your \`.env\`, the server appends
-    the new key with the same value at its next start (a code update does it before the swap);
-    the old line is kept and configures nothing. Set in the process environment (a systemd
-    unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
-
-The code that marks data with no language: numbers, dates, codes and everything else that is not translated.
-
-The code is **fixed**: it is \`lg-nolan\` in every Dédalo installation, and the stored data carries it. There is nothing to set. Any other value stops the server at start, naming this key.
-
-\`\`\`bash
-DEDALO_DATA_NOLAN="lg-nolan"
-\`\`\``,
-	},
 	DEDALO_APPLICATION_LANGS: {
 		required: true,
 		installSentinel: { 'lg-eng': 'English' },

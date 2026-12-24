@@ -76,9 +76,8 @@ function bootConfig(privateDir: string, env: Record<string, string> = {}) {
 			'bun',
 			'-e',
 			"const { config } = await import('./src/config/config.ts');" +
-				"const { readString } = await import('./src/config/readers.ts');" +
 				'console.log(JSON.stringify({ app: config.menu.applicationLang, projects: config.menu.projectsDefaultLangs,' +
-				" nolan: readString('DEDALO_DATA_NOLAN') }));",
+				' exportBase: config.media.exportBase }));',
 		],
 		{
 			cwd: ROOT,
@@ -103,7 +102,7 @@ describe('the rename door (the release entry, in a controlled environment)', () 
 			'# install',
 			'APPLICATION_LANG="lg-cat"',
 			'PROJECTS_DEFAULT_LANGS=\'["lg-cat","lg-eng"]\'',
-			'DATA_NOLAN="a\\"b"',
+			'DEDALO_MEDIA_BASE_URL="a\\"b"',
 			'DATA_LANG=lg-eng',
 			'DATA_LANG = lg-spa \r',
 			'export DATA_LANG_SYNC=true',
@@ -116,7 +115,7 @@ describe('the rename door (the release entry, in a controlled environment)', () 
 		expect(report.appended.map((row) => row.replacement).sort()).toEqual([
 			'DEDALO_APPLICATION_LANG',
 			'DEDALO_DATA_LANG',
-			'DEDALO_DATA_NOLAN',
+			'DEDALO_MEDIA_EXPORT_BASE',
 			'DEDALO_PROJECTS_DEFAULT_LANGS',
 		]);
 		const after = readFileSync(path, 'utf8');
@@ -126,7 +125,7 @@ describe('the rename door (the release entry, in a controlled environment)', () 
 		const appended = after.slice(original.length + 1);
 		expect(appended).toContain('DEDALO_APPLICATION_LANG="lg-cat"\n');
 		expect(appended).toContain('DEDALO_PROJECTS_DEFAULT_LANGS=\'["lg-cat","lg-eng"]\'\n');
-		expect(appended).toContain('DEDALO_DATA_NOLAN="a\\"b"\n');
+		expect(appended).toContain('DEDALO_MEDIA_EXPORT_BASE="a\\"b"\n');
 		// last-wins, raw bytes after '=' (the loader trims the spaces alike)
 		expect(appended).toContain('DEDALO_DATA_LANG= lg-spa \n');
 		// `export X=` is not X for the loader, so not for the door either
@@ -135,7 +134,7 @@ describe('the rename door (the release entry, in a controlled environment)', () 
 		expect(values).toEqual({
 			DEDALO_APPLICATION_LANG: 'lg-cat',
 			DEDALO_PROJECTS_DEFAULT_LANGS: '["lg-cat","lg-eng"]',
-			DEDALO_DATA_NOLAN: 'a"b',
+			DEDALO_MEDIA_EXPORT_BASE: 'a"b',
 			DEDALO_DATA_LANG: 'lg-spa',
 		});
 		// idempotent
@@ -144,9 +143,9 @@ describe('the rename door (the release entry, in a controlled environment)', () 
 	});
 
 	test('a replacement set in the file or the process env → nothing; a missing file → nothing', () => {
-		const content = 'DATA_LANG=lg-eng\nDEDALO_DATA_LANG=lg-cat\nDATA_NOLAN=lg-zz\n';
+		const content = 'DATA_LANG=lg-eng\nDEDALO_DATA_LANG=lg-cat\nDEDALO_MEDIA_BASE_URL=lg-zz\n';
 		const path = envFile(content);
-		expect(runEntry(path, { DEDALO_DATA_NOLAN: 'lg-nolan' })).toEqual({
+		expect(runEntry(path, { DEDALO_MEDIA_EXPORT_BASE: 'https://media.test.example' })).toEqual({
 			appended: [],
 			refused: [],
 		});
@@ -167,7 +166,7 @@ describe('the rename door (the release entry, in a controlled environment)', () 
 	});
 
 	test('an unwritable file → every pending key refused, nothing written', () => {
-		const content = 'DATA_LANG=lg-eng\nDATA_NOLAN=lg-zz\n';
+		const content = 'DATA_LANG=lg-eng\nDEDALO_MEDIA_BASE_URL=lg-zz\n';
 		const path = envFile(content);
 		chmodSync(path, 0o444);
 		try {
@@ -243,8 +242,12 @@ describe('an append that fails or reads back wrong is ROLLED BACK (no partial li
 });
 
 const LANG_FILE =
-	'APPLICATION_LANG=lg-cat\nDATA_LANG=lg-cat\nDATA_NOLAN=lg-nolan\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n';
-const READ = { app: 'lg-cat', projects: ['lg-cat', 'lg-eng'], nolan: 'lg-nolan' };
+	'APPLICATION_LANG=lg-cat\nDATA_LANG=lg-cat\nDEDALO_MEDIA_BASE_URL=https://media.test.example\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n';
+const READ = {
+	app: 'lg-cat',
+	projects: ['lg-cat', 'lg-eng'],
+	exportBase: 'https://media.test.example',
+};
 
 describe('the real boot heals its own .env (an updater too old to call the entry)', () => {
 	test('retired lines in the file are appended under the new names and READ this boot', () => {
@@ -255,7 +258,7 @@ describe('the real boot heals its own .env (an updater too old to call the entry
 		const after = readFileSync(path, 'utf8');
 		expect(after.startsWith(LANG_FILE)).toBe(true);
 		expect(after).toContain('DEDALO_PROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n');
-		expect(boot.stderr).toContain("RETIRED key renamed: appended 'DEDALO_DATA_NOLAN'");
+		expect(boot.stderr).toContain("RETIRED key renamed: appended 'DEDALO_MEDIA_EXPORT_BASE'");
 		// the next boot appends nothing
 		expect(bootConfig(dirOf(path)).exitCode).toBe(0);
 		expect(readFileSync(path, 'utf8')).toBe(after);
@@ -263,20 +266,30 @@ describe('the real boot heals its own .env (an updater too old to call the entry
 
 	test('retired keys in the PROCESS env (or an unwritable file) refuse — ALL named in one message', () => {
 		const path = envFile('DEDALO_PROJECTS_DEFAULT_LANGS=["lg-eng"]\n');
-		const boot = bootConfig(dirOf(path), { APPLICATION_LANG: 'lg-cat', DATA_NOLAN: 'lg-zz' });
+		const boot = bootConfig(dirOf(path), {
+			APPLICATION_LANG: 'lg-cat',
+			DEDALO_MEDIA_BASE_URL: 'lg-zz',
+		});
 		expect(boot.exitCode).not.toBe(0);
 		expect(boot.stderr).toContain(
 			"'APPLICATION_LANG' is RETIRED and set in the process environment",
 		);
 		expect(boot.stderr).toContain('DEDALO_APPLICATION_LANG');
-		expect(boot.stderr).toContain("'DATA_NOLAN' is RETIRED and set in the process environment");
+		expect(boot.stderr).toContain(
+			"'DEDALO_MEDIA_BASE_URL' is RETIRED and set in the process environment",
+		);
 
 		const locked = envFile(LANG_FILE);
 		chmodSync(locked, 0o444);
 		try {
 			const refused = bootConfig(dirOf(locked));
 			expect(refused.exitCode).not.toBe(0);
-			for (const key of ['APPLICATION_LANG', 'DATA_LANG', 'DATA_NOLAN', 'PROJECTS_DEFAULT_LANGS']) {
+			for (const key of [
+				'APPLICATION_LANG',
+				'DATA_LANG',
+				'DEDALO_MEDIA_BASE_URL',
+				'PROJECTS_DEFAULT_LANGS',
+			]) {
 				expect(refused.stderr).toContain(`'${key}' is RETIRED and ${locked} is not writable`);
 			}
 			expect(readFileSync(locked, 'utf8')).toBe(LANG_FILE);
@@ -293,7 +306,7 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 			DEDALO_SMOKE_BOOT: 'true',
 			APPLICATION_LANG: 'lg-cat',
 			DATA_LANG: 'lg-cat',
-			DATA_NOLAN: 'lg-nolan',
+			DEDALO_MEDIA_BASE_URL: 'https://media.test.example',
 			PROJECTS_DEFAULT_LANGS: '["lg-cat","lg-eng"]',
 			...env,
 		});
@@ -308,7 +321,7 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 
 	test('already renamed pre-swap (the updater snapshot predates it) → tolerated', () => {
 		const live = envFile(
-			`${LANG_FILE}DEDALO_APPLICATION_LANG=lg-cat\nDEDALO_DATA_LANG=lg-cat\nDEDALO_DATA_NOLAN=lg-nolan\nDEDALO_PROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n`,
+			`${LANG_FILE}DEDALO_APPLICATION_LANG=lg-cat\nDEDALO_DATA_LANG=lg-cat\nDEDALO_MEDIA_EXPORT_BASE=https://media.test.example\nDEDALO_PROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n`,
 		);
 		const boot = smoke({ DEDALO_SMOKE_ENV_FILE: live });
 		expect(boot.exitCode).toBe(0);
@@ -316,7 +329,9 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 	});
 
 	test('not in the live file (process env) or an unwritable live file → refused, all named', () => {
-		const live = envFile('DATA_NOLAN=lg-nolan\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n');
+		const live = envFile(
+			'DEDALO_MEDIA_BASE_URL=https://media.test.example\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n',
+		);
 		const boot = smoke({ DEDALO_SMOKE_ENV_FILE: live });
 		expect(boot.exitCode).not.toBe(0);
 		expect(boot.stderr).toContain(
@@ -329,7 +344,9 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 		try {
 			const refused = smoke({ DEDALO_SMOKE_ENV_FILE: locked });
 			expect(refused.exitCode).not.toBe(0);
-			expect(refused.stderr).toContain(`'DATA_NOLAN' is RETIRED and ${locked} is not writable`);
+			expect(refused.stderr).toContain(
+				`'DEDALO_MEDIA_BASE_URL' is RETIRED and ${locked} is not writable`,
+			);
 		} finally {
 			chmodSync(locked, 0o644);
 		}
@@ -343,15 +360,18 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 	});
 });
 
+/** The entry inherits THIS process's env (the live one): two pairs it sets in neither spelling. */
+function twoUnsetPairs(): [[string, string], [string, string]] {
+	const [first, second] = Object.entries(RETIRED_ENV_KEYS).filter((pair) =>
+		pair.every((key) => processEnvValue(key) === undefined),
+	);
+	if (first === undefined || second === undefined) throw new Error('no two unset retired pairs');
+	return [first, second];
+}
+
 describe('the updater pre-swap call (the quarantine tree decides)', () => {
 	test('a tree with the entry renames in the live .env and returns the operator sentence', async () => {
-		// The entry inherits THIS process's env (the live one): use a pair it sets in neither spelling.
-		const pair = Object.entries(RETIRED_ENV_KEYS).find(
-			([retired, replacement]) =>
-				processEnvValue(retired) === undefined && processEnvValue(replacement) === undefined,
-		);
-		expect(pair).toBeDefined();
-		const [retired, replacement] = pair as [string, string];
+		const [[retired, replacement]] = twoUnsetPairs();
 		const path = envFile(`${retired}="v 1"`);
 		const sentence = await renameRetiredEnvKeysPreSwap(ROOT, path);
 		expect(sentence).toContain(`${retired} → ${replacement}`);
@@ -368,13 +388,15 @@ describe('the updater pre-swap call (the quarantine tree decides)', () => {
 	});
 
 	test('a key the entry cannot rename refuses the update, naming every one', async () => {
-		const path = envFile('DATA_LANG=lg-eng\nDATA_NOLAN=lg-zz\n');
+		const pairs = twoUnsetPairs();
+		const path = envFile(pairs.map(([retired]) => `${retired}=lg-zz\n`).join(''));
 		chmodSync(path, 0o444);
 		try {
 			const refusal = await refusalOf(renameRetiredEnvKeysPreSwap(ROOT, path));
 			expect(refusal.code).toBe('update.refused');
-			expect(refusal.message).toContain('DATA_LANG → DEDALO_DATA_LANG');
-			expect(refusal.message).toContain('DATA_NOLAN → DEDALO_DATA_NOLAN');
+			for (const [retired, replacement] of pairs) {
+				expect(refusal.message).toContain(`${retired} → ${replacement}`);
+			}
 		} finally {
 			chmodSync(path, 0o644);
 		}

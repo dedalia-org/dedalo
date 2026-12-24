@@ -22,6 +22,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import { assertTimerConfigValues, readNumber, readString } from '../../src/config/readers.ts';
@@ -208,5 +209,32 @@ describe('a timeout longer than a timer can wait refuses the boot (T-4)', () => 
 		expect(boot.exitCode).not.toBe(0);
 		expect(boot.stderr.toString()).toContain("Config key 'DEDALO_RAG_PROVIDER_TIMEOUT'");
 		expect(boot.stderr.toString()).toContain('is 2147483 seconds');
+	}, 60_000);
+});
+
+describe('a value that is no number is said, once per process (OQ-1)', () => {
+	test('two reads of the key print one line that names it and not the value', () => {
+		const KEY = 'DEDALO_RAG_CONTEXT_TOKEN_BUDGET';
+		const reader = Bun.spawnSync(
+			[
+				'bun',
+				'-e',
+				`const { readNumber } = await import('./src/config/readers.ts'); readNumber('${KEY}'); readNumber('${KEY}')`,
+			],
+			{
+				cwd: join(import.meta.dir, '../..'),
+				env: { ...process.env, [KEY]: '7 thousand' },
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
+		expect(reader.exitCode).toBe(0);
+		const said = reader.stderr
+			.toString()
+			.split('\n')
+			.filter((line) => line.includes(KEY));
+		expect(said).toHaveLength(1);
+		expect(said[0]).toContain('is not a number');
+		expect(said[0]).not.toContain('7 thousand');
 	}, 60_000);
 });

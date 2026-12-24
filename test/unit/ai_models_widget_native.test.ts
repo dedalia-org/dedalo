@@ -20,7 +20,6 @@ describe('the panel tells an administrator what to do', () => {
 		const panel = buildAiModelsPanel({
 			storePath: '/private/ai_models',
 			storeAvailable: false,
-			hubAllowed: false,
 			models: [],
 		});
 		expect(panel.store_available).toBe(false);
@@ -32,7 +31,6 @@ describe('the panel tells an administrator what to do', () => {
 		const panel = buildAiModelsPanel({
 			storePath: '/private/ai_models',
 			storeAvailable: true,
-			hubAllowed: false,
 			models: [
 				{ name: 'a', label: 'High', state: 'ready', bytes: 100 },
 				{ name: 'b', label: 'Medium', state: 'unverified', bytes: 50 },
@@ -54,11 +52,9 @@ describe('the panel tells an administrator what to do', () => {
 		const panel = buildAiModelsPanel({
 			storePath: '/private/ai_models',
 			storeAvailable: true,
-			hubAllowed: true,
 			models: [{ name: 'a', label: 'High', state: 'damaged', bytes: 900 }],
 		});
 		expect(panel.usable_count).toBe(0);
-		expect(panel.hub_allowed).toBe(true);
 		expect(panel.total_bytes).toBe(900);
 	});
 
@@ -72,7 +68,6 @@ describe('the panel tells an administrator what to do', () => {
 		const panel = buildAiModelsPanel({
 			storePath: '/private/ai_models',
 			storeAvailable: true,
-			hubAllowed: false,
 			models: [{ name: 'a', label: 'High', state: 'ready', bytes: 100 }],
 			speakers: [
 				{ name: 'seg', label: 'Segmentation', state: 'damaged', bytes: 6, role: 'segmentation' },
@@ -96,7 +91,6 @@ describe('the panel tells an administrator what to do', () => {
 		const panel = buildAiModelsPanel({
 			storePath: '/private/ai_models',
 			storeAvailable: true,
-			hubAllowed: false,
 			catalogReadable: false,
 			models: [],
 		});
@@ -107,7 +101,6 @@ describe('the panel tells an administrator what to do', () => {
 			buildAiModelsPanel({
 				storePath: '/private/ai_models',
 				storeAvailable: true,
-				hubAllowed: false,
 				models: [],
 			}).catalog_readable,
 		).toBe(true);

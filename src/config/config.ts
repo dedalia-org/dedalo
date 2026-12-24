@@ -58,6 +58,7 @@ import {
 	readServerList,
 	readString,
 	readToolRoots,
+	reportConfigValue,
 	requireList,
 	requireMap,
 	requireString,
@@ -355,7 +356,6 @@ export interface MediaBinariesConfig {
 	 * (engine/ghostscript.ts). The hardened policy denies that delegate.
 	 */
 	readonly ghostscript: string;
-	readonly file: string; // the `file` utility's path; no engine code runs it (RDA-1329)
 	/**
 	 * librsvg's CLI (DEDALO_RSVG_CONVERT_PATH) — the ONLY SVG rasterizer in the
 	 * engine. ImageMagick cannot be used for this: the hardened policy disables
@@ -1066,7 +1066,6 @@ function buildMediaConfig(): MediaConfig {
 			ocrmypdf: readString('PDF_OCR_ENGINE'),
 			tesseract: readString('DEDALO_TESSERACT_PATH'),
 			ghostscript: readString('DEDALO_GS_PATH'),
-			file: readString('DEDALO_FILE_BIN_PATH'),
 			rsvgConvert: readString('DEDALO_RSVG_CONVERT_PATH'),
 		}),
 		pdfOcrWorkers: Math.trunc(readNumber('DEDALO_PDF_OCR_WORKERS')),
@@ -1106,35 +1105,49 @@ assertTimerConfigValues();
  * sentinels so `config` stays importable — and the server refuses to start there
  * anyway, with its own exit code.
  */
+/** A group's lg-* codes, or null when the entry is no group of at least two. */
+function langGroupOf(group: unknown): readonly string[] | null {
+	if (!Array.isArray(group)) return null;
+	const codes = group.filter(
+		(code): code is string => typeof code === 'string' && code.startsWith('lg-'),
+	);
+	return codes.length > 1 ? Object.freeze(codes) : null;
+}
+
+/** What {@link langGroupOf} left out of the declared groups, one sentence per entry. */
+function droppedLangGroups(declared: readonly unknown[]): string[] {
+	return declared.flatMap((group, index) => {
+		const kept = langGroupOf(group);
+		if (kept === null) {
+			return [`entry ${index + 1} was DROPPED: it is not a list of two or more lg-* codes.`];
+		}
+		const lost = (group as readonly unknown[]).length - kept.length;
+		return lost === 0 ? [] : [`entry ${index + 1} lost ${lost} value(s) that are not lg-* codes.`];
+	});
+}
+
 /**
  * Parse DEDALO_LANG_EQUIVALENCES: a JSON array of arrays of lg-* codes, e.g.
  * [["lg-cat","lg-vlca"]]. Groups keep their declared order (first member = the
- * canonical translation source); singleton or malformed groups are dropped, and
- * an unparseable value logs and yields no equivalences at all.
+ * canonical translation source); a singleton or malformed group is dropped and
+ * an unparseable value yields no equivalences at all, each with a line in the log.
  */
 function parseLangEquivalences(configured: string | undefined): readonly (readonly string[])[] {
 	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
 	try {
 		const parsed: unknown = JSON.parse(configured.trim());
 		if (Array.isArray(parsed)) {
-			return Object.freeze(
-				parsed
-					.filter((group): group is unknown[] => Array.isArray(group))
-					.map((group) =>
-						Object.freeze(
-							group.filter(
-								(code): code is string => typeof code === 'string' && code.startsWith('lg-'),
-							),
-						),
-					)
-					.filter((group) => group.length > 1),
-			);
+			for (const problem of droppedLangGroups(parsed)) {
+				reportConfigValue('DEDALO_LANG_EQUIVALENCES', problem);
+			}
+			return Object.freeze(parsed.map(langGroupOf).filter((group) => group !== null));
 		}
 	} catch {
-		/* fall through to the loud refusal */
+		// swallow:probe the line below says it
 	}
-	console.error(
-		'[config] DEDALO_LANG_EQUIVALENCES must be a JSON array of arrays of lg-* codes — ignoring the value.',
+	reportConfigValue(
+		'DEDALO_LANG_EQUIVALENCES',
+		'must be a JSON array of arrays of lg-* codes — ignoring the value.',
 	);
 	return Object.freeze([]);
 }

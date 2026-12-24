@@ -79,7 +79,6 @@ const SAME_KEYS: readonly string[] = [
 	'DEDALO_DATA_LANG_SYNC',
 	'DEDALO_APPLICATION_LANG',
 	'DEDALO_DATA_LANG',
-	'DEDALO_DATA_NOLAN',
 	'DEDALO_PROJECTS_DEFAULT_LANGS',
 	'DEDALO_STRUCTURE_LANG',
 	// app defaults / features
@@ -907,7 +906,6 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_IDENTIFY_PATH',
 	'DEDALO_PDFTOHTML_PATH',
 	'DEDALO_PDFINFO_PATH',
-	'DEDALO_FILE_BIN_PATH',
 	// The SVG rasterizer. NEW_IN_V7 with no v6 counterpart BY CONSTRUCTION: v6 built
 	// its svg thumb with ImageMagick, which v7 cannot do — the hardened policy
 	// disables the MVG coder ImageMagick's SVG renderer emits, so the renderer is a
@@ -1130,10 +1128,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_PROVIDER_TIMEOUT',
 	// DEDALO_RAG_EMBEDDABLE_MODELS retired 2026-07-22: selection moved to the
 	// section_map rag.embed ddo_map descriptor (no install-wide model scan).
-	'DEDALO_RAG_CHUNK_STRATEGY',
 	'DEDALO_RAG_CHUNK_TOKENS',
 	'DEDALO_RAG_CHUNK_MIN_TOKENS',
-	'DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD',
 	'DEDALO_RAG_RRF_K',
 	// The RAG opt-in for repository text leaving the premises (plan Q5.4): read
 	// since the ask path, declared only now. NEW_IN_V7 — v6 had no external embedder.
@@ -1143,6 +1139,15 @@ export const NEW_IN_V7: readonly string[] = [
 	// that forwards off premises. NEW_IN_V7.
 	'DEDALO_RAG_EMBEDDING_EGRESS',
 	'DEDALO_RAG_LLM_EGRESS',
+	// The answering model of `ask`: read since the first version, declared 2026-12-24 (OQ-1).
+	'DEDALO_RAG_LLM_ENDPOINT',
+	'DEDALO_RAG_LLM_MODEL',
+	'DEDALO_RAG_LLM_API_KEY',
+	'DEDALO_RAG_LLM_TEMPERATURE',
+	'DEDALO_RAG_LLM_TIMEOUT',
+	'DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS',
+	'DEDALO_RAG_LLM_SYSTEM_PROMPT',
+	'DEDALO_RAG_CONTEXT_TOKEN_BUDGET',
 	// The image layer (object photographs). DEDALO_RAG_IMAGE_EGRESS_POLICY is the
 	// institution's own switch for whether those images may be embedded off-host.
 	'DEDALO_RAG_MEDIA_ENABLED',
@@ -1160,13 +1165,12 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN',
 	'DEDALO_AGENT_TOOL_CONCURRENCY',
 	// In-browser inference (transcription, translation): where the model weights
-	// live, and whether a public hub may be used at all. No v6 equivalent — v6 had
+	// live. No v6 equivalent — v6 had
 	// no local AI. See engineering/TRANSCRIPTION.md.
 	// Language equivalence classes (Català===Valencià etc.) — hardcoded case
 	// statements in v6 (lang::get_label_lang), a declared config in v7.
 	'DEDALO_LANG_EQUIVALENCES',
 	'DEDALO_AI_MODEL_STORE',
-	'DEDALO_AI_MODEL_ALLOW_HUB',
 	// The named exemption that lets a transcription server live on the LAN.
 	'DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS',
 	'ANTHROPIC_API_KEY',

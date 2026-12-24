@@ -26,7 +26,7 @@ because a great deal of cultural-heritage data is genuinely numeric and must
 A string literal ([string values](string.md)) cannot do any of that, so numeric
 fields use a dedicated type. Crucially, a number is the same in every language,
 so this type is **non-translatable**: every item carries the fixed language
-`lg-nolan` (`DEDALO_DATA_NOLAN`) and the component never exposes `tool_lang`.
+`lg-nolan` and the component never exposes `tool_lang`.
 
 !!! note "Storage is canonical, display is render-only"
     The stored literal **always** uses `.` as the decimal separator and has

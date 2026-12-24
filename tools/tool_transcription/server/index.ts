@@ -105,7 +105,6 @@ import {
 	type ModelKind,
 	type ModelState,
 	type ModelStateReport,
-	modelHubAllowed,
 	modelState,
 	modelStoreAvailable,
 	modelStoreRoot,
@@ -1116,12 +1115,9 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
  * get_model_sources — where the BROWSER engine may load its model from.
  *
  * The browser cannot read the install's configuration, so without this the
- * operator switches (`DEDALO_AI_MODEL_STORE`, `DEDALO_AI_MODEL_ALLOW_HUB`) would
- * be inert and the worker would be guessing. It answers three facts:
+ * operator's `DEDALO_AI_MODEL_STORE` would be inert and the worker would be
+ * guessing. It answers two facts:
  *   model_host  — the store URL to load weights from (this install's own);
- *   allow_hub   — whether falling back to a public model hub is permitted
- *                 (default NO: the recordings are personal data, and an
- *                 air-gapped archive must work);
  *   store_ready — whether the store actually has anything in it, so the tool can
  *                 say "ask your administrator to seed the model store" instead of
  *                 failing with a 404 from inside the ONNX runtime.
@@ -1134,7 +1130,6 @@ async function getModelSources(ctx: ToolActionContext): Promise<ToolResponse> {
 	// filesystem, never from the database.
 	const base = {
 		model_host: AI_MODEL_URL_PREFIX,
-		allow_hub: modelHubAllowed(),
 		store_ready: modelStoreAvailable(),
 	};
 
@@ -1152,7 +1147,7 @@ async function getModelSources(ctx: ToolActionContext): Promise<ToolResponse> {
  */
 export function buildModelSourcesPayload(
 	catalog: TranscriberCatalog,
-	base: { model_host: string; allow_hub: boolean; store_ready: boolean },
+	base: { model_host: string; store_ready: boolean },
 ): Record<string, unknown> {
 	if (!catalog.readable) {
 		// THE DEGRADED ANSWER. `installed` and `models` are OMITTED — not empty.
@@ -1309,9 +1304,9 @@ const BACKGROUND_DOWNLOAD_ACTION = 'background_download_model';
  * The download runs as a DETACHED background job (it can take many minutes;
  * identity captured at enqueue time), and the client polls `get_model_sources`
  * until the model turns up in `installed`. Note the deliberate asymmetry with
- * DEDALO_AI_MODEL_ALLOW_HUB: that flag governs the BROWSER streaming weights at
- * inference time (a per-recording privacy leak); this is the server seeding its
- * own store once, on an explicit admin request.
+ * the BROWSER, which never streams weights from the hub at inference time (a
+ * per-recording privacy leak); this is the server seeding its own store once, on
+ * an explicit admin request.
  */
 async function downloadModelAction(ctx: ToolActionContext): Promise<ToolResponse> {
 	if (ctx.principal?.isGlobalAdmin !== true) {
@@ -1999,7 +1994,7 @@ export const tool: ToolServerModule = {
 		get_model_sources: {
 			permission: null,
 			gatedInHandler:
-				'UNGATED — no authorization check: the answer is install configuration (AI_MODEL_URL_PREFIX, modelHubAllowed(), modelStoreAvailable()) plus the catalog and the model store on disk. No record is addressed and nothing is written; reachable by any authenticated user granted tool_transcription.',
+				'UNGATED — no authorization check: the answer is install configuration (AI_MODEL_URL_PREFIX, modelStoreAvailable()) plus the catalog and the model store on disk. No record is addressed and nothing is written; reachable by any authenticated user granted tool_transcription.',
 			handler: getModelSources,
 		},
 		download_model: {
@@ -2067,3 +2062,6 @@ export const tool: ToolServerModule = {
 		[BACKGROUND_REPAIR_ACTION]: 'transcription',
 	},
 };
+
+/** Read by the gates only. */
+export const __test = { discardFile };

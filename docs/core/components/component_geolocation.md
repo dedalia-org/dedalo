@@ -68,7 +68,7 @@ It exists because a single pair of coordinates is rarely enough for cultural-her
 
 **Value:** `array` of objects `{lat, lon, zoom, alt, lib_data?, sources?, legend?}`, or `null`.
 
-**Storage:** the data is stored in the **`geo` column** of the matrix table. The component is **non‑translatable**: its language slot is always `DEDALO_DATA_NOLAN`, so there are no per-language rows.
+**Storage:** the data is stored in the **`geo` column** of the matrix table. The component is **non‑translatable**: its language slot is always `lg-nolan`, so there are no per-language rows.
 
 Each item carries:
 
@@ -314,7 +314,7 @@ See the full geolocation import definition in [Importing data](../../using/impor
 
 ## Notes
 
-- **Storage column & language.** Data lives in the matrix `geo` column, pinned to `DEDALO_DATA_NOLAN` (language‑neutral). The component reads/saves only through its section.
+- **Storage column & language.** Data lives in the matrix `geo` column, pinned to `lg-nolan` (language‑neutral). The component reads/saves only through its section.
 - **Coordinate accessors.** The center is resolved as floats from `lat`/`lon` when both parse to a finite number (`0` included); `null`, `""` and unparseable text resolve to no coordinate, and a missing axis is never completed with a zero. A cache-rebuild reload-then-resave path (used by cache-update tooling) has not been verified for this pass.
 - **Diffusion.** The stored item can convert to a GeoJSON `Point` object `{type, coordinates:[lon, lat]}` (Socrata-style) or to an encoded `FeatureCollection` (layer wrapper, 16‑decimal `[lon, lat]` coordinates). Precedence is the same on every path: drawn geometry publishes as the location (and on the standalone path the stored center is dropped from the published value), otherwise a usable coordinate publishes as the point, otherwise nothing is published at all. See [Diffusion parsers](../../diffusion/parsers.md).
 - **Observers / observables (client).** Configured via the `observe` property. The flagship pattern is `map_update_coordinates`: a related component (e.g. a toponymy portal) is the *observable*; on its `update_value` it fires the observer geolocation, which copies the coordinates of the referenced record (the geolocation identified by `role: "target_geolocation_tipo"` in the observable's `request_config` `hide`) and re-centers the map, recording the change like any save. The pointed record is matched by its section tipo and id, so two toponymies holding the same id are not confused. Only the **view** travels (`lat`, `lon`, `zoom`): the borrowed item's own id, its altitude (entered by hand for each record), its drawn shapes (`lib_data`) and its map `sources` and `legend` are never copied, and this record keeps its own of each, because saving replaces the whole item. The view is replaced without asking when it is still a default: the record has no position, its position is the configured `default_view`, or it was taken from a place the observable holds (or from the previous pick in this edit). Any other position is one a user set: the editor asks **Replace** or **Keep**, and Keep saves nothing. Only a newly picked place acts: refreshing, reordering or removing places in the observable moves nothing, and a place already answered for is not asked about again.

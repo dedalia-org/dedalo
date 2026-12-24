@@ -402,19 +402,6 @@ By default Dédalo uses \`/usr/bin\` (the location the system packages install t
 DEDALO_BINARY_BASE="/usr/local/bin"
 \`\`\``,
 	},
-	DEDALO_FILE_BIN_PATH: {
-		type: 'string',
-		scope: 'operator',
-		default: (get: CatalogGet) => `${get('DEDALO_BINARY_BASE')}/file`,
-		defaultDoc: '`<DEDALO_BINARY_BASE>/file`',
-		heading: 'External binaries',
-		typeLabel: 'string',
-		doc: `**This parameter has no effect.** It names the path of the \`file\` utility, but Dédalo never runs that program: an upload is checked by reading the signature bytes of the file with Dédalo's own detector. There is no need to install the utility or to set this key.
-
-\`\`\`bash
-DEDALO_FILE_BIN_PATH="/usr/bin/file"
-\`\`\``,
-	},
 	DEDALO_GEO_DEFAULT_LAT: {
 		type: 'number',
 		scope: 'operator',
@@ -741,8 +728,10 @@ DEDALO_IMAGE_EXTENSION="jpg"
 
 Dédalo will use this parameter to identify the file format of the original files uploaded by the users before compress it to the standard defined in the DEDALO_IMAGE_EXTENSION parameter.
 
+The list has two uses. It names the originals Dédalo looks for on disk, and it names the formats the upload offers. A format whose content Dédalo cannot check is never offered, and an upload of one is refused: \`raw\` is such a format. It stays in the list so that the \`.raw\` originals an older installation holds are still found; do not remove it if you have any.
+
 \`\`\`bash
-DEDALO_IMAGE_EXTENSIONS_SUPPORTED=["jpg","jpeg","png","tif","tiff","bmp","psd","raw","webp","heic"]
+DEDALO_IMAGE_EXTENSIONS_SUPPORTED=["jpg","jpeg","png","tif","tiff","bmp","psd","raw","webp","heic","avif"]
 \`\`\``,
 	},
 	DEDALO_IMAGE_FOLDER: {

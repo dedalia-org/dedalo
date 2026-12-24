@@ -143,8 +143,8 @@ See: [Introduction](../core/index.md#definitions-of-dedalos-nomenclature). Relat
 ### lg-nolan
 *SQL equivalent: a non-translatable / locale-neutral column value.*
 
-The reserved "no language" language code (`DEDALO_DATA_NOLAN`, value `lg-nolan`) used to store data that is **not** translatable — codes, technical literals, `root`, internal values — so the value lives outside any real language slot (`lg-eng`, `lg-spa`…).
-There is no named config constant for it — `'lg-nolan'` is used directly as a literal (e.g. `src/core/section/read.ts`, `src/core/section/record/*.ts`). Related: [translatable / lg-nolan / transliterate](#translatable-lg-nolan-transliterate), [value](#value).
+The reserved "no language" language code (`lg-nolan`, a constant) used to store data that is **not** translatable — codes, technical literals, `root`, internal values — so the value lives outside any real language slot (`lg-eng`, `lg-spa`…).
+It is not a setting: the code declares it once (`NO_LANG` in `src/config/data_langs.ts`, `DATA_NOLAN` in `src/core/ontology/ontology_tipos.ts`), and some modules still write the literal. Related: [translatable / lg-nolan / transliterate](#translatable-lg-nolan-transliterate), [value](#value).
 
 ### locator
 *SQL equivalent: a foreign-key relation (a pointer between rows).*

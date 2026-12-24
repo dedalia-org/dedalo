@@ -152,7 +152,10 @@ export function readNumber(key: string): number {
 		if (Number.isFinite(parsed)) value = parsed;
 		else {
 			value = Number(defaultOf(key));
-			warnNonNumeric(key);
+			reportConfigValue(
+				key,
+				'is not a number in the configuration — using its default. A value must be a plain number: no unit, no inline comment.',
+			);
 		}
 	}
 	const { clamp } = entry;
@@ -199,16 +202,15 @@ export function assertTimerConfigValues(): void {
 	}
 }
 
-/** Keys already reported as non-numeric — one loud line per key per process. */
-const reportedNonNumeric = new Set<string>();
+/** Lines already said — a reader may run on every request, its complaint is one per process. */
+const reportedValues = new Set<string>();
 
-/** Say, once, that a number key's configured value was not a number. Never echoes the value. */
-function warnNonNumeric(key: string): void {
-	if (reportedNonNumeric.has(key)) return;
-	reportedNonNumeric.add(key);
-	console.error(
-		`[config] ${key} is not a number in the configuration — using its default. A value must be a plain number: no unit, no inline comment.`,
-	);
+/** Say, once per process, what the engine does with a key's unusable value. Never echoes the value. */
+export function reportConfigValue(key: string, sentence: string): void {
+	const line = `[config] ${key} ${sentence}`;
+	if (reportedValues.has(line)) return;
+	reportedValues.add(line);
+	console.error(line);
 }
 
 /**
@@ -284,6 +286,24 @@ export function readBool(key: string): boolean {
 // Collections
 // ---------------------------------------------------------------------------
 
+/**
+ * The members of a list value written as a JSON array; null when it is no array, said: the
+ * value is then cut at its commas, so `["a","b"` gives names that match nothing.
+ */
+function jsonListOf(key: string, text: string): readonly string[] | null {
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (Array.isArray(parsed)) return Object.freeze(parsed.map(String));
+	} catch {
+		// swallow:probe the line below says it
+	}
+	reportConfigValue(
+		key,
+		'starts like a JSON array but is not valid JSON — it is read as a comma-separated list, brackets and quotes included. Correct the value.',
+	);
+	return null;
+}
+
 /** JSON array OR comma list — the shape most Dédalo list settings accept. */
 export function readList(key: string): readonly string[] {
 	const configured = raw(key);
@@ -291,14 +311,8 @@ export function readList(key: string): readonly string[] {
 		return Object.freeze([...((defaultOf(key) as readonly string[] | undefined) ?? [])]);
 	}
 	const trimmed = configured.trim();
-	if (trimmed.startsWith('[')) {
-		try {
-			const parsed: unknown = JSON.parse(trimmed);
-			if (Array.isArray(parsed)) return Object.freeze(parsed.map(String));
-		} catch {
-			/* fall through to the comma parse */
-		}
-	}
+	const fromJson = trimmed.startsWith('[') ? jsonListOf(key, trimmed) : null;
+	if (fromJson !== null) return fromJson;
 	return Object.freeze(
 		trimmed
 			.split(',')

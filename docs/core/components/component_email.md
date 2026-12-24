@@ -49,7 +49,7 @@ It exists so that addresses are not stored as free `component_input_text`, where
 - clean / normalize the raw string against header-injection payloads;
 - offer "write e-mail" affordances (single `mailto:` and a batch BCC `mailto:` over a whole list of records).
 
-E-mail addresses are inherently language-neutral, so the component is **non-translatable**: its language is always forced to `DEDALO_DATA_NOLAN` (`lg-nolan`), whatever the request's data language.
+E-mail addresses are inherently language-neutral, so the component is **non-translatable**: its language is always forced to `lg-nolan`, whatever the request's data language.
 
 **When to use it.** Any cultural-heritage record that needs a contact address: the e-mail of a museum or archive (institution section), the contact of a project's principal investigator, a donor's or a lender's address, the maintainer of a digital collection.
 
