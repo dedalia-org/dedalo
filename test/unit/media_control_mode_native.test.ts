@@ -326,7 +326,7 @@ describe('auth markers', () => {
 });
 
 describe('the notes and the mode label in the success message', () => {
-	test("'publication' asks for one media-index rebuild and warns about the nginx reload", async () => {
+	test("'publication' asks for one media-index rebuild and names the refresh of the served copy", async () => {
 		const response = await setAccessMode({ value: 'publication' }, ROOT);
 
 		expect(response.data).toBe(true);
@@ -337,9 +337,8 @@ describe('the notes and the mode label in the success message', () => {
 		expect(response.msg).toContain(
 			'Live sessions were re-keyed; anyone without a media auth cookie receives one on their next request.',
 		);
-		// The nginx conf was just written, so the operator must be told it is inert
-		// until a reload (unlike the per-request .htaccess).
-		expect(response.msg).toContain('nginx: RELOAD REQUIRED');
+		// The rules were just written; what the web server reads is root's copy.
+		expect(response.msg).toContain('dedalo-media-rules.sh --require-source --reload');
 	});
 
 	test("'private' carries the cookie note but NOT the rebuild note", async () => {
@@ -360,7 +359,7 @@ describe('the notes and the mode label in the success message', () => {
 		expect(response.msg).not.toContain('Rebuild media index');
 	});
 
-	test('the nginx reload note is emitted in EVERY mode (the `exists` guard is always true here)', async () => {
+	test('the served-copy note is emitted in EVERY mode (the `exists` guard is always true here)', async () => {
 		// `status.nginx.exists` is read AFTER writeRuleFiles(), which writes the nginx
 		// conf in every mode including 'off' — so on a successful apply the guard can
 		// never be false. Pinned as an observation, not a defect: the note is correct in
@@ -369,7 +368,7 @@ describe('the notes and the mode label in the success message', () => {
 		const response = await setAccessMode({ value: 'off' }, ROOT);
 		expect(existsSync(nginxConf)).toBe(true);
 		expect(response.msg).toContain(
-			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). Apache: a site that reads the media .htaccess directly (AllowOverride) applies it on the next request.',
+			"Only a site that reads the engine's own files in the media directory applies the change without it",
 		);
 		// RCZ-029: never the unconditional claim — on an installer instance it is false
 		expect(response.msg).not.toContain('applies immediately');
@@ -408,9 +407,11 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		const text = accessModeNotes('private', status, none, true).join(' ');
 		expect(text).toContain('Docker: the nginx container picks the new rules up by itself');
 		expect(text).toContain('docker compose logs nginx');
-		expect(text).not.toContain('RELOAD REQUIRED');
-		// control: a site reading the engine's files directly still has a reload to run
-		expect(accessModeNotes('private', status, none, false).join(' ')).toContain('RELOAD REQUIRED');
+		expect(text).not.toContain('nginx -s reload');
+		// control: a native host has root's copy to refresh
+		expect(accessModeNotes('private', status, none, false).join(' ')).toContain(
+			'dedalo-media-rules.sh',
+		);
 	});
 
 	test('an nginx installer instance: the refresh, not "nginx -s reload" (which does not apply it)', () => {
@@ -421,10 +422,26 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		const text = accessModeNotes('publication', status, served).join(' ');
 		expect(text).toContain('nginx: STILL SERVING THE PREVIOUS MODE');
 		expect(text).toContain(REFRESH_CLAUSE);
-		expect(text).not.toContain('RELOAD REQUIRED');
+		expect(text).not.toContain('nginx -s reload');
 	});
 
-	test('a current copy needs no refresh note; no installer copy → the direct-read notes', () => {
+	test('RDA-876: a native host with no copy record is told to refresh root’s copy FIRST, never only to reload', () => {
+		const none: ServedCopies = { nginx: NONE, apache: NONE };
+		for (const mode of ['private', 'publication', false] as const) {
+			const notes = accessModeNotes(mode, status, none, false);
+			const refresh = notes.findIndex((note) =>
+				note.includes('dedalo-media-rules.sh --require-source --reload'),
+			);
+			const reload = notes.findIndex((note) => note.includes('nginx -s reload'));
+			expect(refresh).toBeGreaterThanOrEqual(0);
+			expect(notes[refresh]).toContain('a reload alone applies nothing');
+			expect(reload).toBeGreaterThan(refresh);
+			// the reload is stated for one kind of site only
+			expect(notes[reload]).toStartWith("Only a site that reads the engine's own files");
+		}
+	});
+
+	test('a current copy needs no refresh note; no installer copy → the native-host notes', () => {
 		const current: ServedCopies = {
 			nginx: NONE,
 			apache: checked(false, '/etc/httpd/dedalo/zzinst/m.conf'),
@@ -437,7 +454,7 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		expect(accessModeNotes(false, status, bothStale)).toHaveLength(2);
 		expect(accessModeNotes(false, status, current)).toEqual([]);
 		const direct = accessModeNotes(false, status, { nginx: NONE, apache: NONE });
-		expect(direct.join(' ')).toContain('nginx: RELOAD REQUIRED');
+		expect(direct.join(' ')).toContain('dedalo-media-rules.sh');
 	});
 
 	test('the payload: a stale Apache copy carries the refresh command; none stays none', () => {

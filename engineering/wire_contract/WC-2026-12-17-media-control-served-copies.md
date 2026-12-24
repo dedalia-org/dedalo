@@ -29,6 +29,13 @@
 - **Gate reconciliation:** maintenance-widget payload, TS-only; no parity fixture.
 - **Fixture interaction (DEC-14b):** none — no re-harvest.
 
+## Addendum 2026-12-24 — a native host without a copy record is told to refresh root's copy (RDA-876)
+
+"Without an installer copy it keeps the nginx reload note" (above) no longer holds. The single-unit sites include
+root's copy too, and the engine cannot see it there, so a reload alone re-read the previous rules. The `msg` now says
+the copy must be rendered again (`dedalo-media-rules.sh --require-source --reload`); the reload is stated only for a
+site that reads the engine's own files. Text only: the payload is unchanged.
+
 ## Addendum 2026-12-17 — `custom_override_stored` follows the override grammar (df20692a7d)
 
 The condition above was a second copy of the override grammar (the values the widget itself

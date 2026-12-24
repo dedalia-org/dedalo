@@ -15,9 +15,10 @@
  * the engine's rule files: nginx (RCX-087) and Apache (RCX-245, E4) both include a
  * ROOT-OWNED COPY, and a mode change reaches the gate only when root refreshes that copy.
  * So the widget reports BOTH copies (`rules.<server>.served_copy`), and the success
- * message names the refresh while a copy is behind — never "applies immediately". Only a
- * site with no installer copy reads the engine's files directly (the nginx reload / the
- * per-request .htaccess). Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
+ * message names the refresh while a copy is behind — never "applies immediately". A host
+ * with no installer record (the single-unit set) includes root's copy too, but the engine
+ * cannot see it, so the message always names the refresh (RDA-876). Only an old hand-written
+ * site reads the engine's files directly. Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
  */
 
 import { unitsRefreshClause, unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
@@ -291,7 +292,12 @@ function servedCopyNotes(served: ServedCopies): string[] {
 	return notes;
 }
 
-/** A site with NO installer copy: the web server reads the engine's own rule files. */
+/**
+ * A native host the engine has NO copy record of (the single-unit set): its shipped sites include
+ * root's copy, so the refresh comes first — a reload alone reads the PREVIOUS rules again and
+ * succeeds, with the media still open after 'off' (RDA-876). Only a site written to read the
+ * engine's own files is served by a reload (nginx) or by the next request (.htaccess).
+ */
 function directRuleNotes(status: {
 	nginx: { exists: boolean };
 	nginx_map: { exists: boolean; up_to_date: boolean | null };
@@ -299,7 +305,8 @@ function directRuleNotes(status: {
 	const notes: string[] = [];
 	if (status.nginx.exists) {
 		notes.push(
-			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). Apache: a site that reads the media .htaccess directly (AllowOverride) applies it on the next request.',
+			"THE WEB SERVER MAY STILL SERVE THE PREVIOUS MODE. A site that includes root's copy of the media rules (the shipped nginx and Apache sites do) needs that copy rendered again, as root, with dedalo-media-rules.sh --require-source --reload; a reload alone applies nothing. The full command: manual, 'Production' > 'Changing the media access mode'.",
+			"Only a site that reads the engine's own files in the media directory applies the change without it: nginx at its next reload (nginx -t && nginx -s reload), Apache with AllowOverride on the next request.",
 		);
 	}
 	// The map is not cosmetic staleness: the server block references variables only a
@@ -307,7 +314,7 @@ function directRuleNotes(status: {
 	// operator who reloads without re-including it loses the gate, not a header.
 	if (status.nginx_map.exists && status.nginx_map.up_to_date === false) {
 		notes.push(
-			'nginx: the http{} map file was REGENERATED — re-include it before reloading, or nginx will refuse to start (unknown $dedalo_svg_csp).',
+			"nginx: the http{} map file was REGENERATED — it must be refreshed with the rules (root's copy renders both), or nginx will refuse to start (unknown $dedalo_svg_csp).",
 		);
 	}
 	return notes;
