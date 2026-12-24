@@ -498,7 +498,9 @@ describe.if(hasPhpCredentials())('get_dedalo_files differential (S1-19 gate)', (
 			'client_context.js',
 			'conversation_store.js',
 			'index.js',
+			'plan_outcome.js',
 			'render_tool_assistant.js',
+			'thread_sync.js',
 			'tool_assistant.css',
 			'tool_assistant.js',
 			// the UI-label bridge added with the WC-033 label catalogs

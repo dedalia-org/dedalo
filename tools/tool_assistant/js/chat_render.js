@@ -89,6 +89,8 @@ export const chat_render = class chat_render {
 	constructor() {
 		/** Decides the change-plan card on screen; null when none is waiting. */
 		this._decide_plan		= null
+		/** The card of the plan being applied: {card, title, summary}; its report settles it. */
+		this._applying_plan		= null
 		this._container				= null
 		this._messages				= null
 		this._input					= null
@@ -101,6 +103,7 @@ export const chat_render = class chat_render {
 		this._history_dropdown		= null
 		this._settings_popover		= null
 		this._on_send				= null
+		this._can_send				= null
 		this._on_new_conversation	= null
 		this._on_abort				= null
 		this._on_load_thread		= null
@@ -165,6 +168,7 @@ export const chat_render = class chat_render {
 	 *
 	 * @param {Object}   options                      - Configuration and lifecycle callbacks.
 	 * @param {Function} [options.on_send]             - Called with the trimmed message string when the user submits.
+	 * @param {Function} [options.can_send]            - Asked before that; false keeps the text in the input.
 	 * @param {Function} [options.on_new_conversation] - Called when the user clicks "+".
 	 * @param {Function} [options.on_abort]            - Called when the user clicks the stop button during streaming.
 	 * @param {Function} [options.on_load_thread]      - Called with thread.id when a history entry is clicked.
@@ -185,6 +189,7 @@ export const chat_render = class chat_render {
 		}
 
 		this._on_send				= options.on_send || function(){}
+		this._can_send				= options.can_send || (() => true)
 		this._on_new_conversation	= options.on_new_conversation || function(){}
 		this._on_abort				= options.on_abort || function(){}
 		this._on_load_thread		= options.on_load_thread || function(){}
@@ -398,13 +403,14 @@ export const chat_render = class chat_render {
 	/**
 	 * _HANDLE_SEND
 	 * Reads, trims, and clears the textarea, then fires `_on_send` with the text.
-	 * Does nothing if the trimmed value is empty (guards against accidental submits).
+	 * Does nothing if the trimmed value is empty (guards against accidental submits), and
+	 * keeps the text when the caller says a question cannot leave now (`_can_send`).
 	 * Resets `_auto_scroll` to true so the incoming response scrolls into view.
 	 */
 	_handle_send() {
 
 		const message = this._input.value.trim()
-		if (!message) return
+		if (!message || !this._can_send()) return
 
 		this._input.value = ''
 		this._autogrow_input()
@@ -452,15 +458,55 @@ export const chat_render = class chat_render {
 	 * ADD_ATTACHMENT_CHIP
 	 * Renders a pending-attachment chip above the input.
 	 * @param {string} name - file name
+	 * @param {boolean} uploading - still on its way (set_attachment_ready ends it)
+	 * @param {Function} on_remove - its × button
+	 * @returns {HTMLElement|null} the chip
 	 */
-	add_attachment_chip(name) {
-		if (!this._attachment_chips) return
+	add_attachment_chip(name, uploading, on_remove) {
+		if (!this._attachment_chips) return null
 		const chip = document.createElement('span')
 		chip.classList.add('assistant_attachment_chip')
+		chip.classList.toggle('is_uploading', uploading)
+		chip.setAttribute('aria-busy', String(uploading))
 		chip.textContent = '🖼 ' + (name || 'image')
+		const remove = document.createElement('button')
+		remove.type = 'button'
+		remove.classList.add('assistant_attachment_remove')
+		remove.textContent = '×'
+		const remove_label = t('remove_image', 'Remove image') + ': ' + (name || 'image')
+		remove.title = remove_label
+		remove.setAttribute('aria-label', remove_label)
+		remove.addEventListener('click', on_remove)
+		chip.appendChild(remove)
 		this._attachment_chips.appendChild(chip)
 		this._attachment_chips.style.display = 'flex'
+		return chip
 	}//end add_attachment_chip
+
+
+
+	/**
+	 * SET_ATTACHMENT_READY
+	 * The image of a chip is on the server.
+	 * @param {HTMLElement} chip
+	 */
+	set_attachment_ready(chip) {
+		chip.classList.remove('is_uploading')
+		chip.setAttribute('aria-busy', 'false')
+	}//end set_attachment_ready
+
+
+
+	/**
+	 * REMOVE_ATTACHMENT_CHIP
+	 * @param {HTMLElement} chip
+	 */
+	remove_attachment_chip(chip) {
+		chip.remove()
+		if (this._attachment_chips.childElementCount === 0) {
+			this._attachment_chips.style.display = 'none'
+		}
+	}//end remove_attachment_chip
 
 
 
@@ -1228,7 +1274,8 @@ export const chat_render = class chat_render {
 	 * Renders an INLINE change-plan confirm card into the message list (not
 	 * window.confirm): the plan summary as title, one row per op (the op's
 	 * human summary + a monospace tool chip), and Apply / Cancel buttons.
-	 * Resolves once the user decides; the card then flips to a static state.
+	 * Resolves once the user decides. A declined card says so; a confirmed one says it is
+	 * being applied until add_apply_report settles it.
 	 *
 	 * The card is UX only — the server re-validates every gate at apply time
 	 * (agent_apply re-checks the plan hash and all permissions).
@@ -1309,6 +1356,7 @@ export const chat_render = class chat_render {
 				title.textContent = confirmed
 					? t('applying', 'Applying…') + ' ' + (plan.summary || '')
 					: t('plan_discarded', 'Proposed changes discarded')
+				self._applying_plan = confirmed ? { card, title, summary: plan.summary || '' } : null
 				resolve(confirmed)
 			}
 
@@ -1342,11 +1390,14 @@ export const chat_render = class chat_render {
 	 * Renders the agent_apply outcome: one ✅ row per applied op (with created
 	 * record ids), a ❌ row for the failed op (code/message/hint), ⏭ rows for
 	 * skipped ops. A top-level {error} (hash mismatch, re-validation failure)
-	 * renders as a single labeled error row.
+	 * renders as a single labeled error row, and so does an outcome nobody knows.
+	 * Also settles the title of the plan's card, while that is on screen (RDA-1455).
 	 *
-	 * @param {Object} report - {applied:[{op_id}], failed?:{op_id,error}, skipped:[], created:{}} | {error:{code,message,hint}}
+	 * @param {Object} report - plan_outcome.js plan_report's
 	 */
 	add_apply_report(report) {
+
+		this._settle_plan_card(report)
 
 		const card = document.createElement('div')
 		card.classList.add('assistant_apply_report')
@@ -1355,21 +1406,25 @@ export const chat_render = class chat_render {
 			const row = document.createElement('div')
 			row.classList.add('assistant_apply_row', 'is_failed')
 			const hint = report.error.hint ? ' — ' + report.error.hint : ''
-			row.textContent = '❌ ' + t('apply_failed', 'Apply failed') + ': '
+			row.textContent = (report.unknown ? '❓ ' : '❌ ') + this.report_title(report).text + ': '
 				+ (report.error.code || '') + ' ' + (report.error.message || '') + hint
 			card.appendChild(row)
 		} else {
 			const applied	= Array.isArray(report.applied) ? report.applied : []
 			const skipped	= Array.isArray(report.skipped) ? report.skipped : []
-			const created	= report.created || {}
+			const records	= [
+				[report.created || {}, t('created', 'created')],
+				[report.found || {}, t('found', 'already existed')]
+			]
 
 			applied.forEach(function(op) {
 				const row = document.createElement('div')
 				row.classList.add('assistant_apply_row', 'is_applied')
-				const created_id = created[op.op_id] !== undefined
-					? ' → ' + t('created', 'created') + ' #' + created[op.op_id]
-					: ''
-				row.textContent = '✅ ' + (op.op_id || '') + created_id
+				const record = records
+					.filter(([ids]) => ids[op.op_id] !== undefined)
+					.map(([ids, label]) => ' → ' + label + ' #' + ids[op.op_id])
+					.join('')
+				row.textContent = '✅ ' + (op.op_id || '') + record
 				card.appendChild(row)
 			})
 
@@ -1403,6 +1458,38 @@ export const chat_render = class chat_render {
 		this._messages.appendChild(card)
 		this._scroll_to_bottom()
 	}//end add_apply_report
+
+
+
+	/**
+	 * REPORT_TITLE
+	 * How a plan ended, in a few words.
+	 * @param {Object} report - plan_outcome.js plan_report's
+	 * @returns {Object} {text, complete}; complete = everything was applied
+	 */
+	report_title(report) {
+		if (report.unknown) return { complete: false, text: t('plan_unknown', 'Result unknown, check the records') }
+		if (report.error) return { complete: false, text: t('apply_failed', 'Apply failed') }
+		if (!report.failed) return { complete: true, text: t('applied', 'Applied') }
+		return (report.applied || []).length > 0
+			? { complete: false, text: t('partly_applied', 'Partly applied') }
+			: { complete: false, text: t('apply_failed', 'Apply failed') }
+	}//end report_title
+
+
+
+	/**
+	 * _SETTLE_PLAN_CARD
+	 * @param {Object} report - plan_outcome.js plan_report's
+	 */
+	_settle_plan_card(report) {
+		const plan = this._applying_plan
+		if (!plan) return
+		this._applying_plan = null
+		plan.card.classList.remove('is_applying')
+		const summary = plan.summary ? ': ' + plan.summary : ''
+		plan.title.textContent = this.report_title(report).text + summary
+	}//end _settle_plan_card
 
 
 
@@ -1486,6 +1573,7 @@ export const chat_render = class chat_render {
 	 */
 	clear_messages() {
 		if (this._decide_plan) this._decide_plan(false)
+		this._applying_plan = null
 		if (this._messages) this._messages.innerHTML = ''
 		this._current_assistant_node = null
 		this._current_assistant_raw = ''

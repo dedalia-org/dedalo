@@ -84,7 +84,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "2.0.0"
+        "value": "2.0.1"
       }
     ],
     "dd1328": [
@@ -1850,6 +1850,356 @@
             "lang": "lg-nep",
             "name": "created",
             "value": "सिर्जना गरियो"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "found",
+            "value": "already existed"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "found",
+            "value": "ya existía"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "found",
+            "value": "ja existia"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "found",
+            "value": "lehendik zegoen"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "found",
+            "value": "existait déjà"
+          },
+          {
+            "lang": "lg-por",
+            "name": "found",
+            "value": "já existia"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "found",
+            "value": "bereits vorhanden"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "found",
+            "value": "esisteva già"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "found",
+            "value": "υπήρχε ήδη"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "found",
+            "value": "पहिले नै थियो"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "partly_applied",
+            "value": "Partly applied"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "partly_applied",
+            "value": "Aplicado en parte"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "partly_applied",
+            "value": "Aplicat en part"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "partly_applied",
+            "value": "Zati batean aplikatuta"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "partly_applied",
+            "value": "Appliqué en partie"
+          },
+          {
+            "lang": "lg-por",
+            "name": "partly_applied",
+            "value": "Aplicado em parte"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "partly_applied",
+            "value": "Teilweise angewendet"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "partly_applied",
+            "value": "Applicato in parte"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "partly_applied",
+            "value": "Εφαρμόστηκε εν μέρει"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "partly_applied",
+            "value": "आंशिक रूपमा लागू भयो"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "plan_unknown",
+            "value": "Result unknown, check the records"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "plan_unknown",
+            "value": "Resultado desconocido, revise los registros"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "plan_unknown",
+            "value": "Resultat desconegut, reviseu els registres"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "plan_unknown",
+            "value": "Emaitza ezezaguna, begiratu erregistroak"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "plan_unknown",
+            "value": "Résultat inconnu, vérifiez les fiches"
+          },
+          {
+            "lang": "lg-por",
+            "name": "plan_unknown",
+            "value": "Resultado desconhecido, verifique os registos"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "plan_unknown",
+            "value": "Ergebnis unbekannt, prüfen Sie die Datensätze"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "plan_unknown",
+            "value": "Risultato sconosciuto, controllare le schede"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "plan_unknown",
+            "value": "Άγνωστο αποτέλεσμα, ελέγξτε τις εγγραφές"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "plan_unknown",
+            "value": "नतिजा अज्ञात छ, अभिलेखहरू जाँच्नुहोस्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "remove_image",
+            "value": "Remove image"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "remove_image",
+            "value": "Quitar la imagen"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "remove_image",
+            "value": "Treure la imatge"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "remove_image",
+            "value": "Kendu irudia"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "remove_image",
+            "value": "Retirer l'image"
+          },
+          {
+            "lang": "lg-por",
+            "name": "remove_image",
+            "value": "Remover a imagem"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "remove_image",
+            "value": "Bild entfernen"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "remove_image",
+            "value": "Rimuovi l'immagine"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "remove_image",
+            "value": "Αφαίρεση εικόνας"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "remove_image",
+            "value": "तस्बिर हटाउनुहोस्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "attachment_uploading",
+            "value": "An image is still being uploaded. Send your question when it is ready."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "attachment_uploading",
+            "value": "Una imagen todavía se está subiendo. Envíe su pregunta cuando esté lista."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "attachment_uploading",
+            "value": "Una imatge encara s'està pujant. Envieu la pregunta quan estigui llesta."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "attachment_uploading",
+            "value": "Irudi bat oraindik igotzen ari da. Bidali galdera prest dagoenean."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "attachment_uploading",
+            "value": "Une image est encore en cours d'envoi. Envoyez votre question quand elle sera prête."
+          },
+          {
+            "lang": "lg-por",
+            "name": "attachment_uploading",
+            "value": "Uma imagem ainda está a ser enviada. Envie a sua pergunta quando estiver pronta."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "attachment_uploading",
+            "value": "Ein Bild wird noch hochgeladen. Senden Sie Ihre Frage, wenn es bereit ist."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "attachment_uploading",
+            "value": "Un'immagine è ancora in caricamento. Inviare la domanda quando è pronta."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "attachment_uploading",
+            "value": "Μια εικόνα μεταφορτώνεται ακόμη. Στείλτε την ερώτησή σας όταν είναι έτοιμη."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "attachment_uploading",
+            "value": "एउटा तस्बिर अझै अपलोड हुँदैछ। तयार भएपछि आफ्नो प्रश्न पठाउनुहोस्।"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "attachments_limit",
+            "value": "One question carries at most 8 images and 15 MB in all. This image was not added."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "attachments_limit",
+            "value": "Una pregunta lleva como máximo 8 imágenes y 15 MB en total. Esta imagen no se ha añadido."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "attachments_limit",
+            "value": "Una pregunta porta com a màxim 8 imatges i 15 MB en total. Aquesta imatge no s'ha afegit."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "attachments_limit",
+            "value": "Galdera batek gehienez 8 irudi eta guztira 15 MB eramaten ditu. Irudi hau ez da gehitu."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "attachments_limit",
+            "value": "Une question contient au plus 8 images et 15 Mo au total. Cette image n'a pas été ajoutée."
+          },
+          {
+            "lang": "lg-por",
+            "name": "attachments_limit",
+            "value": "Uma pergunta leva no máximo 8 imagens e 15 MB no total. Esta imagem não foi adicionada."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "attachments_limit",
+            "value": "Eine Frage enthält höchstens 8 Bilder und insgesamt 15 MB. Dieses Bild wurde nicht hinzugefügt."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "attachments_limit",
+            "value": "Una domanda contiene al massimo 8 immagini e 15 MB in tutto. Questa immagine non è stata aggiunta."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "attachments_limit",
+            "value": "Μια ερώτηση περιέχει το πολύ 8 εικόνες και 15 MB συνολικά. Αυτή η εικόνα δεν προστέθηκε."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "attachments_limit",
+            "value": "एउटा प्रश्नमा बढीमा ८ वटा तस्बिर र जम्मा १५ MB हुन्छ। यो तस्बिर थपिएन।"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "thread_not_saved",
+            "value": "This conversation is no longer stored in this browser: what follows is not saved."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "thread_not_saved",
+            "value": "Esta conversación ya no está guardada en este navegador: lo que sigue no se guarda."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "thread_not_saved",
+            "value": "Aquesta conversa ja no està desada en aquest navegador: el que segueix no es desa."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "thread_not_saved",
+            "value": "Elkarrizketa hau ez dago jada nabigatzaile honetan gordeta: hemendik aurrerakoa ez da gordetzen."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "thread_not_saved",
+            "value": "Cette conversation n'est plus enregistrée dans ce navigateur : la suite n'est pas enregistrée."
+          },
+          {
+            "lang": "lg-por",
+            "name": "thread_not_saved",
+            "value": "Esta conversa já não está guardada neste navegador: o que se segue não é guardado."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "thread_not_saved",
+            "value": "Diese Unterhaltung ist in diesem Browser nicht mehr gespeichert: Das Folgende wird nicht gespeichert."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "thread_not_saved",
+            "value": "Questa conversazione non è più salvata in questo browser: ciò che segue non viene salvato."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "thread_not_saved",
+            "value": "Αυτή η συνομιλία δεν είναι πια αποθηκευμένη σε αυτόν τον περιηγητή: ό,τι ακολουθεί δεν αποθηκεύεται."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "thread_not_saved",
+            "value": "यो कुराकानी अब यस ब्राउजरमा भण्डारण गरिएको छैन: यसपछिको कुरा सुरक्षित हुँदैन।"
           },
           {
             "lang": "lg-eng",

@@ -733,4 +733,15 @@
   border-radius: 10px;
   background-color: var(--assistant_pre_bg);
 }
+.assistant_attachment_chips .assistant_attachment_chip.is_uploading {
+  opacity: 0.5;
+}
+.assistant_attachment_chips .assistant_attachment_remove {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  margin-left: 4px;
+  padding: 0 4px;
+}
 /*# sourceMappingURL=tool_assistant.css.map */

@@ -6,6 +6,7 @@
 
 // import
 	import { data_manager } from '../../../core/common/js/data_manager.js'
+	import { event_manager } from '../../../core/common/js/event_manager.js'
 	import { agent_stream } from './agent_stream.js'
 	import { handle_api_error } from '../../../core/common/js/error_dispatch.js'
 	// api_error: the ONE client error model (envelope v2). `request_failed` is the
@@ -17,6 +18,8 @@
 	import { create_transfer } from '../../../core/services/service_upload/js/upload_transport.js'
 	import { client_context } from './client_context.js'
 	import { conversation_store, trim_history } from './conversation_store.js'
+	import { apply_plan, outcome_for_model, plan_report } from './plan_outcome.js'
+	import { synced_state, take_stored, thread_from_stored } from './thread_sync.js'
 	import { set_label_resolver, t } from './tool_labels.js'
 
 
@@ -46,7 +49,8 @@
  * choice. A THREAD OBJECT owns its display messages (what the chat showed, for replay),
  * its server-returned wire `history` and its running turn: a turn holds the thread it
  * was asked in, so it can never write into the one the user opened meanwhile
- * (RDA-519/565). Persistence: conversation_store (localStorage, v2 blob).
+ * (RDA-519/565). Persistence: conversation_store (localStorage, v2 blob); the same
+ * conversation open somewhere else is thread_sync.js's, a plan's outcome plan_outcome.js's.
  *
  * @module assistant_controller
  */
@@ -54,7 +58,12 @@
 
 
 const PREFS_KEY				= 'dedalo_assistant_pref_v1'
+// What one question may carry (dd_mcp_api.ts IMAGES_MAX, STAGED_IMAGE_MAX_BYTES,
+// STAGED_IMAGES_MAX_TOTAL_BYTES; compared by assistant_thread_store.test.ts): the server
+// refuses the whole question past them, so a photo too many is refused when it is picked.
+const IMAGES_MAX			= 8
 const IMAGE_MAX_BYTES		= 5 * 1024 * 1024
+const IMAGES_TOTAL_BYTES	= 15 * 1024 * 1024
 /** The staging dir (upload routing key) of assistant attachments. */
 const ASSISTANT_KEY_DIR		= 'assistant'
 const IMAGE_MEDIA_TYPES		= ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
@@ -103,7 +112,7 @@ export const assistant_controller = class assistant_controller {
 		this._thread			= null
 		/** Every thread opened here, by id: reopening one finds its running turn. */
 		this._threads			= new Map()
-		/** Pending image attachments, already uploaded: [{key_dir, tmp_name, name}]. */
+		/** The images of the next question: [{name, size, chip, uploading, key_dir, tmp_name}]. */
 		this._attachments		= []
 
 		const prefs				= assistant_controller._read_prefs()
@@ -111,6 +120,12 @@ export const assistant_controller = class assistant_controller {
 		this._model_id			= prefs.model_id || null
 		/** Write-mode toggle state (effective only when server allows it). */
 		this._write_mode		= prefs.mode === 'write'
+
+		/** apply_plan's own waits; a gate sets shorter ones. */
+		this._recover_delays	= undefined
+
+		// logging out empties the store: a running answer has nowhere to go
+		this._quit_token		= event_manager.subscribe('quit', () => this._abort_generation())
 
 	}//end constructor
 
@@ -131,6 +146,7 @@ export const assistant_controller = class assistant_controller {
 
 		const content_data = this._chat_render.build({
 			scope				: scope,
+			can_send			: () => self._can_send(),
 			on_send				: (message) => self._handle_user_message(message),
 			on_abort			: () => self._abort_generation(),
 			on_new_conversation	: () => self._new_conversation(),
@@ -162,6 +178,7 @@ export const assistant_controller = class assistant_controller {
 	 */
 	destroy() {
 		this._abort_generation()
+		event_manager.unsubscribe(this._quit_token)
 		if (this._release_labels) {
 			this._release_labels()
 			this._release_labels = null
@@ -309,21 +326,31 @@ export const assistant_controller = class assistant_controller {
 	async _handle_user_message(message) {
 
 		const thread = this._thread
-		if (this._disabled || !message || thread.turn) return
+		if (!message || !this._can_send()) return
 
+		// what the same conversation said meanwhile in another window comes first
+		this._refresh_thread(thread)
 		thread.turn = { abort : new AbortController() }
 		this._sync_input()
 		this._chat_render.add_user_message(message)
 
-		const options = this._turn_options(thread, message)
+		const images	= this._take_attachments()
+		const options	= this._turn_options(thread, message, images)
 		thread.messages.push({ role: 'user', content: message })
 
 		try {
 			const outcome = await this._stream_turn(thread, options)
+			// a question that failed is asked again: its photos are still there (the server
+			// reads them, it does not consume them)
+			if (outcome.error && !thread.turn.abort.signal.aborted) {
+				this._give_back_attachments(thread, images)
+			}
 			await this._settle_turn(thread, outcome)
 		} finally {
-			thread.turn = null
 			this._persist(thread)
+			const merged = thread.turn.merged === true
+			thread.turn = null
+			if (merged) this._redraw(thread)
 			this._sync_input()
 		}
 	}//end _handle_user_message
@@ -331,14 +358,33 @@ export const assistant_controller = class assistant_controller {
 
 
 	/**
+	 * _CAN_SEND
+	 * Whether a question may leave now. One whose photo is still on its way would be
+	 * answered without it, and the photo would go with the next one (RDA-1366).
+	 * @returns {boolean}
+	 */
+	_can_send() {
+		if (this._disabled || this._thread.turn) return false
+		if (this._attachments.some((a) => a.uploading)) {
+			this._chat_render.add_system_message(
+				t('attachment_uploading', 'An image is still being uploaded. Send your question when it is ready.')
+			)
+			return false
+		}
+		return true
+	}//end _can_send
+
+
+
+	/**
 	 * _TURN_OPTIONS
 	 * The wire options of one turn (the server is stateless: the history rides along).
-	 * Takes the pending attachments with it.
 	 * @param {Object} thread
 	 * @param {string} message
+	 * @param {Array<Object>} images - the attachments it takes with it
 	 * @returns {Object}
 	 */
-	_turn_options(thread, message) {
+	_turn_options(thread, message, images) {
 
 		const write_allowed	= this._capabilities !== null && this._capabilities.write_allowed === true
 		const options		= {
@@ -349,15 +395,14 @@ export const assistant_controller = class assistant_controller {
 		}
 		const context = this._build_context()
 		if (context) options.context = context
-		if (this._attachments.length > 0) {
+		if (images.length > 0) {
 			// By REFERENCE to the multipart upload (RCY-023): a photograph never
 			// travels inside the JSON request; the server reads the caller's own
 			// staged file and sniffs its type.
-			options.images = this._attachments.map((a) => ({
+			options.images = images.map((a) => ({
 				key_dir		: a.key_dir,
 				tmp_name	: a.tmp_name
 			}))
-			this._clear_attachments()
 		}
 
 		return options
@@ -555,9 +600,9 @@ export const assistant_controller = class assistant_controller {
 
 	/**
 	 * _CONFIRM_AND_APPLY_PLAN
-	 * Render the inline confirm card for a proposed change plan; on Apply,
-	 * POST agent_apply {plan, plan_hash} and render the report. The server
-	 * re-validates EVERY gate at apply — the card is UX, not authorization.
+	 * Render the inline confirm card for a proposed change plan; on Apply, send it
+	 * (plan_outcome.js) and keep its report. The server re-validates EVERY gate at
+	 * apply — the card is UX, not authorization.
 	 * @param {Object} thread - the thread the plan was proposed in
 	 * @param {Object} plan - the server-validated plan (carries plan_hash)
 	 * @returns {Promise<void>}
@@ -581,62 +626,40 @@ export const assistant_controller = class assistant_controller {
 			tell_model('[I declined the proposed changes.]')
 			return
 		}
-		const show_report = (report) => {
-			if (this._thread === thread) this._chat_render.add_apply_report(report)
-		}
 
-		let api_response = null
-		try {
-			api_response = await data_manager.request({
-				body : {
-					action	: 'agent_apply',
-					dd_api	: 'dd_mcp_api',
-					options	: { plan: plan, plan_hash: plan.plan_hash }
-				}
-			})
-		} catch(e) {
-			// data_manager RESOLVES on a failed call, so a rejection here is a genuine
-			// client-side throw. It still becomes an ApiError: one model, one shape.
-			api_response = client_failure(new ApiError({
-				code	: CLIENT_ERROR.BAD_RESPONSE,
-				message	: (e && e.message) ? e.message : String(e),
-				raw		: e
-			}))
+		const outcome	= await apply_plan(plan, this._recover_delays)
+		const report	= plan_report(outcome)
+		tell_model(outcome_for_model(plan, report))
+		this._keep_report(thread, report)
+		// kept before the dispatcher: a session that died meanwhile is asked for there, and
+		// what was applied must not wait for it
+		this._persist(thread)
+		if (request_failed(outcome.answer)) {
+			await handle_api_error(outcome.answer.error, {scope:'tool_assistant'})
 		}
+	}//end _confirm_and_apply_plan
 
-		// FAILURE. A plan refused as a WHOLE throws server-side — `mcp.write_disabled`,
-		// `mcp.plan_hash_mismatch`, `request.invalid`, `perm.*` (ERRORS_SPEC §5.2,
-		// src/core/api/handlers/dd_mcp_api.ts agent_apply) — so it arrives as an
-		// envelope-v2 failure with data_manager's ApiError under `error`. There is no
-		// `msg` to read and no hand-rolled `apply_failed` body any more.
-		if (request_failed(api_response)) {
-			const api_error = api_response.error
-			// the transcript keeps the sentence: it is the record of what this turn
-			// did, and it must survive a toast being dismissed. The ACTION is the
-			// dispatcher's — a session that died mid-apply raises the relogin overlay,
-			// everything else deduped-toasts.
-			show_report({
-				error : {
-					code	: api_error.code,
-					message	: error_text(api_error),
-					...(api_error.details && api_error.details.hint ? { hint: api_error.details.hint } : {})
-				}
-			})
-			await handle_api_error(api_error, {scope:'tool_assistant'})
-			tell_model('[Applying the plan failed: ' + api_error.code + ']')
+
+
+	/**
+	 * _KEEP_REPORT
+	 * The outcome of a plan is part of the conversation (RDA-1414): saved with it, drawn
+	 * while it is on screen, and announced when the user has gone to another one.
+	 * @param {Object} thread
+	 * @param {Object} report - plan_report's
+	 */
+	_keep_report(thread, report) {
+		thread.messages.push({ role: 'apply_report', report: report })
+		if (this._thread === thread) {
+			this._chat_render.add_apply_report(report)
 			return
 		}
-
-		// SUCCESS. `data` is the MCP structured envelope `{ok:true, data:{applied,
-		// skipped, created, failed?}}`: a plan that RAN and stopped on one op is a
-		// REPORT, never a failure, and `failed` is rendered inside the card.
-		const envelope	= response_data(api_response)
-		const report	= (envelope && envelope.data) ? envelope.data : {}
-		show_report(report)
-		const applied_n	= Array.isArray(report.applied) ? report.applied.length : 0
-		const failed	= report.failed ? 1 : 0
-		tell_model('[I confirmed the plan; ' + applied_n + ' operation(s) applied' + (failed ? ', 1 failed' : '') + '.]')
-	}//end _confirm_and_apply_plan
+		const title = this._chat_render.report_title(report)
+		event_manager.publish('notification', {
+			msg		: t('proposed_changes', 'Proposed changes') + ': ' + title.text,
+			type	: title.complete ? 'success' : 'warning'
+		})
+	}//end _keep_report
 
 
 
@@ -646,18 +669,11 @@ export const assistant_controller = class assistant_controller {
 	 * _OPEN_THREAD
 	 * The one object of a thread, made from its stored copy the first time.
 	 * @param {string} id
-	 * @returns {Object} {id, messages, history, model_id, turn}
+	 * @returns {Object} thread_sync.js thread_from_stored's
 	 */
 	_open_thread(id) {
 		if (!this._threads.has(id)) {
-			const stored = this._store.get(id) || {}
-			this._threads.set(id, {
-				id			: id,
-				messages	: Array.isArray(stored.messages) ? stored.messages : [],
-				history		: Array.isArray(stored.history) ? stored.history : [],
-				model_id	: stored.model_id || null,
-				turn		: null // {abort, deciding?} while a turn runs
-			})
+			this._threads.set(id, thread_from_stored(id, this._store.get(id) || {}))
 		}
 		return this._threads.get(id)
 	}//end _open_thread
@@ -666,17 +682,56 @@ export const assistant_controller = class assistant_controller {
 
 	/**
 	 * _PERSIST
-	 * Save a thread (display messages + wire history + model). One deleted while its turn
-	 * was ending stays deleted.
+	 * Save a thread (display messages + wire history + model), after whatever the same
+	 * conversation saved from somewhere else. One that is no longer stored is not brought
+	 * back: it was deleted, here or in another window, or the user logged out (RDA-1598).
 	 * @param {Object} thread
 	 */
 	_persist(thread) {
 		if (this._threads.get(thread.id) !== thread) return
-		this._store.save(thread.id, thread.messages, {
+		const stored = this._store.get(thread.id)
+		if (!stored) return
+		// drawn once the turn is over: a redraw now would take its plan card away
+		if (take_stored(thread, stored) && thread.turn) thread.turn.merged = true
+		const revision	= this._store.save(thread.id, thread.messages, {
 			history		: thread.history,
 			model_id	: thread.model_id
 		})
+		if (revision !== null) thread.synced = synced_state(thread, revision)
 	}//end _persist
+
+
+
+	/**
+	 * _REFRESH_THREAD
+	 * Before a thread is shown or asked something: what it said somewhere else since. One
+	 * that is gone from the store goes on here, unsaved, and says so once.
+	 * @param {Object} thread
+	 */
+	_refresh_thread(thread) {
+		if (thread.turn || this._threads.get(thread.id) !== thread) return
+		const stored = this._store.get(thread.id)
+		if (stored) {
+			if (take_stored(thread, stored)) this._redraw(thread)
+			return
+		}
+		if (thread.unsaved) return
+		thread.unsaved = true
+		this._notice(thread, t('thread_not_saved', 'This conversation is no longer stored in this browser: what follows is not saved.'))
+	}//end _refresh_thread
+
+
+
+	/**
+	 * _REDRAW
+	 * Draw a thread again from its messages, while it is the one on screen.
+	 * @param {Object} thread
+	 */
+	_redraw(thread) {
+		if (this._thread !== thread) return
+		this._chat_render.clear_messages()
+		this._replay_conversation()
+	}//end _redraw
 
 
 
@@ -693,6 +748,8 @@ export const assistant_controller = class assistant_controller {
 		this._chat_render.clear_messages()
 		if (thread.model_id) this._model_id = thread.model_id
 		this._use_active_model()
+		const stored = this._store.get(thread.id)
+		if (stored && !thread.turn) take_stored(thread, stored)
 		this._replay_conversation()
 		this._sync_input()
 	}//end _show_thread
@@ -746,6 +803,8 @@ export const assistant_controller = class assistant_controller {
 				this._chat_render.add_user_message(message.content)
 			} else if (message.role === 'assistant') {
 				this._chat_render.add_assistant_message(message.content)
+			} else if (message.role === 'apply_report') {
+				this._chat_render.add_apply_report(message.report)
 			} else {
 				this._chat_render.add_system_message(message.content)
 			}
@@ -758,10 +817,10 @@ export const assistant_controller = class assistant_controller {
 
 	/**
 	 * _ATTACH_FILE
-	 * File-input attachment → the multipart upload (the API path's
-	 * multipart/form-data door, key_dir ASSISTANT_KEY_DIR) → its `{key_dir,
+	 * File-input attachment, shown as a chip from the moment it is picked → the multipart
+	 * upload (the API path's multipart/form-data door, key_dir ASSISTANT_KEY_DIR) → its `{key_dir,
 	 * tmp_name}`, sent with the NEXT message as a reference (RCY-023: the JSON
-	 * request carries no image bytes). Shown as a chip once staged.
+	 * request carries no image bytes).
 	 * @param {File} file
 	 * @returns {Promise<void>}
 	 */
@@ -775,7 +834,13 @@ export const assistant_controller = class assistant_controller {
 			this._chat_render.add_system_message(t('image_too_large', 'Image too large (max 5 MB)'))
 			return
 		}
-		const thread = this._thread
+		if (!this._has_room_for(file)) {
+			this._say_image_not_added()
+			return
+		}
+		const attachment = { name : file.name, size : file.size, uploading : true }
+		this._attachments.push(attachment)
+		this._show_attachment(attachment)
 		// single-shot (an attachment is at most IMAGE_MAX_BYTES): the answer names
 		// the final staged file. start() resolves exactly once and never rejects.
 		const api_response = await create_transfer({
@@ -786,22 +851,107 @@ export const assistant_controller = class assistant_controller {
 		const file_data = api_response && !request_failed(api_response)
 			? api_response.file_data
 			: null
+		// removed meanwhile, or its conversation left the screen
+		if (!this._attachments.includes(attachment)) return
 		if (!file_data || !file_data.tmp_name) {
+			this._remove_attachment(attachment)
 			const api_error = request_failed(api_response)
 				? api_response.error
 				: new ApiError({ code : CLIENT_ERROR.BAD_RESPONSE, message : file.name })
 			this._chat_render.add_system_message(error_text(api_error))
 			return
 		}
-		// the conversation it was picked for is no longer on screen: neither is the photo
-		if (this._thread !== thread) return
-		this._attachments.push({
-			key_dir		: file_data.key_dir,
-			tmp_name	: file_data.tmp_name,
-			name		: file.name
-		})
-		this._chat_render.add_attachment_chip(file.name)
+		attachment.key_dir		= file_data.key_dir
+		attachment.tmp_name		= file_data.tmp_name
+		attachment.uploading	= false
+		this._chat_render.set_attachment_ready(attachment.chip)
 	}//end _attach_file
+
+
+
+	/**
+	 * _HAS_ROOM_FOR
+	 * Whether the next question can carry one more image, by count and by total size.
+	 * @param {File|Object} file - {size}
+	 * @returns {boolean}
+	 */
+	_has_room_for(file) {
+		const bytes = this._attachments.reduce((sum, a) => sum + (a.size || 0), file.size)
+		return this._attachments.length < IMAGES_MAX && bytes <= IMAGES_TOTAL_BYTES
+	}//end _has_room_for
+
+
+
+	/**
+	 * _SAY_IMAGE_NOT_ADDED
+	 */
+	_say_image_not_added() {
+		this._chat_render.add_system_message(
+			t('attachments_limit', 'One question carries at most 8 images and 15 MB in all. This image was not added.')
+		)
+	}//end _say_image_not_added
+
+
+
+	/**
+	 * _SHOW_ATTACHMENT
+	 * @param {Object} attachment - an entry of `_attachments`; gets its chip
+	 */
+	_show_attachment(attachment) {
+		attachment.chip = this._chat_render.add_attachment_chip(
+			attachment.name,
+			attachment.uploading===true,
+			() => this._remove_attachment(attachment)
+		)
+	}//end _show_attachment
+
+
+
+	/**
+	 * _REMOVE_ATTACHMENT
+	 * @param {Object} attachment
+	 */
+	_remove_attachment(attachment) {
+		this._attachments = this._attachments.filter((a) => a !== attachment)
+		this._chat_render.remove_attachment_chip(attachment.chip)
+	}//end _remove_attachment
+
+
+
+	/**
+	 * _TAKE_ATTACHMENTS
+	 * The images of the question being sent; none is left for the next one.
+	 * @returns {Array<Object>}
+	 */
+	_take_attachments() {
+		const taken = this._attachments
+		this._clear_attachments()
+		return taken
+	}//end _take_attachments
+
+
+
+	/**
+	 * _GIVE_BACK_ATTACHMENTS
+	 * The images of a question that failed, attached again (RDA-1274). Not to another
+	 * conversation, nor to a model that sees no images; one that no longer fits beside
+	 * those picked meanwhile is said, or the next question would be refused whole.
+	 * @param {Object} thread
+	 * @param {Array<Object>} images
+	 */
+	_give_back_attachments(thread, images) {
+		const models = this._capabilities ? (this._capabilities.models || []) : []
+		const active = models.find((m) => m.id === this._model_id)
+		if (this._thread !== thread || !active || active.vision !== true) return
+		for (const attachment of images) {
+			if (this._has_room_for(attachment)) {
+				this._attachments.push(attachment)
+				this._show_attachment(attachment)
+			} else {
+				this._say_image_not_added()
+			}
+		}
+	}//end _give_back_attachments
 
 
 

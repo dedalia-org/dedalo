@@ -34,7 +34,8 @@
  *       title      : string,
  *       created_at : number,   // Unix ms
  *       updated_at : number,   // Unix ms
- *       messages   : Array     // OpenAI-style {role, content} objects
+ *       revision   : number,   // +1 per save: who writes compares it first
+ *       messages   : Array     // {role, content}, or {role:'apply_report', report}
  *     }
  *   }
  * }
@@ -193,15 +194,17 @@ export const conversation_store = class conversation_store {
 	 * in-memory conversation keeps working; persistence is simply lost for that turn.
 	 *
 	 * @param {Object} data - the full state blob `{ active_id, threads }` to persist
-	 * @returns {void}
+	 * @returns {boolean} whether it was written
 	 */
 	_write(data) {
 		try {
 			window.localStorage.setItem(this._key, JSON.stringify(data))
+			return true
 		} catch(e) {
 			// Most likely cause: localStorage quota exceeded.
 			// A warning is sufficient — the caller's in-memory state remains usable.
 			console.warn('[conversation_store] write failed:', e.message)
+			return false
 		}
 	}//end _write
 
@@ -266,8 +269,11 @@ export const conversation_store = class conversation_store {
 
 	/**
 	 * SAVE
-	 * Persist the full message list for a thread; creates the thread record if it
-	 * does not yet exist (upsert). Updates `updated_at` on every call.
+	 * Persist the full message list of a thread that is stored (create() stored it). One
+	 * that is not there any more was deleted, or the user logged out: nothing is written,
+	 * so an answer that ends late brings no conversation back (RDA-1598).
+	 * Updates `updated_at` and `revision` on every call; the caller compares the revision
+	 * with the one it read before it replaces the record (thread_sync.js).
 	 *
 	 * Title derivation: the first user message (up to 60 chars) becomes the thread
 	 * title. If no user message is present yet the existing title is preserved; for
@@ -282,13 +288,16 @@ export const conversation_store = class conversation_store {
 	 *
 	 * @param {string} id       - thread id to save into
 	 * @param {Array}  messages - full conversation message array (OpenAI {role, content} objects)
-	 * @returns {void}
+	 * @param {Object} [extra]  - {history, model_id}
+	 * @returns {number|null} the new revision; null when nothing was written
 	 */
 	save(id, messages, extra={}) {
 
-		if (!id || !Array.isArray(messages)) return
+		if (!id || !Array.isArray(messages)) return null
 
 		const data = this._read()
+		const existing = data.threads[id]
+		if (!existing) return null
 		const now = Date.now()
 		let trimmed = messages
 
@@ -299,28 +308,29 @@ export const conversation_store = class conversation_store {
 			trimmed = trimmed.slice(-MAX_MESSAGES)
 		}
 
-		const existing = data.threads[id]
 		const title = conversation_store._title_from_messages(trimmed)
-			|| (existing && existing.title)
+			|| existing.title
 			|| '(untitled)'
 
 		const history = trim_history(Array.isArray(extra.history)
 			? extra.history
-			: (existing && existing.history) || [])
+			: existing.history || [])
+		const revision = (Number(existing.revision) || 0) + 1
 
 		data.threads[id] = {
 			id			: id,
 			title		: title,
 			// Preserve the original creation timestamp for threads being updated.
-			created_at	: existing ? existing.created_at : now,
+			created_at	: existing.created_at,
 			updated_at	: now,
 			messages	: trimmed,
 			history		: history,
-			model_id	: extra.model_id !== undefined ? extra.model_id : ((existing && existing.model_id) || null)
+			model_id	: extra.model_id !== undefined ? extra.model_id : (existing.model_id || null),
+			revision	: revision
 		}
 
 		this._enforce_thread_cap(data)
-		this._write(data)
+		return this._write(data) ? revision : null
 	}//end save
 
 

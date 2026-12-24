@@ -9,6 +9,87 @@
 
 
 
+/** What a filled entry nobody can put in a line reads as. */
+const NOT_SHOWN			= '(not shown)'
+/** Raw JSON values can be megabytes. */
+const JSON_MAX_CHARS	= 5000
+
+const no_value	= (value) => value===null || value===undefined || value===''
+/** What an entry carries besides its content. */
+const ENTRY_LABELS	= Object.freeze(['id', 'lang'])
+/** An entry that holds nothing: null, '', {value: null|''} or a bare {id, lang}. */
+const is_blank	= (entry) => no_value(entry)
+	|| (typeof entry==='object'
+		&& Object.keys(entry).every((key) => ENTRY_LABELS.includes(key) || no_value(entry[key])))
+
+
+
+/** A record, with its label where the field carries its options. */
+const locator_text = (entry, instance) => {
+	const locator	= `[${entry.section_tipo}#${entry.section_id}]`
+	const option	= (instance.data.datalist || []).find((item) => item?.value?.section_tipo===entry.section_tipo
+		&& String(item.value.section_id)===String(entry.section_id))
+
+	return option?.label ? `${option.label} ${locator}` : locator
+}//end locator_text
+
+
+
+/** A plain value: text without its markup, or JSON cut to a size. */
+const value_text = (value, instance) => {
+	if (typeof value!=='object') {
+		return instance.model==='component_text_area'
+			? String(value).replace(/<[^>]*>/g, '')
+			: String(value)
+	}
+	const json = JSON.stringify(value)
+	return json.length > JSON_MAX_CHARS ? json.substring(0, JSON_MAX_CHARS) + '...' : json
+}//end value_text
+
+
+
+/** How each stored shape reads; the first match wins. */
+const ENTRY_SHAPES = Object.freeze([
+	{
+		// every relation model: portal, select, check box, radio button, publication…
+		is		: (entry) => !no_value(entry.section_tipo) && !no_value(entry.section_id),
+		text	: locator_text
+	},
+	{
+		is		: (_entry, instance) => instance.model==='component_date',
+		text	: (entry, instance) => instance.value_to_string_value(entry)
+	},
+	{
+		is		: (entry) => !no_value(entry.lat) && !no_value(entry.lon),
+		text	: (entry) => `${entry.lat}, ${entry.lon}`
+	},
+	{
+		is		: (entry) => !no_value(entry.iri),
+		text	: (entry) => entry.title ? `${entry.title} (${entry.iri})` : entry.iri
+	},
+	{
+		is		: (entry) => !no_value(entry.value),
+		text	: (entry, instance) => value_text(entry.value, instance)
+	}
+])
+
+
+
+/**
+ * ENTRY_TEXT
+ * @param {*} entry - one stored entry, not blank
+ * @param {Object} instance - its component
+ * @returns {string} never ''
+ */
+const entry_text = (entry, instance) => {
+	if (typeof entry!=='object') return String(entry)
+	const shape = ENTRY_SHAPES.find((candidate) => candidate.is(entry, instance))
+
+	return shape?.text(entry, instance) || NOT_SHOWN
+}//end entry_text
+
+
+
 /**
  * CLIENT_CONTEXT
  * Zero-network context layer for the AI assistant tool.
@@ -287,108 +368,25 @@ export const client_context = class client_context {
 
 	/**
 	 * GET_VALUE_STRING
-	 * Extracts a human-readable string from a component instance based on its model.
+	 * The whole value of a component as text: every entry, each read by its stored shape
+	 * (entry_text). '(empty)' says that the field holds nothing; a filled one whose content
+	 * cannot be said in a line reads '(not shown)', never as a blank (RDA-1017). No
+	 * truncation here: get_context_summary shortens what it puts in the prompt.
 	 *
-	 * Model dispatch table (matched via indexOf on the model name string):
-	 *   input_text / text_area   — returns the raw string; strips HTML tags for
-	 *                              text_area (rich-text storage uses inline HTML).
-	 *                              FULL value is returned — no truncation here.
-	 *                              Callers that inject into the system prompt
-	 *                              (get_context_summary) truncate
-	 *                              independently.
-	 *   select / portal /
-	 *   relation_* / inverse /
-	 *   children / parent /
-	 *   index / related          — locator-based models; returns a bracket list of
-	 *                              "section_tipo#section_id" references because
-	 *                              resolved labels are not stored client-side.
-	 *   json                     — JSON-serialised; capped at 5 000 chars because
-	 *                              raw JSON blobs can be megabytes.
-	 *   date                     — entry.value as string.
-	 *   geolocation              — "lat, lng" pair (accepts both lat/latitude and
-	 *                              lng/longitude property names).
-	 *   check_box / radio_button — raw boolean/string value.
-	 *   email / publication      — raw string.
-	 *   password                 — always masked as '********'; never exposes the
-	 *                              stored hash or plaintext.
-	 *   (fallback)               — entry.value if present, else JSON of the entry;
-	 *                              handles unknown/future model names gracefully.
-	 *
-	 * No server calls — reads only from the already-loaded browser data.
-	 * Returns '(empty)' rather than null so callers can always concatenate safely.
+	 * No server calls: reads only from the already-loaded browser data.
 	 *
 	 * @param {Object} instance - component instance from the registry
 	 * @returns {string} human-readable value, never null
 	 */
 	get_value_string(instance) {
 
-		if (!instance || !instance.data || !Array.isArray(instance.data.entries)) {
-			return '(empty)'
-		}
+		const entries = (instance && instance.data && Array.isArray(instance.data.entries))
+			? instance.data.entries.filter((entry) => !is_blank(entry))
+			: []
+		if (entries.length === 0) return '(empty)'
+		if (instance.model === 'component_password') return '********'
 
-		const entries	= instance.data.entries
-		const model		= instance.model || ''
-		const entry		= entries[0]
-		if (!entry) return '(empty)'
-
-		// --- text-based (FULL value, no truncation) ---
-		if (model.indexOf('input_text') !== -1 || model.indexOf('text_area') !== -1) {
-			const value = entry.value
-			if (typeof value === 'string') {
-				return model.indexOf('text_area') !== -1
-					? value.replace(/<[^>]*>/g, '')
-					: value
-			}
-			return String(value)
-		}
-
-		// --- relation / portal / select (locator-based) ---
-		if (model.indexOf('select') !== -1 || model.indexOf('portal') !== -1 ||
-			model.indexOf('relation_') !== -1 || model.indexOf('inverse') !== -1 ||
-			model.indexOf('children') !== -1 || model.indexOf('parent') !== -1 ||
-			model.indexOf('index') !== -1 || model.indexOf('related') !== -1) {
-			const labels = entries.map(function(e) {
-				return (e.section_tipo || '?') + '#' + (e.section_id || '?')
-			})
-			return '[' + labels.join(', ') + ']'
-		}
-
-		// --- JSON (truncate, can be huge) ---
-		if (model.indexOf('json') !== -1) {
-			const json = JSON.stringify(entry.value || entry)
-			return json.length > 5000 ? json.substring(0, 5000) + '...' : json
-		}
-
-		// --- date ---
-		if (model.indexOf('date') !== -1) {
-			return String(entry.value || '')
-		}
-
-		// --- geolocation ---
-		if (model.indexOf('geolocation') !== -1) {
-			const val = entry.value || {}
-			return (val.lat || val.latitude || '?') + ', ' + (val.lng || val.longitude || '?')
-		}
-
-		// --- checkbox / radio ---
-		if (model.indexOf('check_box') !== -1 || model.indexOf('radio_button') !== -1) {
-			return String(entry.value || '')
-		}
-
-		// --- email / publication / other simple text ---
-		if (model.indexOf('email') !== -1 || model.indexOf('publication') !== -1) {
-			return String(entry.value || '')
-		}
-
-		// --- password (never reveal) ---
-		if (model.indexOf('password') !== -1) {
-			return '********'
-		}
-
-		// --- fallback ---
-		const fallback = entry.value !== undefined ? entry.value : entry
-		const str = typeof fallback === 'string' ? fallback : JSON.stringify(fallback)
-		return str
+		return entries.map((entry) => entry_text(entry, instance)).join(', ')
 	}//end get_value_string
 
 
