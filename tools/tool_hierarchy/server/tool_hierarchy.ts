@@ -144,7 +144,13 @@ export async function toolHierarchyGenerateVirtualSection(
 		});
 	}
 	return ok(
-		{ state: outcome.state, applied: outcome.applied, summary: outcome.msg },
+		{
+			state: outcome.state,
+			applied: outcome.applied,
+			summary: outcome.msg,
+			// what did NOT land in a run that did (the profile grant, RDA-1602): the panel prints `errors`
+			...(outcome.warnings.length > 0 ? { errors: outcome.warnings } : {}),
+		},
 		{ requestId: toolRequestId(context) },
 	);
 }

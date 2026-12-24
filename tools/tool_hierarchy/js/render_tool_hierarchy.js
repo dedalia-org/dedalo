@@ -426,9 +426,8 @@ const get_content_data = async function(self) {
 							}
 
 						// errors
-						// A success carries none today (the server's per-check list rides on
-						// the REFUSAL, above) — read anyway, because a payload that grows one
-						// must not need a client change to be seen.
+						// On a success: what did NOT land in a run that did, such as a failed
+						// profile grant (RDA-1602). The per-check list rides on the REFUSAL, above.
 							const payload_errors = api_response_data.errors
 							if (payload_errors?.length) {
 								append_text_lines(

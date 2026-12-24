@@ -63,7 +63,7 @@ The write response carries the fresh `state`, so the panel repaints from what ac
 Response (envelope v2), where `state` is `{section_id, tld, typology, usable, checks: [{id, label, ok, detail}]}`:
 
 - `inspect_hierarchy` — `{ ok: true, request_id, data: { state, rebuild: { allowed, reason }, repair: { allowed, reason } } }`.
-- `generate_virtual_section` — on success `{ ok: true, request_id, data: { state, applied[], summary } }`; when the record cannot be made usable, `ok: false` with error code `tool.action_failed` and the extension keys `state` and `errors[]` beside `error` (see the examples below). A refused rebuild answers `ontology.teardown_refused` instead (below).
+- `generate_virtual_section` — on success `{ ok: true, request_id, data: { state, applied[], summary, errors[]? } }`, where `errors` is present only when part of the work did not land (for example, the profile grant failed) and names each part; when the record cannot be made usable, `ok: false` with error code `tool.action_failed` and the extension keys `state` and `errors[]` beside `error` (see the examples below). A refused rebuild answers `ontology.teardown_refused` instead (below).
 
 !!! warning "Rebuild deletes the ontology, not the terms"
     The old label ("existing thesaurus data may be lost") was wrong, and being wrong in the scary direction meant nobody used the one control that fixes a broken ontology. A rebuild removes the TLD's ontology nodes and node records and re-creates them; the thesaurus records in `<tld>1` survive, and the root is re-linked to them afterwards.
