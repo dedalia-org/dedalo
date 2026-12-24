@@ -384,6 +384,13 @@ describe('retention windows actually delete (audit 2026-08-26 PUB-14)', () => {
 			elementTipo: null,
 			action: DIFFUSION_ACTION.unpublishPending,
 		});
+		// The newest 'published' row is the proof of publication and never goes (RDA-1195).
+		const newest = await logDiffusionActivity({
+			sectionTipo: 'zzret1',
+			sectionId: 103,
+			elementTipo: null,
+			action: DIFFUSION_ACTION.published,
+		});
 		expect(Number.isFinite(settled)).toBe(true);
 		expect(Number.isFinite(pending)).toBe(true);
 		await sql.unsafe(`UPDATE "${table}" SET "timestamp" = now() - interval '400 days'`, []);
@@ -399,8 +406,7 @@ describe('retention windows actually delete (audit 2026-08-26 PUB-14)', () => {
 			`SELECT section_id FROM "${table}" ORDER BY section_id`,
 			[],
 		)) as { section_id: number }[];
-		expect(remaining.length).toBe(1);
-		expect(remaining[0]?.section_id).toBe(pending);
+		expect(remaining.map((row) => row.section_id)).toEqual([pending, newest]);
 
 		// A window of 0 means "keep everything": no statement, no deletion.
 		const disabled = await pruneSettledLedgerRows({ windowDays: 0, apply: true });

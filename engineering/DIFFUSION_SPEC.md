@@ -167,7 +167,9 @@ principle:
    all while the job purge cited this table as "the durable audit trail".
    **PENDING rows are never pruned at any window**: an unpublish still owed to a
    public target is outstanding debt, not history, and dropping it would leave a
-   withdrawn record live with nothing left to say it should not be.
+   withdrawn record live with nothing left to say it should not be. The NEWEST
+   `published` row is never pruned either: it is the proof that this installation
+   has published when `DEDALO_DIFFUSION_DOMAIN` is lost (RDA-1195).
 7. **REWRITE_SPEC §2b code style and §4 request-isolation rules apply.** All
    mutable run state lives in a per-run context; the only process-global is the
    immutable plan cache.

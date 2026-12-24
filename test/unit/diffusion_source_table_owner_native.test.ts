@@ -36,8 +36,10 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { sqlTargetTerminalReason } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
+	type DiffusionGraph,
 	type DiffusionSqlTarget,
 	markSharedSourceTables,
+	walkDiffusionTargets,
 } from '../../src/core/diffusion_bridge/diffusion_graph.ts';
 import type { ParserClassifier } from '../../src/diffusion/plan/compile.ts';
 import { validateElementPlan } from '../../src/diffusion/plan/compile.ts';
@@ -257,6 +259,126 @@ describe('RCX-056/066 — the runtime rule: shared source tables are marked', ()
 		expect(aOwn?.shared_with).toBeUndefined();
 		expect(bFile?.shared_with).toBeUndefined();
 		expect(map.get('zzsto12')?.[0]?.shared_with).toBeUndefined();
+	});
+});
+
+/** The same domain as the runtime target walk reads it: element → database → tables. */
+function makeGraph(elements: ElementSpec[]): DiffusionGraph {
+	interface GraphNode {
+		model: string;
+		label: string;
+		children: string[];
+		section?: string;
+	}
+	const nodes = new Map<string, GraphNode>([
+		['zzsto0', { model: 'diffusion_domain', label: 'sto', children: elements.map((e) => e.tipo) }],
+		...[SECTION_A, SECTION_B].map((tipo): [string, GraphNode] => [
+			tipo,
+			{ model: 'section', label: tipo, children: [] },
+		]),
+	]);
+	for (const element of elements) {
+		const databaseTipo = `${element.tipo}db`;
+		nodes.set(element.tipo, {
+			model: 'diffusion_element',
+			label: element.tipo,
+			children: [databaseTipo],
+		});
+		nodes.set(databaseTipo, {
+			model: 'database',
+			label: element.database,
+			children: element.tables.map((table) => table.tipo),
+		});
+		for (const table of element.tables) {
+			nodes.set(table.tipo, {
+				model: 'table',
+				label: table.label,
+				children: [],
+				section: table.section,
+			});
+		}
+	}
+	return {
+		async node(tipo) {
+			const node = nodes.get(tipo);
+			if (node === undefined) return null;
+			return {
+				tipo,
+				parent: null,
+				model: node.model,
+				term: { 'lg-spa': node.label },
+				relations: node.section === undefined ? [] : [{ tipo: node.section }],
+			};
+		},
+		children: async (tipo) => nodes.get(tipo)?.children ?? [],
+		properties: async (tipo) =>
+			nodes.get(tipo)?.model === 'diffusion_element' ? { diffusion: { type: 'sql' } } : null,
+	};
+}
+
+/** What the runtime map says of each section: `table` or `table shared with <sections>`. */
+async function runtimeTargets(elements: ElementSpec[]): Promise<Record<string, string[]>> {
+	const map = await walkDiffusionTargets(makeGraph(elements), 'zzsto0');
+	return Object.fromEntries(
+		[...map].map(([section, list]) => [
+			section,
+			list.map((target) => [target.table_name, ...(target.shared_with ?? [])].join(' shared ')),
+		]),
+	);
+}
+
+/**
+ * RDA-1765: SECTION_A has TWO real table nodes in E1. The compile writes the first; the second
+ * one (`second`) names the table SECTION_B publishes, in the same element or in E2.
+ */
+function secondRealTable(where: 'same element' | 'other element'): ElementSpec[] {
+	const own = { tipo: 'zzsto3', label: 'sto_objects', section: SECTION_A };
+	const second = { tipo: 'zzsto4', label: 'sto_people', section: SECTION_A };
+	const people = { tipo: 'zzsto5', label: 'sto_people', section: SECTION_B };
+	return where === 'same element'
+		? [{ tipo: E1, database: 'sto_web', tables: [own, second, people] }]
+		: [
+				{ tipo: E1, database: 'sto_web', tables: [own, second] },
+				{ tipo: E2, database: 'sto_web', tables: [people] },
+			];
+}
+
+describe('RDA-1765 — the compile and the runtime map agree on who owns a table', () => {
+	const shapes: [string, ElementSpec[]][] = [
+		['two sections, one table, two elements', twoElements('sto_web', SECTION_B)],
+		['the same table name in two databases', twoElements('sto_web_b', SECTION_B)],
+		['one section through two elements', twoElements('sto_web', SECTION_A)],
+		['two table names', twoElements('sto_web', SECTION_B, 'sto_objects_b')],
+		['a second real table, same element', secondRealTable('same element')],
+		['a second real table, other element', secondRealTable('other element')],
+	];
+	test.each(shapes)(
+		'%s: marked shared exactly when the compile refuses it',
+		async (_n, elements) => {
+			const tree = makeDomain(elements);
+			const refused = await Promise.all(
+				elements.map(async (one) => ownerLines((await validate(tree, one.tipo)).errors).length > 0),
+			);
+			const targets = Object.values(await runtimeTargets(elements)).flat();
+			expect(targets.some((line) => line.includes(' shared '))).toBe(refused.includes(true));
+		},
+	);
+
+	test.each(['same element', 'other element'] as const)(
+		"a second real table on another section's table is no target of its own (%s)",
+		async (where) => {
+			expect(await runtimeTargets(secondRealTable(where))).toEqual({
+				[SECTION_A]: ['sto_objects'],
+				[SECTION_B]: ['sto_people'],
+			});
+		},
+	);
+
+	test('a second real table nobody else writes stays a withdrawal target', async () => {
+		const [element] = secondRealTable('other element');
+		expect(await runtimeTargets(element === undefined ? [] : [element])).toEqual({
+			[SECTION_A]: ['sto_objects', 'sto_people'],
+		});
 	});
 });
 

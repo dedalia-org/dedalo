@@ -108,8 +108,16 @@ describe.if(DB_READY)('dd1758 debt: one owed predicate, every reader', () => {
 
 	// Last: it deletes.
 	test('P the prune removes the aged superseded and published rows, keeps both owed rows', async () => {
+		// The ledger's NEWEST 'published' row always stays (RDA-1195): plant a later one, aged too.
+		const newest = await logDiffusionActivity({
+			sectionTipo: SECTION,
+			sectionId: 4,
+			elementTipo: ELEMENT,
+			action: DIFFUSION_ACTION.published,
+		});
+		await sql.unsafe(`UPDATE "${LEDGER}" SET "timestamp" = now() - interval '30 days'`);
 		const applied = await pruneSettledLedgerRows({ windowDays: 1, apply: true });
 		expect(applied.deleted).toBe(2);
-		expect(await rowIds()).toEqual([rows.owed, rows.terminal]);
+		expect(await rowIds()).toEqual([rows.owed, rows.terminal, newest]);
 	});
 });

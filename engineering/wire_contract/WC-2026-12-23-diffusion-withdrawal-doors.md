@@ -26,3 +26,15 @@ a record that is still publishable is not withdrawn. A marker or a global row al
 
 `test/unit/diffusion_unpublish_identity_native.test.ts` (RDA- legs), `test/unit/diffusion_unlink_fsync_native.test.ts`.
 Each guard removed → red. No parity fixture covers these doors.
+
+## Addendum 2026-12-24 — "has published" is proven by what survives retention (RDA-1195)
+
+The row "`DEDALO_DIFFUSION_DOMAIN` unset after publishing" held only while the ledger still had a
+`published` row, and `DEDALO_DIFFUSION_LEDGER_RETENTION_DAYS` pruned them all. Now:
+
+- `pruneSettledLedgerRows` never removes the NEWEST `published` row, whatever the window (one row more
+  than before stays in a fully aged ledger; the prune report counts it neither as candidate nor deleted);
+- where an earlier prune already took every row, anything in the marker store (a public marker or a
+  published database) is proof too — the proof `rebuild_media_index` already used.
+
+Gates: `diffusion_unpublish_identity_native` (RDA-1195), `retention_prune_batched_native` (keyset leg).

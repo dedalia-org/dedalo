@@ -33,3 +33,14 @@
   marked). NOT gated: the `public_tier` skip itself, which reads the live target map; the
   rule it reads is gated.
 - **Fixtures:** none.
+
+## Addendum 2026-12-24 — only the node a run writes claims a table (RDA-1765)
+
+The compile publishes a section through ONE node per element (the first real table, else the first
+alias) and its owner check claims by that node. The runtime map claimed by EVERY real table node, so a
+second one the compile never writes marked another section's table `shared_with`: that section's
+deletes went terminal and its public rows stayed. Now ownership is computed from the written node
+alone, and an unwritten node on a table another section owns is no target at all (a delete by
+section_id there would remove the owner's record). An unwritten node on a table nobody writes stays a
+withdrawal target. Gate: `diffusion_source_table_owner_native` runs the same domains through
+`validateElementPlan` and `walkDiffusionTargets` and requires the same verdict.

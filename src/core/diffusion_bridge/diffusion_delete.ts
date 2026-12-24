@@ -272,8 +272,11 @@ export interface NativeMediaIndexOps {
 	getStatus(): Promise<{
 		enabled: boolean;
 		base: string | null;
+		/** At most the marker cap; `…_capped`: that many or more (RDA-1233). */
 		pub_markers: number;
+		pub_markers_capped: boolean;
 		auth_markers: number;
+		auth_markers_capped: boolean;
 		databases: string[];
 	}>;
 	/** Healed, DEFERRED (a writer kept a marker database past the bounded wait — nothing applied), or null (store off). */
@@ -982,8 +985,18 @@ function unknownDomainError(state: 'unset' | 'unresolved'): DedaloError {
 	return new DedaloError('media.operation_failed', { message: sentence, publicMessage: sentence });
 }
 
-/** Does the ledger hold any 'published' row? */
+/**
+ * Has this installation ever published? Two durable proofs, either is enough: a 'published'
+ * ledger row (the retention prune always keeps the newest one, newestPublishedRowId) or
+ * anything in the marker store — the only proof left where an earlier prune took every
+ * 'published' row (RDA-1195).
+ */
 async function hasEverPublished(): Promise<boolean> {
+	return (await newestPublishedRowId()) !== null || (await markerStoreHoldsPublications());
+}
+
+/** The id of the ledger's newest 'published' row, or null when it holds none. */
+async function newestPublishedRowId(): Promise<string | null> {
 	await ensureDiffusionActivityTable();
 	const params: string[] = [];
 	const published = diffusionActionContains(
@@ -991,23 +1004,33 @@ async function hasEverPublished(): Promise<boolean> {
 		DIFFUSION_ACTION.published,
 		(payload) => `$${params.push(payload)}`,
 	);
-	return ledgerHolds(published, params);
+	return newestLedgerRowId(published, params);
 }
 
-/** Does the ledger hold a row under `where` (authored here; every value is in `params`)? */
-async function ledgerHolds(where: string, params: (string | number)[]): Promise<boolean> {
+/** Does the native marker store hold a public marker or a published database? No store: no. */
+async function markerStoreHoldsPublications(): Promise<boolean> {
+	const store = await nativeMediaIndexOps?.getStatus();
+	return store !== undefined && (store.pub_markers > 0 || store.databases.length > 0);
+}
+
+/** The id of the ledger's newest row under `where` (authored here; every value is in `params`), or null. */
+async function newestLedgerRowId(
+	where: string,
+	params: (string | number)[],
+): Promise<string | null> {
 	const rows = (await sql.unsafe(
-		`SELECT 1 FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND ${where} LIMIT 1`,
+		`SELECT id::text AS row_id FROM "${activityTable()}"
+		 WHERE section_tipo = 'dd1758' AND ${where} ORDER BY id DESC LIMIT 1`,
 		params,
-	)) as unknown[];
-	return rows.length > 0;
+	)) as { row_id: string }[];
+	return rows[0]?.row_id ?? null;
 }
 
 /** Is the row still OWED right now (not superseded, not flipped)? The locked re-check's first read. */
 async function rowStillOwed(rowId: number): Promise<boolean> {
 	const params: (string | number)[] = [rowId];
 	const owed = owedUnpublishClause('relation', (payload) => `$${params.push(payload)}`);
-	return ledgerHolds(`section_id = $1 AND ${owed}`, params);
+	return (await newestLedgerRowId(`section_id = $1 AND ${owed}`, params)) !== null;
 }
 
 /** Every OWED unpublish row, terminal ones included — the server-control widget's count. */
@@ -1229,6 +1252,10 @@ async function rowRecordsAction(rowId: number, action: number): Promise<boolean>
  * left in the system to say it should not be. A SUPERSEDED pending row (its
  * record was restored, RCX-055) owes nothing and is pruned like history.
  *
+ * THE NEWEST 'published' ROW IS NEVER PRUNED either: it is what tells an installation that
+ * published from one that never did when DEDALO_DIFFUSION_DOMAIN is lost (hasEverPublished,
+ * RDA-1195). Without it a delete left no debt for the public copy.
+ *
  * The window itself lives in the retention registry (core/retention/prune.ts);
  * the statement lives here, because this module owns the table.
  */
@@ -1253,8 +1280,9 @@ export async function pruneSettledLedgerRows(
 		(options.now ?? new Date()).getTime() - options.windowDays * 24 * 60 * 60 * 1000,
 	).toISOString();
 	// KEYSET BATCHES (T1-24 / S17): never one statement over the whole window.
+	const keepId = await newestPublishedRowId();
 	const outcome = await pruneInBatches(
-		(after, limit, apply) => pruneSettledLedgerStep(table, cutoff, after, limit, apply),
+		(after, limit, apply) => pruneSettledLedgerStep({ table, cutoff, keepId }, after, limit, apply),
 		options,
 	);
 	return {
@@ -1272,12 +1300,11 @@ export async function pruneSettledLedgerRows(
 
 /**
  * One keyset step of pruneSettledLedgerRows: the next `limit` SETTLED rows
- * older than the cutoff after `after` (pending rows are never matched, so never
- * removed), removed when `apply`. Same predicate dry and apply.
+ * older than the cutoff after `after` (pending rows and `keepId` are never matched, so
+ * never removed), removed when `apply`. Same predicate dry and apply.
  */
 async function pruneSettledLedgerStep(
-	table: string,
-	cutoff: string,
+	{ table, cutoff, keepId }: { table: string; cutoff: string; keepId: string | null },
 	after: PruneCursor | null,
 	limit: number,
 	apply: boolean,
@@ -1293,12 +1320,13 @@ async function pruneSettledLedgerStep(
 		after === null
 			? ''
 			: ` AND ("timestamp", id) > (${bind(after.ts)}::timestamp, ${bind(after.id)}::bigint)`;
+	const kept = keepId === null ? '' : ` AND id <> ${bind(keepId)}::bigint`;
 	const removal = apply
 		? `, d AS (DELETE FROM "${table}" t USING b WHERE t.id = b.id RETURNING 1)`
 		: ', d AS (SELECT 1 WHERE false)';
 	const rows = (await sql.unsafe(
 		`WITH b AS (SELECT "timestamp" AS ts, id FROM "${table}"
-		            WHERE "timestamp" < ${sessionWallClockCutoff('$1')} AND NOT ${owed}${keyset}
+		            WHERE "timestamp" < ${sessionWallClockCutoff('$1')} AND NOT ${owed}${kept}${keyset}
 		            ORDER BY "timestamp", id LIMIT $2)${removal},
 		      l AS (SELECT ts::text AS last_ts, id AS last_id FROM b ORDER BY ts DESC, id DESC LIMIT 1)
 		 SELECT (SELECT count(*) FROM b)::int AS seen, (SELECT count(*) FROM d)::int AS deleted,
@@ -2337,9 +2365,7 @@ async function runNativeRebuild(
 async function refuseUnknownDomainRebuild(): Promise<void> {
 	const state = await diffusionDomainState();
 	if (state === 'resolved') return;
-	const store = await nativeMediaIndexOps?.getStatus();
-	if (store === undefined || (store.pub_markers === 0 && store.databases.length === 0)) return;
-	throw unknownDomainError(state);
+	if (await markerStoreHoldsPublications()) throw unknownDomainError(state);
 }
 
 /**

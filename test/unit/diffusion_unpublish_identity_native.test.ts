@@ -68,6 +68,7 @@ import {
 	ledgerUnpublishIntent,
 	logDiffusionActivity,
 	MAX_RETRY_WINDOW,
+	pruneSettledLedgerRows,
 	RETRY_STAMP_KEY,
 	ROLLED_BACK_REASON,
 	rebuildMediaIndex,
@@ -1471,6 +1472,54 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 			expect((await ledgerUnpublishIntent(RDF_SECOND, 5)).rows).toEqual([]);
 			await assertPublicationsKnown();
 			expect((await scanPublicTier([FILE_SECTION])).unjudgeable).toEqual([]);
+		} finally {
+			if (ops === null) resetNativeMediaIndexForTests();
+			else registerNativeMediaIndex(ops);
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+		}
+	}, 120_000);
+
+	test('RDA-1195: the retention window never removes the proof that this installation published', async () => {
+		silence();
+		for (let run = 0; run < 2; run++) {
+			await logDiffusionActivity({
+				sectionTipo: SQL_SECTION,
+				sectionId: await absentRecord(),
+				elementTipo: SQL_ELEMENT_A,
+				action: DIFFUSION_ACTION.published,
+			});
+		}
+		const inTwoYears = new Date(Date.now() + 730 * 86_400_000);
+		const pruned = await pruneSettledLedgerRows({ windowDays: 365, now: inTwoYears, apply: true });
+		expect(pruned.deleted, 'the prune removed the older rows').toBeGreaterThan(0);
+
+		const markerBase = `${ROOT}/markers_rda1195`;
+		const ops = getNativeMediaIndexOps();
+		const owed = async (): Promise<number> =>
+			(await ledgerUnpublishIntent(SQL_SECTION, await absentRecord())).rows.length;
+		try {
+			// proof 1, the ledger alone (no marker store): its newest 'published' row was kept
+			resetNativeMediaIndexForTests();
+			await underDomain('', async () => {
+				expect(await owed()).toBe(1);
+				await expect(assertPublicationsKnown()).rejects.toThrow('DEDALO_DIFFUSION_DOMAIN');
+			});
+			// proof 2, the marker store alone: an installation an earlier prune left with no row
+			await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}"`, []);
+			await underDomain('', async () => {
+				expect(await owed(), 'CONTROL: no proof, never published').toBe(0);
+			});
+			mkdirSync(`${markerBase}/dbs/zzui_db/zzui_shared`, { recursive: true });
+			overrideMediaIndexBaseForTests(markerBase);
+			registerNativeMediaIndex({
+				getStatus: mediaIndexStore.getMediaIndexStatus,
+				reconcile: mediaIndexStore.reconcileMediaIndex,
+				rebuild: async () => ({ ok: true, message: 'rebuilt', markers: 0 }),
+			});
+			await underDomain('', async () => {
+				expect(await owed()).toBe(1);
+			});
 		} finally {
 			if (ops === null) resetNativeMediaIndexForTests();
 			else registerNativeMediaIndex(ops);
