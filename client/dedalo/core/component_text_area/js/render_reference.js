@@ -9,6 +9,7 @@
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {get_instance, find_instances} from '../../common/js/instances.js'
 	import {clone, same_section_id} from '../../common/js/utils/index.js'
+	import {get_display_value, get_reuse_values} from './tag_reuse_values.js'
 
 
 
@@ -40,41 +41,6 @@
 *
 * @module render_reference
 */
-
-
-
-/**
-* GET_DISPLAY_VALUE
-* Resolve the display string of a datum child item (the referenced record's
-* label component as emitted by the tags_reference portal expansion).
-*
-* Wire contract (v7): `entries` holds the requested-lang slice of raw items
-* `{id, lang, value}`; `fallback_value` holds the raw items of the FIRST
-* non-empty other lang and exists ONLY when the requested-lang slice is empty
-* (server cadence: lang equivalences → main data lang → lg-nolan → project
-* langs — src/core/resolve/component_data.ts resolveComponentValue). It is
-* therefore NEVER in the current lang: filtering it by `self.lang` (the old
-* v6-era consumption) can never match, and the v6 flat-string shape that
-* `.join(' | ')` assumed is gone — each entry is an object now.
-*
-* @param {Object} item - datum.data child item ({entries, fallback_value, ...})
-* @returns {string} resolved display string ('' when nothing resolves)
-*/
-const get_display_value = (item) => {
-
-	if (!item) {
-		return ''
-	}
-	// entries (current lang) wins; else the server-resolved fallback slice
-	const source = (item.entries && item.entries.length > 0)
-		? item.entries
-		: (item.fallback_value || [])
-
-	return source
-		.map(el => (el && typeof el === 'object') ? el.value : el)
-		.filter(value => value !== null && value !== undefined && value !== '')
-		.join(' | ')
-}//end get_display_value
 
 
 
@@ -264,31 +230,8 @@ export const render_reference = async function(options) {
 			? ar_tags_values.filter(el => el.tag_id === view_tag.tag_id && el.tag_type === 'reference')
 			: []
 
-		// Build the list of reusable locators: iterate datum.data entries to enrich
-		// each locator with a human-readable display_value resolved from the server
-		// data (entries / fallback_value — see get_display_value).
-		// Iterating in reverse so most-recently added entries appear first.
-		const existing_values = []
-		for (let i = all_tag_data.length - 1; i >= 0; i--) {
-			const current_locator = all_tag_data[i]
-
-			// Check whether a datum.data entry exists for this locator's pointed-at
-			// section (from_component_tipo + section_tipo + section_id). Only locators
-			// whose referenced record is present in datum get a display_value.
-			const found = component_tags_reference.datum.data.find(el =>
-				el.from_component_tipo === current_locator.from_component_tipo &&
-				el.section_tipo === current_locator.section_tipo &&
-				same_section_id(el.section_id, current_locator.section_id)
-			)
-
-			if(found){
-				const used_locator = clone(current_locator)
-				// resolved display string (entries in current lang, else the
-				// server fallback slice) — see get_display_value wire notes
-				used_locator.display_value = get_display_value(found)
-				existing_values.push(used_locator)
-			}
-		}
+		// the locators the user can reuse, each with its display_value
+		const existing_values = get_reuse_values(component_tags_reference, all_tag_data)
 
 	// get the reference portal
 	// used as temporal portal to search into thesaurus and get the locator to be assigned to the tag

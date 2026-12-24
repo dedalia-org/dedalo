@@ -275,12 +275,22 @@ component_security_access.prototype.build = async function(options) {
 		// index stored entries by composite key "tipo-section_tipo" for O(1) lookup
 		const value_map	= new Map(data.entries?.map(item => [`${item.tipo}-${item.section_tipo}`, item]) || []);
 
-		// produce filled_value: one entry per datalist node, using the stored row when
+		// produce filled_value: first one entry per datalist node, using the stored row when
 		// present or a synthetic zero-value stub when not
 		self.filled_value = datalist.map(item => {
 			const key = `${item.tipo}-${item.section_tipo}`;
 			return value_map.has(key) ? value_map.get(key) : { tipo: item.tipo, section_tipo: item.section_tipo, value: 0 };
 		});
+
+		// (!) A stored grant with NO datalist node (a denied area, an excluded component, a TLD
+		// not installed now) is not drawn, but it is still granted: the save replaces the whole
+		// stored array, so a grant left out here was deleted by any save (RDA-896).
+		const listed = new Set(datalist.map(item => `${item.tipo}-${item.section_tipo}`));
+		for (const [key, entry] of value_map) {
+			if (!listed.has(key)) {
+				self.filled_value.push(entry)
+			}
+		}
 
 	// stored value snapshot: has_unsaved_changes() diffs filled_value against it.
 	// Copied values, not entries: filled_value mutates the entry objects in place

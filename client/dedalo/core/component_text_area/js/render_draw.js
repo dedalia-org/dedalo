@@ -9,6 +9,7 @@
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {get_instance, find_instances} from '../../common/js/instances.js'
 	import {clone, same_section_id} from '../../common/js/utils/index.js'
+	import {get_reuse_values} from './tag_reuse_values.js'
 	import {render_layer_selector} from './render_edit_component_text_area.js'
 
 
@@ -116,28 +117,8 @@ export const render_draw = async function(options) {
 		// alias used in apply (locator name is shadowed there)
 		const current_tag_locators = locator
 
-		// Build existing_values: deduplicated list of previously used locators across all
-		// draw tags in this record, enriched with fallback_value for display.
-		// Iterating in reverse so the most-recently added entries appear first.
-		const existing_values = []
-		for (let i = all_tag_data.length - 1; i >= 0; i--) {
-			const current_locator = all_tag_data[i]
-
-			// Look up the matching datum entry to get fallback_value (human-readable label).
-			// The match is on from_component_tipo + section_tipo + section_id because a
-			// locator entry may point to the same concept from different contexts.
-			const found = component_tags_draw.datum.data.find(el =>
-				el.from_component_tipo === current_locator.from_component_tipo &&
-				el.section_tipo === current_locator.section_tipo &&
-				same_section_id(el.section_id, current_locator.section_id)
-			)
-
-			if(found){
-				const used_locator = clone(current_locator)
-				used_locator.fallback_value = found.fallback_value
-				existing_values.push(used_locator)
-			}
-		}
+		// the locators the user can reuse, each with its display_value
+		const existing_values = get_reuse_values(component_tags_draw, all_tag_data)
 
 	// get the reference portal
 	// used as temporal portal to search into thesaurus and get the locator to be assigned to the tag
@@ -286,7 +267,7 @@ export const render_draw = async function(options) {
 				const existing_value_node = ui.create_dom_element({
 					element_type	: 'span',
 					class_name		: 'value',
-					inner_html		: render_value(current_value.fallback_value, 'text').join(' | '),
+					inner_html		: render_value(current_value.display_value || `${current_value.section_tipo} ${current_value.section_id}`, 'text'),
 					parent			: existing_tags_container
 				})
 				// existing_value_node.data = current_value
@@ -449,13 +430,13 @@ export const render_draw = async function(options) {
 				// (!) The 'type' property (relation type) is deliberately left out here.
 				// The server derives the correct relation type from the ontology node properties
 				// of the target concept, so a client-supplied value would conflict.
-				// Also left out: the reuse chip's client-only `fallback_value`, and the stored
+				// Also left out: the reuse chip's client-only `display_value`, and the stored
 				// item `id` / `paginated_key` of the OTHER tag entry (the server mints a fresh id,
 				// as link_records' own restore does). Destructured out, not deleted: same
 				// absence on the wire, without the delete operator.
 				const {
 					type			: _type,
-					fallback_value	: _fallback_value,
+					display_value	: _display_value,
 					id				: _id,
 					paginated_key	: _paginated_key,
 					...new_locator
