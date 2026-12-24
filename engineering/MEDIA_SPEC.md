@@ -318,9 +318,9 @@ called — the ingest transcode writes the default tier AND the audio tier, and
 stamping only one left the other open to a duplicate encode.
 
 Three readers, one index (`MediaJobManager`):
-- `jobsForRecord(sectionTipo, sectionId)` — includes TERMINAL jobs, because a
+- `jobsForRecordAsync(sectionTipo, sectionId)` — includes TERMINAL jobs, because a
   failed tier must stay readable; reverting it to blank is the "never built" lie.
-- `jobsForUser(userId)` — the media half of the activity read model.
+- `jobsForUserAsync(userId)` — the media half of the activity read model.
 - `hasLiveJobForTarget(target)` — the duplicate-build guard.
 
 **THE TWO JOB SYSTEMS.** This engine runs long work in two places, and they are
@@ -482,7 +482,7 @@ Sole API action (`:50`). `session_write_close()` first (`:117`). Validate requir
 
 ### 6.3 TS design
 - Route: the existing API path (`server.ts:163`) adds a **content-type branch** — `multipart/form-data` → `ingest/upload.ts`. Session required; CSRF enforced from header-or-field, constant-time (upload is NOT CSRF-exempt — client SEC-008). `Bun`'s native `request.formData()` parses it (no library); chunks are client-capped (~MB), so buffering a chunk in memory is fine (streaming multipart ledgered as an optimization).
-- **MIME sniffing without libraries**: primary = a native TS **magic-byte table** in `engine/mime.ts` over the closed allowlist universe (jpg/png/tif/bmp/psd/webp/heic/avif · mp4/mov/avi/mpg/vob/wav/aiff/mp3/flv/zip · pdf/rtf · svg-as-XML-text · glb), each with a well-known signature; there is no fallback: the planned spawn of `file` was never built and `DEDALO_FILE_BIN_PATH` has no effect. A container has every header its real files open with: BigTIFF beside TIFF, RF64/BW64 beside RIFF WAVE, a QuickTime file without `ftyp` (RDA-1401). Fail-closed: unknown signature → reject even if the extension is allowlisted. Stronger than finfo (our DB is exactly the allowlist); `raw` is in the image default and no signature admits it, so a `.raw` upload is refused. The mime↔extension map is DATA (port of `get_known_mime_types`), config-adjacent.
+- **MIME sniffing without libraries**: primary = a native TS **magic-byte table** in `engine/mime.ts` over the closed allowlist universe (jpg/png/tif/bmp/psd/webp/heic/avif · mp4/mov/avi/mpg/vob/wav/aiff/mp3/flv/zip · pdf/rtf · svg-as-XML-text · glb), each with a well-known signature; there is no fallback: the planned spawn of `file` was never built and its key is retired. A container has every header its real files open with: BigTIFF beside TIFF, RF64/BW64 beside RIFF WAVE, a QuickTime file without `ftyp` (RDA-1401). Fail-closed: unknown signature → reject even if the extension is allowlisted. Stronger than finfo (our DB is exactly the allowlist); `raw` is in the image default, where it finds the originals old installations hold, and no signature admits it: the upload offers (`features.allowed_extensions`) only what `isAdmissibleExtension` admits, and the door refuses the rest by name. The mime↔extension map is DATA (port of `get_known_mime_types`), config-adjacent.
 - **The signature-less content classes** (`txt`/`csv`/`glsl`/`css`/`json`/`xml`/`geojson`/`kml`, plus ASCII 3D `obj`/`dae`/`fbx`) have no magic bytes in PHP either: finfo classifies them by CONTENT (`text/plain`, `text/csv`, `application/json`, `application/xml`) and the upload cross-checks the declared extension against that entry. The sniffer therefore has a **text branch** — charset-agnostic (a latin-1 CSV out of Excel is text), empty file ≠ text (finfo `application/x-empty` → rejected), and **HTML is refused under every extension** (MEDIA-01 stored-XSS). This branch is what the import tools ride: `tool_import_dedalo_csv` uploads its CSV through the same endpoint as media, and its chunk join re-sniffs the assembled file (SEC-066).
 - Flow mirrors §6.1–6.2 with the SAME shared staging layout (coexistence), chunk-level AND assembled re-sniff (SEC-066), `add_file` SEC-063 confinement, per-type processor → `regenerate.ts`. Image/pdf/svg run synchronously inline; av transcode goes through `jobs.ts` (§5.5).
 - Missing derivative → the Dédalo placeholder image (PHP `get_url(default_add=true) :2942`) — preserve the fallback so the client never 404s a thumbnail.
@@ -756,7 +756,12 @@ what the engine BUILDS; `managedExtensions` says what it must SEE, COPY and
 SOFT-DELETE, and conflating them loses files: measured, `duplicateMediaFiles`
 dropped a pdf's jpg cover whenever the key did not list jpg, and the D5 capability
 filter additionally made a legacy `404/<id>.ogg` invisible to the scanner, the
-duplicator and `delete_quality` at once.
+duplicator and `delete_quality` at once. The list is today's config, so a master whose
+type an administrator took off the accepted uploads is not in it: the record names it
+(`original_normalized_name`, `modified_normalized_name`), and the census of a record's
+files (`managedFileSlots`: duplicate, delete, undelete, archive, the file-name lock, the
+master an upload replaces) adds the slot it names (RDA-1742) — never a script or an active
+document (`php`, `html`, `js`…): the name is data, and an archive's is untrusted.
 
 **Per-model capability, declared once.** `ALTERNATE_BUILDER_BY_MODEL` /
 `NO_ALTERNATE_BUILDER_REASON` (`concepts/media.ts`) are exact complements over

@@ -145,8 +145,8 @@ export interface VerificationPolicy {
  * extension-only 3D formats it deliberately returns null for.
  *
  * ADDING A FORMAT TO `mime.ts` MEANS ADDING A ROW HERE. `verifyFileContent`
- * throws on a missing row and `test/unit/media_engine.test.ts` scans mime.ts for
- * `kind:` literals and fails if any is absent, so a new signature cannot land
+ * throws on a missing row and `test/unit/media_engine.test.ts` holds every
+ * kind of mime.ts's table to a row here and fails if any is absent, so a new signature cannot land
  * with an unstated verification level.
  */
 export const VERIFICATION_POLICY: Readonly<Record<string, VerificationPolicy>> = Object.freeze({

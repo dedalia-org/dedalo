@@ -23,6 +23,82 @@ export interface SniffResult {
 	extensions: readonly string[];
 }
 
+/**
+ * Extensions whose content class is plain text. The text-based 3D formats belong
+ * here too: an ASCII .obj/.dae is text, and it must not fail the branch that a
+ * binary .fbx (unknown signature → the TEXT_3D_EXTENSIONS fallback) passes.
+ */
+const TEXT_EXTENSIONS: readonly string[] = [
+	'txt',
+	'csv',
+	'glsl',
+	'css',
+	'json',
+	'xml',
+	'geojson',
+	'kml',
+	'obj',
+	'dae',
+	'fbx',
+];
+
+/**
+ * THE extensions each recognized kind may carry: the content check as data. A kind with no
+ * extension (html, MEDIA-01) is recognized and never accepted.
+ */
+const KIND_EXTENSIONS = {
+	jpeg: ['jpg', 'jpeg'],
+	png: ['png'],
+	bmp: ['bmp'],
+	tiff: ['tif', 'tiff'],
+	psd: ['psd'],
+	webp: ['webp'],
+	wav: ['wav', 'wave'],
+	avi: ['avi'],
+	heic: ['heic'],
+	avif: ['avif'],
+	mov: ['mov'],
+	mp4: ['mp4', 'mov', 'm4v'],
+	aiff: ['aiff', 'aif'],
+	mp3: ['mp3'],
+	flv: ['flv'],
+	mpeg: ['mpg', 'mpeg', 'vob'],
+	pdf: ['pdf'],
+	rtf: ['rtf'],
+	ole: ['doc', 'ppt'],
+	zip: ['zip', 'odt', 'ods', 'pages', 'ppt', 'doc'],
+	glb: ['glb'],
+	svg: ['svg'],
+	gltf: ['gltf', 'json'],
+	html: [],
+	text: TEXT_EXTENSIONS,
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * Text-based 3D formats have no reliable magic: accepted by extension ONLY when the buffer is
+ * not a recognized OTHER binary (prevents a .jpg renamed to .obj sneaking through).
+ */
+const TEXT_3D_EXTENSIONS: ReadonlySet<string> = new Set(['obj', 'fbx', 'dae']);
+
+/** Every extension some file could pass the content check under. */
+const ADMISSIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
+	...Object.values(KIND_EXTENSIONS).flat(),
+	...TEXT_3D_EXTENSIONS,
+]);
+
+/**
+ * Can a file with this extension be uploaded at all? `raw` cannot: no signature admits it, so
+ * it is never OFFERED (section/media_features.ts), though a stored one is still found
+ * (`resolveMaster` walks the configured list). Owner ruling 2026-12-24 (RDA-1401).
+ */
+export function isAdmissibleExtension(extension: string): boolean {
+	return ADMISSIBLE_EXTENSIONS.has(extension.toLowerCase().replace(/^\./, ''));
+}
+
+function sniffed(kind: keyof typeof KIND_EXTENSIONS): SniffResult {
+	return { kind, extensions: KIND_EXTENSIONS[kind] };
+}
+
 /** Read bytes at an offset and compare to a signature (numbers or null=wildcard). */
 function matchAt(
 	bytes: Uint8Array,
@@ -88,56 +164,53 @@ function isMp3(bytes: Uint8Array): boolean {
  */
 export function sniffBytes(bytes: Uint8Array): SniffResult | null {
 	// --- Images ---
-	if (matchAt(bytes, 0, [0xff, 0xd8, 0xff])) return { kind: 'jpeg', extensions: ['jpg', 'jpeg'] };
-	if (matchAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-		return { kind: 'png', extensions: ['png'] };
-	if (matchAt(bytes, 0, [0x42, 0x4d])) return { kind: 'bmp', extensions: ['bmp'] };
-	if (isTiff(bytes)) return { kind: 'tiff', extensions: ['tif', 'tiff'] };
-	if (matchAt(bytes, 0, [0x38, 0x42, 0x50, 0x53])) return { kind: 'psd', extensions: ['psd'] };
+	if (matchAt(bytes, 0, [0xff, 0xd8, 0xff])) return sniffed('jpeg');
+	if (matchAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return sniffed('png');
+	if (matchAt(bytes, 0, [0x42, 0x4d])) return sniffed('bmp');
+	if (isTiff(bytes)) return sniffed('tiff');
+	if (matchAt(bytes, 0, [0x38, 0x42, 0x50, 0x53])) return sniffed('psd');
 	// RIFF containers: WEBP (image) and WAV/AVI (av) share the RIFF header.
 	if (asciiAt(bytes, 0, 'RIFF')) {
-		if (asciiAt(bytes, 8, 'WEBP')) return { kind: 'webp', extensions: ['webp'] };
-		if (asciiAt(bytes, 8, 'WAVE')) return { kind: 'wav', extensions: ['wav', 'wave'] };
-		if (asciiAt(bytes, 8, 'AVI ')) return { kind: 'avi', extensions: ['avi'] };
+		if (asciiAt(bytes, 8, 'WEBP')) return sniffed('webp');
+		if (asciiAt(bytes, 8, 'WAVE')) return sniffed('wav');
+		if (asciiAt(bytes, 8, 'AVI ')) return sniffed('avi');
 	}
-	if (isLargeWave(bytes)) return { kind: 'wav', extensions: ['wav', 'wave'] };
+	if (isLargeWave(bytes)) return sniffed('wav');
 	// ISO-BMFF (ftyp box): heic/avif (image) and mp4/mov (av) — dispatch on the brand.
 	if (asciiAt(bytes, 4, 'ftyp')) {
 		const brand = String.fromCharCode(bytes[8] ?? 0, bytes[9] ?? 0, bytes[10] ?? 0, bytes[11] ?? 0);
-		if (brand.startsWith('hei') || brand === 'mif1' || brand === 'msf1')
-			return { kind: 'heic', extensions: ['heic'] };
-		if (brand.startsWith('avif') || brand === 'avis') return { kind: 'avif', extensions: ['avif'] };
-		if (brand === 'qt  ') return { kind: 'mov', extensions: ['mov'] };
+		if (brand.startsWith('hei') || brand === 'mif1' || brand === 'msf1') return sniffed('heic');
+		if (brand.startsWith('avif') || brand === 'avis') return sniffed('avif');
+		if (brand === 'qt  ') return sniffed('mov');
 		// isom/mp42/mp41/M4V/dash… → mp4 family
-		return { kind: 'mp4', extensions: ['mp4', 'mov', 'm4v'] };
+		return sniffed('mp4');
 	}
-	if (isClassicQuickTime(bytes)) return { kind: 'mov', extensions: ['mov'] };
+	if (isClassicQuickTime(bytes)) return sniffed('mov');
 
 	// --- Audio/Video ---
 	if (asciiAt(bytes, 0, 'FORM') && (asciiAt(bytes, 8, 'AIFF') || asciiAt(bytes, 8, 'AIFC')))
-		return { kind: 'aiff', extensions: ['aiff', 'aif'] };
-	if (isMp3(bytes)) return { kind: 'mp3', extensions: ['mp3'] };
-	if (asciiAt(bytes, 0, 'FLV')) return { kind: 'flv', extensions: ['flv'] };
+		return sniffed('aiff');
+	if (isMp3(bytes)) return sniffed('mp3');
+	if (asciiAt(bytes, 0, 'FLV')) return sniffed('flv');
 	// MPEG program stream (VOB/MPG/MPEG): pack header 00 00 01 BA, or sequence 00 00 01 B3.
 	if (matchAt(bytes, 0, [0x00, 0x00, 0x01, 0xba]) || matchAt(bytes, 0, [0x00, 0x00, 0x01, 0xb3]))
-		return { kind: 'mpeg', extensions: ['mpg', 'mpeg', 'vob'] };
+		return sniffed('mpeg');
 
 	// --- Documents ---
-	if (asciiAt(bytes, 0, '%PDF-')) return { kind: 'pdf', extensions: ['pdf'] };
-	if (asciiAt(bytes, 0, '{\\rtf')) return { kind: 'rtf', extensions: ['rtf'] };
+	if (asciiAt(bytes, 0, '%PDF-')) return sniffed('pdf');
+	if (asciiAt(bytes, 0, '{\\rtf')) return sniffed('rtf');
 	// OLE compound file (legacy .doc/.ppt)
-	if (matchAt(bytes, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
-		return { kind: 'ole', extensions: ['doc', 'ppt'] };
+	if (matchAt(bytes, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return sniffed('ole');
 	// ZIP (also OOXML docx/pptx, ODF odt/ods, iWork .pages, some 3D .zip)
 	if (matchAt(bytes, 0, [0x50, 0x4b, 0x03, 0x04]) || matchAt(bytes, 0, [0x50, 0x4b, 0x05, 0x06]))
-		return { kind: 'zip', extensions: ['zip', 'odt', 'ods', 'pages', 'ppt', 'doc'] };
+		return sniffed('zip');
 
 	// --- 3D ---
-	if (asciiAt(bytes, 0, 'glTF')) return { kind: 'glb', extensions: ['glb'] };
+	if (asciiAt(bytes, 0, 'glTF')) return sniffed('glb');
 
 	// --- SVG / text-based (XML) ---
-	if (looksLikeSvg(bytes)) return { kind: 'svg', extensions: ['svg'] };
-	if (looksLikeGltfJson(bytes)) return { kind: 'gltf', extensions: ['gltf', 'json'] };
+	if (looksLikeSvg(bytes)) return sniffed('svg');
+	if (looksLikeGltfJson(bytes)) return sniffed('gltf');
 
 	// --- Plain text (csv / txt / json / xml …) ---
 	// These have NO magic bytes in PHP either: finfo classifies them by content
@@ -151,31 +224,12 @@ export function sniffBytes(bytes: Uint8Array): SniffResult | null {
 		// vector with no legitimate media use). PHP rejects it the same way — finfo
 		// reports text/html, which is absent from the allowlist. An empty extension
 		// list means "recognized content, never accepted".
-		if (looksLikeHtml(bytes)) return { kind: 'html', extensions: [] };
-		return { kind: 'text', extensions: TEXT_EXTENSIONS };
+		if (looksLikeHtml(bytes)) return sniffed('html');
+		return sniffed('text');
 	}
 
 	return null;
 }
-
-/**
- * Extensions whose content class is plain text. The text-based 3D formats belong
- * here too: an ASCII .obj/.dae is text, and it must not fail the branch that a
- * binary .fbx (unknown signature → the TEXT_3D_EXTENSIONS fallback) passes.
- */
-const TEXT_EXTENSIONS: readonly string[] = [
-	'txt',
-	'csv',
-	'glsl',
-	'css',
-	'json',
-	'xml',
-	'geojson',
-	'kml',
-	'obj',
-	'dae',
-	'fbx',
-];
 
 /**
  * Text = no NUL and no binary control bytes in the sampled prefix. Deliberately
@@ -229,14 +283,16 @@ function looksLikeGltfJson(bytes: Uint8Array): boolean {
 /**
  * Sniff a file and confirm the signature is consistent with the declared
  * extension. Returns the normalized extension on success, throws on mismatch or
- * unknown signature (fail-closed). Text-based 3D formats (obj/fbx/dae) have no
- * reliable magic — they are accepted by extension ONLY when the buffer is not a
- * recognized OTHER binary (prevents a .jpg renamed to .obj sneaking through).
+ * unknown signature (fail-closed). An extension no signature admits is refused by
+ * its name, before the bytes are judged.
  */
-const TEXT_3D_EXTENSIONS: ReadonlySet<string> = new Set(['obj', 'fbx', 'dae']);
-
 export function sniffAndValidate(bytes: Uint8Array, declaredExtension: string): string {
 	const ext = declaredExtension.toLowerCase().replace(/^\./, '');
+	if (ext !== '' && !ADMISSIBLE_EXTENSIONS.has(ext)) {
+		// PUBLIC: the declared extension and this module's own list.
+		const reason = `Dédalo does not accept '.${ext}' files. It accepts: ${[...ADMISSIBLE_EXTENSIONS].join(', ')}`;
+		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
+	}
 	const result = sniffBytes(bytes);
 	if (result === null) {
 		// Unknown signature. Allow only the extension-only text 3D formats, and
@@ -259,3 +315,6 @@ export function sniffAndValidate(bytes: Uint8Array, declaredExtension: string): 
 	}
 	return ext;
 }
+
+/** Test-only surface (engineering/CONVENTIONS.md §3). */
+export const __test = { KIND_EXTENSIONS, TEXT_3D_EXTENSIONS };

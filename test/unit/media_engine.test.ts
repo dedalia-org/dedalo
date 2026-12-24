@@ -43,7 +43,7 @@ import {
 	resolveMagick,
 	SRGB_TARGET_PROFILE,
 } from '../../src/core/media/engine/imagemagick.ts';
-import { sniffAndValidate, sniffBytes } from '../../src/core/media/engine/mime.ts';
+import { __test as mime, sniffAndValidate, sniffBytes } from '../../src/core/media/engine/mime.ts';
 import { buildExtractArgv, buildOcrArgv } from '../../src/core/media/engine/pdf.ts';
 import { verifyFileContent } from '../../src/core/media/engine/verify_content.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
@@ -980,25 +980,19 @@ describe('mime sniffer (magic bytes, no library)', () => {
  * verified — and the point of stating it is that nothing may be missing from
  * the statement. A signature added to mime.ts with no policy row would silently
  * fall back to a header-only check, which is precisely the narrowing this
- * change exists to end, so the source is scanned for `kind:` literals and every
- * one of them must be listed.
+ * change exists to end, so every kind of its table must be listed.
  */
 describe('content verification: every sniffable kind has a stated depth', () => {
 	test('mime.ts kinds and VERIFICATION_POLICY agree exactly', async () => {
 		const { VERIFICATION_POLICY } = await import('../../src/core/media/engine/verify_content.ts');
-		const source = readFileSync(
-			new URL('../../src/core/media/engine/mime.ts', import.meta.url).pathname,
-			'utf8',
-		);
-		const kinds = new Set<string>();
-		for (const match of source.matchAll(/kind:\s*'([a-z0-9]+)'/g)) kinds.add(match[1] as string);
+		const kinds = new Set(Object.keys(mime.KIND_EXTENSIONS));
 		// The scan must find the known families, or it is passing vacuously.
 		expect(kinds.size).toBeGreaterThan(15);
 		const unstated = [...kinds].filter((kind) => VERIFICATION_POLICY[kind] === undefined);
 		expect(unstated.sort()).toEqual([]);
-		// The extension-only 3D formats have no signature and so no `kind:` line;
+		// The extension-only 3D formats have no signature and so no kind;
 		// they are keyed by extension and must be stated too.
-		for (const extension of ['obj', 'fbx', 'dae']) {
+		for (const extension of mime.TEXT_3D_EXTENSIONS) {
 			expect(VERIFICATION_POLICY[extension]).toBeDefined();
 		}
 		// Every exemption carries a REASON — a named exemption, never a silent one.
