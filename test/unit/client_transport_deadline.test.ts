@@ -29,6 +29,8 @@
  *     so the notice and the wait it describes expire together. The old code
  *     reported `delay + 3000` while granting an unbounded wait — the toast
  *     vanished while the request ran on forever.
+ *  I. The headers do not end the deadline: a body that goes silent for `timeout_ms`
+ *     ends the attempt, one that keeps arriving is read whole.
  *  H. The probe CONSUMES the answer it judges. An unread body leaves the browser
  *     request open for the life of the page (never `networkidle`).
  *
@@ -82,6 +84,8 @@ let health_answers: Response[] = [];
 let health_status = 200;
 /** when true the API request never answers on its own (server STALLS) */
 let api_stalls = true;
+/** an answer whose headers arrive at once and whose body the test paces */
+let body_answer: ((init: RequestInit) => Response) | null = null;
 /** every on_wait(attempt, ms, reason) the transport emitted */
 let waits: Array<{ attempt: number; ms: number; reason: string }> = [];
 
@@ -94,6 +98,7 @@ const stub_fetch = (url: string | URL, init: RequestInit = {}): Promise<Response
 		health_answers.push(answer);
 		return Promise.resolve(answer);
 	}
+	if (body_answer !== null) return Promise.resolve(body_answer(init));
 	if (!api_stalls) {
 		return Promise.resolve(
 			new Response(JSON.stringify({ ok: true, result: { answered: true } }), {
@@ -161,6 +166,7 @@ beforeEach(() => {
 	health_answers = [];
 	health_status = 200;
 	api_stalls = true;
+	body_answer = null;
 	waits = [];
 });
 
@@ -257,6 +263,51 @@ describe('fetch_api attempt deadline', () => {
 		// exceed the grace alone — the old code reported delay+3000 and granted forever.
 		expect(busy!.ms).toBeGreaterThan(100);
 		expect(busy!.attempt).toBe(1);
+	});
+});
+
+// I. the headers do not end the deadline: the body may still stall (RDA-1686)
+describe('fetch_api body deadline', () => {
+	/** 200 headers at once, then `chunks` every `gap_ms`; never closed when `stalls` */
+	const slow_body = (chunks: string[], gap_ms: number, stalls: boolean) => {
+		body_answer = (init) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					init.signal?.addEventListener('abort', () => {
+						clearTimeout(timer);
+						controller.error(new DOMException('aborted', 'AbortError'));
+					});
+					const send = (at: number) => {
+						if (at === chunks.length) {
+							if (!stalls) controller.close();
+							return;
+						}
+						controller.enqueue(new TextEncoder().encode(chunks[at]));
+						timer = setTimeout(() => send(at + 1), gap_ms);
+					};
+					send(0);
+				},
+			});
+			return new Response(body, { headers: { 'Content-Type': 'application/json' } });
+		};
+	};
+
+	test('I1. a body that stalls after the headers ends in client.timeout', async () => {
+		for (const chunks of [['{"ok":true,'], []]) {
+			slow_body(chunks, 10, true);
+			const call = await timed_call({ timeout_ms: 200, retries: 1 }, 2000);
+			expect(call, 'the request hung on a body that never finished').not.toBeNull();
+			expect(call?.result.api_error?.code).toBe('client.timeout');
+		}
+	});
+
+	test('I2. a slow body that keeps arriving is read to the end, however long it takes', async () => {
+		slow_body(['{"ok":true,', '"data":"', 'a', 'b', 'c', '"}'], 90, false);
+		const call = await timed_call({ timeout_ms: 200, retries: 1 }, 4000);
+		expect(call?.result.api_error).toBeNull();
+		expect(call?.result.json).toEqual({ ok: true, data: 'abc' });
+		expect(call!.ms).toBeGreaterThan(400);
 	});
 });
 

@@ -24,7 +24,10 @@
 *   before the next attempt).
 *
 * (!) Every attempt holds a live deadline at all times. A busy server buys the
-* attempt more time; it never removes the timer (see `busy_grace` below).
+* attempt more time; it never removes the timer (see `busy_grace` below). The
+* headers do not end it either: while the body arrives, the deadline is the
+* longest SILENCE allowed (`timeout_ms`, armed again by every chunk), so a slow
+* large answer is read to the end and a connection that went dead is not.
 */
 
 // imports
@@ -69,14 +72,38 @@ export const check_health = async (health_url) => {
 
 
 /**
+* READ_TEXT
+* The body as text, telling `on_progress` about every chunk that arrives.
+* @param {Response} response
+* @param {Function} on_progress
+* @return Promise<string>
+*/
+const read_text = async (response, on_progress) => {
+	const reader = response.body?.getReader?.()
+	if (!reader) return response.text()
+	const decoder	= new TextDecoder()
+	let text		= ''
+	while (true) {
+		const {done, value} = await reader.read()
+		if (done) return text + decoder.decode()
+		on_progress()
+		text += decoder.decode(value, {stream:true})
+	}
+}//end read_text
+
+
+
+/**
 * PARSE_BODY
 * Reads the body text once and parses it when it is (or looks like) JSON.
+* @param {Response} response
+* @param {Function} on_progress - called for every chunk of the body
 * @return {json:*|null, text:string}
 */
-const parse_body = async (response) => {
+const parse_body = async (response, on_progress) => {
 	let text = ''
 	try {
-		text = await response.text()
+		text = await read_text(response, on_progress)
 	} catch (error) {
 		return {json:null, text:'', read_error:error}
 	}
@@ -132,7 +159,8 @@ export const upload_floor_ms = (body) => {
 * @param {Object} init - native fetch init (method, headers, body, signal, …)
 * @param {Object} [options]
 *   timeout_ms  {number}   per-attempt abort (default 5000; grows by the backoff delay per retry;
-*                          plus upload_floor_ms(init.body) until an attempt times out)
+*                          plus upload_floor_ms(init.body) until an attempt times out). Once the
+*                          headers are in: the longest silence allowed while the body arrives
 *   retries     {number}   max attempts (default 5)
 *   resend_body {string}   the body of attempts 2..n when it differs from init.body (RCX-035:
 *                          a resend carries the ledger generation it is fenced to)
@@ -223,8 +251,16 @@ export const fetch_api = async (url, init = {}, options = {}) => {
 				signal	: controller.signal
 			})
 			settled = true
-			clearTimeout(timeout_id); clearTimeout(health_id)
-			const {json, read_error}	= await parse_body(response)
+			clearTimeout(health_id)
+			// the headers are in, the body may still stall: from here the deadline
+			// is the longest silence allowed between two chunks
+			const arm_body_deadline = () => {
+				clearTimeout(timeout_id)
+				timeout_id = setTimeout(fire_timeout, timeout_ms)
+			}
+			arm_body_deadline()
+			const {json, read_error}	= await parse_body(response, arm_body_deadline)
+			clearTimeout(timeout_id)
 			// aborted while the body was still arriving: an abort, not an unreadable answer
 			if (read_error && controller.signal.aborted) throw read_error
 			// success = a 2xx AND `ok===true` (P2-26): a non-2xx is a failure whatever
