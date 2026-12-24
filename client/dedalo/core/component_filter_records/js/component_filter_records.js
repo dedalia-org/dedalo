@@ -107,6 +107,22 @@ export const component_filter_records = function(){
 
 
 /**
+* STORED_ENTRY_OF
+* The entry an id-less change is about: this component holds ONE entry per section `tipo`, so
+* the tipo names it whatever its position. component_common asks when a change was built
+* before the first save of its row was answered (retarget_update): sent without the id, the
+* server would store a second entry for the section and enforce both (RDA-901).
+* @param {Object} item - ChangedDataItem
+* @returns {Object|undefined}
+*/
+component_filter_records.prototype.stored_entry_of = function(item) {
+
+	return this.data?.entries?.find(entry => entry?.tipo===item.value?.tipo)
+}//end stored_entry_of
+
+
+
+/**
 * BUILD_CHANGED_DATA_ITEM
 * Builds a frozen `changed_data_item` descriptor from a processed value and its section tipo.
 *
@@ -130,10 +146,12 @@ export const component_filter_records = function(){
 *   null to signal removal of the existing entry for this tipo
 * @param {Array} entries - Current `self.data.entries` array used to look up the existing
 *   entry id; may be empty or omitted (defaults to [])
+* @param {number} [row] - Position of the section in the datalist: the `key` that tells an
+*   entry not stored yet from the ones of the other rows
 * @returns {Object} Plain object `{ changed_data_item: Object, action: string }` where
 *   `changed_data_item` is a frozen `{ action, id, value }` ready for `update_data_value`
 */
-export const build_changed_data_item = function(tipo, value, entries) {
+export const build_changed_data_item = function(tipo, value, entries, row) {
 
 	const action = (value===null) ? 'remove' : 'update'
 
@@ -153,7 +171,8 @@ export const build_changed_data_item = function(tipo, value, entries) {
 	const changed_data_item = Object.freeze({
 		action	: action,
 		id		: entry_id,
-		value	: value
+		value	: value,
+		...(Number.isInteger(row) ? {key : row} : {})
 	})
 
 	return {
@@ -185,6 +204,7 @@ export const build_changed_data_item = function(tipo, value, entries) {
 * @param {Object} options
 * @param {string} options.value - Raw comma-separated string from the DOM input (may be empty)
 * @param {string} options.tipo - Ontology tipo of the datalist row being changed (e.g. 'oh1')
+* @param {number} [options.row] - Position of that row in the datalist (edit mode)
 * @param {HTMLElement|null} [options.input_node] - The input element; used in edit mode to
 *   write the sanitised value back after save. Not required in search mode.
 * @returns {Promise<boolean>} Resolves to true once all async side effects have completed
@@ -215,7 +235,8 @@ component_filter_records.prototype.change_handler = async function(options) {
 		const {changed_data_item} = build_changed_data_item(
 			tipo,
 			value,
-			self.data.entries || []
+			self.data.entries || [],
+			options.row
 		)
 
 	if (self.mode==='search') {

@@ -346,9 +346,9 @@ const get_content_data = function(self) {
 *     normalises it to an array of positive integers, and persists immediately.
 *     The input value is then updated with the normalised string (e.g. leading
 *     zeros and duplicates removed).
-*   'keyup'  — pressing Enter synthesises a 'change' event (triggering immediate
-*     save) and also calls set_before_unload(true) on every other keystroke so
-*     the browser warns the user if they try to navigate away with unsaved changes.
+*   'keyup'  — calls set_before_unload(true) so the browser warns the user if they try
+*     to navigate away with unsaved changes. Not on Enter: the browser itself fires
+*     'change' for an edited text input then, and the save is on its way.
 *
 * Note: only the 'change' event triggers a server save; 'keyup' merely guards
 * against accidental data loss.
@@ -410,6 +410,7 @@ const get_content_value = (i, datalist_item, self) => {
 				self.change_handler({
 					value		: this.value,
 					tipo		: datalist_item.tipo,
+					row			: i,
 					input_node	: input_node
 				})
 			}
@@ -417,10 +418,10 @@ const get_content_value = (i, datalist_item, self) => {
 
 		// keyup event
 			const input_keyup_handler = function(e) {
-				// Enter key force to dispatchEvent change
+				// Enter: the browser has fired its own 'change' on key down. A second one from here
+				// ran the save twice, and a new row was stored twice (RDA-901)
 					if (e.key==='Enter') {
-						input_node.dispatchEvent(new Event('change'))
-						return false
+						return
 					}
 
 				// set as changed to prevent accidentally loose unsaved data

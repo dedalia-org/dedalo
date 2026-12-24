@@ -214,7 +214,9 @@ because every id it returns reaches SQL as an integer literal:
   these, with a nested `{tipo, value}` payload under `value`);
 - ids are coerced to integers and kept only when positive; anything else is dropped;
 - an entry whose id list ends up **empty** is skipped — it is *no restriction*, not a lockout;
-- two entries for the same section (only reachable from hand-edited data) are **unioned**.
+- two entries for the same section are **unioned**. The editor keeps one entry per section; two
+  can come from a hand-edited or imported value, or from another client that sent an `update`
+  without the `id` of the stored entry.
 
 The result is cached per user and dropped whenever any Users-section record is written, so an
 edited allow-list applies to the next search.

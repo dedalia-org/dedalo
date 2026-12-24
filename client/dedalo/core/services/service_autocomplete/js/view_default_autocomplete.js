@@ -28,6 +28,7 @@
 	import {data_manager} from '../../../common/js/data_manager.js'
 	import {event_manager} from '../../../common/js/event_manager.js'
 	import {create_scope} from '../../../common/js/lifecycle.js'
+	import {is_ticked, remember_tick} from './filter_ticks.js'
 	import {clone, same_section_id, append_text_lines} from '../../../common/js/utils/index.js'
 	import {get_instance} from '../../../common/js/instances.js'
 	import {get_section_records} from '../../../section/js/section.js'
@@ -955,10 +956,8 @@ export const run_search = async function(self) {
 *     leaf whose q is a partial locator (from_component_tipo + section_tipo +
 *     section_id) resolved server-side on matrix_relation_index.
 *
-* Checkbox state is persisted to localStorage under the key
-* `service_autocomplete_${self.id_base}` as a JSON array of active IDs.
-* On first render the full set of IDs is written; subsequent renders read
-* existing state.
+* The browser remembers the boxes the user unticked (filter_ticks.js); every other box,
+* one that did not exist last time included, comes up ticked.
 *
 * Side-effects: sets self.filters_container pointer.
 *
@@ -969,8 +968,6 @@ export const run_search = async function(self) {
 * @returns {HTMLElement} The populated filters_container div
 */
 export const render_filters_selector = function(self) {
-
-	const ar_id = []
 
 	// container. Filters container
 		const filters_container = ui.create_dom_element({
@@ -1022,8 +1019,6 @@ export const render_filters_selector = function(self) {
 					}
 				}
 				filter_items.push(datalist_item)
-
-				ar_id.push(section_tipo) // add to global array of id
 			}
 
 			const filter_id		= self.list_name
@@ -1108,21 +1103,12 @@ export const render_filters_selector = function(self) {
 					// idempotent, so seeding cannot invert the checkbox logic). A full
 					// selection is dropped by the engine's is_full_list_selection fast
 					// path, so the default all-checked state still searches unfiltered.
-
-					ar_id.push(id) // add to global array of id
 				}
 				const filter_id		= 'filter_by_list_' + component_tipo + '_' + i
 				const filter_node	= build_filter(self, filter_items, filter_label,  filter_id)
 				filters_container.appendChild(filter_node)
 			}
 		}
-
-	// localStorage
-		if (!localStorage.getItem(`service_autocomplete_${self.id_base}`)) {
-			// add full the first time
-			localStorage.setItem(`service_autocomplete_${self.id_base}`, JSON.stringify(ar_id) )
-		}
-
 
 	return filters_container
 }//end render_filters_selector
@@ -1214,42 +1200,17 @@ const build_filter = function(self, filter_items, filter_name, filter_id) {
 
 
 /**
-* SAFE_JSON_PARSE
-* Parses JSON from localStorage with error handling.
-* Returns null instead of throwing when the stored value is absent or malformed.
-*
-* @param {string} key - localStorage key to read and parse
-* @returns {*} Parsed value, or null on parse error / missing key
-*/
-const safe_json_parse = function(key) {
-	try {
-		return JSON.parse(localStorage.getItem(key))
-	} catch (e) {
-		return null
-	}
-}//end safe_json_parse
-
-
-
-/**
 * RENDER_OPTION_CHECKBOX
 * Build a single `<li>` containing a labeled checkbox for one filter option.
 *
-* Checkbox initial state defaults to checked (true); the state is then
-* reconciled against the localStorage array via safe_json_parse() — if the id
-* is present in the stored array the checkbox is checked, otherwise unchecked.
-* The datalist_item.change callback is invoked immediately during init when the
-* state needs to change, so the parent arrays (ar_sections / ar_filter_by_list)
+* The box comes up ticked unless the user unticked it in this browser (is_ticked).
+* The datalist_item.change callback is invoked immediately during init, so the parent arrays (ar_sections / ar_filter_by_list)
 * stay consistent without a DOM event.
 *
 * On subsequent user interaction ('change' event):
 *  1. Calls datalist_item.change(this) to update the parent tracking array.
-*  2. Calls update_local_storage_ar_id() to sync localStorage.
+*  2. Calls remember_tick() to keep the box's state in the browser.
 *  3. Fires self.autocomplete_search() and refreshes the datalist.
-*
-* The inner update_local_storage_ar_id closure reads the localStorage array,
-* splices/pushes the id, and re-serialises it. Returns the found index (or -1),
-* or false when the localStorage key is absent.
 *
 * @param {Object} self          - The service_autocomplete instance
 * @param {Object} datalist_item - Filter item descriptor with id, value, label, change
@@ -1284,14 +1245,8 @@ const render_option_checkbox = function(self, datalist_item) {
 			id				: id
 
 		})
-		input_checkbox.checked	= true; // default value is true
+		input_checkbox.checked	= is_ticked(self, id) // ticked unless the user unticked it
 		input_checkbox.dd_value	= value
-
-		// local storage check. If exists, use it to update checked status
-			const local_storage_ar_id = safe_json_parse(`service_autocomplete_${self.id_base}`)
-		if (local_storage_ar_id) {
-			input_checkbox.checked = local_storage_ar_id.includes(id)
-		}
 
 		// seed the caller's state from the INITIAL checked value (the change
 		// callback is idempotent): the filter list must mirror the checked
@@ -1306,43 +1261,12 @@ const render_option_checkbox = function(self, datalist_item) {
 
 				change(this) // caller callback function
 
-				update_local_storage_ar_id(this)
+				remember_tick(self, id, this.checked)
 
 				// force re-search with new options (sequenced to avoid out-of-order renders)
 					await run_search(self)
 			}
 			input_checkbox.addEventListener('change', change_handler);
-
-		// local_storage update
-			const update_local_storage_ar_id = function(element) {
-
-				const id			= element.id
-				const current_state	= element.checked
-
-				const local_storage_ar_id = safe_json_parse(`service_autocomplete_${self.id_base}`)
-				if (local_storage_ar_id) {
-					// State-idempotent sync (same defect as the ar_filter_by_list
-					// callback, 2026-07-09): the stored list MIRRORS the checked
-					// boxes. The old transition logic spliced key -1 (= last id) on
-					// an uncheck of an untracked box and REMOVED a stored id on a
-					// redundant 'checked' event (the master "All" toggle emits
-					// them in bulk), scrambling the persisted checkbox state.
-					const key = local_storage_ar_id.indexOf(id)
-					if (current_state===true) {
-						if (key===-1) {
-							local_storage_ar_id.push(id)
-						}
-					}else if (key!==-1) {
-						local_storage_ar_id.splice(key, 1);
-					}
-					// save updated array
-					localStorage.setItem(`service_autocomplete_${self.id_base}`, JSON.stringify(local_storage_ar_id) )
-
-					return key
-				}
-
-				return false
-			}
 
 		// prepend
 		section_label.prepend(input_checkbox)
