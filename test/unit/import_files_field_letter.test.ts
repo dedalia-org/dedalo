@@ -18,6 +18,7 @@
  * DB-less → hermetic tier.
  */
 import { describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import { filename_field_letter } from '../../tools/tool_import_files/js/filename_field_letter.js';
 import { start_added_row } from '../../tools/tool_import_files/js/queue_row_choice.js';
 import { parseFilename } from '../../tools/tool_import_files/server/filename_grammar.ts';
@@ -68,7 +69,7 @@ const CORPUS: string[] = (() => {
 		'--a',
 		'-a-',
 	];
-	const exts = ['.jpg', '.JPEG', '.tif', '.mp4x', '.j', ''];
+	const exts = ['.jpg', '.JPEG', '.mp4', '.7z', '.42', '.pages', '.j', '.toolongext', ''];
 	const out: string[] = [];
 	for (const s of stems) for (const t of tails) for (const e of exts) out.push(`${s}${t}${e}`);
 	return out;
@@ -87,6 +88,26 @@ describe('tool_import_files filename field letter (RCX-170)', () => {
 		);
 		expect(diverging).toEqual([]);
 		expect(CORPUS.length).toBeGreaterThan(900);
+	});
+
+	test('every supported upload format carries its id, base name and letter (RDA-943)', () => {
+		const formats = Object.values(config.media).flatMap(
+			(kind) => (kind as { allowedExtensions?: readonly string[] } | null)?.allowedExtensions ?? [],
+		);
+		expect(formats).toEqual(
+			expect.arrayContaining(['jpg', 'mp4', 'mp3', 'pdf', 'pages', 'svg', 'glb']),
+		);
+		for (const extension of formats) {
+			const name = `73-interview-A.${extension}`;
+			expect(parseFilename(name)).toEqual({
+				full_name: name,
+				section_id: '73',
+				base_name: 'interview',
+				letter: 'A',
+				extension,
+			});
+			expect(filename_field_letter(name), name).toBe('A');
+		}
 	});
 
 	test('control: the retired client regex diverges from the server (the gate can see it)', () => {

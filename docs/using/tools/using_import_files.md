@@ -32,7 +32,7 @@ If you do not see the tool on a section you expect to bulk-load, it has not been
 1. **Open the tool** on the configured component and read the options panel at the top.
 2. **Choose the target field** (the portal/slot the files go into) and the **quality** to store (defaults to `original`).
 3. **Drop your files** onto the drop zone. Each file appears as a preview row.
-4. **Fill the Values form** once. Any fields the administrator marked as inputs (a title, a credit, a language) render here, and their values are propagated to every imported record.
+4. **Fill the Values form** once. Any fields the administrator marked as inputs (a title, a credit, a language) render here, and their values are written to every record of the import, replacing what the field held (see the warning below). Fields you leave empty change nothing.
 5. **Pick a naming strategy** if the tool offers the checkboxes (only in section-creating configurations):
    - *Prefix indicates id* / *Name indicates id* — the leading digits in the filename become the record id.
    - *Same name same record* — files sharing a base name land in one record.
@@ -60,8 +60,8 @@ The match modes are mutually exclusive with record creation and with each other;
 !!! tip "Let the filename do the work"
     Naming your files consistently — `73-portrait-A.tiff`, `73-A.tiff`, `73.jpg` — lets the tool route each file to the right record and slot without per-file clicking. The leading digits are the source id and the trailing letter is the target field.
 
-!!! note "Existing data is never overwritten"
-    The filename and metadata date are written **only when the target component is empty**. Re-running the tool over records that already have a date or filename leaves those values alone.
+!!! warning "The Values form replaces; the filename and the date only fill"
+    The filename and metadata date are written **only when the target component is empty**. Re-running the tool over records that already have a date or filename leaves those values alone. A value you type in the **Values form** is different: it **replaces** that field on every record of the import, including the existing records found by *Matching ID* or *Matching name*. When you re-attach files to records already catalogued, leave empty every field whose content you want to keep: an empty field changes nothing. A value replaced by mistake can be restored from the [Time machine](using_time_machine.md).
 
 !!! note "Date extraction depends on the file type"
     Images read the date from EXIF, audio/video from the media stream, PDFs from their creation date. A file type the tool does not recognise simply yields no date — it is logged, not treated as an error.
