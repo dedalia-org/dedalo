@@ -158,6 +158,7 @@ export const SB_GRANTED_TOOLS = [
 	'tool_update_cache',
 	'tool_hierarchy',
 	'tool_import_files',
+	'tool_import_dedalo_csv',
 ] as const;
 
 const USERS_SECTION = 'dd128';

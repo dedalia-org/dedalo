@@ -24,10 +24,13 @@
  * hardcoded, so the gate holds as the install's grants evolve.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { aiCapabilities, toolOfferedByCapabilities } from '../../src/ai/api/capabilities.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { getSuperuserUserTools, getUserTools } from '../../src/core/tools/registry.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 
 /**
  * The superuser's list AS getUserTools offers it: the raw registry minus the AI
@@ -40,10 +43,23 @@ async function offeredSuperuserTools() {
 	return all.filter((tool) => toolOfferedByCapabilities(tool.name, capabilities));
 }
 
-/** The standing non-superuser fixture user (profile-granted a real subset). */
-const NON_ADMIN_USER = 16;
+/** A non-superuser whose profile grants one restricted tool. */
+const NON_ADMIN_USER = 947_401;
+const GRANTED = 'tool_export';
+const identity = profileIdentities('zz_admin_flag', {
+	reader: { userId: NON_ADMIN_USER, project: 947_431, grants: [], tools: [GRANTED] },
+});
 
-describe('user_tools: the admin flag cannot widen the list', () => {
+describe.if(DB_READY)('user_tools: the admin flag cannot widen the list', () => {
+	beforeAll(async () => {
+		await identity.install();
+		invalidateAllToolCaches();
+	});
+	afterAll(async () => {
+		await identity.sweep();
+		invalidateAllToolCaches();
+	});
+
 	test('a non-superuser gets the SAME tools whether or not the caller claims admin', async () => {
 		const asAdmin = await getUserTools(NON_ADMIN_USER, true);
 		const asPlain = await getUserTools(NON_ADMIN_USER, false);
@@ -53,7 +69,7 @@ describe('user_tools: the admin flag cannot widen the list', () => {
 		// directions — a profile that granted everything, or nothing, would make
 		// the equality above true without proving anything.
 		const all = await getSuperuserUserTools();
-		expect(asAdmin.length).toBeGreaterThan(0);
+		expect(asAdmin.map((tool) => tool.name)).toContain(GRANTED);
 		expect(asAdmin.length).toBeLessThan(all.length);
 	});
 

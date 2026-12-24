@@ -7,7 +7,8 @@
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {handle_api_error, handle_api_notice} from '../../../core/common/js/error_dispatch.js'
+	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
+	import {restore_selected_version} from './restore_version.js'
 	import {register_error_policy} from '../../../core/common/js/error_policy.js'
 
 
@@ -37,8 +38,8 @@ register_error_policy({
 * A toolbar below the panels provides:
 *   - A language selector (hidden when the component is language-neutral,
 *     i.e. lang === 'lg-nolan').
-*   - An "Apply and save" button that calls tool_time_machine.apply_value()
-*     via dd_tools_api to overwrite the live row with the selected snapshot.
+*   - An "Apply and save" button that asks for confirmation and then calls the
+*     tool's apply_value (restore_version.js) to overwrite the live row with the selected snapshot.
 *     The button starts hidden/locked and is revealed only after a row is chosen.
 *   - A "Revert bulk process" button (visible only to global admins) that calls
 *     tool_time_machine.bulk_revert_process() to undo an entire batch operation
@@ -353,60 +354,7 @@ const get_content_data = async function(self) {
 						lang			: self.main_element.lang,
 						matrix_id		: self.selected_matrix_id
 					}
-					const show_failure_or_notices = (response) => {
-						if (request_failed(response)) {
-							handle_api_error(response.error, {wrapper: self.node})
-							return true
-						}
-						const notices = Array.isArray(response?.notices) ? response.notices : []
-						for (const notice of notices) {
-							handle_api_notice(notice, {wrapper: self.node})
-						}
-						return notices.length > 0
-					}
-
-					// DRY RUN first (the server's own change law, rolled back): a version equal to
-					// the current value would overwrite nothing, so there is nothing to confirm —
-					// the notice says so instead (WC-2026-11-10-tm-restore-unchanged-notice).
-					// Locked while the probe is in flight: a second click (or another row
-					// picked meanwhile) must not stack probes and confirms.
-					if (self.button_apply.classList.contains('lock')) {
-						return
-					}
-					self.button_apply.classList.add('lock')
-					const probe = await self.apply_value({...apply_options, dry_run: true, notices: 'caller'})
-					self.button_apply.classList.remove('lock')
-					// another row was picked meanwhile: this probe no longer speaks for the selection
-					if (self.selected_matrix_id !== apply_options.matrix_id) {
-						return
-					}
-					if (response_data(probe)?.changed !== true) {
-						if (!show_failure_or_notices(probe)) {
-							console.warn('apply_value dry_run: unexpected response', probe)
-						}
-						return
-					}
-
-					if (!confirm(apply_confirm_msg)) {
-						return
-					}
-
-					self.apply_value({...apply_options, notices: 'caller'})
-					.then(function(response){
-						// envelope v2: apply_value answers `data===true`. A notice (the record
-						// changed to the same value between dry run and apply) keeps the window open.
-						if (show_failure_or_notices(response)) {
-							return
-						}
-						if (response_data(response)===true) {
-							if (window.opener) {
-								// close this window when was opened from another
-								window.close()
-							}
-						}else{
-							console.warn('response:',response);
-						}
-					})
+					await restore_selected_version(self, apply_options, apply_confirm_msg)
 				})
 		}//end if (self.caller!=='section')
 

@@ -914,20 +914,37 @@ describe('C. the spool', () => {
 		};
 		let stats: Awaited<ReturnType<Awaited<ReturnType<typeof spoolOf>>['close']>>;
 		let file: Awaited<ReturnType<typeof buildArtifactFile>>;
-		try {
-			stats = await (await spoolOf(store, job, lines, 4)).close();
-			await store.updateManifest(job, { status: 'ended', ended_at: new Date().toISOString() });
-			file = await buildArtifactFile({
+		let csv: Awaited<ReturnType<typeof buildArtifactFile>>;
+		const build = (format: 'ndjson' | 'csv') =>
+			buildArtifactFile({
 				store,
 				job,
-				format: 'ndjson',
+				format,
 				options: { origin: 'https://example.test', showTipoInLabel: false },
 				signal: new AbortController().signal,
 			});
+		const bytesOf = (built: { basename: string }) =>
+			readFileSync(join(job.dir, built.basename), 'utf8');
+		let shortCsv = '';
+		let sinkCalls = 0;
+		try {
+			stats = await (await spoolOf(store, job, lines, 4)).close();
+			await store.updateManifest(job, { status: 'ended', ended_at: new Date().toISOString() });
+			// ndjson is the spool, hard-linked: only a format with a writer goes through the
+			// file sink, so csv is the built file whose bytes prove it (RDA-1643)
+			file = await build('ndjson');
+			const spoolCalls = calls;
+			csv = await build('csv');
+			sinkCalls = calls - spoolCalls;
+			shortCsv = bytesOf(csv);
 		} finally {
 			proto.write = realWrite;
 		}
 		expect(calls).toBeGreaterThan(10); // the cap was live
+		expect(sinkCalls).toBeGreaterThan(10); // and the sink wrote under it
+		expect(csv.bytes).toBe(Buffer.byteLength(shortCsv));
+		rmSync(join(job.dir, csv.basename));
+		expect(shortCsv).toBe(bytesOf(await build('csv'))); // the same file, uncapped
 		const grid = readFileSync(join(job.dir, SPOOL_FILES.grid), 'utf8');
 		expect(grid).toBe(serialize(lines));
 		// the offsets the manifest and grid.idx carry are bytes that ARE on disk

@@ -64,7 +64,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	getColumnNameByModel,
@@ -921,39 +931,88 @@ describe('a restore that changes nothing leaves NO trace (history records change
 });
 
 describe('the destructive client action is confirmed', () => {
-	/**
-	 * The client half cannot be driven from a server gate, so it is asserted at
-	 * the source — deliberately on the SHAPE of the handler, not on the presence
-	 * of the word `confirm` somewhere in the file: the block between the apply
-	 * button's click handler and the `apply_value` call is what must contain the
-	 * refusal path.
-	 */
 	const CLIENT = 'tools/tool_time_machine/js/render_tool_time_machine.js';
 	const source = readFileSync(CLIENT, 'utf8');
+	const TREE = mkdtempSync(join(tmpdir(), 'dd-tm-restore-'));
+	afterAll(() => rmSync(TREE, { recursive: true, force: true }));
 
-	test('apply_value is not reached without a confirmation', () => {
-		const start = source.indexOf("self.button_apply.addEventListener('click'");
-		expect(start).toBeGreaterThan(-1);
-		// The WRITE call (the dry-run probe before it writes nothing: it is rolled back).
-		const call = source.indexOf("self.apply_value({...apply_options, notices: 'caller'})", start);
-		expect(call).toBeGreaterThan(start);
-		const handler = source.slice(start, call);
-		// The guard AND its early return — a confirm whose answer is discarded
-		// would be worse than none.
-		expect(handler).toMatch(/if\s*\(!confirm\(/);
-		expect(handler).toMatch(/return/);
-		// The probe runs BEFORE the confirm: an unchanged restore never asks to overwrite.
-		const probe = handler.indexOf('dry_run: true');
-		expect(probe).toBeGreaterThan(-1);
-		expect(probe).toBeLessThan(handler.search(/if\s*\(!confirm\(/));
+	/** The shipped module, beside the shipped api_error.js and a silent dispatcher. */
+	async function shippedRestore() {
+		mkdirSync(join(TREE, 'tools/tool_time_machine/js'), { recursive: true });
+		mkdirSync(join(TREE, 'core/common/js'), { recursive: true });
+		cpSync(
+			'tools/tool_time_machine/js/restore_version.js',
+			join(TREE, 'tools/tool_time_machine/js/restore_version.js'),
+		);
+		cpSync('client/dedalo/core/common/js/api_error.js', join(TREE, 'core/common/js/api_error.js'));
+		writeFileSync(
+			join(TREE, 'core/common/js/error_dispatch.js'),
+			'export const handle_api_error = () => {}\nexport const handle_api_notice = () => {}\n',
+		);
+		const module = await import(join(TREE, 'tools/tool_time_machine/js/restore_version.js'));
+		return module.restore_selected_version as (
+			self: object,
+			options: { matrix_id: number },
+			message: string,
+		) => Promise<void>;
+	}
+
+	test('nothing is written unless the user confirms the version that would change something (RDA-1675)', async () => {
+		const restore = await shippedRestore();
+		const page = globalThis as { window?: unknown };
+		const previous = page.window;
+		/** Click 'Apply and save': what was asked of the server, and what of the user. */
+		const click = async (confirmed: boolean, changed = true, selected = 5) => {
+			const asked: string[] = [];
+			const calls: string[] = [];
+			page.window = {
+				confirm: (text: string) => {
+					asked.push(text);
+					return confirmed;
+				},
+			};
+			const locks = new Set<string>();
+			const tool = {
+				selected_matrix_id: selected,
+				button_apply: {
+					classList: {
+						contains: (name: string) => locks.has(name),
+						add: (name: string) => locks.add(name),
+						remove: (name: string) => locks.delete(name),
+					},
+				},
+				apply_value: async (options: { dry_run?: boolean }) => {
+					calls.push(options.dry_run === true ? 'probe' : 'write');
+					return options.dry_run === true
+						? { ok: true, data: { changed }, notices: changed ? [] : [{ code: 'unchanged' }] }
+						: { ok: true, data: true };
+				},
+			};
+			await restore(tool, { matrix_id: 5 }, 'overwrite?');
+			return { asked, calls, locked: locks.has('lock') };
+		};
+		try {
+			const base = { asked: ['overwrite?'], locked: false };
+			expect(await click(false)).toEqual({ ...base, calls: ['probe'] });
+			expect(await click(true)).toEqual({ ...base, calls: ['probe', 'write'] });
+			// an unchanged version, or another row picked meanwhile: not even asked
+			for (const quiet of [await click(true, false), await click(true, true, 6)]) {
+				expect(quiet).toEqual({ asked: [], locked: false, calls: ['probe'] });
+			}
+		} finally {
+			if (previous === undefined) Reflect.deleteProperty(page, 'window');
+			else page.window = previous;
+		}
+		// and it is the only door: the render file writes nothing itself
+		expect(source).toContain(
+			'await restore_selected_version(self, apply_options, apply_confirm_msg)',
+		);
+		expect(source).not.toContain('.apply_value(');
 	});
 
 	test('the confirmation NAMES what will be overwritten', () => {
 		const start = source.indexOf("self.button_apply.addEventListener('click'");
-		const handler = source.slice(
-			start,
-			source.indexOf("self.apply_value({...apply_options, notices: 'caller'})", start),
-		);
+		const handler = source.slice(start, source.indexOf('restore_selected_version(self', start));
 		// Component, language and record — a generic are-you-sure teaches nothing
 		// and gets clicked through.
 		expect(handler).toContain('component_label');
@@ -990,10 +1049,7 @@ describe('the destructive client action is confirmed', () => {
 
 	test('the client asks that label for the three values the message names', () => {
 		const start = source.indexOf("self.button_apply.addEventListener('click'");
-		const handler = source.slice(
-			start,
-			source.indexOf("self.apply_value({...apply_options, notices: 'caller'})", start),
-		);
+		const handler = source.slice(start, source.indexOf('restore_selected_version(self', start));
 		expect(handler).toContain("'apply_value_confirm_msg'");
 		// component, language, record — the three tokens, in the order the English
 		// label reads them.

@@ -919,5 +919,30 @@ describe.if(DB_READY)(
 			expect(error.extend).toBeUndefined();
 			expect(listBackgroundJobs('tool_update_cache', sb.userA, true)).toHaveLength(0);
 		}, 20000);
+
+		test('a batch (section_list) is refused when ANY of its sections is not granted, before the fork (RDA-1578)', async () => {
+			const importCsv = await spec('tool_import_dedalo_csv', 'import_files');
+			const batch = (...sections: string[]) => ({
+				files: sections.map((section_tipo) => ({ section_tipo })),
+			});
+			const judge = (...sections: string[]) =>
+				assertActionPermission(importCsv, batch(...sections), A);
+			expect(await judge(SB_GRANTED_SECTION, SB_GRANTED_SECTION)).toEqual({ ok: true });
+			expect((await judge(SB_GRANTED_SECTION, SB_DENIED_SECTION)).ok).toBe(false);
+			expect((await judge(SB_DENIED_SECTION, SB_GRANTED_SECTION)).ok).toBe(false);
+
+			const { dispatchToolRequest } = await import('../../src/core/tools/dispatch.ts');
+			const { listBackgroundJobs } = await import('../../src/core/tools/background.ts');
+			const error = await refusalOf(
+				dispatchToolRequest(
+					A,
+					sb.userA,
+					{ model: 'tool_import_dedalo_csv', action: 'import_files' },
+					{ background_running: true, ...batch(SB_GRANTED_SECTION, SB_DENIED_SECTION) },
+				),
+			);
+			expect(error.publicMessage).toContain('insufficient permissions on target');
+			expect(listBackgroundJobs('tool_import_dedalo_csv', sb.userA, true)).toHaveLength(0);
+		}, 20000);
 	},
 );

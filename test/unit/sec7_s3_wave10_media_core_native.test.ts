@@ -1,20 +1,32 @@
 /**
- * Wave S3-10 (B05_media_core) regression tests: SEC7-130, 131, 133..135, 137..148
+ * Wave S3-10 (B05_media_core) regression tests: SEC7-130, 131, 133..135, 137..144, 146..148
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { archiveFilePath, sha256File } from '../../src/core/archive/manifest.ts';
 import { rewriteReferenceColumn } from '../../src/core/archive/skipped_references.ts';
-import { DedaloError } from '../../src/core/errors/index.ts';
 import { buildOcrArgv } from '../../src/core/media/engine/pdf.ts';
 import { assertMediaItemShapes, __test as itemShapeTest } from '../../src/core/media/item_shape.ts';
 import { buildSubtitlesText } from '../../src/core/media/tools/subtitles.ts';
 import { fileVersionTokenAsync, versionedMediaUrlAsync } from '../../src/core/media/url_version.ts';
-import { toolExportComponentsWithReferences } from '../../tools/tool_export/server/tool_export.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import {
+	toolExportComponentsWithParent,
+	toolExportComponentsWithReferences,
+} from '../../tools/tool_export/server/tool_export.ts';
+import {
+	ACL_DENIED_COMPONENT,
+	ACL_GRANTED_COMPONENT,
+	ACL_GRANTED_SECTION,
+	ACL_NON_ADMIN_USER_ID,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -124,18 +136,42 @@ describe('SEC7-133..148: Wave S3-10 source contracts', () => {
 		expect(read('src/core/tools/import_conform.ts')).toContain('SAFE_TIPO.test(suffix)');
 		expect(read('src/core/section/indexation_grid.ts')).toContain('versionedMediaUrlAsync');
 	});
-
-	test.if(DB_READY)(
-		'SEC7-148: toolExportComponentsWithReferences refuses unauthorized (section_tipo, tipo) pair',
-		async () => {
-			const noGrant = { userId: 999_999_942, isGlobalAdmin: false, isDeveloper: false };
-			const err = await toolExportComponentsWithReferences({
-				principal: noGrant,
-				userId: noGrant.userId,
-				options: { components: [{ tipo: 'test52', section_tipo: 'test3' }] },
-			} as never).catch((error: unknown) => error);
-			expect(err).toBeInstanceOf(DedaloError);
-			expect((err as DedaloError).code).toBe('perm.denied');
-		},
-	);
 });
+
+describe.if(DB_READY)(
+	'SEC7-148: the two checkbox gates of the export judge every pair they are given',
+	() => {
+		beforeAll(installAclIdentityFixture);
+		afterAll(removeAclIdentityFixture);
+
+		test.each([
+			['components_with_parent', toolExportComponentsWithParent],
+			['components_with_references', toolExportComponentsWithReferences],
+		] as const)(
+			'%s refuses one unreadable pair, for a reader of the section too',
+			async (_name, action) => {
+				const reader = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+				const noGrant = { userId: 999_999_942, isGlobalAdmin: false, isDeveloper: false };
+				const ask = (principal: Principal, tipos: string[]) =>
+					action({
+						principal,
+						userId: principal.userId,
+						options: {
+							section_tipo: ACL_GRANTED_SECTION,
+							components: tipos.map((tipo) => ({ tipo, section_tipo: ACL_GRANTED_SECTION })),
+						},
+					} as never);
+				// the control: what the reader may read is answered
+				const answer = await ask(reader, [ACL_GRANTED_COMPONENT]);
+				expect(Object.keys(answer.data as object)).toEqual([ACL_GRANTED_COMPONENT]);
+				for (const [principal, tipos] of [
+					[reader, [ACL_GRANTED_COMPONENT, ACL_DENIED_COMPONENT]],
+					[noGrant, [ACL_GRANTED_COMPONENT]],
+				] as [Principal, string[]][]) {
+					const refused = await refusalOf(ask(principal, tipos));
+					expect(refused.code).toBe('perm.denied');
+				}
+			},
+		);
+	},
+);
