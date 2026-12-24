@@ -37,11 +37,13 @@ else {
 
 	const globals = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
+	// biome-ignore lint/suspicious/noExplicitAny: untyped client module
+	let graph: any;
 	let dataManager: { request: unknown } | undefined;
 	let originalRequest: unknown;
 
 	beforeAll(async () => {
-		for (const key of ['SHOW_DEBUG', 'window', 'page_globals', 'DEDALO_API_URL'])
+		for (const key of ['SHOW_DEBUG', 'window', 'page_globals', 'DEDALO_API_URL', 'get_label'])
 			saved[key] = globals[key];
 		globals.SHOW_DEBUG = false;
 		globals.window = globalThis;
@@ -68,8 +70,9 @@ else {
 			}
 			return { ok: true, request_id: 'zzterms', data };
 		};
-		fetchSectionTerms = (await import('../../client/dedalo/core/section/js/build_graph_data.js'))
-			.fetch_section_terms as unknown as typeof fetchSectionTerms;
+		globals.get_label = {};
+		graph = await import('../../client/dedalo/core/section/js/build_graph_data.js');
+		fetchSectionTerms = graph.fetch_section_terms;
 	});
 
 	afterAll(() => {
@@ -100,6 +103,126 @@ else {
 			expect(maxInFlight).toBe(1);
 			expect(Object.keys(terms).length).toBe(2500);
 			expect(terms.test3_2500).toBe('term 2500');
+		});
+	});
+
+	/** run `body` with the API answered by `answer` */
+	const withApi = async (
+		answer: (body: Record<string, never>) => unknown,
+		body: () => Promise<void>,
+	) => {
+		const manager = dataManager as { request: unknown };
+		const real = manager.request;
+		manager.request = async (options: { body: Record<string, never> }) => answer(options.body);
+		try {
+			await body();
+		} finally {
+			manager.request = real;
+		}
+	};
+	const refused = { ok: false, error: { code: 'db.statement_timeout' } };
+
+	describe('graph relations are the whole set, or say they are not', () => {
+		test('RDA-1364: a field served by pages carries an "N more" node that loads the rest', async () => {
+			const total = 73;
+			const locators = Array.from({ length: total }, (_, at) => ({
+				section_tipo: 'test3',
+				section_id: at + 1,
+			}));
+			const pageOf = (offset: number, limit: number) => ({
+				tipo: 'test80',
+				section_tipo: 'test3',
+				section_id: 900,
+				entries: locators.slice(offset, offset + limit),
+				pagination: { total, limit, offset },
+			});
+			const context = [
+				{ tipo: 'test80', section_tipo: 'test3', model: 'component_portal', label: 'Links' },
+			];
+			// the form's paginator stands on its second page
+			const { nodes, links, section_maps } = graph.datum_to_graph({
+				section_tipo: 'test3',
+				section_id: 900,
+				datum: { context, data: [pageOf(10, 10)] },
+			});
+			const asked: { offset: number; limit: number }[] = [];
+			const drawn = new Set<string>();
+			let more = nodes.find((node: { more?: unknown }) => node.more);
+			expect(more.label).toBe('+ 63 more');
+			expect(links.some((link: { target: string }) => link.target === more.id)).toBe(true);
+			for (const node of nodes) if (!node.is_root && !node.more) drawn.add(node.id);
+			await withApi(
+				(body) => {
+					const { source, sqo } = body as unknown as {
+						source: { action: string; tipo: string };
+						sqo: { offset: number; limit: number };
+					};
+					expect([source.action, source.tipo]).toEqual(['get_data', 'test80']);
+					asked.push(sqo);
+					return { ok: true, data: { context: [], data: [pageOf(sqo.offset, sqo.limit)] } };
+				},
+				async () => {
+					while (more) {
+						const page = await graph.fetch_more_relations(nodes[0], more.more, section_maps);
+						for (const node of page.nodes) if (!node.more) drawn.add(node.id);
+						more = page.nodes.find((node: { more?: unknown }) => node.more);
+						if (asked.length > 5) break;
+					}
+				},
+			);
+			expect(asked).toEqual([
+				{ offset: 20, limit: 50 },
+				{ offset: 70, limit: 3 },
+				{ offset: 0, limit: 10 },
+			]);
+			expect(drawn.size).toBe(total);
+			// a refused page is told apart from an empty one; a whole field has no marker
+			const page = { tipo: 'test80', model: 'component_portal', seen: 10, next: 10, total };
+			await withApi(
+				() => refused,
+				async () => {
+					expect(await graph.fetch_more_relations(nodes[0], page, {})).toBeNull();
+				},
+			);
+			const whole = { ...pageOf(0, 100) };
+			const plain = graph.datum_to_graph({
+				section_tipo: 'test3',
+				section_id: 900,
+				datum: { context, data: [whole] },
+			});
+			expect(plain.nodes.some((node: { more?: unknown }) => node.more)).toBe(false);
+		});
+
+		test('RDA-1107: a refused count of the inverse relations is unknown, not 0', async () => {
+			const self = { context: { config: { relation_list_tipo: 'test17' } } };
+			const start = { loaded: 0, total: null, more: false };
+			const rows = (count: number) =>
+				Array.from({ length: count }, (_, at) => ({
+					component_tipo: 'id',
+					section_tipo: 'test3',
+					section_id: at + 1,
+				}));
+			const read = async (count: unknown, answer: unknown, state: unknown = start) => {
+				let next: unknown;
+				await withApi(
+					({ action }) => (action === 'count' ? count : answer),
+					async () => {
+						const result = await graph.fetch_inverse_relations(self, 'test3', 900, { limit: 50 });
+						next = graph.next_inverse_page(state, result, 50);
+					},
+				);
+				return next;
+			};
+			const page = (count: number) => ({ ok: true, data: { context: [], data: rows(count) } });
+			const known = { ok: true, data: { total: 300 } };
+			expect(await read(refused, page(50))).toEqual({ loaded: 50, total: null, more: true });
+			expect(await read(refused, page(7))).toEqual({ loaded: 7, total: null, more: false });
+			expect(await read(known, page(50))).toEqual({ loaded: 50, total: 300, more: true });
+			const first = { loaded: 50, total: 300, more: true };
+			expect(await read(refused, page(50), first)).toEqual({ loaded: 100, total: 300, more: true });
+			// a page that was not read moves nothing and can be asked again
+			expect(await read(refused, refused)).toEqual({ loaded: 0, total: null, more: true });
+			expect(await read(known, refused, first)).toEqual(first);
 		});
 	});
 }
