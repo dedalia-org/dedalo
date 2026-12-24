@@ -28,6 +28,7 @@ import {
 	readFileSync,
 	readlinkSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -1190,7 +1191,7 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 	 * Review finding 8: a later --keep REFRESHES a copy whose bytes differ (old/new sha256 printed),
 	 * leaves an identical one alone (said so); finding 6: the copy is written whole (its last line the
 	 * trailer) and durable (synced before the rename, the directory after). TREE_OWNER_UID/the stat
-	 * shim: this uid stands for root; trusted_chain is the gate of its own tests.
+	 * shim: this uid stands for root; trusted_chain has its own legs (`the paths root is told to run`).
 	 */
 	describe('--keep: the manual install keeps root\'s install.sh (Q10)', () => {
 		// Darwin's sync ignores its argument and flushes every disk (seconds a call): a no-op there; on
@@ -1342,6 +1343,118 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 			expect(dup.runs[0]?.code).toBe(3);
 			expect(dup.runs[0]?.err).toContain('must name "bun_bin" exactly once, on a line of its own');
 			expect(existsSync(dup.kept)).toBe(false);
+		});
+	});
+
+	/*
+	 * RDA-1614: trusted_chain as shipped, through main. It alone judges the declaration, the installed
+	 * Bun and every directory above them and above agent_dir, so its verdict is measured on each of
+	 * them and in each run that starts Bun or writes as root. `stat` answers root's for every path but
+	 * the named one; the paths, the links and the walk to / are real.
+	 */
+	describe('the paths root is told to run are root\'s alone, up to / (trusted_chain, RDA-1614)', () => {
+		type Paths = Readonly<Record<'etc' | 'decl' | 'opt' | 'bunDir' | 'bun' | 'agent', string>>;
+		const VERBS = { apply: ['museo', 'apply'], check: ['museo', 'check'], keep: ['museo', '--keep'], rerun: null } as const;
+		const judged = (verb: keyof typeof VERBS, bad: (paths: Paths) => { path?: string; meta?: string }) => {
+			const h = host({ fapolicyd: false });
+			h.state('museo');
+			otherInstance(h.base, 'museo');
+			const root = realpathSync(h.root);
+			const opt = join(root, 'opt');
+			const agent = join(opt, 'agent');
+			const bunDir = join(root, 'bun_tree', 'bin');
+			const bun = join(bunDir, 'bun');
+			const ran = join(root, 'bun_ran');
+			mkdirSync(join(agent, 'src', 'provision'), { recursive: true });
+			mkdirSync(join(agent, 'deploy'));
+			writeFileSync(join(agent, 'src', 'provision', 'cli.ts'), 'export {};\n', { mode: 0o644 });
+			writeFileSync(join(agent, 'deploy', 'install.sh'), `#!/bin/sh\n${TRAILER}\n`, { mode: 0o644 });
+			mkdirSync(bunDir, { recursive: true });
+			writeFileSync(bun, `#!/bin/sh\n: > '${ran}'\n`, { mode: 0o755 });
+			const config = declare(root, 'museo', bun, agent);
+			const { path = '', meta = '' } = bad({ etc: join(root, 'etc'), decl: join(root, 'etc', 'museo.json'), opt, bunDir, bun, agent });
+			const run = h.runWith(VERBS[verb] ?? ['museo', '--draft', h.draft], [
+				(LOCK_IDENTITY_SHIMS.split('\n')[0] as string).replace(/^stat\(\)/, 'shim_stat()'),
+				`stat() { if [ "$2" != '%u %a' ]; then shim_stat "$@"; return; fi; [ -e "$3" ] || return 1; if [ "$3" = '${path}' ]; then echo '${meta}'; else echo '0 755'; fi; }`,
+				`TREE_OWNER_UID=${process.getuid?.()}`,
+				config,
+				`script_path() { printf '%s\\n' '${agent}/deploy/install.sh'; }`,
+				process.platform === 'linux' ? '' : 'sync() { :; }',
+			].join('\n'));
+			return { code: run.code, err: run.err, acted: existsSync(ran) || existsSync(join(h.base, 'museo', 'kept')) };
+		};
+
+		test.each(Object.keys(VERBS) as (keyof typeof VERBS)[])('%s: every path root\'s: it goes on', (verb) => {
+			const { err, acted } = judged(verb, () => ({}));
+			expect([err.includes('re-run trust'), acted]).toEqual([false, true]);
+		});
+
+		const OWNERS: readonly (readonly [string, (paths: Paths) => string])[] = [
+			['the declaration', paths => paths.decl],
+			['the installed Bun', paths => paths.bun],
+			['agent_dir', paths => paths.agent],
+		];
+		test.each(
+			(Object.keys(VERBS) as (keyof typeof VERBS)[]).flatMap(verb => OWNERS.map(([what, of]) => [verb, what, of] as const)),
+		)('%s: %s belongs to another account: refused, nothing runs, nothing is kept', (verb, _what, of) => {
+			let named = '';
+			const { code, err, acted } = judged(verb, (paths) => {
+				named = of(paths);
+				return { path: named, meta: '1001 755' };
+			});
+			expect([code, acted]).toEqual([3, false]);
+			expect(err).toContain(`${named} is not root-owned (re-run trust)`);
+		});
+
+		test.each<readonly [string, (paths: Paths) => string]>([
+			['the declaration\'s directory', paths => paths.etc],
+			['Bun\'s directory', paths => paths.bunDir],
+			['the directory above Bun\'s', paths => join(paths.bunDir, '..')],
+			['the directory above agent_dir', paths => paths.opt],
+			['/', () => '/'],
+		])('%s: another owner, a group\'s write bit, everybody\'s: each refused', (_what, of) => {
+			for (const [meta, why] of [
+				['1001 755', 'is not root-owned'],
+				['0 775', 'is group- or other-writable'],
+				['0 757', 'is group- or other-writable'],
+				['0 1777', 'is group- or other-writable'],
+			] as const) {
+				let named = '';
+				const { code, err, acted } = judged('apply', (paths) => {
+					named = of(paths);
+					return { path: named, meta };
+				});
+				expect([meta, code, acted]).toEqual([meta, 3, false]);
+				expect(err).toContain(`${named} ${why} (re-run trust)`);
+			}
+		});
+
+		test.each<readonly [string, (paths: Paths) => string]>([
+			['the declaration', paths => paths.decl],
+			['Bun', paths => paths.bun],
+			['Bun\'s directory', paths => paths.bunDir],
+			['the directory above agent_dir', paths => paths.opt],
+		])('%s as a symlink, whoever owns its target: refused', (_what, of) => {
+			let named = '';
+			const { code, err, acted } = judged('apply', (paths) => {
+				named = of(paths);
+				renameSync(named, `${named}.real`);
+				symlinkSync(`${named}.real`, named);
+				return {};
+			});
+			expect([code, acted]).toEqual([3, false]);
+			expect(err).toContain(`${named} is a symlink (re-run trust)`);
+		});
+
+		test('a declared Bun that is not there: refused by name', () => {
+			let named = '';
+			const { code, err } = judged('apply', (paths) => {
+				named = paths.bun;
+				rmSync(named);
+				return {};
+			});
+			expect(code).toBe(3);
+			expect(err).toContain(`${named} does not exist (re-run trust)`);
 		});
 	});
 
@@ -2014,15 +2127,44 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 	// gated on its own below ('confirm_stopped REAPS …'): the group check here cannot see it.
 	const STOP_REPS = Number(process.env.DD_STOP_REPS ?? 50);
 	const FORK_LOAD = 6;
+	// One loop of the load. It has its own process group, so a test run killed from outside (Ctrl-C,
+	// a timeout) never reaches the `finally` that ends it: the loop asks for its runner at every
+	// turn and counts its own seconds, and ends when the runner is gone or the bound is over.
+	const forkLoop = (runner: number, boundSeconds: number) =>
+		Bun.spawn(
+			[
+				'/bin/sh',
+				'-c',
+				'end=$(($(/bin/date +%s) + $2)); while kill -0 "$1" 2>/dev/null && [ "$(/bin/date +%s)" -lt "$end" ]; do /usr/bin/true; done',
+				'fork-load',
+				String(runner),
+				String(boundSeconds),
+			],
+			{ stdout: 'ignore', stderr: 'ignore', detached: true },
+		);
+
+	test('a loop of the fork load ends by itself: when its runner is killed, and at its bound', async () => {
+		const runner = Bun.spawn(['/bin/sleep', '60']);
+		const orphan = forkLoop(runner.pid, 60);
+		const bounded = forkLoop(process.pid, 1);
+		const endedIn = (loop: ReturnType<typeof forkLoop>, ms: number) =>
+			Promise.race([loop.exited.then(() => 'ended'), Bun.sleep(ms).then(() => 'running')]);
+		try {
+			expect(await endedIn(orphan, 300)).toBe('running'); // it does load while its runner lives
+			runner.kill('SIGKILL');
+			await runner.exited;
+			expect(await endedIn(orphan, 10000)).toBe('ended');
+			expect(await endedIn(bounded, 10000)).toBe('ended');
+		} finally {
+			for (const process of [runner, orphan, bounded]) process.kill('SIGKILL');
+		}
+	}, 30000);
+
 	test.if(HAS_BASH)(
 		`a stop the instant the question shows ends the run — ${STOP_REPS} runs under fork load (bash; skipped without /bin/bash)`,
 		async () => {
 			const load = Array.from({ length: FORK_LOAD }, () =>
-				Bun.spawn(['/bin/sh', '-c', 'while :; do /usr/bin/true; done'], {
-					stdout: 'ignore',
-					stderr: 'ignore',
-					detached: true,
-				}),
+				forkLoop(process.pid, STOP_REPS * 7 + 30),
 			);
 			const hung: string[] = [];
 			try {
