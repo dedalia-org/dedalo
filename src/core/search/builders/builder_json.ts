@@ -58,11 +58,11 @@ function entriesPath(context: BuilderContext): string {
  * at 2.7x on the shape that cannot abort early (dd551 Data search for a term
  * that matches nothing, 200k rows of the 32.9M-row mdcat log: 2854 ms → 1059 ms).
  *
- * The guard is NOT redundant in the NEGATIVE branches and stays there: `!=`/`-`
- * is `(col @? path) AND NOT EXISTS (…)` = "has entries but none match", and
- * without it every record lacking the component would match; `*` not-empty IS
- * the guard. Gate: search_exists_envelope_guard.test.ts (both the asymmetry and
- * the row-level equivalence, NULL/empty/missing-component rows included).
+ * The NEGATIVE branches do need their "has a value" half ({@link hasValue}): `!=`/`-`
+ * is "has a value AND none matches", and without it every record lacking the
+ * component would match. Gate: search_exists_envelope_guard.test.ts (both the
+ * asymmetry and the row-level equivalence, NULL/empty/missing-component rows
+ * included).
  */
 function existsEnvelope(context: BuilderContext, matchLogic: string): string {
 	const path = entriesPath(context);
@@ -70,6 +70,15 @@ function existsEnvelope(context: BuilderContext, matchLogic: string): string {
 		`EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem ` +
 		`WHERE ${matchLogic})`
 	);
+}
+
+/**
+ * Some entry holds a value: `*`, and the "has a value" half of `!=` / `-`. The exact
+ * complement of `!*` — an emptied editor stores `{id, value: null}`, an entry with
+ * nothing in it, which is empty and nothing else (RDA-1609).
+ */
+function hasValue(context: BuilderContext): string {
+	return existsEnvelope(context, "elem->>'value' IS NOT NULL AND elem->>'value' != ''");
 }
 
 /** The one parsed operator of a json leaf. */
@@ -104,7 +113,7 @@ function anchoredDifferent(effective: string): string | null {
  * THE json-family classifier (see builder_string classifyString — same law).
  * Polarity: '!*' neg(twin nonEmpty); '-x' NEG(twin containsRaw x) — aligned
  * with string/iri on a deep path (a record with no related entries matches;
- * the SHALLOW '-' keeps its has-entries guard, byte-identical); '!=x'
+ * the SHALLOW '-' keeps its has-a-value half); '!=x'
  * neq(has '*', twin containsRaw x, or the anchored `x*` / `*x`); everything else pos.
  */
 export function classifyJson(
@@ -163,10 +172,10 @@ export function buildJsonFragment(
 	switch (op) {
 		case 'none':
 			return false;
+		// '*' — some entry holds a value (and the deep path's twin of '!*')
+		case 'notEmpty':
 		case 'nonEmpty':
-			return fragment(
-				`EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE elem->>'value' IS NOT NULL AND elem->>'value' != '')`,
-			);
+			return fragment(hasValue(context));
 		case 'containsRaw':
 			return fragment(
 				existsEnvelope(
@@ -179,24 +188,19 @@ export function buildJsonFragment(
 			);
 		// '!*' — empty (column NULL, or no entry carries a non-empty value)
 		case 'empty':
-			return fragment(
-				`(${context.alias}.${context.column} IS NULL OR NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE elem->>'value' IS NOT NULL AND elem->>'value' != ''))`,
-			);
-		// '*' — not-empty (has at least one entry for this tipo)
-		case 'notEmpty':
-			return fragment(`(${context.alias}.${context.column} @? '${path}')`);
+			return fragment(`(${context.alias}.${context.column} IS NULL OR NOT ${hasValue(context)})`);
 		// '!!' — DUPLICATED value text on ANOTHER record of the same section.
 		// component_json is not store-covered (the store holds `string`-column
 		// values), so there is no superset arm.
 		case 'duplicated':
 			return fragment(duplicatedSetSql(context, opts, path, 'value'));
 		// '!=' / '-' — different / not-contains (PHP json treats both as
-		// not-contains: record HAS entries for the tipo but none contains the term).
+		// not-contains: the record HAS a value for the tipo but none contains the term).
 		case 'different':
 		case 'notContains': {
 			const match = wildcardMatch(context, 'value', anchoredDifferent(effective) ?? '**');
 			return fragment(
-				`(${context.alias}.${context.column} @? '${path}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE ${match})`,
+				`${hasValue(context)} AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE ${match})`,
 				{ _Q1_: negatedTerm(effective) },
 			);
 		}

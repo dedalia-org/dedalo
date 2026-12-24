@@ -20,12 +20,10 @@
  * serve a search almost nobody runs), so the residual cost is accepted and
  * bounded by DB_STATEMENT_TIMEOUT_MS instead. The guard removal is simply free.
  *
- * SCOPED TO THE POSITIVE ENVELOPE. The same `@?` is LOAD-BEARING elsewhere and
- * must stay:
- *   - `!=` / `-` not-contains: `(col @? path) AND NOT EXISTS (…)` means "HAS
- *     entries for this tipo but none match". Without the guard every record
- *     lacking the component entirely would match.
- *   - `*` not-empty: the guard IS the predicate.
+ * SCOPED TO THE POSITIVE ENVELOPE. A negative match keeps its LOAD-BEARING half:
+ * `!=` / `-` mean "HAS a value for this tipo but none matches", and without it every
+ * record lacking the component entirely would match. In json that half is the `*`
+ * predicate itself (an entry with a value, RDA-1609), not `@?` (any entry).
  * That asymmetry is the whole point of this gate.
  */
 // Migrated to the generic `test` TLD 2026-08-19 (AGENTS.md hard rules): every
@@ -92,21 +90,15 @@ describe('positive exists-envelope drops the redundant @? pre-guard', () => {
 	});
 });
 
-describe('the @? guard SURVIVES where it carries meaning', () => {
+describe('the "has a value" half SURVIVES where it carries meaning', () => {
 	test("'!=' / '-' not-contains keeps it (else records without the component match)", () => {
 		for (const op of ['!=', '-'] as const) {
 			const sentence = sentenceOf(buildJsonFragment(['list'], op, jsonCtx()));
 			expect(sentence).toContain('NOT EXISTS');
-			expect(sentence, `operator '${op}' needs the has-entries guard`).toContain(
-				"dd542.misc @? '$.dd551[*]'",
+			expect(sentence, `operator '${op}' needs the has-a-value half`).toStartWith(
+				`${sentenceOf(buildJsonFragment(null, '*', jsonCtx()))} AND NOT EXISTS`,
 			);
 		}
-	});
-
-	test("'*' not-empty IS the guard", () => {
-		expect(sentenceOf(buildJsonFragment(null, '*', jsonCtx()))).toBe(
-			"(dd542.misc @? '$.dd551[*]')",
-		);
 	});
 });
 

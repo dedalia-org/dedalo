@@ -224,6 +224,19 @@ function nullColumnShape(key: string, expected: string): string {
 	);
 }
 
+// RDA-1609: a json field's "has a value" (`*`, and the half of `!=` / `-` that asks for one)
+// is the exact complement of `!*`. The snapshot asked only for an entry, so a record whose
+// editor had been emptied ({id, value: null}) answered `*` and `!*` both.
+const JSON_HAS_ENTRY = /\((\w+\.\w+) @\? ('[^']+')\)/g;
+function jsonHasValueShape(key: string, expected: string): string {
+	if (!key.startsWith('json|')) return expected;
+	return expected.replace(
+		JSON_HAS_ENTRY,
+		(_whole, column: string, path: string) =>
+			`EXISTS (SELECT 1 FROM jsonb_path_query(${column}, ${path}) AS elem WHERE elem->>'value' IS NOT NULL AND elem->>'value' != '')`,
+	);
+}
+
 // RDA-224: only the operator is taken off a term. The snapshot had lost every `+`,
 // `=` and `*` INSIDE it (`a+b=c` was searched as `abc`), kept a literal's quotes in
 // the iri/json '!=', and left iri/json '=' ("similar to") glued to an anchored term.
@@ -366,6 +379,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let severalActors = 0;
 		let numberText = 0;
 		let differentStars = 0;
+		let jsonValues = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -405,7 +419,8 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			expected = signed ?? applied;
 			const starred = differentStarsShape(key, expected);
 			if (starred !== expected) differentStars++;
-			expected = starred;
+			expected = jsonHasValueShape(key, starred);
+			if (expected !== starred) jsonValues++;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -425,6 +440,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(severalActors).toBe(10);
 		expect(numberText).toBe(35);
 		expect(differentStars).toBe(27);
+		expect(jsonValues).toBe(53);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);

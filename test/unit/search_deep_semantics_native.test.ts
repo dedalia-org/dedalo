@@ -432,6 +432,7 @@ describe.if(DB_READY)('non-address locator ids reach no record (T1-36, DATA-26 h
 
 const FULL = 932271; // one value in every family below
 const BARE = 932272; // none
+const CLEARED = 932273; // an emptied item per literal family: its id, and no value
 const LAW_UNIVERSE = [FULL, BARE];
 
 /** One field per builder family: [family, tipo, operators its panel offers, a value FULL holds]. */
@@ -455,7 +456,7 @@ const REFUSED = { code: expect.stringMatching(/^(search\.invalid_sqo|engine\.unc
 
 describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 	const purgeLaw = async () => {
-		for (const id of LAW_UNIVERSE) await deleteMatrixRecord(TABLE, SECTION, id);
+		for (const id of [...LAW_UNIVERSE, CLEARED]) await deleteMatrixRecord(TABLE, SECTION, id);
 	};
 	const ask = async (filter: unknown) => (await run(filter, LAW_UNIVERSE)).ids;
 
@@ -471,12 +472,36 @@ describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 			relation: { test54: [locator(T1)] },
 		});
 		await insert(BARE, {});
+		await insert(CLEARED, {
+			string: { test52: [{ id: 1, lang: 'lg-nolan', value: null }] },
+			iri: { test140: [{ id: 1, lang: 'lg-nolan', iri: null }] },
+			misc: { test18: [{ id: 1, lang: 'lg-nolan', value: null }] },
+			number: { test22: [{ id: 1, lang: 'lg-nolan', value: null }] },
+			date: { test145: [{ id: 1, start: null }] },
+		});
 	});
 	afterAll(purgeLaw);
 
 	test('control: an unfiltered search lists both records', async () => {
 		expect(await ask({ $and: [] })).toEqual([FULL, BARE]);
 	});
+
+	test.each(FAMILIES.filter(([family]) => ['string', 'iri', 'json', 'number'].includes(family)))(
+		"%s: an emptied field is empty and nothing else — '!*' lists it, '*' does not (RDA-1609)",
+		async (family, tipo) => {
+			const cleared = async (q: unknown, operator: string) =>
+				(await run({ $and: [shallow(tipo, q, operator)] }, [FULL, CLEARED])).ids;
+			expect({
+				empty: await cleared(null, '!*'),
+				any: await cleared(null, '*'),
+			}).toEqual({ empty: [CLEARED], any: [FULL] });
+			// '!=x' of a string or an iri asks for an ENTRY of the language, empty or not
+			// (types.ts hasEntries); of a json or a number, for a value.
+			if (family === 'json' || family === 'number') {
+				expect(await cleared('1066', '!=')).toEqual([FULL]);
+			}
+		},
+	);
 
 	for (const [family, tipo] of FAMILIES) {
 		test(`${family}: '*' and '!*' answer in every spelling the client sends`, async () => {
