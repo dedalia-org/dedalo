@@ -29,3 +29,11 @@ two-letter code (186 entries; Bokmål keeps `no`). The rules of the table above 
 - the VTT `srclang`, the transcription language and the language asked of an external service use the same table.
 
 Gates: `install_lang_catalog` (every installed language against the ISO table), `diffusion_rdfxml_writers`.
+
+## Addendum 2026-12-24 (2) — rdf: a language with no two-letter code (RDA-921)
+
+The `xml:lang` of a publication language that ISO 639-1 has no code for is its three-letter code (`lg-ast` →
+`xml:lang="ast"`), a valid BCP 47 tag. Before, every record with a text in it was held back. Only a value that is no
+language code (`lg-nolan`) is still refused. The xml format does not change: its element keeps the Dédalo code.
+
+Gate: `diffusion_rdf_link_depth` ("tagged with its three letters"); mutant red.

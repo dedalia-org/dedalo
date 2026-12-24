@@ -436,6 +436,15 @@ function fillPlaceholders(template: string, values: ReadonlyMap<string, string>)
 	return out + template.slice(at);
 }
 
+/**
+ * The `xml:lang` of a publication language: its ISO 639-1 code, else the three-letter
+ * code it is stored under (a BCP 47 tag as it is: `lg-ast` → `ast`). null = the code is
+ * neither (RDA-921: a language with no two-letter code held back every record with text in it).
+ */
+function xmlLangOf(lang: string): string | null {
+	return getAlpha2FromCode(lang) ?? /^lg-([a-z]{3})$/.exec(lang)?.[1] ?? null;
+}
+
 /** The default branch: one literal per published lang. */
 function literalTriples(
 	env: RdfGraphEnv,
@@ -452,10 +461,10 @@ function literalTriples(
 	);
 	let produced = false;
 	for (const lang of used) {
-		const alpha2 = getAlpha2FromCode(lang);
-		if (alpha2 === null) {
+		const xmlLang = xmlLangOf(lang);
+		if (xmlLang === null) {
 			throw new RdfBuildError(
-				`${where}: publication lang '${lang}' has no ISO 639-1 code (xml:lang)`,
+				`${where}: publication lang '${lang}' is no language code (xml:lang)`,
 			);
 		}
 		const join = entries.filter((entry) => entry.lang === lang || entry.lang === null);
@@ -480,7 +489,7 @@ function literalTriples(
 		}
 		const text = phpStripTags(value);
 		if (text === '') continue;
-		graph.add(subject, property.predicate, plainLiteral(text, alpha2));
+		graph.add(subject, property.predicate, plainLiteral(text, xmlLang));
 		produced = true;
 	}
 	return produced;

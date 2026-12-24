@@ -334,6 +334,42 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
 	});
 
+	test('a publication language with no two-letter code is tagged with its three letters; the record publishes (RDA-921)', async () => {
+		const withLiteral = {
+			...section,
+			rdfClass: {
+				...section.rdfClass,
+				properties: [
+					{
+						kind: 'literal',
+						nodeTipo: 'zzrdl3',
+						fieldId: 'zzrdl3',
+						predicate: 'http://example.test/ns#name',
+						endDdos: [],
+					},
+				],
+			},
+		} as unknown as SectionPlan;
+		const primary = recordOf(1, []);
+		const build = async (langs: string[]) => {
+			const env = envOf(() => null, { items: 2, depth: 1 });
+			env.plan.langPolicy = { langs, mainLang: 'lg-eng' };
+			env.resolveField = async () =>
+				langs.map((lang) => ({ kind: 'scalar', value: `name ${lang}`, lang })) as never;
+			return await buildRdfRecordGraph(env, withLiteral, primary);
+		};
+		// Asturian and Ladino have no ISO 639-1 code; Korean has one
+		const built = await build(['lg-eng', 'lg-ast', 'lg-lad', 'lg-kor']);
+		expect(built.errors).toEqual([]);
+		const literals = (
+			built.graph.properties(`${BASE}1`).get('http://example.test/ns#name') ?? []
+		).map((term) => (term.kind === 'literal' ? term.lang : term.kind));
+		expect(literals.sort()).toEqual(['ast', 'en', 'ko', 'lad']);
+		// a code that is no language code is still refused, by name
+		const refused = await build(['lg-eng', 'lg-nolan']);
+		expect(refused.errors.map((error) => error.message).join()).toContain("'lg-nolan'");
+	});
+
 	test('a property whose resolution THREW holds the record back: no graph, skipped names the column', async () => {
 		const withLiteral = {
 			...section,
