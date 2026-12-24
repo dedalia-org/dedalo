@@ -42,6 +42,7 @@ import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
 import { TEST_RAG_MARKER_TABLE } from '../../src/ai/rag/test_rag_db.ts';
 import { SERVER_KEYS } from '../../src/config/catalog/server.ts';
+import { config } from '../../src/config/config.ts';
 import { devTcpListener } from '../../src/config/tcp_listener.ts';
 import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
 import {
@@ -173,6 +174,8 @@ describe('B. C3-12: no pg client prompts for a password', () => {
 		expect(engineEnv.PGCONNECT_TIMEOUT).toBe(
 			process.env.PGCONNECT_TIMEOUT ?? PG_CONNECT_TIMEOUT_SECONDS,
 		);
+		// RDA-872: the engine's TLS mode, said to every child (libpq's own default is `prefer`)
+		expect(engineEnv.PGSSLMODE).toBe(config.db.sslMode);
 		expect('PGPASSWORD' in engineEnv && engineEnv.PGPASSWORD === '').toBe(false);
 
 		const suite = suitePsqlConnArgs(envOf(SOCKET_INSTALL), 'dedalo');
@@ -362,12 +365,17 @@ describe('D. C3-31: the dev listener binds this machine only, unless told otherw
 });
 
 describe('E. C3-60: the media line is worded for the server that prints it', () => {
-	test('a dev server is not told to reload nginx; a proxied one is', () => {
+	test('a dev server is not told about the web server; a proxied one is sent to the refresh', () => {
 		const dev = unconfiguredMediaProtectionNotice('publication', true);
 		expect(dev).not.toMatch(/nginx|reload/i);
 		expect(dev).toContain('DEDALO_MEDIA_ACCESS_MODE');
-		expect(unconfiguredMediaProtectionNotice('publication', false)).toContain(
-			'NGINX NEEDS A RELOAD',
+		const proxied = unconfiguredMediaProtectionNotice('publication', false);
+		// Both servers serve root's copy (RDA-869): neither follows the engine's files.
+		expect(proxied).not.toMatch(/Apache picks this up|nginx -s reload/i);
+		expect(proxied, 'no command to run in the Docker stack').toContain('Docker');
+		const [, page, title] = /(docs\/\S+\.md), "([^"]+)"/.exec(proxied) ?? [];
+		expect(readFileSync(join(import.meta.dir, '../..', page ?? ''), 'utf8')).toContain(
+			`\n### ${title}\n`,
 		);
 	});
 });

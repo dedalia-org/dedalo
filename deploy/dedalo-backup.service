@@ -62,7 +62,7 @@
 # proves the bytes are a complete archive, not that it restores into a working
 # catalogue. Nothing but an actual restore proves that (PRODUCTION.md §6: quarterly).
 #
-# Placeholders (rendered by docs/install/manual_host.md, defined in
+# Placeholders (rendered by docs/install/manual_install.md, defined in
 # deploy/dedalo-ts.service's header): DEDALO_USER, INSTANCE_DIR (the service
 # user's — the repo, ../private and backups/ live in it), @ROOT_BIN_DIR@ (root's —
 # every script here runs from it, never from the tree a code update moves).
@@ -122,8 +122,11 @@ ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run matrix_db @ROOT_BIN_DIR@/ded
 ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run media @ROOT_BIN_DIR@/dedalo-tree-backup.sh --label media --source-key MEDIA_PATH --dest INSTANCE_DIR/backups/media --keep 14
 # 4. The private dir itself (secrets, sessions, state) — small, always, and
 #    generational too: the .env is the file every other restore step reads first, so
-#    yesterday's copy is worth exactly as much as the media's. Its own backups/
-#    subtree is excluded (store 1 owns those artifacts), and so is export_artifacts/
+#    yesterday's copy is worth exactly as much as the media's. The dumps under it
+#    (stores 1 and 2: backups/db, backups/rag) are excluded, anchored and by name:
+#    a bare `backups` also dropped backups/ontology/changes, which no other store
+#    copies, and the secrets of a publication host called `backups` (RDA-1629). So
+#    is export_artifacts/
 #    (the default DEDALO_EXPORT_ARTIFACTS_DIR): temporary, owner-only copies of
 #    records that the TTL sweep deletes — a 14-generation copy would keep them two
 #    weeks past their TTL and outside the owner/read-access re-check
@@ -139,4 +142,4 @@ ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run media @ROOT_BIN_DIR@/dedalo-
 #    of them failed — the unit's verdict is the truth about all of them while no
 #    single store can cancel another. If you comment it out, move '--last' to the
 #    last ExecStart that remains, or nothing reports the run's verdict.
-ExecStart=@ROOT_BIN_DIR@/dedalo-backup-step.sh run --last private @ROOT_BIN_DIR@/dedalo-tree-backup.sh --label private --source INSTANCE_DIR/private/ --dest INSTANCE_DIR/backups/private --keep 14 --exclude backups --exclude /export_artifacts
+ExecStart=@ROOT_BIN_DIR@/dedalo-backup-step.sh run --last private @ROOT_BIN_DIR@/dedalo-tree-backup.sh --label private --source INSTANCE_DIR/private/ --dest INSTANCE_DIR/backups/private --keep 14 --exclude /backups/db --exclude /backups/rag --exclude /export_artifacts

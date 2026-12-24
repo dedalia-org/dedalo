@@ -5,10 +5,9 @@
  * subprocesses spawn psql, mirroring the sanctioned pattern in
  * ontology/data_io.ts (Bun.spawn, PGPASSWORD, no shell of our making).
  *
- * The browser path (post-restart) passes no descriptor and defaults to
- * `config.db` (the real, restarted config + pool for pure-SQL steps); the CLI
- * passes the posted descriptor so every DB write goes through psql without
- * depending on the sentinel pool.
+ * The installer (its probes and its steps) passes the descriptor its answers name, so
+ * every DB write goes through psql without depending on the sentinel pool; a running
+ * server's maintenance (backup, seed build) passes `connFromConfig()`.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -38,7 +37,7 @@ export interface DbConnDescriptor {
 	socket?: string;
 }
 
-/** Build a descriptor from the frozen config (the browser post-restart default). */
+/** Build a descriptor from the frozen config (a running server's own database). */
 export function connFromConfig(): DbConnDescriptor {
 	return {
 		database: config.db.database,
@@ -131,13 +130,16 @@ export const PG_CONNECT_TIMEOUT_SECONDS = '10';
 /**
  * The child environment of a pg client: the engine's env + PGPASSWORD (never
  * argv) + PGCONNECT_TIMEOUT, so an unreachable server ends the child instead of
- * holding it (an operator's own PGCONNECT_TIMEOUT wins).
+ * holding it (an operator's own PGCONNECT_TIMEOUT wins) + PGSSLMODE from
+ * DB_SSLMODE, as every pool (RDA-872): left to libpq, a `verify-full` install
+ * would dump and restore over `prefer`, unverified.
  */
 export function pgClientEnv(conn: DbConnDescriptor): Record<string, string> {
 	const env = envSnapshot() as Record<string, string>;
 	return {
 		...env,
 		PGCONNECT_TIMEOUT: env.PGCONNECT_TIMEOUT ?? PG_CONNECT_TIMEOUT_SECONDS,
+		PGSSLMODE: config.db.sslMode,
 		...(conn.password !== '' ? { PGPASSWORD: conn.password } : {}),
 	};
 }

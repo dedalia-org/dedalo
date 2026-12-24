@@ -32,6 +32,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
 	symlinkSync,
 	utimesSync,
@@ -39,6 +40,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 
 const SCRIPT = resolve(import.meta.dir, '../../deploy/dedalo-db-backup.sh');
 const ROOT = mkdtempSync(join(tmpdir(), 'dedalo-db-retention-'));
@@ -107,11 +109,19 @@ function plant(dir: string): void {
 }
 
 function run(dir: string, extra: string[], now = NOW) {
-	const { dump, restore, bin } = toolchain(now);
+	return runWith(toolchain(now), dir, extra);
+}
+
+function runWith(
+	{ dump, restore, bin }: ReturnType<typeof toolchain>,
+	dir: string,
+	extra: string[],
+	env: Record<string, string> = {},
+) {
 	return spawnSync(
 		'sh',
 		[SCRIPT, '--dir', dir, '--db', DB, '--pg-dump', dump, '--pg-restore', restore, ...extra],
-		{ encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } },
+		{ encoding: 'utf8', env: { ...env, PATH: `${bin}:/usr/bin:/bin` } },
 	);
 }
 
@@ -223,6 +233,90 @@ describe('a stamp later than the run’s own clock takes no slot (RCY-361)', () 
  * rest reads back end to end. */
 const DISPROVING =
 	'#!/bin/sh\nfor a in "$@"; do f="$a"; done\ncase "$(head -c 4 "$f")" in HALF) echo "pg_restore: error: could not read from input file: end of file" >&2; exit 1 ;; LOST) echo "pg_restore: error: could not open input file: Permission denied" >&2; exit 1 ;; esac\nexit 0\n';
+
+describe('the run’s own dump: only its bytes disprove it (RDA-1718, RDA-1719)', () => {
+	const PART = `${series(NOW)}.part`;
+	/** Run once over an empty directory with this pg_restore body. */
+	const readBack = (name: string, body: string, env: Record<string, string> = {}) => {
+		const dir = join(ROOT, name);
+		mkdirSync(dir, { recursive: true });
+		const tools = toolchain();
+		writeFileSync(tools.restore, `#!/bin/sh\n${body}\n`);
+		const result = runWith(tools, dir, ['--keep', '3'], env);
+		return { dir, result, files: readdirSync(dir) };
+	};
+
+	test('a pg_restore that is killed, cannot read or says nothing known leaves the dump for a later run', () => {
+		for (const [name, body, said] of [
+			['killed', 'kill -9 $$', 'exited 137'],
+			[
+				'io_error',
+				'echo "pg_restore: error: could not read from input file: Input/output error" >&2; exit 1',
+				'Input/output error',
+			],
+			['killed_late', 'case "$1" in --list) exit 0 ;; esac; kill -9 $$', 'exited 137'],
+			['unknown', 'echo "pg_restore: error: words nobody listed" >&2; exit 1', 'nobody listed'],
+		] as const) {
+			const { files, result } = readBack(name, body);
+			expect({ name, files, status: result.status }).toEqual({ name, files: [PART], status: 1 });
+			expect(result.stderr, name).toContain(said);
+			expect(result.stderr, name).not.toMatch(/NOT a restore point and was deleted/);
+		}
+	}, 20_000);
+
+	test('the kept dump joins the series when a later run reads it back whole', () => {
+		const { dir } = readBack('kept_then_adopted', 'kill -9 $$');
+		const old = new Date(Date.now() - 3 * 24 * 3_600_000);
+		utimesSync(join(dir, PART), old, old);
+		const tools = toolchain('2026-12-01_030000');
+		expect(runWith(tools, dir, ['--keep', '3']).status).toBe(0);
+		expect(readdirSync(dir).sort()).toEqual([series(NOW), series('2026-12-01_030000')]);
+	});
+
+	test('damaged bytes are recognised on a host of any language: deleted, never kept', () => {
+		// what an NLS build does: English only under LC_ALL=C and no LANGUAGE
+		const translated =
+			'if [ "${LC_ALL:-}" = C ] && [ -z "${LANGUAGE:-}" ]; then echo "pg_restore: error: could not read from input file: end of file" >&2; else echo "pg_restore: error: no se pudo leer desde el archivo de entrada: fin de archivo" >&2; fi; exit 1';
+		const spanish = { LANG: 'es_ES.UTF-8', LANGUAGE: 'es' };
+		const { files, result } = readBack('spanish', translated, spanish);
+		expect({ files, status: result.status }).toEqual({ files: [], status: 1 });
+		// …and a leftover of an earlier run is reclaimed there too
+		const dir = join(ROOT, 'spanish_leftover');
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, `${series('2026-11-20_020000')}.orphaned`), 'cut');
+		const tools = toolchain();
+		writeFileSync(tools.restore, `#!/bin/sh\n${translated}\n`);
+		expect(runWith(tools, dir, ['--keep', '3'], spanish).stdout).toContain('reclaiming 2026-11-20');
+		expect(readdirSync(dir)).toEqual([]);
+	});
+});
+
+describe('the dump connects with the engine’s TLS mode (RDA-872)', () => {
+	/** The PGSSLMODE pg_dump was started with. */
+	const modeOf = (extra: string[], env: Record<string, string>): string => {
+		const dir = join(ROOT, 'tls_mode');
+		mkdirSync(dir, { recursive: true });
+		const tools = toolchain();
+		writeFileSync(
+			tools.dump,
+			'#!/bin/sh\nfor a in "$@"; do case "$a" in --file=*) f=${a#--file=};; esac; done\nprintf %s "$PGSSLMODE" > "$f"\n',
+		);
+		expect(runWith(tools, dir, ['--keep', '1', ...extra], env).status).toBe(0);
+		return readFileSync(join(dir, series(NOW)), 'utf8');
+	};
+
+	test('DB_SSLMODE, else the engine default; the vector store’s own key first; never the ambient value', () => {
+		const ambient = { PGSSLMODE: 'allow' };
+		const main = ['--db-key', 'DB_NAME'];
+		const rag = ['--db-key', 'DEDALO_RAG_DB_NAME'];
+		expect(modeOf(main, ambient)).toBe(String(CONFIG_CATALOG.DB_SSLMODE?.default));
+		expect(modeOf(main, { ...ambient, DB_SSLMODE: 'verify-full' })).toBe('verify-full');
+		const both = { ...ambient, DB_SSLMODE: 'verify-full', DEDALO_RAG_DB_SSLMODE: 'require' };
+		expect(modeOf(main, both)).toBe('verify-full');
+		expect(modeOf(rag, both)).toBe('require');
+		expect(modeOf(rag, { ...ambient, DB_SSLMODE: 'verify-full' })).toBe('verify-full');
+	}, 20_000);
+});
 
 describe('a later run reclaims what earlier failed runs left (RCX-247)', () => {
 	/** The kept-aside files of THIS series earlier runs left (both name shapes). */

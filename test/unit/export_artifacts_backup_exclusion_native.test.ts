@@ -37,6 +37,8 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { privateDir } from '../../src/config/env.ts';
+import { backupStores } from '../../src/core/install/host/systemd/render.ts';
+import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const TREE_SCRIPT = join(REPO_ROOT, 'deploy/dedalo-tree-backup.sh');
@@ -89,9 +91,23 @@ function privateInvocations(rel: string): string[][] {
 	return found;
 }
 
-const INVOCATIONS: { file: string; args: string[] }[] = shippedFiles().flatMap((file) =>
-	privateInvocations(file).map((args) => ({ file, args })),
-);
+/** The page that gives the installer's unit by hand, and the installer's own render. */
+const MANUAL = 'docs/install/manual_install.md';
+const RENDER = 'src/core/install/host/systemd/render.ts';
+
+function renderedInvocations(): string[][] {
+	const { paths, row } = productionPlanCtx({ os: 'debian13', web: 'nginx', tls: 'letsencrypt' });
+	return backupStores(paths, row)
+		.filter((line) => line.store === 'private')
+		.map((line) => line.args.slice(1));
+}
+
+const INVOCATIONS: { file: string; args: string[] }[] = [
+	...[...shippedFiles(), MANUAL].flatMap((file) =>
+		privateInvocations(file).map((args) => ({ file, args })),
+	),
+	...renderedInvocations().map((args) => ({ file: RENDER, args })),
+];
 
 /** Replace the value after `flag` (which must be present). */
 function repoint(args: string[], flag: string, value: string): string[] {
@@ -126,12 +142,22 @@ function artifactsRelative(): string {
 	return rel;
 }
 
+/**
+ * Files no other store copies, whose path holds the word the dumps live under
+ * (RDA-1629: a bare `--exclude backups` matched it at every depth).
+ */
+const KEPT_FILES = ['backups/ontology/changes/x.json', 'publication_hosts/backups/token'];
+
 /** A private tree: the files store 4 exists for, plus one user's export job. */
 function buildPrivateTree(name: string): { source: string; job: string } {
 	const source = join(scratch, name, 'private');
 	mkdirSync(join(source, 'backups', 'db'), { recursive: true });
 	writeFileSync(join(source, '.env'), 'DB_NAME=x\n');
 	writeFileSync(join(source, 'backups', 'db', 'dump.custom'), 'dump');
+	for (const file of KEPT_FILES) {
+		mkdirSync(join(source, file, '..'), { recursive: true });
+		writeFileSync(join(source, file), 'kept');
+	}
 	const job = join(artifactsRelative(), '11', 'job_1');
 	mkdirSync(join(source, job), { recursive: true });
 	writeFileSync(join(source, job, 'export.csv'), 'record data');
@@ -149,6 +175,8 @@ describe('store 4 (the private tree) does not back up export artifacts', () => {
 			'deploy/dedalo-backup.service',
 			'docker-compose.simple.yml',
 			'docker-compose.yml',
+			MANUAL,
+			RENDER,
 		]);
 		for (const { args } of INVOCATIONS) expect(args).toContain('--source');
 	});
@@ -162,6 +190,10 @@ describe('store 4 (the private tree) does not back up export artifacts', () => {
 			const latest = join(dest, 'latest');
 			// the copy really ran: the file store 4 exists for is there
 			expect(existsSync(join(latest, '.env'))).toBe(true);
+			for (const kept of KEPT_FILES) expect(existsSync(join(latest, kept)), kept).toBe(true);
+			// the dumps are store 1's on a host; a compose stack writes none there
+			if (!file.startsWith('docker-compose'))
+				expect(existsSync(join(latest, 'backups/db/dump.custom'))).toBe(false);
 			// …and no export byte reached the backup
 			expect(existsSync(join(latest, job, 'export.csv'))).toBe(false);
 			expect(existsSync(join(latest, artifactsRelative()))).toBe(false);
