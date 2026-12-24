@@ -954,6 +954,12 @@ describe.if(DB_READY)('tool_export media ZIP — built on the server, authorized
 			await forge(() => `/.publication/pub/${tag}_marker`);
 			// B's master: same model, same bucket — another record's canonical file
 			await forge(() => planted.outMaster!.relativePath);
+			// the same file in other letters: one file on a disk that ignores case (SEC7-037)
+			await forge(() => {
+				const path = planted.outMaster!.relativePath;
+				const at = path.lastIndexOf('/') + 1;
+				return `${path.slice(0, at)}${path.slice(at).replace(/^[^.]+/, (stem) => stem.toUpperCase())}`;
+			});
 			// a denied working-file suffix in A's OWN master folder, named after A's own record
 			const DENIED_BYTES = `SECRET WORKING FILE ${tag}`;
 			await forge((id) => {

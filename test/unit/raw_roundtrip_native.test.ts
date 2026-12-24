@@ -45,8 +45,10 @@ import {
 	lstatSync,
 	mkdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
@@ -82,6 +84,7 @@ import {
 	type RagRecordEvent,
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
+import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../src/core/update/version.ts';
 import { childDriver, repoModule } from '../helpers/child_driver.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -249,6 +252,9 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 	test('manifest: engine version, sections with table + counts, ontology digest, per-file digests, media, not_archived', async () => {
 		// the DATA version, never the release identity (engineering/ARCHIVE_FORMAT.md)
 		expect(manifest.engine_version).toBe(formatVersion(DEDALO_DATA_VERSION));
+		// RDA-1139: the release beside it, in its own key
+		expect(manifest.engine_release).toBe(DEDALO_ENGINE_VERSION);
+		expect(readManifest(ARCHIVE).engine_release).toBe(DEDALO_ENGINE_VERSION);
 		expect(
 			manifest.sections.map((x) => [
 				x.section_tipo,
@@ -346,6 +352,24 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		const sparse = lines[1] as { columns: Record<string, string | null> };
 		expect(sparse.columns.number).toBeNull();
 		expect(sparse.columns.media).toBeNull();
+	});
+
+	test('RDA-1139 an archive without the release key reads; a value that is no release is read as absent', async () => {
+		const copy = join(SCRATCH, 'archive_no_release');
+		cpSync(ARCHIVE, copy, { recursive: true });
+		const manifestPath = join(copy, MANIFEST_FILE);
+		const { engine_release: written, ...before } = JSON.parse(
+			readFileSync(manifestPath, 'utf8'),
+		) as ArchiveManifest;
+		expect(written).toBeDefined();
+		writeFileSync(manifestPath, JSON.stringify(before));
+		const read = await verifyArchive(copy);
+		expect('engine_release' in read).toBe(false);
+		expect(read.engine_version).toBe(before.engine_version);
+		for (const engine_release of ['\u001b[31mnot a release', 7, null]) {
+			writeFileSync(manifestPath, JSON.stringify({ ...before, engine_release }));
+			expect('engine_release' in readManifest(copy)).toBe(false);
+		}
 	});
 
 	test('RDA-867 a line that is not a record is archive.invalid naming the file and the line', async () => {
@@ -658,6 +682,71 @@ describe.if(DB_READY)(
 			const resumed = await restoreArchive(options);
 			expect(resumed.resumed).not.toBeNull();
 			expect(resumed.media.copied + resumed.media.unchanged).toBe(ZZARC_MEDIA_FILES);
+			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
+		});
+
+		test('SEC7-012 / RDA-1532 the media copy follows no link: not out of the media root, not from the archive', async () => {
+			resetMediaRoot(MEDIA_ROOT);
+			const options = {
+				archiveDir: ARCHIVE,
+				userId: 1,
+				mediaRoot: MEDIA_ROOT,
+				allowExternal: true,
+				onExistingRecord: 'overwrite' as const,
+			};
+			const pathsOf = manifest.media.files.map((entry) => entry.path.split('/').filter(Boolean));
+			const parts = pathsOf[0] as string[];
+			// a file copied later, in another quality folder
+			const later = pathsOf.find((p) => p.slice(0, 2).join() !== parts.slice(0, 2).join());
+			if (later === undefined) throw new Error('the archive has media in one folder only');
+			const source = join(ARCHIVE, 'media', ...parts);
+			const outside = join(SCRATCH, 'outside_media');
+			mkdirSync(outside, { recursive: true });
+			const realOpen = nodeFsPromises.open.bind(nodeFsPromises);
+			/** The restore, with `act` run once, as the copy opens the first file's source. */
+			const refusedAfter = async (act: () => void): Promise<string> => {
+				let acted = false;
+				const spy = spyOn(nodeFsPromises, 'open').mockImplementation(async (...args) => {
+					if (!acted && args[0] === source) {
+						acted = true;
+						act();
+					}
+					return await realOpen(...args);
+				});
+				try {
+					return await restoreArchive(options).then(
+						() => 'restored',
+						(error: { code?: string }) => String(error.code),
+					);
+				} finally {
+					spy.mockRestore();
+					expect(acted).toBe(true);
+				}
+			};
+			// TARGET: a quality folder becomes a link that leaves the root while the copy runs
+			const folder = join(MEDIA_ROOT, ...later.slice(0, 2));
+			const planted = await refusedAfter(() => {
+				mkdirSync(dirname(folder), { recursive: true });
+				symlinkSync(outside, folder);
+			});
+			expect(planted).toBe('media.invalid_path');
+			expect(scratchRunEntries(outside)).toEqual([]);
+			resetMediaRoot(MEDIA_ROOT);
+			// SOURCE: swapped for a link to a file outside once the archive has been verified
+			const secret = join(outside, 'secret.txt');
+			writeFileSync(secret, 'zz secret bytes');
+			const kept = `${source}.kept`;
+			try {
+				const swapped = await refusedAfter(() => {
+					renameSync(source, kept);
+					symlinkSync(secret, source);
+				});
+				expect(swapped).toBe('archive.invalid');
+			} finally {
+				if (existsSync(kept)) renameSync(kept, source);
+			}
+			expect(existsSync(join(MEDIA_ROOT, ...parts))).toBe(false);
+			await restoreArchive(options); // the same call again completes
 			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
 		});
 

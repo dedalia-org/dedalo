@@ -41,6 +41,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { toErrorBody } from '../../src/core/errors/index.ts';
 import { subtitlesPath } from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import * as save_component from '../../src/core/section/record/save_component.ts';
@@ -321,6 +322,26 @@ describe.if(DB_READY)('TOOLS-3 — tool_transcription record doors through the w
 			config: 1,
 			polled: ['job-41'],
 		});
+	});
+
+	test('check_server_transcriber_status: what the transcriber SAYS never reaches the caller (SEC7-156)', async () => {
+		const said = 'zz-upstream-marker http://10.0.0.7/internal';
+		const poll = (answer: unknown) =>
+			checkServerTranscriberStatus(
+				contextFor(ids.control, pollWith(handleFor(ids.control.userId, recordId))),
+				countingSeams(answer).seams,
+			);
+		// a job that runs or failed upstream: the status alone
+		expect((await poll({ status: 2, msg: said, pid: said })).data).toEqual({ status: 2 });
+		for (const answer of [
+			{ ok: false, msg: said },
+			{ unreachable: true, msg: said },
+		]) {
+			const refusal = await refusalOf(poll(answer));
+			expect(refusal.code).toBe('tool.dependency_unavailable');
+			const told = [toErrorBody(refusal), refusal.message, refusal.publicMessage, refusal.details];
+			expect(JSON.stringify(told)).not.toContain('zz-upstream-marker');
+		}
 	});
 
 	for (const [label, principal, pid, sectionId] of [
