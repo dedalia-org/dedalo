@@ -51,4 +51,5 @@ or not at all, with no refusal.
 
 **After.** The schema step refuses a database whose encoding is not UTF8 with the same code, before any DDL:
 index and delete markers are parked under it. The server log carries the encoding found and the
-`CREATE DATABASE` clause. Gate: `rag_partition_registry_native` RDA-1745.
+`CREATE DATABASE` clause. The wire message and the label name both causes: `The vector database needs pgvector
+0.8 or newer and UTF8 encoding`. Gate: `rag_partition_registry_native` RDA-1745.

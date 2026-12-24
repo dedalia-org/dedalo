@@ -1468,12 +1468,14 @@ export const ERROR_REGISTRY = {
 	},
 	// Thrown by every dense query (src/ai/rag/vector_store.ts
 	// applyDenseScanSettings) when the vector database's pgvector predates
-	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently.
+	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently. Also by
+	// the schema step (refuseNonUtf8Store) on a database that is not UTF8: its texts would
+	// be indexed wrong, or not at all.
 	'rag.store_unsupported': {
 		category: 'unavailable',
 		status: 503,
 		label_key: 'error_rag_store_unsupported',
-		message: 'The vector database needs pgvector 0.8 or newer',
+		message: 'The vector database needs pgvector 0.8 or newer and UTF8 encoding',
 		severity: 'error',
 		disclosure: 'operator',
 		retryable: false,
@@ -3962,12 +3964,14 @@ export const ERROR_REGISTRY = {
 		// locator (T1-19 / D01; section_record/locator_targets.ts;
 		// WC-2026-11-12-locator-target-deleted-refused). Kept locators, external
 		// remote ids and never-existed addresses are not judged. Nothing is written.
-		// `section_tipo` is the linked (deleted) record's section.
+		// `section_tipo` / `section_id` are the linked (deleted) record's address and
+		// `component_tipo` the field that holds the link: the user removes THAT link
+		// (RDA-1446). The caller sent or stores all three.
 		message: 'The linked record was deleted',
 		severity: 'info',
 		disclosure: 'public',
 		retryable: false,
-		details_keys: ['section_tipo'],
+		details_keys: ['section_tipo', 'section_id', 'component_tipo'],
 	},
 	'relation.subtree_too_large': {
 		category: 'caller',
