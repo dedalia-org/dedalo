@@ -8,7 +8,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {render_run_report, render_stream, render_stream_not_opened, store_process_handle} from '../../../core/common/js/render_common.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
+	import {following_lost, request_failed} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 
@@ -784,7 +784,7 @@ const render_regenerate_options = function(self, item) {
 *                                          view once built (user submit only).
 * @returns {void}
 */
-const update_process_status = (options) => {
+export const update_process_status = (options) => {
 
 	const pid						= options.pid
 	const pfile						= options.pfile
@@ -844,12 +844,15 @@ const update_process_status = (options) => {
 			ui.reveal(container)
 		}
 
-		// the terminal frame is reported ONCE, and says the run is over: a stream that
-		// ends without it lost the connection, not the job
+		// the terminal frame is reported ONCE
 		let final_report_rendered = false
+		// the last frame read: a stream that ends without the job's own end lost the
+		// connection, not the job (following_lost)
+		let last_frame = null
 
 		// on_read event (called on every chunk from stream reader)
 		const on_read = (sse_response) => {
+			last_frame = sse_response
 
 			// fire update_info_node on every reader read chunk
 			// The callback receives `info_node`, the live status DOM node managed
@@ -859,6 +862,12 @@ const update_process_status = (options) => {
 				// is_running defaults to true when the field is absent (early chunks
 				// before the process has reported its first status).
 				const is_running = sse_response?.is_running ?? true
+
+				// a stream refused for the caller's session is not the end of the job:
+				// it carries no report, and render_stream says the job may be running
+				if (is_running===false && following_lost(sse_response)) {
+					return
+				}
 
 				// On the final chunk (is_running===false), append the compact
 				// summary report immediately so it is visible before on_done fires,
@@ -919,7 +928,7 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done({lost: final_report_rendered===false})
+			render_response.done({lost: following_lost(last_frame)})
 			// unlocks the button submit
 			button.classList.remove('loading')
 			button.classList.remove('button_spinner')

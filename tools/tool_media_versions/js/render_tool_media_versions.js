@@ -12,7 +12,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {error_text, render_error_inline, render_error_toast} from '../../../core/common/js/render_api_error.js'
+	import {render_error_toast, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {bytes_format, download_file, open_window} from '../../../core/common/js/utils/index.js'
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 
@@ -1304,8 +1304,7 @@ const report_side_effects = function(self, response) {
 	// (media_versions.ts:338-343) appends the errors and withRetiredTwins the
 	// retired twins to the sentence — so the entries are printed once, as the
 	// summary, and only fall back to a per-item list when the server sent none.
-	// A coded entry resolves through the ONE renderer, a bare string prints as-is.
-	const item_line	= (entry) => typeof entry==='string' ? entry : error_text(entry)
+	// Each entry is a sentence or a coded report issue: report_issue_text reads both.
 	const summary	= (typeof data.summary==='string' && data.summary.length>0)
 		? data.summary
 		: null
@@ -1316,15 +1315,15 @@ const report_side_effects = function(self, response) {
 			// ui.show_message writes the text through `text_content` — never a sink
 			ui.show_message(wrapper, summary, severity)
 		}else{
-			// no sentence: each item on its own line, through the ONE renderer
+			// no sentence: each item on its own line
 			for (const entry of [...error_entries, ...retired]) {
-				render_error_inline(wrapper, entry)
+				ui.show_message(wrapper, report_issue_text(entry), severity)
 			}
 		}
 	}else{
 		// no node to host the banner — the ONE renderer's toast surface, text-only
 		render_error_toast({
-			message		: summary ?? [...error_entries, ...retired].map(item_line).join('; '),
+			message		: summary ?? [...error_entries, ...retired].map(report_issue_text).join('; '),
 			severity	: severity
 		})
 	}
@@ -1689,7 +1688,7 @@ export const render_build_version = function(quality, self) {
 							parent			: file_info_node
 						})
 						// Server error text carries paths and tool output; textContent.
-						err_node.textContent = (get_label.error || 'Error') + ': ' + errors.join('; ')
+						err_node.textContent = (get_label.error || 'Error') + ': ' + errors.map(report_issue_text).join('; ')
 						// The component is free again: un-grey the other tiers' gears.
 						release_component_busy_gears(self)
 						return
@@ -1939,7 +1938,7 @@ export const render_build_version = function(quality, self) {
 								const reported	= frame.errors
 								const errors	= Array.isArray(reported) ? reported : []
 								if (errors.length>0) {
-									return give_up(errors.join('; '))
+									return give_up(errors.map(report_issue_text).join('; '))
 								}
 								// Terminal and clean, but the tier is not on disk: the job did
 								// something other than what was asked. Say so instead of waiting.
