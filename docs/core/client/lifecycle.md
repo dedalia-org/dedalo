@@ -201,8 +201,7 @@ stops following earlier must give its connection back itself).
     `cache_handler:{handler:'localdb', id}` is short-circuit-read before the
     network and written back on idle. UI state (last selection from
     `activate`/`deactivate`, section_group collapse, stream PIDs) is persisted
-    to the `status` store. Every request runs on the main thread: `request`
-    ignores the `use_worker` option some callers still pass.
+    to the `status` store. Every request runs on the main thread.
 
 After the response lands, `build` runs `set_context_vars(self)`, which wires
 `view` / `properties` / `permissions` as getters/setters backed by

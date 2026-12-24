@@ -611,7 +611,6 @@ tool_identify.prototype.find_matches = async function() {
 	try {
 
 		const api_response = await data_manager.request({
-			use_worker	: false,
 			body		: {
 				dd_api			: 'dd_identify_api',
 				action			: 'find_matches',
@@ -691,7 +690,6 @@ tool_identify.prototype.get_proposals = async function() {
 	try {
 
 		const api_response = await data_manager.request({
-			use_worker	: false,
 			// The vision model can take longer than the default timeout: wait for
 			// it once rather than abort and resend (a resend replays at best,
 			// RCX-163 — the server ledgers this action as mutating).
@@ -1060,7 +1058,6 @@ tool_identify.prototype.resolve_type_link = async function(records, check_type_i
 	try {
 
 		const api_response = await data_manager.request({
-			use_worker	: false,
 			body		: {
 				dd_api			: 'dd_identify_api',
 				action			: 'resolve_type_link',

@@ -105,7 +105,7 @@ const rqo = {
     }
 }
 
-const api_response = await data_manager.request({ use_worker:true, body:rqo, retries:1, timeout:3600*1000 })
+const api_response = await data_manager.request({ body:rqo, retries:1, timeout:3600*1000 })
 // api_response → { pid, pfile, ... }; progress is then streamed via dd_utils_api::get_process_status
 ```
 

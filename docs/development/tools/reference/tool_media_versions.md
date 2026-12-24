@@ -94,7 +94,7 @@ const rqo = {
         section_id   : self.main_element.section_id      // e.g. 25
     }
 }
-const response = await data_manager.request({ body: rqo, use_worker: true })
+const response = await data_manager.request({ body: rqo })
 // response_data(response).files_info → [{ quality:'original', file_exist:true, file_name:'rsc29_rsc170_25.tif', file_size: 1234567, ... }, ...]
 ```
 

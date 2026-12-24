@@ -255,8 +255,7 @@ tool_update_cache.prototype.get_components_list = async function() {
 *   language — T2-OX7-1a)
 *   }
 *
-* Worker config:
-*   use_worker : true   — routed through a dedicated web worker in data_manager
+* Request options:
 *   retries    : 1      — only a single attempt (background job must not be
 *                         dispatched twice on transient network failure)
 *   timeout    : 3 600 000 ms (1 hour) — long enough for very large sections
@@ -324,7 +323,6 @@ tool_update_cache.prototype.update_cache = function() {
 		return new Promise(function(resolve){
 
 			data_manager.request({
-				use_worker	: true,
 				body		: rqo,
 				retries : 1, // one try only
 				timeout : 3600 * 1000 // 3600 secs waiting response

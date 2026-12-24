@@ -382,7 +382,6 @@ tool_import_dedalo_csv.prototype.load_csv_files_list = async function() {
 		return new Promise(function(resolve){
 
 			data_manager.request({
-				use_worker	: true,
 				body		: rqo
 			})
 			.then(function(response){
@@ -605,7 +604,6 @@ tool_import_dedalo_csv.prototype.import_files = async function(files, on_settled
 	// call to the API, fetch data and get response
 		const what = files.map(el => el.section_tipo + '/' + el.file).join('|')
 		const response = await request_once('import_csv.import_files|' + what, {
-			use_worker	: true,
 			body		: rqo,
 			timeout		: 3600 * 1000, // 3600 secs waiting response
 			run			: true,
@@ -651,7 +649,6 @@ tool_import_dedalo_csv.prototype.get_background_jobs = function(action) {
 	return new Promise(function(resolve){
 
 		data_manager.request({
-			use_worker	: true,
 			body		: rqo
 		})
 		.then(function(response){
@@ -724,8 +721,7 @@ tool_import_dedalo_csv.prototype.get_section_components_list = function(section_
 		return new Promise(function(resolve){
 
 			data_manager.request({
-				body		: rqo,
-				use_worker	: true
+				body		: rqo
 			})
 			.then(function(response){
 				if(SHOW_DEVELOPER===true) {
@@ -814,7 +810,6 @@ tool_import_dedalo_csv.prototype.process_uploaded_file = function(file_data) {
 		return new Promise(function(resolve){
 
 			data_manager.request({
-				use_worker	: true,
 				body		: rqo,
 				retries : 1, // one try only
 				timeout : 3600 * 1000 // 3600 secs waiting response

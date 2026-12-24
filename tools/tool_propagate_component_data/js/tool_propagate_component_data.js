@@ -414,7 +414,6 @@ tool_propagate_component_data.prototype.propagate_component_data = function(acti
 		return new Promise(function(resolve){
 
 			data_manager.request({
-				use_worker	: true,
 				body		: rqo,
 				retries : 1, // one try only
 				timeout : 3600 * 1000 // 3600 secs waiting response

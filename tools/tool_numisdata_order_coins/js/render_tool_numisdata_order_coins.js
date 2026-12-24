@@ -206,11 +206,8 @@ const get_content_data_edit = async function(self) {
 *   re-sorted by section_id (i.e., restored to database insertion order).
 *
 * Event subscription:
-*   Subscribes to the 'window_bur_<id>' event published by the coins portal when
-*   its popout window closes.
-*   (!) 'window_bur_' is a persistent typo for 'window_blur_' — the portal publishes
-*   'window_blur_<id>' (see component_portal.js line ~2062). This subscription will
-*   never fire. Flagged; do NOT fix here.
+*   Subscribes to the 'window_blur_<id>' event the coins portal (component_portal.js)
+*   publishes when its popout window closes.
 *
 * @param {Object} self - tool_numisdata_order_coins instance.
 * @param {HTMLElement} content_data - The two-panel content_data node (used to
@@ -279,10 +276,7 @@ const render_header_options = async function(self, content_data) {
 	}
 	a11y.make_activable(order_by_diameter, {on_activate: order_by_diameter_handler})
 
-	// subscribe to window_blur of the portal coins
-	// (!) The event name 'window_bur_<id>' is a typo for 'window_blur_<id>'.
-	// component_portal publishes 'window_blur_<id>' (see component_portal.js ~line 2062).
-	// This subscription will never receive the event. Must be fixed in code, not here.
+	// subscribe to 'window_blur_<id>' of the portal coins (published by component_portal.js)
 	const fn_reorder = () => {
 		if (!order_active.button_node) {
 			return

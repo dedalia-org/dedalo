@@ -38,7 +38,7 @@ Use it when: a component's *stored* value must be regenerated across many record
 
 **Client** (`tools/tool_update_cache/js/`):
 
-- `tool_update_cache.js` is the instance. On `build()` it fetches the section's component tree via `get_component_list` into `self.components_list`. `update_cache()` composes `components_selection` from the ticked tipos and sends one background request (`use_worker:true`, `retries:1`, `timeout:3600000`).
+- `tool_update_cache.js` is the instance. On `build()` it fetches the section's component tree via `get_component_list` into `self.components_list`. `update_cache()` composes `components_selection` from the ticked tipos and sends one background request (`retries:1`, `timeout:3600000`).
 - `render_tool_update_cache.js` renders the section info, a checkbox list of the components (media models and any admin-configured `hilite_tipos` are highlighted), an **Update records** button showing the affected record count, and a live progress area. On submit it confirms, fires the background request, then opens an SSE stream (`data_manager.request_stream` → `read_stream`) against `dd_utils_api::get_process_status` using the returned `pid`/`pfile`, showing a running counter and a final summary. A persisted `pid`/`pfile` in IndexedDB (`process_update_cache`) lets the progress panel re-attach to a still-running job when the panel is reopened.
 
 ## Actions & options
@@ -101,7 +101,7 @@ const rqo = {
     }
 }
 
-const api_response = await data_manager.request({ use_worker:true, body:rqo, retries:1, timeout:3600*1000 })
+const api_response = await data_manager.request({ body:rqo, retries:1, timeout:3600*1000 })
 // api_response → { ok:true, request_id, data:true, background_job_id, job_id, pid, pfile }   (handles: extension keys)
 // progress is then streamed via dd_utils_api::get_process_status using pid/pfile
 ```
