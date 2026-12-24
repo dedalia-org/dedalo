@@ -236,7 +236,7 @@ tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values
 		}
 
 	// call to the API, fetch data and get response
-		const what = [self.caller.section_tipo, self.caller.section_id, ...ar_values].join('|')
+		const what = [self.caller.section_tipo, self.caller.section_id, data_lang, ...ar_values].join('|')
 		const response = await request_once('import_rdf.get_rdf_data|' + what, {
 			body		: rqo,
 			run			: true,

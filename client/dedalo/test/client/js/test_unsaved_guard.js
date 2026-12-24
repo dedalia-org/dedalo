@@ -1198,7 +1198,7 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 	const run_doors = {
 		tool_import_dedalo_csv	: {run: (tool, on_settled) => tool.import_files([{file: 'a-test3.csv', section_tipo: 'test3', ar_columns_map: []}], on_settled)},
 		tool_import_files		: {props: {caller: run_caller, files_data: run_files, tool_config: {}}, run: (tool, on_settled) => tool.import_files({components_temp_data: [], on_settled})},
-		tool_import_rdf			: {props: {caller: run_caller}, run: (tool, on_settled) => tool.get_rdf_data('test3', ['https://example.org/zz'], on_settled)}
+		tool_import_rdf			: {props: {caller: run_caller}, run: (tool, on_settled) => tool.get_rdf_data('test3', ['https://example.org/zz'], 'lg-spa', on_settled)}
 	}
 	const said_run = () => said('earlier_run_confirmed', /Nothing was started again/)
 	const lost_run = (extra) => () => envelope(200, {ok: true, request_id: 'rq-run', ledger_generation: GENERATION, idempotent_replay: true, data: true, ...extra})

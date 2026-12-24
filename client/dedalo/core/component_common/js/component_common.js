@@ -1301,7 +1301,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// the replaced data model and keeps the instance registered
 				const still_pending = pending_after_save(self, handed_over, changed_data)
 				if (self.data) {
-					self.data.changed_data = [...still_failed, ...still_pending.filter(item => !still_failed.includes(item))]
+					const unsent = [...still_failed, ...still_pending.filter(item => !still_failed.includes(item))]
+					// none left = no list at all, as the stored model has it
+					self.data.changed_data = unsent.length > 0 ? unsent : undefined
 				}
 				if (still_pending.length > 0) {
 					self.node?.classList.add('modified')
