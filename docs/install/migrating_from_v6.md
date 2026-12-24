@@ -181,7 +181,7 @@ Migration started in background (pid 12345). Watch var/prepare_v7.log.
 
 The panel then tails the last 200 lines of that log every 5 seconds. The log lives at `var/prepare_v7.log` inside the package and is rotated to `var/prepare_v7.log.previous` on each launch.
 
-The panel is only a tail: closing it does not stop the run. From the shell, `ps -p 12345` says whether the process is still alive, and the log's terminal lines are what tell you how it ended — each phase writes `exited with code <n>` (the codes below), and a complete run ends with `=== PREPARE V7: DONE. …`. If the process is gone and no such line was written, the run was killed: re-run it (run steps 1 and 2 are idempotent).
+The panel is only a tail: closing it does not stop the run. From the shell, `ps -p 12345` says whether the process is still alive, and the log's terminal lines are what tell you how it ended — each phase writes `exited with code <n>` (the codes below), and a complete run ends with `=== PREPARE V7: DONE. …`. If the process is gone and no such line was written, the run was killed. Look for `PHASE 2 done` in the log. Without it, re-run the migration (run steps 1 and 2 are idempotent). With it, the database is already stamped 7.0.0 and a re-run is refused (code 3): run only the phases that did not finish, from the package folder, `php run/phase4_passwords.php --yes` and then `php run/phase3_diffusion.php --yes`.
 
 What the run does, in order:
 
@@ -221,10 +221,15 @@ Duration is a function of how many rows you have. There is no progress bar: the 
     A failing schema step aborts immediately and stamps nothing — the database is left half-migrated at the v6 version, and you re-run. But a failing *script* step that is not marked fatal is logged and the run **continues to the version stamp**. That includes the main data-reformat step. Rows that failed to convert are carried past the stamp. Search the log before you declare the migration clean:
 
     ```shell
-    grep -n "Error on run_scripts\|Request done with errors" var/prepare_v7.log
+    grep -n "Error on run_scripts\|Request done with errors\|\[phase2\]  *· " var/prepare_v7.log
     ```
 
-    Each hit names the failing step and the affected table and record id. Note them, re-run the migration (it is idempotent) and grep again; rows that still fail are data errors — treat them as [needs attention](#91-needs-attention-findings-v6-host-before-phase-a) findings and fix the record before Phase B.
+    The first two patterns show the failing step and how many errors it had (the step's method name is a few lines below the hit). The lines with a `·` are the errors themselves: component tipo, section tipo and section id, or, for a row that could not be written, its table and the value of its `id` column. The log holds only the first 100 of them, so a higher count means the list is not complete. Keep the list. Before Phase B, choose one of these two remedies for its rows. Running the migration again on this database is not one: it is stamped 7.0.0, so the run refuses it (code 3).
+
+    - **Redo it from the backup** — the right one when a whole step or many records failed, or when the list is not complete. Restore the backup the run took as its first step (in `var/backup/`, or the `--backup-dir` you gave; if an earlier attempt stopped half way, the one of that first attempt, because a later backup holds a half-migrated database) into an empty v6 database and point v6 at it. Correct the listed records there, as you would [needs attention](#91-needs-attention-findings-v6-host-before-phase-a) findings, then repeat Phase A from the [deep preflight](#32-deep-preflight).
+    - **Correct them by hand on v7** — for a few records. The transformed database can no longer be edited in v6. Go on to Phase B with the list, and enter the missing values in v7 once it serves ([Phase D](#6-phase-d-first-v7-boot)), reading them from a restored copy of that backup. Keep the backup until every record on the list is done.
+
+    A run that stopped **before** the stamp is the other case: re-running that one is safe.
 
 - If the review counted [fabricated map views](#the-fabricated-map-view), open a few of those records once v7 is serving (Phase D): a record that never had a location must show an empty map, opening at the configured default view, with no coordinate stored; a record with drawn features must still show its drawing, with the map now framed on it.
 - Passwords and diffusion run **after** the stamp and are deliberately non-fatal. A failure there does not mean the database migration failed; each can be re-run on its own afterwards. If the password phase reports no Argon2 support in the interpreter, fix the interpreter and re-run just that phase — you can also do the equivalent on the v7 side later (see [Phase D](#62-migrate-the-passwords)).
@@ -327,6 +332,8 @@ v6 computed some settings instead of stating them — the host from the request,
 | `DEDALO_APPLICATION_LANG`, `DEDALO_DATA_LANG` | the defaults you used in v6 |
 | `DEDALO_FILTER_SECTION_TIPO_DEFAULT` | as in v6, if you set it |
 | `AREAS_DENY` | your denied areas, as a JSON array of tipos — v6 did not express them as a setting |
+
+The two update-server lists are converted for you, because v6 and v7 update from different official servers: an entry of `CODE_SERVERS` or `ONTOLOGY_SERVERS` that names the v6 server (`master.dedalo.dev`) is written with the v7 address (`https://master7.dedalo.dev/dedalo/core/api/v1/json/`). Any other server is carried unchanged. A v7 installation updates only from a v7 server, so check your own mirrors, and remove one that still runs v6. The same applies to a `.env` that an earlier v7 beta migrated: while an entry names the v6 server, the engine logs one line at startup, and the *Update code* and *Update ontology* panels get nothing usable from it.
 
 `MEDIA_PATH` is the one that matters most: get it wrong and no media resolves, and writes made while it is wrong corrupt the media index.
 
@@ -652,7 +659,7 @@ Most trouble is found by the deep preflight, **before** the migration. The rule 
 | Preflight refuses: not eligible, no data version found | the database is fresh or not a Dédalo database | you are pointed at the wrong database |
 | Preflight refuses: requires 6.9.1 or later | v6 data is too old | update the v6 install first; this can never be forced |
 | Preflight refuses: ontology nodes missing, run the ontology update first (code 10) | the v6 ontology predates the machine-name nodes | run the ontology update in the v6 Maintenance area, then the preflight again; this can never be forced |
-| Preflight refuses: already at or beyond 7.0.0 | already migrated | do not re-run; go to Phase B |
+| Preflight refuses: already at or beyond 7.0.0 | already migrated | do not re-run. Go to Phase B only if the log has [no unconverted rows](#34-after-the-run-what-to-check); if it has, see there first |
 | Preflight fails on the backup | the dump client is unusable or older than the server | install matching client tools; the backup is the real run's first step, so this is fatal by design |
 | Preflight fails with *needs attention* findings | model and stored shape disagree | [fix in v6 first](#91-needs-attention-findings-v6-host-before-phase-a) |
 | Panel offers no buttons | maintenance mode is off | turn it on |
@@ -664,7 +671,7 @@ Most trouble is found by the deep preflight, **before** the migration. The rule 
 | --- | --- | --- |
 | The server log says `[boot] DATABASE NOT MIGRATED`, `/health` answers 503 with `"data_version": {"state": "unreachable"}`, and the *Update data* panel says the database is a Dédalo v6 database | the v7 engine was started on a database still at a 6.x data version: Phase A never ran on it. No *Update data* of v7 starts from a v6 database | v7 ran no migration on it and the watchdog does not restart it, but the fix is not on v7's side: the v7 database is the copy restored in [Phase B](#4-phase-b-move-the-database-and-the-media), so running Phase A on v6 alone changes nothing here. Stop the v7 server; run [Phase A](#3-phase-a-transform-the-data-on-v6) on the v6 install; dump it again; drop and re-create the **empty** v7 database (production step 7); restore the new dump into it as in Phase B; then start v7 |
 | Nobody can log in, and the server log says `[boot] LEGACY PASSWORDS` | the passwords were not migrated | [migrate the passwords](#62-migrate-the-passwords) |
-| A component shows the wrong or no value | the row failed to reformat and was carried past the stamp | search the log, re-run the migration (it is idempotent), or fix the record |
+| A component shows the wrong or no value | the row failed to reformat and was carried past the stamp | search the log for the record. A re-run is refused after the stamp: enter the value again on v7, reading it from the pre-migration backup, or [redo Phase A from that backup](#34-after-the-run-what-to-check) |
 | Widget with a subsidiary form shows nothing / duplicated rows | dataframe frames left legacy or orphaned | [dataframe frames](#92-dataframe-frames-v7) |
 | A computed/mirrored value is empty or stale | the mirror was written by the migration, outside the save path | [stale mirrors](#93-stale-observer-mirrors-v7) |
 | Media widget empty although the files are on disk | media index drift, usually a wrong media root | [media drift](#94-media-drift-files-on-disk-nothing-rendered-v7) |
