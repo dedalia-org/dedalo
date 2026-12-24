@@ -126,7 +126,7 @@ page.prototype.restore_section_selection = async function(section_tipo) {
 	const self = this
 
 	// get local db last_section_selection info for current section
-		const status_data = await data_manager.get_local_db_data(
+		const status_data = await data_manager.peek_local_db_data(
 			'last_section_selection_' + section_tipo,
 			'status'
 		)
@@ -295,6 +295,11 @@ page.prototype.init = async function(options) {
 			const activate_component_handler = lock_activation_handler(self)
 			self.events_tokens.push(
 				event_manager.subscribe('activate_component', activate_component_handler)
+			)
+
+		// event deactivate_component: the release of that lock
+			self.events_tokens.push(
+				event_manager.subscribe('deactivate_component', lock_release_handler)
 			)
 
 		// event dedalo_notification
@@ -512,6 +517,52 @@ export const lock_activation_handler = function(self) {
 		)
 	}
 }//end lock_activation_handler
+
+
+
+/**
+* LOCK_RELEASE_HANDLER
+* The page's deactivate_component subscriber: the ONE place that releases a field's edit
+* lock, whichever way it was left — a click outside, Escape, Tab (RDA-1319). After an idle
+* tick, so that the field activated next is known: on the same record its own focus request
+* replaces the lock, and a field that is active again still holds it.
+* @param {Object} component_instance - the component left
+* @returns {void}
+*/
+export const lock_release_handler = function(component_instance) {
+
+	if (typeof DEDALO_LOCK_COMPONENTS==='undefined' || DEDALO_LOCK_COMPONENTS!==true || !takes_lock(component_instance)) {
+		return
+	}
+	// read now: the instance may be destroyed by the idle tick
+	const {tipo, section_tipo, section_id} = component_instance
+	dd_request_idle_callback(
+		() => {
+			const next = page_globals.component_active
+			if (next && takes_lock(next) && next.section_tipo===section_tipo && String(next.section_id)===String(section_id)) {
+				return
+			}
+			data_manager.request({
+				use_worker	: true,
+				body		: {
+					dd_api			: 'dd_utils_api',
+					action			: 'update_lock_components_state',
+					prevent_lock	: true,
+					options			: {
+						component_tipo	: tipo,
+						section_tipo	: section_tipo,
+						section_id		: section_id,
+						action			: 'blur' // delete_user_section_locks|blur|focus
+					}
+				}
+			})
+			.then(function(api_response){
+				// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
+				adopt_dedalo_notification(api_response)
+			})
+		}
+	)
+}//end lock_release_handler
 
 
 

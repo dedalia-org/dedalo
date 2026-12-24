@@ -70,7 +70,7 @@
 // imports
 	import { clone, dd_console, is_equal, broadcast_record_save } from '../../common/js/utils/index.js'
 	import { event_manager } from '../../common/js/event_manager.js'
-	import { set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, dd_request_idle_callback, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
+	import { set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
 	import { data_manager } from '../../common/js/data_manager.js'
 	import { get_instance, get_all_instances, get_instance_by_id, delete_instance } from '../../common/js/instances.js'
 	import { set_context_vars, create_source, declared_properties_of, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
@@ -81,7 +81,6 @@
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable, never_stored } from '../../common/js/unknown_outcome.js'
-	import { adopt_dedalo_notification } from '../../common/js/utils/notifications.js'
 
 
 
@@ -3999,12 +3998,8 @@ export const orphan_unsaved_instance = function(instance) {
 *
 * Two code paths:
 *  A. A component is currently active (page_globals.component_active is set):
-*     - If component locking is enabled (DEDALO_LOCK_COMPONENTS === true) and the
-*       component is in edit mode, a background worker request is fired via
-*       dd_request_idle_callback to send a 'blur' lock-state update to the server
-*       (preventing the record from appearing locked to other users after the focus
-*       leaves without an explicit save).
-*     - ui.component.deactivate() is called to visually deactivate the component.
+*     - ui.component.deactivate() is called: it saves, and its 'deactivate_component'
+*       event releases the edit lock (page.js lock_release_handler).
 *  B. No component is active:
 *     - check_unsaved_data() is called to handle the text-area debounce window edge
 *       case where the user clicks outside any component before the debounce timer fires.
@@ -4031,32 +4026,6 @@ export const deactivate_components = function(e) {
 	if (page_globals.component_active) {
 
 		const component_instance = page_globals.component_active
-
-		// lock_component. launch worker
-			if (DEDALO_LOCK_COMPONENTS===true && component_instance.mode==='edit') {
-				dd_request_idle_callback(
-					() => {
-						data_manager.request({
-							use_worker	: true,
-							body		: {
-								dd_api			: 'dd_utils_api',
-								action			: 'update_lock_components_state',
-								prevent_lock	: true,
-								options			: {
-									component_tipo	: component_instance.tipo,
-									section_tipo	: component_instance.section_tipo,
-									section_id		: component_instance.section_id,
-									action			: 'blur' // delete_user_section_locks | blur | focus
-								}
-							}
-						})
-						.then(function(api_response) {
-							// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
-							adopt_dedalo_notification(api_response)
-						})
-					}
-				)
-			}
 
 		// deactivate
 			ui.component.deactivate(component_instance)

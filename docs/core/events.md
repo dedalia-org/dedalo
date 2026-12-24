@@ -399,6 +399,10 @@ event_manager.publish('deactivate_component', component)
 
 - ui.js
 
+**Subscribed by:**
+
+- page.js (`lock_release_handler`): releases the component's edit lock on the server, whichever way the field was left (a click outside, Escape, Tab). It waits for an idle tick: when the field active by then is on the same record, that field's own lock request replaces this one and nothing is sent.
+
 ### dedalo_notification
 
 ```js
