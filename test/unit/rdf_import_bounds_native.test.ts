@@ -187,6 +187,20 @@ const NODES: MemoryNode[] = [
 		term: 'ex:see',
 		related: ['zzrbd906'],
 	},
+	// a path into a sub-resource, whose leaf links a record of the class
+	{
+		tipo: 'zzrbd826',
+		parent: 'zzrbd801',
+		model: 'owl:ObjectProperty',
+		term: 'ex:part',
+	},
+	{
+		tipo: 'zzrbd827',
+		parent: 'zzrbd826',
+		model: 'owl:ObjectProperty',
+		term: 'ex:legend',
+		related: ['zzrbd903', 'zzrbd801'],
+	},
 ];
 
 function memoryReader(nodes: readonly MemoryNode[]): RdfOntologyReader {
@@ -297,6 +311,39 @@ describe('P. the plan is bounded where it is built (RCY-052)', () => {
 			});
 			expect((process.memoryUsage().rss - before) / 1024 / 1024).toBeLessThan(300);
 		}
+	});
+
+	test('N links to ONE record are charged for its identifier N times (RDA-934)', () => {
+		const document = (base: string, links: number) => {
+			const parts = Array.from(
+				{ length: links },
+				(_, n) =>
+					`<ex:part><ex:Part rdf:about="${EX}p${n}"><ex:legend rdf:resource="${base}"/></ex:Part></ex:part>`,
+			).join('');
+			return `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="${EX}"><ex:Thing rdf:about="${EX}a">${parts}</ex:Thing></rdf:RDF>`;
+		};
+		const long = `http://r.test/${'d/'.repeat(16 * 1024)}`; // 32 KB, no xml:base needed
+		const kilobytes = (ops: readonly RdfImportOp[]) =>
+			ops.reduce(
+				(sum, op) => sum + (op.op === 'link' && op.to.kind !== 'caller' ? op.to.key.length : 0),
+				0,
+			) / 1024;
+		const few = plan(parseRdfGraph(document(long, 100)));
+		expect(few.filter((op) => op.op === 'link')).toHaveLength(100);
+		expect(kilobytes(few)).toBeLessThan(rdfPlanMaxWeight());
+		// the same ops spliced from several plans: each LINK is weighed by the key it holds
+		const links = few.filter((op) => op.op === 'link');
+		expect(planBoundsRefusal(links)).toBeNull();
+		expect(planBoundsRefusal(Array.from({ length: 6 }, () => links).flat())).not.toBeNull();
+		// 600 links: 19 MB of one identifier, past the ~16 MB the plan may hold
+		expect(refusal(() => plan(parseRdfGraph(document(long, 600))))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'plan_weight',
+		});
+		// a normal identifier costs its links nothing beyond the op
+		expect(
+			plan(parseRdfGraph(document('http://r.test/legend', 600))).filter((op) => op.op === 'link'),
+		).toHaveLength(600);
 	});
 
 	test('planBoundsRefusal judges a spliced list (the run) and a handed plan (the executor) alike', () => {

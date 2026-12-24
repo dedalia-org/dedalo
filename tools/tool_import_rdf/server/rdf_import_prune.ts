@@ -83,7 +83,9 @@ export function withoutKey(
 /**
  * The records the caller led to before and no longer does (RDA-743): a region
  * described inside a mint that is not imported would be created with no record
- * pointing to it. A record no link named in the first place is a root of its own.
+ * pointing to it. A root of its own is a record no link named in the first place,
+ * and one the ops are written ON but do not emit: a fetched linked term, whose
+ * find_or_create is in the list that asked for it (RDA-931).
  */
 function orphansOf(
 	linkedBy: readonly RdfImportOp[],
@@ -91,9 +93,11 @@ function orphansOf(
 	dead: ReadonlySet<string>,
 ): string[] {
 	const inbound = inboundLinks(linkedBy);
-	const roots = keysOf(linkedBy).filter((key) => !inbound.has(key));
-	const now = reachedKeys(ops, [CALLER_KEY, ...roots], dead);
-	return keysOf(linkedBy).filter((key) => !now.has(key) && !dead.has(key));
+	const emitted = new Set(keysOf(linkedBy));
+	const unlinked = [...emitted].filter((key) => !inbound.has(key));
+	const outside = [...inbound.values()].flat().filter((key) => !emitted.has(key));
+	const now = reachedKeys(ops, [CALLER_KEY, ...unlinked, ...outside], dead);
+	return [...emitted].filter((key) => !now.has(key) && !dead.has(key));
 }
 
 /** The records the ops emit. */

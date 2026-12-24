@@ -31,7 +31,7 @@ The tool is **component-level**: it renders as an **Import RDF** button inline o
 1. **Make sure the record's IRI component holds a valid external IRI** for a vocabulary that has been described in the ontology.
 2. **Open the record in edit mode** and find the **Import RDF** button next to the IRI field.
 3. **Pick the IRI value** with the radio button (a component can hold several IRIs).
-4. **Choose a default language** for texts that arrive without a language tag.
+4. **Check the default language**: texts that arrive without a language tag are written in it. It starts at your current data language and lists the installation's data languages. The choice is for this import only; it does not change your own languages.
 5. **Click OK.** The tool fetches the resource, writes into the record and the records it links to, and shows what it did: the records it **created**, the fields it **wrote**, and what it **skipped** and why. The parsed RDF is under a collapsed *RDF* heading. The record refreshes so the new data shows.
 
 ## Tips and gotchas

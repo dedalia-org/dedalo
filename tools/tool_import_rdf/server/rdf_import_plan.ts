@@ -281,7 +281,7 @@ export interface RdfSkipOp extends RdfOpBase {
 
 export type RdfImportOp = RdfFindOrCreateOp | RdfSetOp | RdfLinkOp | RdfIntermediateOp | RdfSkipOp;
 
-/** The data languages: each with its ISO 639-1 code; `current` is the request's data lang. */
+/** The data languages: each with its ISO 639-1 code; `current` is the one an untagged text is written in. */
 export interface RdfPlanLangs {
 	readonly data: readonly { readonly code: string; readonly alpha2: string }[];
 	readonly current: string;
@@ -315,9 +315,10 @@ export const RDF_PLAN_MAX_DEPTH = 8;
  * PLAN_WEIGHT_BYTES of its text — a `set` op carries every literal (or IRI) of
  * its predicate, and a literal child under N intermediates repeats them N
  * times, so a count of ops alone would let a few ops hold the document many
- * times over. A record found by an identifier carries that identifier, and a
- * text only READ (a data_map source, the subject's IRI) counts too: a remote
- * document chooses how long its IRIs are (RDA-065, RDA-076).
+ * times over. A record found by an identifier carries that identifier in its
+ * key, and so does every op that names the record (RDA-934); a text only READ
+ * (a data_map source, the subject's IRI, a resource looked up) counts too: a
+ * remote document chooses how long its IRIs are (RDA-065, RDA-076).
  *
  * rdfPlanMaxWeight() — config key `DEDALO_RDF_PLAN_MAX_WEIGHT`. A
  * live Nomisma coin type plans tens of ops, its linked terms (≤ 32 fetched)
@@ -359,13 +360,25 @@ function itemTextLength(item: RdfPlanItem): number {
 	return value + (typeof item.iri === 'string' ? item.iri.length : 0);
 }
 
-/** An op's weight: 1, plus 1 per value item and 1 per PLAN_WEIGHT_BYTES of its text. */
+/**
+ * The record keys an op holds: the one it emits, the ones it names. A key carries
+ * the record's identifier, so N links to one record hold it N times — and a skip
+ * of each repeats it in the report (RDA-934).
+ */
+function keysHeld(op: RdfImportOp): string[] {
+	const own = op.op === 'find_or_create' || op.op === 'intermediate' ? [op.key] : [];
+	const target = op.op === 'find_or_create' ? [] : [refKey(op.target)];
+	return [...own, ...target, ...(op.op === 'link' ? [refKey(op.to)] : [])];
+}
+
+/**
+ * An op's weight: 1, plus 1 per value item, and 1 per PLAN_WEIGHT_BYTES of each
+ * text it holds: its values and the keys of its records.
+ */
 export function opWeight(op: RdfImportOp): number {
-	if (op.op === 'find_or_create' || op.op === 'intermediate') {
-		return 1 + textWeight(op.match_value.length);
-	}
-	if (op.op !== 'set') return 1;
 	let weight = 1;
+	for (const key of keysHeld(op)) weight += textWeight(key.length);
+	if (op.op !== 'set') return weight;
 	for (const item of op.value) weight += 1 + textWeight(itemTextLength(item));
 	return weight;
 }
@@ -542,15 +555,18 @@ async function rendersHtml(model: string): Promise<boolean> {
 	return getComponentModel(model)?.render === 'html';
 }
 
-/** The production languages: the installed data languages that have an ISO 639-1 code. */
-export async function engineRdfPlanLangs(): Promise<RdfPlanLangs> {
+/**
+ * The production languages: the installed data languages that have an ISO 639-1
+ * code, and the one untagged texts go to — `untagged`, else the request's.
+ */
+export async function engineRdfPlanLangs(untagged: string | null = null): Promise<RdfPlanLangs> {
 	const { installedDataLangs } = await import('../../../src/core/section/record/save_component.ts');
 	const { getAlpha2FromCode } = await import('../../../src/core/resolve/lang_names.ts');
 	const { currentDataLang } = await import('../../../src/core/resolve/request_lang.ts');
 	const data = installedDataLangs()
 		.map((code) => ({ code, alpha2: getAlpha2FromCode(code) }))
 		.filter((lang): lang is { code: string; alpha2: string } => lang.alpha2 !== null);
-	return { data, current: currentDataLang() };
+	return { data, current: untagged ?? currentDataLang() };
 }
 
 // ---------------------------------------------------------------------------
@@ -721,7 +737,7 @@ function charge(walk: Walk, weight: number): void {
 	walk.weight += weight;
 }
 
-/** The text of an IRI the walk only reads (no op carries it), charged before it is built. */
+/** The text of an IRI, charged before it is built: `text()` answers a new copy each time. */
 function readText(walk: Walk, node: RdfNode): string {
 	charge(walk, textWeight(node.length));
 	return node.text();
@@ -899,8 +915,7 @@ function intermediateFor(
 		skip(walk, node, frame, via.component, 'unsupported_iri_scheme');
 		return;
 	}
-	assertFits(walk, 1 + textWeight(via.resource.length));
-	const resource = via.resource.text();
+	const resource = readText(walk, via.resource);
 	const key = `intermediate|${refKey(frame.target)}|${via.component}|${resource}`;
 	if (walk.keys.has(key)) return;
 	walk.keys.add(key);
@@ -1149,12 +1164,10 @@ function iriOps(walk: Walk, leaf: Leaf, resources: readonly RdfNode[]): void {
 }
 
 function linkResource(walk: Walk, leaf: Leaf, node: RdfNode): void {
-	assertFits(walk, 1 + textWeight(node.length));
-	const resource = node.text();
+	const resource = readText(walk, node);
 	const value = mappedValue(walk, leaf, resource);
 	const component = leaf.slot.component_tipo;
 	if (value === null) {
-		charge(walk, textWeight(node.length));
 		skip(walk, leaf.node, leaf.frame, component, 'data_map_no_match');
 		return;
 	}

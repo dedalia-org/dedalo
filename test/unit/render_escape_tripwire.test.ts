@@ -1195,7 +1195,6 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_image_rotation/js/render_tool_image_rotation.js': 5,
 	'tools/tool_image_rotation/js/tool_image_rotation.js': 2,
 	'tools/tool_import_files/js/render_tool_import_files.js': 11,
-	'tools/tool_import_rdf/js/render_tool_import_rdf.js': 1,
 	'tools/tool_lang/js/render_tool_lang.js': 7,
 	'tools/tool_media_versions/js/render_tool_media_versions.js': 6,
 	'tools/tool_ontology/js/render_tool_ontology.js': 1,

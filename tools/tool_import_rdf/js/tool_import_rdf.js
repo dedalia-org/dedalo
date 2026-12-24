@@ -199,12 +199,14 @@ tool_import_rdf.prototype.build = async function(autoload=false) {
 * @param {Array<string>} ar_values - Array of IRI strings selected by the user
 *   (e.g. ["http://numismatics.org/ocre/id/ric.1(2).aug.1A"]). The server
 *   will fetch and parse the RDF graph rooted at each IRI.
+* @param {string} data_lang - The data language untagged texts are written in: the one the
+*   form shows (render_default_lang).
 * @param {Function} [on_settled] - receives the answer of an import whose own answer had been lost
 * @returns {Promise<Object>} Resolves with the server response object.
 *   On success: { result: true,  ... }
 *   On failure: { result: false, msg: string, ... }
 */
-tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values, on_settled=null) {
+tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values, data_lang, on_settled=null) {
 
 	const self = this
 
@@ -223,6 +225,7 @@ tool_import_rdf.prototype.get_rdf_data = async function(ontology_tipo, ar_values
 				// ar_tools_name.tool_import_rdf.external_ontology of this component
 				main_component_tipo	: self.main_element ? self.main_element.tipo : null,
 				ar_values		: ar_values,
+				data_lang		: data_lang,
 				// locator provides the server with the target section so it can write
 				// imported values into the correct record.
 				locator			: {

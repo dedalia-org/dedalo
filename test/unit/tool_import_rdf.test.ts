@@ -24,8 +24,12 @@ import { clearPacingForTests } from '../../src/core/harvest/pacing.ts';
 import { clearRobotsCache } from '../../src/core/harvest/robots.ts';
 import { currentJobSignal } from '../../src/core/media/job_scope.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { currentDataLang, isChoosableDataLang } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	installedDataLangs,
+	saveComponentData,
+} from '../../src/core/section/record/save_component.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type {
 	AddressLookup,
@@ -1206,6 +1210,50 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		});
 	}
 
+	test('an untagged text is written in the language the form names, not the session’s (RDA-916)', async () => {
+		const doc = coinDoc('coinU', []).replaceAll(/ xml:lang="[^"]*"/g, '');
+		const ontologyTipo = W_ROOT;
+		const importAs = async (untaggedLang: string | null) => {
+			const id = await wRecord();
+			const site = linkedDataSite({ [wIri('coinU')]: rdfAnswer(doc) });
+			track(
+				await importRdfBatch(
+					{
+						uris: [wIri('coinU')],
+						ontologyTipo,
+						untaggedLang,
+						caller: { section_tipo: SECTION, section_id: id },
+						principal: ROOT_PRINCIPAL,
+					},
+					site.deps,
+				),
+			);
+			return (await wItems(id, 'string', TITLE)).map((item) => item.lang);
+		};
+		const session = currentDataLang();
+		const other = installedDataLangs().find(
+			(lang) => lang !== session && isChoosableDataLang(lang),
+		) as string;
+		expect(other).toBeString();
+		expect(await importAs(other)).toEqual([other]);
+		expect(await importAs(null)).toEqual([session]);
+	});
+
+	test('a data_lang nobody may work in is refused before any fetch', async () => {
+		const id = await wRecord();
+		for (const data_lang of ['lg-nolan', 'lg-zzz', 7]) {
+			const refusal = await refusalOf(
+				handler({
+					ontology_tipo: W_ROOT,
+					ar_values: ['http://169.254.169.254/latest/meta-data'],
+					locator: { section_tipo: SECTION, section_id: id },
+					data_lang,
+				}),
+			);
+			expect(refusal.code, String(data_lang)).toBe('request.invalid_options');
+		}
+	});
+
 	test('an unsafe URI is reported per-value, never dereferenced, nothing written', async () => {
 		const id = await wRecord();
 		const res = await handler({
@@ -1743,6 +1791,29 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			[SELECT, reason, 'relation.insert_refused'],
 		]);
 		expect(await linkedIds(caller)).toEqual([report?.created[0]?.section_id as number]);
+	});
+
+	test('a FETCHED term’s refused op leaves its valid links alone (RDA-931)', async () => {
+		const caller = await wRecord();
+		const mint = `<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:skos="${SKOS}" xmlns:ex="${EX}">
+  <ex:Mint rdf:about="${wIri('mintR')}"><skos:prefLabel xml:lang="en">Mint mintR</skos:prefLabel><ex:bad rdf:resource="${wIri('farR')}"/><ex:sibling rdf:resource="${wIri('nearR')}"/></ex:Mint>
+</rdf:RDF>`;
+		const result = await run(
+			runBase(caller, {
+				[wIri('coinR')]: coinDoc('coinR', ['mintR']),
+				[wIri('mintR')]: mint,
+				[wIri('nearR')]: mintDoc('nearR'),
+			}),
+		);
+		expect(result.errors).toEqual([]);
+		const [report] = result.report;
+		expect(report?.created.map((c) => c.label)).toEqual([wIri('mintR'), wIri('nearR')]);
+		expect(report?.skipped.map((s) => [s.component_tipo, s.code])).toEqual([
+			[SELECT, 'relation.insert_refused'],
+		]);
+		const [mintId, nearId] = report?.created.map((c) => c.section_id) as [number, number];
+		expect(await linkedIds(mintId)).toEqual([nearId]);
 	});
 
 	test('a link the ontology maps OFF TARGET is skipped before any lookup or fetch; the rest of the IRI is written', async () => {
