@@ -90,8 +90,6 @@ export const new_layout = function(self, opts={}) {
 		uid					: gen_id(self, 'tpl'),
 		name				: opts.name || 'Untitled',
 		target_section_tipo	: target_section_tipo,
-		visibility			: 'user',
-		owner_user_id		: '' + page_globals.user_id,
 		units				: 'mm',
 		page_defaults		: {
 			size		: 'A4',
@@ -1582,8 +1580,8 @@ export const serialize_layout = function(self) {
 		uid					: l.uid || l.id || null,
 		name				: l.name,
 		target_section_tipo	: l.target_section_tipo,
-		visibility			: l.visibility || 'user',
-		owner_user_id		: l.owner_user_id || ('' + page_globals.user_id),
+		// who a template saved before dd654 belongs to (print_layout_presets.js)
+		...(l.owner_user_id ? { owner_user_id: l.owner_user_id } : {}),
 		units				: 'mm',
 		page_defaults		: l.page_defaults,
 		grid				: l.grid,

@@ -22,11 +22,11 @@ Concrete scenario: a numismatics catalogue. The editor opens *Cecas* record 2, p
 
 ## How it works (server + client)
 
-**Server.** `tools/tool_print/` ships **no `server/` package** — confirmed: there is no `tools/tool_print/server/` directory. All persistence rides the generic **core data API** (`dd_core_api.save`/`read` on sections `dd25`/`dd625`) — the same path `tool_export` presets use — so there is no bespoke tool endpoint, no bespoke table, and no PDF-generation server action on this engine.
+**Server.** `tools/tool_print/` ships **no `server/` package** — confirmed: there is no `tools/tool_print/server/` directory. All persistence rides the generic **core data API** (`dd_core_api.save`/`read` on section `dd25`) — the same path `tool_export` presets use — so there is no bespoke tool endpoint, no bespoke table, and no PDF-generation server action on this engine.
 
-**Storage (ontology).** Templates are records of section **`dd25`**, with the whole layout blob stored in a **`dd625` `component_json`**. The blob *itself* carries the template metadata (`name`, `target_section_tipo`, `owner_user_id`, `visibility`) — the tool does **not** rely on separate name/user/public components (only `dd625` is required to be a child of `dd25`). The server serves a non-admin only the `dd25` rows they created (or one whose `dd640` says public); the picker then filters the blobs by target section and `owner_user_id`. The tool has **no control to share a template**: it always writes `visibility: "user"` and never writes `dd640`, so a template is private to its author.
+**Storage (ontology).** Templates are records of section **`dd25`**, with the whole layout blob stored in a **`dd625` `component_json`**. The blob carries the template's `name` and `target_section_tipo`. Its owner is **`dd654`** (a locator to the user) and its Public flag is **`dd640`** (`dd64/1` = shared), the same two components the server judges every preset section by: read = owner, creator or public; write = owner or creator. The toolbar's **Public** control is written by Save (`save_layout_public`); an absent `dd640` is private, and *Save as…* makes a private copy. The picker (`query_layouts`) lists what the server lets the user read, asks `dd640` as a filter for the public ones, and, for a global admin, who may read every row, keeps only their own and the public ones. Saving a template therefore needs write permission on `dd25`, `dd625` and `dd654`, and on `dd640` to share it; a refused field rolls the new record back. A template saved before `dd654` was written names its author in the blob (`owner_user_id`) and stays private.
 
-**Caller context (`js/tool_print.js`).** `init()` captures the calling section's `source` / `sqo` / `target_section_tipo` / `mode` and a `preview_section_id` (the record to fill boxes with). `get_record_ids()` resolves what to print: the single edit record, or the records matching the list filter SQO (respecting limit/offset).
+**Caller context (`js/tool_print.js`).** `init()` captures the calling section's `source` / `sqo` / `target_section_tipo` / `mode` and a `preview_section_id` (the record to fill boxes with). `get_record_ids()` resolves what to print: the single edit record, the records selected in the list, or else the records matching the list filter SQO from the first one: the list's own limit and offset are not used. One run prints at most 100 records (`PRINT_MAX`); above that it refuses and asks for a narrower filter.
 
 **The layout engine (`js/flow_engine.js`).** One engine serves both the on-screen editor *and* print. `layout_flow(self, ctx)` lays the `flow.rows[]` into a content column and **paginates**, generating `.print_page` nodes:
 
@@ -43,7 +43,7 @@ Concrete scenario: a numismatics catalogue. The editor opens *Cecas* record 2, p
 ```jsonc
 {
   schema_version: 2, kind: "tool_print_layout", uid, name,
-  target_section_tipo, visibility: "user"|"public", owner_user_id, units: "mm",
+  target_section_tipo, units: "mm",
   page_defaults: { size, width_mm, height_mm, orientation, margins_mm },
   style_defaults: { font_family, font_size_pt, align, valign, text_color, border_show, border_color },
   flow: {
@@ -77,7 +77,7 @@ There is no server-side PDF-generation action on this engine — printing happen
 
 ## Usage notes & limitations
 
-- **Per-section template:** the design applies to every record of the `target_section_tipo`; the current record's data fills it at print time. Templates are private to their author.
+- **Per-section template:** the design applies to every record of the `target_section_tipo`; the current record's data fills it at print time. A template is private to its author until they mark it Public.
 - **Full text:** `component_text_area` is truncated to ~220 chars in list mode, so text areas render in **edit mode** for the full value (and split across pages for long transcriptions).
 - **Cell colors are paper colors:** the page is white, so component values and editor chrome on the page use fixed/inherited colors, never theme tokens (which would turn light-gray on the white page in dark mode).
 - **Not migrated:** schema_version 2 is the document-flow model; older test blobs are not migrated.

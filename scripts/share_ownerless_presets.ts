@@ -23,6 +23,12 @@
  *     and whose dd640 (public) is not already yes (dd64/1)
  *   → set dd640 = yes (one locator to dd64/1).
  *
+ * NOT ownerless: a print template (dd25) saved before the Print tool wrote dd654.
+ * Its owner is named INSIDE its layout blob (dd625 `owner_user_id`), and the tool
+ * offered it to nobody else (`visibility` other than 'public'): it is PRIVATE and
+ * is never shared here (owner ruling on RDA-1337). Its author shares it with the
+ * tool's own Public control.
+ *
  * An ownerless row whose dd640 says NO is set to yes too: before the rule that
  * flag hid nothing (every row was readable), so yes is what the row WAS. The
  * dry-run lists those rows apart, so an operator sees them before --apply.
@@ -103,6 +109,18 @@ export function holdsPublicYes(flag: unknown): boolean {
 	return flag.some((locator) => isYesLocator(locator));
 }
 
+/** dd625 — the configuration blob of a preset (component_json, `misc` column). */
+const PRESET_BLOB_COMPONENT = 'dd625';
+
+/** Does a dd625 value hold a print layout that names its owner and was never shared? */
+function isPrivateTemplate(blob: unknown): boolean {
+	if (!Array.isArray(blob)) return false;
+	return blob.some((entry) => {
+		const layout = (entry?.value ?? {}) as Record<string, unknown>;
+		return Boolean(layout.owner_user_id) && layout.visibility !== 'public';
+	});
+}
+
 function isYesLocator(locator: unknown): boolean {
 	if (typeof locator !== 'object' || locator === null) return false;
 	const { section_tipo: sectionTipo, section_id: sectionId } = locator as Record<string, unknown>;
@@ -117,6 +135,11 @@ function publicFlagOf(flag: unknown): ShareCandidate['publicFlag'] {
 		return sectionTipo === YES_NO_SECTION;
 	});
 	return noOnly ? 'no' : 'other';
+}
+
+/** THE RULE for one row, asked by the scan and again under the row lock. */
+function isShareable(row: { owner: unknown; flag: unknown; blob: unknown }): boolean {
+	return isOwnerless(row.owner) && !holdsPublicYes(row.flag) && !isPrivateTemplate(row.blob);
 }
 
 /**
@@ -138,12 +161,12 @@ export async function planOwnerlessShares(): Promise<ShareCandidate[]> {
 		const table = await getMatrixTableFromTipo(sectionTipo);
 		if (table === null) continue;
 		const rows = (await sql.unsafe(
-			`SELECT section_id, relation->$2 AS owner, relation->$3 AS flag
+			`SELECT section_id, relation->$2 AS owner, relation->$3 AS flag, misc->$4 AS blob
 			   FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id`,
-			[sectionTipo, PRESET_OWNER_COMPONENT, PRESET_PUBLIC_COMPONENT],
-		)) as { section_id: number; owner: unknown; flag: unknown }[];
+			[sectionTipo, PRESET_OWNER_COMPONENT, PRESET_PUBLIC_COMPONENT, PRESET_BLOB_COMPONENT],
+		)) as { section_id: number; owner: unknown; flag: unknown; blob: unknown }[];
 		for (const row of rows) {
-			if (!isOwnerless(row.owner) || holdsPublicYes(row.flag)) continue;
+			if (!isShareable(row)) continue;
 			plan.push({
 				sectionTipo,
 				table,
@@ -190,22 +213,13 @@ async function shareOne(
 	save: SaveFn,
 ): Promise<ShareOutcome> {
 	const { table, sectionTipo, sectionId } = candidate;
-	const owner = await readMatrixKeyForUpdate(
-		table,
-		sectionTipo,
-		sectionId,
-		'relation',
-		PRESET_OWNER_COMPONENT,
-	);
+	const locked = (column: 'relation' | 'misc', key: string) =>
+		readMatrixKeyForUpdate(table, sectionTipo, sectionId, column, key);
+	const owner = await locked('relation', PRESET_OWNER_COMPONENT);
 	if (owner === null) return 'gone';
-	const flag = await readMatrixKeyForUpdate(
-		table,
-		sectionTipo,
-		sectionId,
-		'relation',
-		PRESET_PUBLIC_COMPONENT,
-	);
-	if (!isOwnerless(owner) || holdsPublicYes(flag)) return 'changed';
+	const flag = await locked('relation', PRESET_PUBLIC_COMPONENT);
+	const blob = await locked('misc', PRESET_BLOB_COMPONENT);
+	if (!isShareable({ owner, flag, blob })) return 'changed';
 	const outcome = await save({
 		componentTipo: PRESET_PUBLIC_COMPONENT,
 		sectionTipo,

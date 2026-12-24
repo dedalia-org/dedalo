@@ -82,3 +82,13 @@ preset it was loaded from — is IGNORED, owned or ownerless. Gate: `search_pres
 CLASS leg "dd655 (in the census) is owner-only" (an owned and an ownerless dd655 row with dd640 = yes
 are out of a stranger's list and read scope; the owner lists theirs). Mutant (public arm on dd655)
 red there and in the dd623 leg.
+
+### Addendum (3) 2026-12-24 (owner ruling, RDA-1337) — print templates carry an owner and a Public flag
+
+tool_print now saves a dd25 template with dd654 (its author) and, when the Public control is marked,
+dd640 (dd64/1); its picker asks dd640 as a filter. Before, both facts lived only in the dd625 blob
+(`owner_user_id`, `visibility`), which the server does not read, so no template could be shared. A
+dd25 row whose blob names an owner and was never `visibility: "public"` is PRIVATE, not ownerless:
+`scripts/share_ownerless_presets.ts` neither plans nor shares it. Gates: `search_preset_ownership_native`
+("print templates": the tool's own save and picker code as two plain users and an admin) and
+`share_ownerless_presets_native` (the private and the truly ownerless dd25 rows).

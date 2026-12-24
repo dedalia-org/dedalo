@@ -332,7 +332,8 @@ tool_print.prototype.get_section_id = function() {
 *
 * @param {Object} [options={}] - Optional overrides.
 *   @param {number} [options.limit] - Maximum number of records to fetch in list
-*     mode (defaults to sqo.limit ?? 50).
+*     mode (defaults to one more than the cap of a run, which refuses it). The
+*     list's own limit and offset are not used.
 * A read the server refused, or that never arrived, REJECTS with its ApiError: the
 * page the list happens to have loaded is not the answer, and a report printed from it
 * would miss records without saying so.
@@ -387,7 +388,6 @@ tool_print.prototype.get_record_ids = async function(options={}) {
 				throw api_response.error
 			}
 			const read_data		= response_data(api_response)
-			self._last_record_total = read_data?.total ?? read_data?.pagination?.total ?? null
 			// an empty answer IS the answer: nothing matches any more (RDA-711)
 			return extract_section_ids(read_data).slice(0, want)
 		}

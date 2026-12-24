@@ -22,7 +22,7 @@ When *not* to use it:
 
 ## Where to find it
 
-Print is a **section toolbar** button, next to Export. It opens a full-page **document editor**. In **edit** mode it fills the template with the record you are editing; in **list** mode it prints the records matching your current filter, respecting the list's limit and offset.
+Print is a **section toolbar** button, next to Export. It opens a full-page **document editor**. In **edit** mode it fills the template with the record you are editing; in **list** mode it prints the records you have selected, or else every record of your current filter, from the first one, whatever page the list shows. One run prints at most 100 records: with more, Print says so and prints nothing, and you narrow the filter.
 
 ## Using it, step by step
 
@@ -40,13 +40,17 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
 
 | Control | What it does |
 | --- | --- |
-| Template picker + name | Load, name, save, save-as or delete a template. A template is private: only the user who made it finds it in the list. |
+| Template picker + name | Load, name, save, save-as or delete a template. The list shows your own templates and the public ones. |
+| Public | Shares the template with every user who opens Print on the section. Press Save to apply it. Only the author, or a global administrator, can change, unshare or delete a shared template; anyone else can save a copy of it. A copy is always private until you share it. |
 | Page defaults | Page size (A4 / A3 / Letter), orientation and margins. |
 | Cell width | The fraction of the content column a cell occupies within its row. |
 | Row gap / spacer | Vertical space after a row, or a dedicated whitespace row. |
 | Style | Font family and size, alignment, text colour and border for the selected row or cell. |
 | Show label / show table header | Whether a component's label, or a table's header row, is printed. |
 | Column manager | For a table cell: reorder columns, set widths, rename or hide headers. |
+
+!!! note "Permissions"
+    To save a template, your profile needs write permission on the layout templates section (`dd25`) and on its fields for the layout (`dd625`) and the owner (`dd654`). To share it, it also needs write permission on **Public** (`dd640`). Without them, Save answers with an error and nothing is stored.
 
 ## Tips and gotchas
 

@@ -82,6 +82,7 @@
 		load_layout,
 		create_new_layout,
 		save_layout,
+		save_layout_public,
 		delete_layout
 	} from './print_layout_presets.js'
 
@@ -471,6 +472,21 @@ const render_toolbar = async function(self, container) {
 			self.mark_dirty?.()
 		})
 		self.name_input = name_input
+		// Public: share the template with every user; written by Save (dd640)
+		const public_label = ui.create_dom_element({
+			element_type	: 'label',
+			class_name		: 'toolbar_check template_public',
+			parent			: picker_wrap
+		})
+		ui.create_dom_element({ element_type : 'span', text_content : L('public_template','Public'), parent : public_label })
+		const public_check = ui.create_dom_element({
+			element_type	: 'input',
+			class_name		: 'template_public_check',
+			parent			: public_label
+		})
+		public_check.type = 'checkbox'
+		public_check.addEventListener('change', () => self.mark_dirty?.())
+		self.public_check = public_check
 
 	// actions group
 		const actions = ui.create_dom_element({
@@ -1316,9 +1332,54 @@ const do_new = function(self) {
 	self.dirty = false
 	if (self.template_picker) self.template_picker.value = ''
 	if (self.name_input) self.name_input.value = ''
+	sync_public_check(self)
 	render_canvas(self, self.canvas_container)
 	sync_inspector(self, null)
 }//end do_new
+
+
+
+/**
+* IS_STORED_PUBLIC
+* Is the loaded template shared, as the last picker read said? A new one is not.
+* @param {Object} self - tool_print instance
+* @returns {boolean}
+*/
+const is_stored_public = function(self) {
+	return self.template_list?.find(el => ('' + el.section_id)===('' + self.current_template_id))?.is_public===true
+}//end is_stored_public
+
+
+
+/**
+* SYNC_PUBLIC_CHECK
+* Shows on the Public control what the loaded template stores.
+* @param {Object} self - tool_print instance
+*/
+const sync_public_check = function(self) {
+	if (self.public_check) self.public_check.checked = is_stored_public(self)
+}//end sync_public_check
+
+
+
+/**
+* SAVE_LOADED_TEMPLATE
+* Writes the loaded template's layout and, when the Public control was changed,
+* its Public flag. Nothing is shared or unshared when the layout is refused.
+* @param {Object} self - tool_print instance
+* @returns {Promise<boolean>} true when every write was accepted
+*/
+const save_loaded_template = async function(self) {
+
+	const section_id	= self.current_template_id
+	const is_public		= self.public_check?.checked===true
+	const saved			= (res) => !!(res && !request_failed(res))
+
+	if (!saved(await save_layout({ section_id, layout: serialize_layout(self) }))) return false
+
+	return is_public===is_stored_public(self)
+		|| saved(await save_layout_public({ section_id, is_public }))
+}//end save_loaded_template
 
 
 
@@ -1336,22 +1397,27 @@ const do_new = function(self) {
 * @param {Object} self - tool_print instance
 * @returns {Promise<void>}
 */
-const do_save = async function(self) {
+export const do_save = async function(self) {
 
 	// name comes from the inline field (no blocking native prompt)
 	self.layout.name = (self.name_input && self.name_input.value.trim()) || self.layout.name || 'Untitled'
 
 	let ok = false
 	if (self.current_template_id) {
-		const res = await save_layout({ section_id: self.current_template_id, layout: serialize_layout(self) })
-		ok = !!(res && !request_failed(res))
+		ok = await save_loaded_template(self)
+		if (ok) await refresh_template_picker(self) // its name and its Public flag, as stored
 	} else {
-		const new_id = await create_new_layout({ self, name: self.layout.name, layout: serialize_layout(self) })
+		const new_id = await create_new_layout({
+			self,
+			name		: self.layout.name,
+			layout		: serialize_layout(self),
+			is_public	: self.public_check?.checked===true
+		})
 		// the earlier attempt's record (RCY-288): the page notice says so — no
 		// '✕ Error' beside it, and the layout stays unsaved (dirty)
 		if (create_feedback(new_id) === 'none') return
 		if (new_id) {
-			self.current_template_id = new_id
+			adopt_template(self, new_id)
 			await refresh_template_picker(self)
 			if (self.template_picker) self.template_picker.value = '' + new_id
 			ok = true
@@ -1376,6 +1442,9 @@ const do_save = async function(self) {
 * After the new record is created, self.current_template_id is updated and the
 * template picker is refreshed and pointed to the new entry.
 *
+* The copy is private, whatever the original was: it is this user's own, and
+* they share it, if they want to, with the Public control and Save.
+*
 * (!) Does NOT ask for confirmation — it always creates a new record. If the
 * user saves a fork they did not intend, they can Delete it immediately.
 * @param {Object} self - tool_print instance
@@ -1396,12 +1465,26 @@ const do_save_as = async function(self) {
 		if (feedback === 'error') flash_saved(self, true)
 		return
 	}
-	self.current_template_id = new_id
+	adopt_template(self, new_id)
 	self.dirty = false
 	await refresh_template_picker(self)
 	if (self.template_picker) self.template_picker.value = '' + new_id
 	flash_saved(self)
 }//end do_save_as
+
+
+
+/**
+* ADOPT_TEMPLATE
+* The editor now edits the record it just created. The layout names no owner of an
+* older template any more: the record's own owner (dd654) is this user.
+* @param {Object} self - tool_print instance
+* @param {string|number} new_id
+*/
+const adopt_template = function(self, new_id) {
+	self.current_template_id = new_id
+	delete self.layout.owner_user_id
+}//end adopt_template
 
 
 
@@ -1467,6 +1550,7 @@ const do_delete = async function(self) {
 		self.layout = new_layout(self)
 		self.dirty = false
 		await refresh_template_picker(self)
+		sync_public_check(self)
 		render_canvas(self, self.canvas_container)
 		sync_inspector(self, null)
 	}
@@ -1526,6 +1610,7 @@ const load_template = async function(self, section_id) {
 		refresh_all_box_content(self)
 
 	if (self.template_picker) self.template_picker.value = '' + section_id
+	sync_public_check(self)
 }//end load_template
 
 
@@ -1620,8 +1705,12 @@ const refresh_template_picker = async function(self) {
 		})
 	}
 
+	self.template_list = list
 	self.default_template_id = list.length ? list[0].section_id : null
-	if (self.current_template_id) picker.value = '' + self.current_template_id
+	if (self.current_template_id) {
+		picker.value = '' + self.current_template_id
+		sync_public_check(self)
+	}
 }//end refresh_template_picker
 
 
@@ -1727,10 +1816,10 @@ export const do_print = async function(self) {
 	// bound the batch: above the cap, refuse and ask the user to narrow the filter
 	// (the browser path can't safely render hundreds; server-side batch is Phase 2)
 		if (ids.length > PRINT_MAX) {
-			const total = self._last_record_total || ids.length
+			// a read stops at the cap, so how many match is not known here (RDA-1290)
 			window.alert(
-				(get_label.tool_print_too_many || 'This filter matches {n} records. Printing is limited to {max} at a time — narrow the filter and try again.')
-					.replace('{n}', total).replace('{max}', PRINT_MAX)
+				(self.get_tool_label?.('too_many_records') || 'There are more than {max} records to print, the most for one run. Narrow the filter and try again.')
+					.replace('{max}', PRINT_MAX)
 			)
 			return
 		}

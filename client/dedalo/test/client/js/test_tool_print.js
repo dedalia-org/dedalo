@@ -421,8 +421,8 @@ describe('TOOL_PRINT create_new_layout: an EARLIER creation is never written int
 		}
 		try {
 			assert.strictEqual(await create_new_layout({ self: fake_self, name: 'rcy288 fresh', layout: {} }), 876543)
-			assert.lengthOf(writes, 1, 'the layout blob is saved')
-			assert.include(JSON.stringify(writes[0]), '876543', 'into its own record')
+			assert.sameMembers(writes.map(w => w.source.tipo), ['dd625', 'dd654'], 'the layout blob and its owner are saved; an absent dd640 is private')
+			for (const write of writes) assert.include(JSON.stringify(write), '876543', 'into its own record')
 		} finally {
 			window.fetch = original_fetch
 			clear_create_holds()

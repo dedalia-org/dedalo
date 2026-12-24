@@ -257,6 +257,9 @@ bun scripts/share_ownerless_presets.ts --user <your global admin dd128 user id> 
 - **A preset with no owner that says "not public" is marked public too.** Before this release
   that flag hid nothing. The dry-run lists those presets apart (`dd640 holds no:
   overridden`), so you can see them first.
+- **A private print template is never shared.** The Print tool used to name a template's author
+  only inside the template, with its owner (`dd654`) empty. Such a template is not listed: its
+  author shares it with the **Public** control of the Print tool.
 - **The editing presets (`dd655`) are never touched.** Each one is a user's working copy of a
   search, and it stays private to that user.
 - **It is idempotent.** A preset that gained an owner or became public since the dry-run is

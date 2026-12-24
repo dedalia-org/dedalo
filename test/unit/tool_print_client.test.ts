@@ -258,3 +258,23 @@ describe('free text (RDA-1339)', () => {
 		expect((await render(block)).textContent).toBe('Report & notes');
 	});
 });
+
+describe('above the cap of one run (RDA-1290)', () => {
+	test('Print prints nothing and says "more than the cap", not a count it cannot know', async () => {
+		const { do_print } = await served.load('tools/tool_print/js/render_tool_print.js');
+		let laidOut = false;
+		await do_print({
+			caller: { mode: 'list' },
+			// the read stops one past the cap, however many records match
+			get_record_ids: async () => Array.from({ length: 101 }, (_, i) => i + 1),
+			get canvas_container() {
+				laidOut = true;
+				return new FakeNode();
+			},
+		});
+		expect(alerts.length).toBe(1);
+		expect(alerts[0]).toContain('more than 100 records');
+		expect(alerts[0]).not.toContain('101');
+		expect(laidOut).toBe(false);
+	});
+});

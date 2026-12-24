@@ -136,7 +136,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "1.0.1"
+        "value": "1.0.2"
       }
     ],
     "dd1328": [
@@ -303,6 +303,26 @@
           { "lang": "lg-ita", "name": "template_name",    "value": "Nome del modello" },
           { "lang": "lg-ell", "name": "template_name",    "value": "Όνομα προτύπου" },
           { "lang": "lg-nep", "name": "template_name",    "value": "टेम्प्लेटको नाम" },
+          { "lang": "lg-eng", "name": "public_template",  "value": "Public" },
+          { "lang": "lg-spa", "name": "public_template",  "value": "Pública" },
+          { "lang": "lg-cat", "name": "public_template",  "value": "Pública" },
+          { "lang": "lg-eus", "name": "public_template",  "value": "Publikoa" },
+          { "lang": "lg-fra", "name": "public_template",  "value": "Public" },
+          { "lang": "lg-por", "name": "public_template",  "value": "Público" },
+          { "lang": "lg-deu", "name": "public_template",  "value": "Öffentlich" },
+          { "lang": "lg-ita", "name": "public_template",  "value": "Pubblico" },
+          { "lang": "lg-ell", "name": "public_template",  "value": "Δημόσιο" },
+          { "lang": "lg-nep", "name": "public_template",  "value": "सार्वजनिक" },
+          { "lang": "lg-eng", "name": "too_many_records", "value": "There are more than {max} records to print, the most for one run. Narrow the filter and try again." },
+          { "lang": "lg-spa", "name": "too_many_records", "value": "Hay más de {max} registros que imprimir, el máximo por impresión. Acote el filtro e inténtelo de nuevo." },
+          { "lang": "lg-cat", "name": "too_many_records", "value": "Hi ha més de {max} registres per imprimir, el màxim per impressió. Acoteu el filtre i torneu-ho a provar." },
+          { "lang": "lg-eus", "name": "too_many_records", "value": "{max} erregistro baino gehiago daude inprimatzeko, inprimaketa bakoitzeko gehienekoa. Mugatu iragazkia eta saiatu berriro." },
+          { "lang": "lg-fra", "name": "too_many_records", "value": "Il y a plus de {max} fiches à imprimer, le maximum par impression. Affinez le filtre et réessayez." },
+          { "lang": "lg-por", "name": "too_many_records", "value": "Há mais de {max} registos para imprimir, o máximo por impressão. Restrinja o filtro e tente novamente." },
+          { "lang": "lg-deu", "name": "too_many_records", "value": "Es sind mehr als {max} Datensätze zu drucken, das Maximum pro Druckvorgang. Grenzen Sie den Filter ein und versuchen Sie es erneut." },
+          { "lang": "lg-ita", "name": "too_many_records", "value": "Ci sono più di {max} record da stampare, il massimo per stampa. Restringi il filtro e riprova." },
+          { "lang": "lg-ell", "name": "too_many_records", "value": "Υπάρχουν περισσότερες από {max} εγγραφές για εκτύπωση, το μέγιστο ανά εκτύπωση. Περιορίστε το φίλτρο και δοκιμάστε ξανά." },
+          { "lang": "lg-nep", "name": "too_many_records", "value": "छाप्नका लागि {max} भन्दा बढी अभिलेखहरू छन्, जुन एक पटकको अधिकतम हो। फिल्टर साँघुरो बनाएर फेरि प्रयास गर्नुहोस्।" },
           { "lang": "lg-eng", "name": "actions",          "value": "Actions" },
           { "lang": "lg-spa", "name": "actions",          "value": "Acciones" },
           { "lang": "lg-cat", "name": "actions",          "value": "Accions" },

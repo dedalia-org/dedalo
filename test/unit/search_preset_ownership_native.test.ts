@@ -43,6 +43,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
@@ -65,6 +66,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { DB_READY } from '../helpers/db_ready.ts';
 import { scopeBindingSlot } from '../helpers/scope_binding_fixture.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
+import { FakeNode, fakeElement, serveToolClient } from '../helpers/served_tool_client.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -655,4 +657,200 @@ describe.if(DB_READY)('export presets (dd1781): the Default preset of one sectio
 		);
 		expect((await defaultOf(slot, 'zzspo2'))?.section_id).toBe(shared);
 	});
+});
+
+/**
+ * RDA-1337: a print template is shared by its Public control, as an export preset is. The
+ * Print tool's own save and picker code runs here against the real doors, as two plain users.
+ */
+describe.if(DB_READY)('print templates (dd25): shared by the Public control', () => {
+	const TEMPLATES = 'dd25';
+	const author = scopeBindingSlot();
+	const reader = scopeBindingSlot();
+	const created = new Set<number>();
+	let user: Principal;
+
+	/** One request as the page sends it: JSON both ways, a refusal as the client's ApiError. */
+	const ask = async (
+		body: Record<string, unknown>,
+	): Promise<{ data?: unknown; error?: unknown }> => {
+		const rqo = JSON.parse(JSON.stringify({ dd_api: 'dd_core_api', prevent_lock: true, ...body }));
+		const { status, body: answer } = await dispatchRqo(rqo, contextOf(user));
+		if (status < 400) return answer as { data?: unknown };
+		const { normalize_api_error } = await served.load('core/common/js/api_error.js');
+		return { error: normalize_api_error({ status, headers: new Headers() }, answer) };
+	};
+	const save = (sectionId: unknown, tipo: string, changedData: unknown) =>
+		ask({
+			action: 'save',
+			source: {
+				tipo,
+				section_tipo: TEMPLATES,
+				section_id: sectionId,
+				lang: 'lg-nolan',
+				type: 'component',
+			},
+			data: { changed_data: changedData },
+		});
+	/** The page around the tool: its section instance reads, its record assembly saves. */
+	const served = serveToolClient(
+		['tool_print'],
+		{
+			data_manager: { request: ({ body }: { body: Record<string, unknown> }) => ask(body) },
+			request_once: async (_key: string, { body }: { body: Record<string, unknown> }) => {
+				const answer = await ask(body);
+				if (Number(answer.data) > 0) created.add(Number(answer.data));
+				return answer;
+			},
+			is_earlier_creation: () => false,
+			assemble_record: async ({
+				section_id,
+				fields,
+			}: {
+				section_id: number;
+				fields: { tipo: string; changed_data: unknown }[];
+			}) => {
+				for (const field of fields) {
+					const answer = await save(section_id, field.tipo, field.changed_data);
+					if (answer.error) return answer;
+				}
+				return { data: section_id };
+			},
+			get_instance: async ({
+				request_config: [config],
+			}: {
+				request_config: { sqo: Record<string, unknown>; show: unknown }[];
+			}) => {
+				const section: { datum?: unknown; build: () => Promise<void>; destroy: () => void } = {
+					build: async () => {
+						const answer = await ask({
+							action: 'read',
+							source: {
+								typo: 'source',
+								type: 'section',
+								action: 'search',
+								model: 'section',
+								tipo: TEMPLATES,
+								section_tipo: TEMPLATES,
+								mode: 'list',
+								lang: 'lg-nolan',
+							},
+							sqo: { ...config?.sqo, section_tipo: [TEMPLATES] },
+							show: config?.show,
+						});
+						expect(answer.error).toBeUndefined();
+						section.datum = answer.data;
+					},
+					destroy: () => {},
+				};
+				return section;
+			},
+			ui: { create_dom_element: fakeElement },
+		},
+		['core/common/js/api_error.js'],
+	);
+	const page = globalThis as Record<string, unknown>;
+	const before = ['page_globals', 'get_label', 'SHOW_DEBUG'].map((k) => [k, page[k]] as const);
+	const as = (principal: Principal) => {
+		user = principal;
+		page.page_globals = {
+			user_id: principal.userId,
+			is_global_admin: principal.isGlobalAdmin,
+			dedalo_data_nolan: 'lg-nolan',
+		};
+	};
+	/** What the Print picker of `principal` says of one template: absent, private or public. */
+	const picked = async (principal: Principal, sectionId: number) => {
+		as(principal);
+		const presets = await served.load('tools/tool_print/js/print_layout_presets.js');
+		const list = (await presets.query_layouts({ target_section_tipo: 'test3' })) as {
+			section_id: string;
+			name: string;
+			is_public: boolean;
+		}[];
+		const found = list.find((el) => Number(el.section_id) === sectionId);
+		return found === undefined
+			? 'absent'
+			: `${found.name}: ${found.is_public ? 'public' : 'private'}`;
+	};
+	/** Press Save in the editor of `principal`, with the Public control as given. */
+	const pressSave = async (
+		principal: Principal,
+		editor: Record<string, unknown>,
+		shared: boolean,
+	) => {
+		as(principal);
+		const { do_save } = await served.load('tools/tool_print/js/render_tool_print.js');
+		(editor.public_check as { checked: boolean }).checked = shared;
+		editor.dirty = true;
+		await do_save(editor);
+		return editor.dirty === false;
+	};
+
+	beforeAll(async () => {
+		Object.assign(page, { get_label: {}, SHOW_DEBUG: false });
+		const grants = [TEMPLATES, 'dd625', PRESET_OWNER_COMPONENT, PRESET_PUBLIC_COMPONENT].map(
+			(tipo) => [TEMPLATES, tipo] as const,
+		);
+		await author.install(grants);
+		await reader.install(grants);
+	});
+	afterAll(async () => {
+		for (const [key, value] of before) page[key] = value;
+		rmSync(served.root, { recursive: true, force: true });
+		try {
+			for (const id of created) {
+				for (const table of [TABLE, 'matrix_time_machine']) {
+					await sql.unsafe(`DELETE FROM ${table} WHERE section_tipo = $1 AND section_id = $2`, [
+						TEMPLATES,
+						id,
+					]);
+				}
+			}
+		} finally {
+			await author.release();
+			await reader.release();
+		}
+	});
+
+	test('private until its author shares it; then everybody picks it, and only the author changes it', async () => {
+		const mine = await resolvePrincipal(author.userA);
+		const other = await resolvePrincipal(reader.userA);
+		const admin = await resolvePrincipal(-1);
+		const editor = {
+			target_section_tipo: 'test3',
+			layout: { name: 'Card', flow: { rows: [] } },
+			name_input: { value: 'Card' },
+			template_picker: new FakeNode(),
+			public_check: { checked: false },
+			current_template_id: null as number | null,
+		};
+		expect(await pressSave(mine, editor, false)).toBe(true);
+		const id = Number(editor.current_template_id);
+		expect(id).toBeGreaterThan(0);
+		expect([await picked(mine, id), await picked(other, id), await picked(admin, id)]).toEqual([
+			'Card: private',
+			'absent',
+			'absent',
+		]);
+		const [row] = (await sql.unsafe(
+			`SELECT relation, misc FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
+			[TEMPLATES, id],
+		)) as { relation: Record<string, Record<string, unknown>[]>; misc: Record<string, unknown> }[];
+		expect(row?.relation[PRESET_OWNER_COMPONENT]).toEqual([
+			expect.objectContaining({ section_tipo: USERS_SECTION, section_id: mine.userId }),
+		]);
+		expect(JSON.stringify(row?.misc)).not.toMatch(/visibility|owner_user_id/);
+
+		expect(await pressSave(mine, editor, true)).toBe(true);
+		expect([await picked(other, id), await picked(admin, id)]).toEqual([
+			'Card: public',
+			'Card: public',
+		]);
+		// shared to READ: another user's Save on it is refused, and says so
+		expect(await pressSave(other, { ...editor, button_save: undefined }, true)).toBe(false);
+
+		expect(await pressSave(mine, editor, false)).toBe(true);
+		expect([await picked(mine, id), await picked(other, id)]).toEqual(['Card: private', 'absent']);
+	}, 60_000);
 });
