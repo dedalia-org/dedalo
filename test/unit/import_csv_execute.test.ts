@@ -68,6 +68,8 @@ const CELL_BEFORE_ID = 914240; // the in-cell id-range gate: the row before the 
 const CELL_OFFENDER_ID = 914241; // …the row whose portal + iri cells carry an id above int4
 const CELL_AFTER_ID = 914242; // …and the row after it
 const FOREIGN_MAIN_ID = 914250; // RCZ-131: a replace envelope whose frames name ANOTHER main
+const PREFLIGHT_FREE_ID = 914260; // the preflight gate: an id no test creates
+const PREFLIGHT_STORED_ID = 914261; // …and a record it must leave as it is
 const IRI = 'test140';
 /** A component_portal of test3 (→ test3): an APPEND main distinct from TEXT. */
 const PORTAL = 'test80';
@@ -104,6 +106,8 @@ const scratchIds = (): number[] => [
 	CELL_OFFENDER_ID,
 	CELL_AFTER_ID,
 	FOREIGN_MAIN_ID,
+	PREFLIGHT_FREE_ID,
+	PREFLIGHT_STORED_ID,
 ];
 
 beforeAll(async () => {
@@ -646,79 +650,83 @@ describe('a bare section_id into component_select_lang imports (D20)', () => {
 });
 
 describe('validate_import (preflight) — catches the map BEFORE anything is written', () => {
-	test('a column mapped outside the section is reported, and nothing is imported', async () => {
-		writeFileSync(resolve(dir, CSV), `section_id;ontology5\n${ID};not my component\n`);
+	/** Run the tool's real validate_import over `csv`; the one file's report. */
+	async function preflight(
+		csv: string,
+		columnsMap: Record<string, unknown>[],
+	): Promise<Record<string, unknown>> {
+		writeFileSync(resolve(dir, CSV), csv);
 		const loaded = await getLoadedTool('tool_import_dedalo_csv');
 		const res = await mustGet(loaded!.module.apiActions.validate_import, 'validate_import').handler(
 			{
 				principal: await resolvePrincipal(-1),
 				userId: USER,
 				background: false,
-				options: {
-					files: [
-						{
-							file: CSV,
-							section_tipo: SECTION,
-							// ontology5 is a real component tipo — of a DIFFERENT section.
-							ar_columns_map: [
-								KEY_COLUMN,
-								{
-									tipo: 'ontology5',
-									model: 'component_input_text',
-									checked: true,
-									map_to: 'ontology5',
-								},
-							],
-						},
-					],
-				},
+				options: { files: [{ file: CSV, section_tipo: SECTION, ar_columns_map: columnsMap }] },
 			},
 		);
-		const file = (res.data as { files: Record<string, unknown>[] }).files[0] as Record<
-			string,
-			unknown
-		>;
+		return (res.data as { files: Record<string, unknown>[] }).files[0] as Record<string, unknown>;
+	}
+
+	/** All a write could leave of these records: the whole rows, their time machine, the counter. */
+	async function stored(...ids: number[]) {
+		const params = [SECTION, ids[0], ids[1] ?? ids[0]];
+		const rows = await sql.unsafe(
+			`SELECT to_jsonb(m)::text AS row FROM matrix_test m
+			  WHERE section_tipo = $1 AND section_id IN ($2, $3) ORDER BY section_id`,
+			params,
+		);
+		const history = await sql.unsafe(
+			`SELECT count(*)::text AS n FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND section_id IN ($2, $3)`,
+			params,
+		);
+		const counter = await sql.unsafe(
+			'SELECT value::text AS n FROM matrix_counter WHERE tipo = $1',
+			[SECTION],
+		);
+		return {
+			rows: (rows as { row: string }[]).map(({ row }) => row),
+			history: (history as { n: string }[])[0]?.n,
+			counter: (counter as { n: string }[])[0]?.n,
+		};
+	}
+
+	const TEXT_COLUMN = { tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT };
+
+	test('a column mapped outside the section is reported, and nothing is imported', async () => {
+		const before = await stored(PREFLIGHT_FREE_ID);
+		expect(before.rows).toEqual([]); // the id is free: a row here can only come from the call
+		// ontology5 is a real component tipo — of a DIFFERENT section.
+		const file = await preflight(`section_id;ontology5\n${PREFLIGHT_FREE_ID};not my component\n`, [
+			KEY_COLUMN,
+			{ tipo: 'ontology5', model: 'component_input_text', checked: true, map_to: 'ontology5' },
+		]);
 		expect(file.ok).toBe(false);
 		expect((file.errors as string[]).join(' ')).toContain('not a component of section');
-
-		// The preflight is READ-ONLY: it must not have created the record.
-		const rows = (await sql.unsafe(
-			'SELECT 1 FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
-			[SECTION, 900701],
-		)) as unknown[];
-		expect(rows).toHaveLength(0);
+		expect(await stored(PREFLIGHT_FREE_ID)).toEqual(before);
 	});
 
-	test('a clean map + parseable values preflight OK', async () => {
-		writeFileSync(resolve(dir, CSV), `section_id;${TEXT}\n${ID};fine\n`);
-		const loaded = await getLoadedTool('tool_import_dedalo_csv');
-		const res = await mustGet(loaded!.module.apiActions.validate_import, 'validate_import').handler(
-			{
-				principal: await resolvePrincipal(-1),
-				userId: USER,
-				background: false,
-				options: {
-					files: [
-						{
-							file: CSV,
-							section_tipo: SECTION,
-							ar_columns_map: [
-								KEY_COLUMN,
-								{ tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT },
-							],
-						},
-					],
-				},
-			},
+	test('a clean map + parseable values preflight OK — and still write NOTHING (RDA-1563)', async () => {
+		// The one case where an accidental write would succeed: a new record and a stored one.
+		const made = await importCsv(`section_id;${TEXT}\n${PREFLIGHT_STORED_ID};as stored\n`, [
+			KEY_COLUMN,
+			TEXT_COLUMN,
+		]);
+		expect(made.created).toEqual([PREFLIGHT_STORED_ID]);
+		const before = await stored(PREFLIGHT_FREE_ID, PREFLIGHT_STORED_ID);
+		expect(before.rows).toHaveLength(1);
+		expect(before.rows[0]).toContain('as stored');
+
+		const file = await preflight(
+			`section_id;${TEXT}\n${PREFLIGHT_FREE_ID};fine\n${PREFLIGHT_STORED_ID};changed\n`,
+			[KEY_COLUMN, TEXT_COLUMN],
 		);
-		const file = (res.data as { files: Record<string, unknown>[] }).files[0] as Record<
-			string,
-			unknown
-		>;
 		expect(file.ok).toBe(true);
 		expect(file.errors).toEqual([]);
 		expect(file.failed).toEqual([]);
-		expect(file.rows_total).toBe(1);
+		expect(file.rows_total).toBe(2);
+		expect(await stored(PREFLIGHT_FREE_ID, PREFLIGHT_STORED_ID)).toEqual(before);
 	});
 });
 
