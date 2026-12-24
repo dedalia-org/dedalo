@@ -122,7 +122,7 @@ A related search (`sqo.mode: "related"` — the References panel, its graph, the
   "data": {
     "context": [ /* structure contexts */ ],
     "data": [
-      { "section_id": 528, "section_tipo": "rsc167", "tipo": "rsc36", "value": ["Sample transcription"] }
+      { "section_id": 528, "section_tipo": "rsc167", "tipo": "rsc36", "entries": [ { "id": 1, "lang": "lg-eng", "value": "Sample transcription" } ] }
     ]
   }
 }
@@ -328,8 +328,8 @@ Delete a record or section data.
 - `source`: object (required)
   - `section_tipo`: string (required; `tipo` is accepted as a fallback)
   - `section_id`: int (required unless `sqo` is present)
-  - `delete_mode`: string (optional, default `"delete_data"`) — `"delete_data"` empties every component and keeps the row; `"delete_record"` removes the row (a Time Machine snapshot is taken first).
-- `sqo`: object (optional) — bulk delete by search. **Global-admin only**, and constrained to the gated section.
+  - `delete_mode`: string (optional, default `"delete_data"`) — `"delete_data"` empties every component and keeps the row; `"delete_record"` removes the row (a Time Machine snapshot is taken first). Sent in `options` it is refused (`request.invalid_options`).
+- `sqo`: object (optional) — bulk delete by search. **Global-admin only** (a single pinned record is one record, for any writer), and constrained to the gated section. It must state `section_tipo` and `limit` (`null`, `0` or `"all"` = every record found).
 
 ### Returns
 

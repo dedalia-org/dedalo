@@ -261,6 +261,48 @@ describe('a multi-delete selects every match, or refuses', () => {
 		expect(await existing([survivor])).toEqual([survivor]);
 	});
 
+	/**
+	 * RDA-976: a mode sent in `options` was ignored, so "remove these records" emptied
+	 * them (the 'delete_data' default) and answered ok.
+	 */
+	test('a delete_mode sent in options is refused, the record keeps its row and its data', async () => {
+		const token = createSession(USER_ID, 'root', true);
+		const session = getSession(token);
+		const survivor = ids[2] as number;
+		const rowOf = async () =>
+			(await sql.unsafe(
+				`SELECT row_to_json(t)::text AS row FROM ${TABLE} t WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, survivor],
+			)) as { row: string }[];
+		const before = await rowOf();
+		expect(before).toHaveLength(1);
+		const answer = async (source: Record<string, unknown>) => {
+			const { body } = await dispatchRqo(
+				{
+					action: 'delete',
+					dd_api: 'dd_core_api',
+					prevent_lock: true,
+					source: { model: 'section', section_tipo: SECTION, section_id: survivor, ...source },
+					options: { delete_mode: 'delete_record' },
+				} as Rqo,
+				{
+					requestId: 'delete_multi_native_misplaced_mode',
+					clientIp: '127.0.0.1',
+					session,
+					csrfCandidate: session?.csrfToken ?? null,
+					principal: await resolvePrincipal(USER_ID),
+				} as never,
+			);
+			return (body as { error?: { code: string; message: string } }).error;
+		};
+		for (const source of [{}, { delete_mode: 'delete_data' }]) {
+			const error = await answer(source);
+			expect(error?.code).toBe('request.invalid_options');
+			expect(error?.message).toContain("belongs in 'source'");
+		}
+		expect(await rowOf()).toEqual(before);
+	});
+
 	test('a limit the client names is that many records', async () => {
 		const sqo = wireSqoSchema.parse(selection({ limit: 7 }));
 		const root = await resolvePrincipal(USER_ID);

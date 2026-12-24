@@ -73,7 +73,7 @@ API's single delete entry point, for both one record and an SQO-matched set:
 ```ts
 // the 'delete' action (essence)
 const sectionTipo = source.section_tipo ?? source.tipo;
-const deleteMode = source.delete_mode ?? 'delete_data'; // the default
+const deleteMode = requestedDeleteMode(source.delete_mode, rqo.options); // 'delete_data' when unsaid; refused in options
 // ... permission gate, area-write refusal ...
 const targets = recordId !== null // source.section_id, or the SQO's single pin
   ? [await authorizedRecord(principal, sectionTipo, recordId, deleteMode)]
@@ -174,7 +174,8 @@ const result = await readSection(
 const rqo = {
   action: 'delete',
   source: { section_tipo: 'oh1', delete_mode: 'delete_record' },
-  sqo: { section_tipo: ['oh1'], filter_by_locators: [{ section_tipo: 'oh1', section_id: 127 }] },
+  // the limit is mandatory on a selection: a number, or null for every record found
+  sqo: { section_tipo: ['oh1'], filter_by_locators: [{ section_tipo: 'oh1', section_id: 127 }], limit: 1 },
 };
 // → { ok: true, request_id: '…', data: [127] } (parents refused for their children ride in notices: record.delete_children_refused)
 ```

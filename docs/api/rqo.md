@@ -437,7 +437,7 @@ Deep-copies record `2` and returns the new `section_id`. Two gates apply: sectio
 }
 ```
 
-Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_with_children` lives on **`options`**. `delete_record` always withdraws the record's published copy too; `delete_data` leaves the published copy as it is until the record is published again. Section model only, write (≥ 2).
+Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_with_children` lives on **`options`**; a `delete_mode` sent in `options` is refused (`request.invalid_options`). `delete_record` always withdraws the record's published copy too; `delete_data` leaves the published copy as it is until the record is published again. Section model only, write (≥ 2).
 
 An `sqo` delete always states its `limit`: a number is that many records, and `null`, `0` or `"all"` is every record found (the [client limit ceiling](sqo.md#limit) does not apply). A request without `limit` is refused with `search.invalid_sqo` and nothing is deleted.
 
@@ -632,7 +632,7 @@ The reverse path also exists: when a client sends `rqo->show` (e.g. time machine
 | 4 | Login + no-login allowlist | `dispatchRqo()` gate 2: `NO_LOGIN_ACTIONS` (`src/core/api/dispatch.ts`), keyed on the `dd_api:action` pair | Session required except the no-login actions |
 | 5 | CSRF token | `dispatchRqo()` gate 3: `CSRF_EXEMPT_ACTIONS` (`src/core/api/dispatch.ts`) — `verifyCsrf()` constant-time compare; on failure it throws `auth.csrf_failed` (HTTP 403, `{ ok: false, request_id, error, action, csrf_token }`): the session's current token rides as the `csrf_token` extension key so the client's one-shot retry can succeed | Cross-site request forgery |
 | 6 | Maintenance permission | not a separate dispatch-level gate — each `dd_area_maintenance_api` handler (`widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files`) resolves the principal and checks permission itself, inside the handler | `dd_area_maintenance_api` requires maintenance-area perm ≥ 2 |
-| 7 | Permission checks | per handler in `ACTION_REGISTRY` (`getPermissions()`, `src/core/security/permissions.ts`); handlers return a `denied()` `ApiResult` directly | Section/element access levels |
+| 7 | Permission checks | per handler in `ACTION_REGISTRY` (`getPermissions()`, `src/core/security/permissions.ts`); a handler refuses by throwing `perm.denied` | Section/element access levels |
 
 `NO_LOGIN_ACTIONS` and `CSRF_EXEMPT_ACTIONS` are keyed on the exact `${dd_api}:${action}` pair (so a same-named action on a different class does not inherit an exemption), and neither set contains the other:
 

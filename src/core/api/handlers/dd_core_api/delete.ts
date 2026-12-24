@@ -33,7 +33,7 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
 		delete_mode?: string;
 	};
 	const sectionTipo = source.section_tipo ?? source.tipo;
-	const deleteMode = source.delete_mode ?? 'delete_data';
+	const deleteMode = requestedDeleteMode(source.delete_mode, rqo.options);
 	// PHP :1214 — the caller may accept subtree orphaning explicitly.
 	const deleteWithChildren =
 		(rqo.options as { delete_with_children?: boolean } | undefined)?.delete_with_children === true;
@@ -49,14 +49,6 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
 		});
 	}
 	await refuseAreaWrite(sectionTipo, (rqo.source as { model?: string })?.model);
-	if (deleteMode !== 'delete_record' && deleteMode !== 'delete_data') {
-		throw new DedaloError('request.invalid_options', {
-			// Public disclosure: the sentence states the CLOSED set, never the
-			// rejected value (which is caller data).
-			publicMessage: "source.delete_mode must be 'delete_record' or 'delete_data'",
-			message: `delete: unknown delete_mode '${deleteMode}'`,
-		});
-	}
 	const hasSqo = rqo.sqo !== undefined && rqo.sqo !== null;
 	if ((source.section_id === undefined || source.section_id === null) && !hasSqo) {
 		throw new DedaloError('request.invalid_source', {
@@ -109,6 +101,34 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
 };
 
 /**
+ * The mode the caller asked for: `source.delete_mode`, 'delete_data' when unsaid.
+ *
+ * A MODE SAID IN THE WRONG PLACE IS REFUSED (RDA-976): sent in `options` it was
+ * ignored, so a caller asking to remove the records got them emptied and an `ok`.
+ * An `options.delete_mode` that repeats the source's says nothing new and passes.
+ */
+function requestedDeleteMode(
+	sent: string | undefined,
+	options: unknown,
+): 'delete_record' | 'delete_data' {
+	const misplaced = (options as { delete_mode?: unknown } | undefined)?.delete_mode;
+	if (misplaced !== undefined && misplaced !== sent) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: "delete_mode belongs in 'source', not in 'options'",
+			message: 'delete: options.delete_mode is not read; the mode is source.delete_mode',
+		});
+	}
+	const mode = sent ?? 'delete_data';
+	if (mode === 'delete_record' || mode === 'delete_data') return mode;
+	throw new DedaloError('request.invalid_options', {
+		// Public disclosure: the sentence states the CLOSED set, never the
+		// rejected value (which is caller data).
+		publicMessage: "source.delete_mode must be 'delete_record' or 'delete_data'",
+		message: `delete: unknown delete_mode '${mode}'`,
+	});
+}
+
+/**
  * The one named record, through the write door as a RECORD target: its address, or the
  * refusal.
  */
@@ -116,7 +136,7 @@ async function authorizedRecord(
 	principal: Principal,
 	sectionTipo: string,
 	recordId: unknown,
-	deleteMode: string,
+	deleteMode: 'delete_record' | 'delete_data',
 ): Promise<number> {
 	const targetId = deleteAddress(sectionTipo, recordId);
 	// THE WRITE DOOR (closure Step 3): the SECTION level, consultation-capped

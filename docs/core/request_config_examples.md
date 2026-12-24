@@ -937,6 +937,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
     "delete_mode"  : "delete_record"
   },
   "sqo" : {
+    "section_tipo" : ["numisdata3"],
     "filter_by_locators" : [
       { "section_tipo": "numisdata3", "section_id": 1042 },
       { "section_tipo": "numisdata3", "section_id": 1043 }
@@ -950,8 +951,9 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
 ```
 
 **Explanation**:
-- `source.delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself.
-- `delete_with_children: true` — also delete the record's hierarchy children.
+- `source.delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself. Without it the call is a `delete_data`. A mode sent in `options` is refused (`request.invalid_options`).
+- `sqo.section_tipo` is required, and names only the section being deleted from. `sqo.limit` is required too: a number is that many records, and `null`, `0` or `"all"` is every record found.
+- `delete_with_children: true` — delete a record that still has hierarchy children. The children are **not** deleted: they stay, without their parent. Without this flag such a record is skipped and named in `notices`.
 - A `delete_record` always withdraws the published copy of each record. A `delete_data` leaves it as it is until the record is published again.
 - `delete` is section-model only and requires write (≥ 2). Using `filter_by_locators` deletes several records in one call: for a global administrator only. One pin, with no filter, is one record, which any user with write on the section deletes inside their projects.
 

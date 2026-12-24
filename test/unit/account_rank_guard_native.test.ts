@@ -318,7 +318,6 @@ describe('F — the whole account: an outranking account is neither deleted nor 
 		action: 'delete',
 		dd_api: 'dd_core_api',
 		source: { section_tipo: USERS, section_id: userId, delete_mode: mode },
-		options: { delete_mode: mode },
 	});
 	async function rowOf(userId: number): Promise<string | null> {
 		const rows = (await sql.unsafe(
