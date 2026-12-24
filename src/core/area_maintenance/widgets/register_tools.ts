@@ -243,7 +243,7 @@ const TOOL_NAME_RE = /^tool_[a-z0-9_]+$/;
  * boolean (WC-057). Malformed pairs are DROPPED, not defaulted: a key that is
  * not a tool name or a value that is not a boolean carries no admin intent, and
  * guessing one could deactivate a tool nobody asked to touch. A dropped pair
- * simply leaves that tool on its register.json declaration.
+ * simply leaves that tool as it is (registered) or on its declaration (new).
  */
 function readActiveOverrides(options: Record<string, unknown>): Record<string, boolean> {
 	const raw = options.tools_active;
@@ -269,14 +269,17 @@ function readActiveOverrides(options: Record<string, unknown>): Record<string, b
  * engineering/wire_contract/).
  *
  * The panel's checkboxes ride in as `options.tools_active` and outrank each
- * register.json's own `active` declaration — see applyActiveOverride. With no
- * such option (any other caller) the import is byte-for-byte what it was.
+ * register.json's own `active` declaration — see applyActiveOverride. A tool the
+ * map does not name carries no admin intent: a registered one keeps its STORED
+ * active state, a new one takes its declaration (RDA-1269 — an empty map, sent by
+ * a panel whose read had failed, switched every deactivated tool back on).
  */
 async function registerToolsImportOwned(options: Record<string, unknown>): Promise<WidgetResponse> {
 	const { importTools } = await import('../../tools/register.ts');
 	const raw = await importTools({
 		dryRun: false,
 		activeOverrides: readActiveOverrides(options),
+		keepStoredActive: true,
 	});
 	const report = raw.map((item) => ({
 		name: item.name,

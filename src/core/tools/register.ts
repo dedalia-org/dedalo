@@ -660,13 +660,15 @@ function registerIssue(error: unknown, subject: string): ReportIssue {
  *
  * `activeOverrides` (name → active) forces the dd1354 ACTIVE radio per tool,
  * outranking the register.json declaration — see applyActiveOverride. A tool
- * absent from the map keeps whatever its file declares.
+ * absent from the map keeps whatever its file declares, unless:
  *
- * `keepStoredActive` (the update run's ancillary phase): a tool already in the
+ * `keepStoredActive` (the update run's ancillary phase, the register_tools panel): a
+ * tool already in the
  * registry keeps the ACTIVE value STORED on its row, read under the row lock in
  * the write's own transaction (writeRegistryRecord) — the admin's choice
  * survives an update, and a toggle committed while the import runs is never
- * reverted by a value read before it (review 2026-10-30, #25).
+ * reverted by a value read before it (review 2026-10-30, #25). An override of
+ * that tool outranks it.
  */
 export async function importTools(
 	options: {
@@ -734,8 +736,7 @@ export async function importTools(
 
 		// The admin's per-tool ACTIVE choice wins over the file, before both the
 		// diff and the write so each sees the same value.
-		const override = activeOverrides[name];
-		if (override !== undefined) applyActiveOverride(record, override);
+		const overridden = applyOverrideOf(name, record, activeOverrides);
 		item.active = radioYes(record, TIPO.ACTIVE);
 		const declaredVersion = getItems(record, TIPO.VERSION)?.[0]?.value;
 		item.version = typeof declaredVersion === 'string' ? declaredVersion : null;
@@ -757,7 +758,7 @@ export async function importTools(
 		if (!dryRun && item.valid) {
 			try {
 				await writeRecord(name, record, registry.get(name) ?? null, undefined, {
-					keepStoredActive: options.keepStoredActive === true,
+					keepStoredActive: options.keepStoredActive === true && !overridden,
 				});
 				item.active = radioYes(record, TIPO.ACTIVE);
 			} catch (error) {
@@ -772,6 +773,18 @@ export async function importTools(
 
 	if (!dryRun) invalidateAllToolCaches();
 	return report;
+}
+
+/** Put the caller's ACTIVE choice for `name` on the record. True when it made one. */
+function applyOverrideOf(
+	name: string,
+	record: ToolRecord,
+	overrides: Record<string, boolean>,
+): boolean {
+	const override = overrides[name];
+	if (override === undefined) return false;
+	applyActiveOverride(record, override);
+	return true;
 }
 
 /** The matrix coordinates registry writes target (injectable for the scratch gate). */

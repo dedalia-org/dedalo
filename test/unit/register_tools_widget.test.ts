@@ -45,7 +45,9 @@ function runImport(options: Record<string, unknown> = {}) {
 function importArgs(
 	spy: typeof realRegister.importTools,
 	call = 0,
-): { dryRun?: boolean; activeOverrides?: Record<string, boolean> } | undefined {
+):
+	| { dryRun?: boolean; activeOverrides?: Record<string, boolean>; keepStoredActive?: boolean }
+	| undefined {
 	return (spy as unknown as { mock: { calls: unknown[][] } }).mock.calls[call]?.[0] as
 		| { dryRun?: boolean; activeOverrides?: Record<string, boolean> }
 		| undefined;
@@ -118,9 +120,13 @@ describe('open (owned) mode — mocked gate, importTools spy', () => {
 		}));
 
 		const body = await runImport();
-		// No tools_active option ⇒ an EMPTY override map: every tool keeps the
-		// active state its own register.json declares (the pre-WC-057 behavior).
-		expect(importArgs(importTools)).toEqual({ dryRun: false, activeOverrides: {} });
+		// No tools_active option ⇒ an EMPTY override map, and every registered tool
+		// keeps the active state it has STORED (RDA-1269).
+		expect(importArgs(importTools)).toEqual({
+			dryRun: false,
+			activeOverrides: {},
+			keepStoredActive: true,
+		});
 		expect(body.msg).toBeUndefined();
 		expect(body.errors).toBeUndefined();
 		expect(body.data).toEqual([

@@ -523,13 +523,18 @@ export function servedStateOf(state: ServerState): Partial<ServerState> {
 	return served as Partial<ServerState>;
 }
 
+/** The payload with the audit's sentences in it: the folded card has no envelope to read them from (RDA-936). */
+function withFindings(payload: object, errors: string[]): Record<string, unknown> {
+	return { ...payload, findings: errors };
+}
+
 /**
  * check_config.get_value — the panel-open probe (dispatched by get_widget_value).
  */
 async function checkConfigGetValue(): Promise<WidgetResponse> {
 	const { payload, errors } = await computeCheckConfig();
 	return {
-		data: payload,
+		data: withFindings(payload, errors),
 		...(errors.length === 0 ? {} : { msg: 'Warning. Request done with errors', errors }),
 	};
 }
@@ -546,8 +551,8 @@ async function checkConfigGetValue(): Promise<WidgetResponse> {
  */
 async function checkConfigEagerValue(): Promise<Record<string, unknown> | null> {
 	try {
-		const { payload } = await computeCheckConfig();
-		return payload as unknown as Record<string, unknown>;
+		const { payload, errors } = await computeCheckConfig();
+		return withFindings(payload, errors);
 	} catch {
 		return null;
 	}

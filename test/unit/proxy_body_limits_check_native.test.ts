@@ -27,7 +27,10 @@ import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { readNumber, readOptionalString } from '../../src/config/readers.ts';
 import { proxyBodyLimitErrors } from '../../src/core/area_maintenance/widgets/proxy_body_limits_check.ts';
-import { dispatchGetWidgetValue } from '../../src/core/area_maintenance/widgets/registry.ts';
+import {
+	ALL_WIDGET_MODULES,
+	dispatchGetWidgetValue,
+} from '../../src/core/area_maintenance/widgets/registry.ts';
 import { dropinWrites } from '../../src/core/install/host/production/units.ts';
 import { siteText } from '../../src/core/install/host/production/web.ts';
 import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
@@ -206,8 +209,17 @@ describe('(d) the live check_config card', () => {
 
 	async function cardErrors(): Promise<string[]> {
 		const answer = (await dispatchGetWidgetValue(ADMIN, { model: 'check_config' })) as {
+			data: { findings?: string[] };
 			errors?: string[];
 		};
+		// The lines also travel in the payload: the folded card reads nothing else (RDA-936).
+		const eager = ALL_WIDGET_MODULES.find(
+			(widget) => widget.spec.id === 'check_config',
+		)?.eagerValue;
+		if (eager === undefined) throw new Error('check_config has no folded-card value');
+		const folded = (await eager()) as { findings?: string[] } | null;
+		expect(answer.data.findings).toEqual(answer.errors ?? []);
+		expect(folded?.findings).toEqual(answer.errors ?? []);
 		return (answer.errors ?? []).filter((line) => /web server|DEDALO_PROXY_BODY_LIMITS/.test(line));
 	}
 
