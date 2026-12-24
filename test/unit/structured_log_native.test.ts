@@ -531,16 +531,33 @@ describe('an event counter is a closed label', () => {
 
 	test('every registered error code and every producer event counts under its OWN name (derived)', () => {
 		const codes = Object.keys(ERROR_REGISTRY);
-		// Floors far under the measured 311 codes / 4 literal events in 5 emitting files: a
-		// broken derivation, never a smaller tree.
+		// Floors under the measured 311 codes / 78 events in 46 logging modules, 3 of them a
+		// tool's: a broken derivation, never a smaller tree.
 		expect(codes.length).toBeGreaterThanOrEqual(250);
 		const producers = producerEvents();
-		expect(producers.files).toBeGreaterThanOrEqual(4);
-		expect(producers.events.length).toBeGreaterThanOrEqual(4);
+		expect(producers.files).toBeGreaterThanOrEqual(30);
+		expect(producers.tools).toBeGreaterThanOrEqual(3);
+		expect(producers.helpers.length).toBeGreaterThanOrEqual(3);
+		expect(producers.events.length).toBeGreaterThanOrEqual(50);
 		const events = [...codes, ...producers.events];
 		const counters = events.map(eventCounter);
 		expect(events.filter((event) => eventCounter(event) === 'log_event_unlabelled')).toEqual([]);
 		expect(new Set(counters).size).toBe(new Set(events).size);
+	});
+
+	test('the census reads a tool’s events, a helper’s and both arms of a condition (RDA-1741)', () => {
+		const tool = `import { emit } from '../../../src/core/log/emit.ts';
+			function report(ok: boolean, event: string) { emit({ subsystem: 'probe', event }); }
+			emit({ subsystem: 'probe', event: retry ? 'fetch_2' : 'fetch_first' });
+			report(true, 'phase_3');`;
+		expect(IMPORTS_LOGGER.test(tool)).toBe(true);
+		const { events, helpers } = eventsWritten(tool);
+		expect(events).toEqual(['fetch_2', 'fetch_first']);
+		expect(helpers).toEqual([['report', 1]]);
+		const handed = eventsHandedOn(tool, new Map(helpers));
+		expect(handed).toEqual(['phase_3']);
+		// and such a name has no counter of its own: the rule above would name it
+		expect(eventCounter('phase_3')).toBe('log_event_unlabelled');
 	});
 
 	test('emitting a thousand id-shaped events mints ONE counter', () => {
@@ -646,26 +663,74 @@ describe('the access line with the flag ON, in a real process (DEDALO_ACCESS_LOG
 	}, 60_000);
 });
 
+/** A module that writes to the log itself: it imports `core/log/emit.ts`, from whatever depth. */
+const IMPORTS_LOGGER = /from '[^']*\/log\/emit\.ts'/;
+
+const parseTs = (source: string) =>
+	parse(source, { sourceType: 'module', plugins: ['typescript'] }).program;
+
+/** The strings an expression can be: a literal, or either arm of a condition. */
+function literalsOf(value: AstNode | undefined): string[] {
+	if (value?.type === 'StringLiteral') return [value.value as string];
+	if (value?.type !== 'ConditionalExpression') return [];
+	return [value.consequent, value.alternate].flatMap((arm) => literalsOf(arm as AstNode));
+}
+
 /**
- * Every literal `event:` a module that imports the logger writes — derived from the source
- * (an emit() site added tomorrow is in the census without an edit here).
+ * The event names of one module's own `event:` properties, and its HELPERS: a function that
+ * passes its own `event` parameter on, with that parameter's place (runFailureSentence: 1).
  */
-function producerEvents(): { files: number; events: string[] } {
+function eventsWritten(source: string): { events: string[]; helpers: [string, number][] } {
+	const events: string[] = [];
+	const helpers: [string, number][] = [];
+	walkAst(parseTs(source), [], (node, ancestors) => {
+		if (node.type !== 'ObjectProperty' || nameOf(node.key) !== 'event') return;
+		const value = node.value as AstNode | undefined;
+		events.push(...literalsOf(value));
+		if (nameOf(value) !== 'event') return;
+		const helper = ancestors.filter((outer) => outer.type === 'FunctionDeclaration').at(-1);
+		const place = ((helper?.params ?? []) as AstNode[]).findIndex((p) => nameOf(p) === 'event');
+		if (place !== -1) helpers.push([nameOf(helper?.id) ?? '', place]);
+	});
+	return { events, helpers };
+}
+
+/** The event names `source` hands to the helpers. */
+function eventsHandedOn(source: string, helpers: ReadonlyMap<string, number>): string[] {
+	if (![...helpers.keys()].some((name) => source.includes(`${name}(`))) return [];
+	const events: string[] = [];
+	walkAst(parseTs(source), [], (node) => {
+		if (node.type !== 'CallExpression') return;
+		const place = helpers.get(nameOf(node.callee) ?? '');
+		if (place !== undefined) events.push(...literalsOf((node.arguments as AstNode[])[place]));
+	});
+	return events;
+}
+
+/**
+ * Every literal event name the engine and the tools write, straight or through a helper —
+ * derived from the source (an emit() site added tomorrow is in the census without an edit
+ * here). `tools`: how many of the logging modules are a tool's.
+ */
+function producerEvents(): { files: number; tools: number; helpers: string[]; events: string[] } {
 	const repo = join(import.meta.dir, '..', '..');
-	const events = new Set<string>();
-	let files = 0;
-	for (const dir of ['src', 'tools']) {
-		for (const path of new Glob('**/*.ts').scanSync({ cwd: join(repo, dir) })) {
-			const source = readFileSync(join(repo, dir, path), 'utf8');
-			if (!/from '[./]+(?:core\/)?log\/emit\.ts'/.test(source)) continue;
-			files += 1;
-			const program = parse(source, { sourceType: 'module', plugins: ['typescript'] }).program;
-			walkAst(program, [], (node) => {
-				const value = node.value as AstNode | undefined;
-				if (node.type !== 'ObjectProperty' || nameOf(node.key) !== 'event') return;
-				if (value?.type === 'StringLiteral') events.add(value.value as string);
-			});
-		}
-	}
-	return { files, events: [...events].sort() };
+	const sources = ['src', 'tools'].flatMap((dir) =>
+		[...new Glob('**/*.ts').scanSync({ cwd: join(repo, dir) })].map((path) => ({
+			dir,
+			source: readFileSync(join(repo, dir, path), 'utf8'),
+		})),
+	);
+	const loggers = sources.filter(({ source }) => IMPORTS_LOGGER.test(source));
+	const written = loggers.map(({ source }) => eventsWritten(source));
+	const helpers = new Map(written.flatMap((module) => module.helpers));
+	const events = [
+		...written.flatMap((module) => module.events),
+		...sources.flatMap(({ source }) => eventsHandedOn(source, helpers)),
+	];
+	return {
+		files: loggers.length,
+		tools: loggers.filter(({ dir }) => dir === 'tools').length,
+		helpers: [...helpers.keys()].sort(),
+		events: [...new Set(events)].sort(),
+	};
 }
