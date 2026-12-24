@@ -50,7 +50,7 @@ const SESSION_TTL_SECONDS = readNumber('SESSION_TTL_SECONDS'); // 12h
  * Absolute session lifetime (L3): a session is rejected once it is older than
  * this since CREATION, regardless of activity — an idle-only TTL let a session
  * used at least once per window live forever, so a stolen token never aged out.
- * Default 30 days; set 0 to disable the absolute cap (idle-only).
+ * Default 43200 s (12 h); set 0 to disable the absolute cap (idle-only).
  */
 const SESSION_ABSOLUTE_TTL_SECONDS = readNumber('SESSION_ABSOLUTE_TTL_SECONDS');
 export const LOGIN_MAX_ATTEMPTS = readNumber('LOGIN_MAX_ATTEMPTS');

@@ -17,8 +17,9 @@
  *      the v6 → v7 conversion door, legacy_password_migration.ts writeHash). NO
  *      "only over an empty password" gate and no seal check: that gate is what
  *      makes the installer's setter unusable on a live install;
- *   3. after COMMIT, every open root session ended with its media marker, and any
- *      pending recovery code dropped (revocation.ts revokeAccountAccess — the one
+ *   3. after COMMIT, every open root session ended with its media marker, any
+ *      pending recovery code dropped and every background job of root stopped — the
+ *      server's within a minute (revocation.ts revokeAccountAccess — the one
  *      revocation seam);
  *   4. one activity row — a SAVE of the password component on root's record
  *      (WHERE dd133, data.section_tipo dd128 / section_id -1: the shape of any
@@ -91,7 +92,7 @@ export async function resetRootPassword(
 		action: ROOT_PASSWORD_RESET_ACTION,
 		section_tipo: USERS_SECTION_TIPO,
 		section_id: ROOT_SECTION_ID,
-		...revocationFacts(revocation),
+		...(await revocationFacts(revocation)),
 	});
 	refuseFailedRevocation(revocation, 'Root password reset, but');
 	return { sessionsEnded: revocation.sessions };
@@ -108,20 +109,22 @@ export async function endRootSessions(actor: RootOperatorActor): Promise<RootOpe
 		action: ROOT_SESSIONS_END_ACTION,
 		cause: 'operator',
 		mode: 'operator',
-		...revocationFacts(revocation),
+		...(await revocationFacts(revocation)),
 	});
 	refuseFailedRevocation(revocation, '');
 	return { sessionsEnded: revocation.sessions };
 }
 
-/** The activity facts of step 3: the count, and — only when it threw — that it FAILED. */
-function revocationFacts(revocation: AccountRevocation): {
+/** The activity facts of step 3: the counts, and — only when it threw — that it FAILED. */
+async function revocationFacts(revocation: AccountRevocation): Promise<{
 	sessions_ended: number;
+	jobs_stopped: number;
 	revocation_failed?: true;
-} {
-	return revocation.failed
-		? { sessions_ended: revocation.sessions, revocation_failed: true }
-		: { sessions_ended: revocation.sessions };
+}> {
+	// Awaited BEFORE `failed` is read: a job family that throws sets it.
+	const jobs = await revocation.jobs;
+	const facts = { sessions_ended: revocation.sessions, jobs_stopped: jobs };
+	return revocation.failed ? { ...facts, revocation_failed: true } : facts;
 }
 
 /**
@@ -133,7 +136,7 @@ function refuseFailedRevocation(revocation: AccountRevocation, prefix: string): 
 	const lead = prefix === '' ? 'Ending' : `${prefix} ending`;
 	refuseInstall(
 		'install.step_failed',
-		`${lead} root's sessions FAILED (see the [revocation] line above) — root sessions may still be live. Re-run \`bun run root:password --end-sessions\` as the installation's account.`,
+		`${lead} root's sessions and jobs FAILED (see the [revocation] line above) — some may still be live. Re-run \`bun run root:password --end-sessions\` as the installation's account.`,
 	);
 }
 

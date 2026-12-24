@@ -23,6 +23,7 @@
  */
 
 import { isRagEnabled } from './ai/api/settings.ts';
+import { registerAccountRunCanceller } from './core/diffusion_bridge/account_runs.ts';
 
 /** Register every write-side hook this process's writes fire into. */
 export async function registerWriteProcessHooks(): Promise<void> {
@@ -30,6 +31,19 @@ export async function registerWriteProcessHooks(): Promise<void> {
 	await registerRagHooks();
 	await registerDiffusionDelete();
 	await registerMediaIndex();
+	registerAccountRunStop();
+}
+
+/**
+ * A revoked account's publication runs are cancelled (security/revocation.ts, RDA-915).
+ * Exported for `bun run root:password`, which revokes root without serving anything.
+ */
+export function registerAccountRunStop(): void {
+	registerAccountRunCanceller(async (userId) => {
+		// lazy:boundary core reaches the diffusion facade only lazily, never its internals
+		const { cancelRunsOfOwner } = await import('./diffusion/api/owned_runs.ts');
+		return await cancelRunsOfOwner(userId);
+	});
 }
 
 /**

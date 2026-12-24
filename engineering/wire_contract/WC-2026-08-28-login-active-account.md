@@ -220,23 +220,21 @@ record. The window is ONE REQUEST long: the next request presents a token whose 
 gone and is refused at the door, and its media cookie is already dead because the marker
 was unlinked before the row.
 
-**A LONG-RUNNING BACKGROUND JOB IS THE SAME ANSWER WITH A LONGER WINDOW, and it is the
-honest residual.** A detached tool run (`tool_propagate_component_data`, the importers, a
-diffusion job) carries the Principal it was launched with for its whole life; revoking
-its owner mid-run does not stop it. What DOES stop it is the cooperative cancel every
-`backgroundRunnable` action already honours (`ctx.signal`, aborted by
-`dd_utils_api::stop_process`, which a global admin may call on another user's job).
+**A BACKGROUND JOB IS STOPPED** (owner ruling 2026-12-24, RDA-915; until then it was the
+stated residual, and the operator restarted the engine). A detached tool run, an import, an
+export, a transcode or a publication run carries the Principal it was launched with for its
+whole life, so the revocation stops every queued or running job of the account through the
+jobs' own cooperative cancel. No frame changes: the job ends `stopped` (a publication run
+`cancelled`), as after the user's own Stop. A person's OWN password change stops their jobs
+too, although the acting session is kept. The revocation's `LOG OUT` activity row carries
+`jobs_stopped`. What is not reached: a job submitted, by a request already past the dispatch
+boundary, after the stop; and an agent turn running in the site-builder daemon, which a global
+administrator stops from its tool.
 
-> **OPERATOR PROCEDURE for a compromised account — two steps, both required.**
-> 1. Deactivate the account (dd131 = No) or change its password. This ends every live
->    session, unlinks every media marker and burns every pending recovery code, at the
->    moment the write commits.
-> 2. **Restart the engine if that account has a job running.** A detached batch already in
->    flight keeps the authority it started with until it finishes or is stopped; step 1
->    does not reach it, and the activity tray lists only the viewer's own jobs. A restart
->    ends every in-process job as `interrupted`. How to find one:
->    `engineering/PRODUCTION.md` §14 (corrected 2026-12-24, RDA-915: this step named a
->    processes panel that does not list other users' jobs).
+> **OPERATOR PROCEDURE for a compromised account.** Change its password (or deactivate it,
+> dd131 = No). This ends every live session, unlinks every media marker, burns every pending
+> recovery code and stops the account's jobs, at the moment the write commits. How to check
+> that the jobs ended: `engineering/PRODUCTION.md` §14.
 >
 > Rotating ROOT's own password is now an in-engine action — see
 > `WC-2026-08-28-root-self-service-write.md`.

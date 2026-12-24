@@ -869,6 +869,31 @@ export function jobFilePath(id: string): string {
 }
 
 /**
+ * Where a revocation leaves its STOP MARK (RDA-915): a job is stopped by the process that
+ * runs it, and the password of root is changed from a command line. The file holds the
+ * instant of the last revocation; the live-pfile beat of every process reads it.
+ */
+function userStopMarkPath(userId: number): string {
+	return join(processesDir(), `stop_u${String(userId)}.mark`);
+}
+
+/** The instant (wall ms) every older job of `userId` must stop by, or null. */
+function userStopMark(userId: number): number | null {
+	try {
+		const at = Number(readFileSync(userStopMarkPath(userId), 'utf-8'));
+		return Number.isFinite(at) ? at : null;
+	} catch {
+		// swallow:probe no mark: nothing asked this user's jobs to stop
+		return null;
+	}
+}
+
+/** Whether the job started at or before the mark (no mark: no). */
+function isStartedBefore(record: JobRecord, mark: number | null | undefined): boolean {
+	return typeof mark === 'number' && (record.startedAtWall ?? 0) <= mark;
+}
+
+/**
  * Job ids with a pfile on disk — including jobs from a PREVIOUS process life,
  * which is the whole reason the mirror exists.
  *
@@ -2711,9 +2736,11 @@ export class MediaJobManager {
 	beatPfilesNow(): void {
 		const now = new Date();
 		let live = 0;
+		const stopMarks = new Map<number, number | null>();
 		for (const record of this.registry.values()) {
 			if (!isLiveStatus(record.status)) continue;
 			live += 1;
+			this.honourStopMark(record, stopMarks);
 			try {
 				utimesSync(jobFilePath(record.id), now, now);
 			} catch {
@@ -2724,6 +2751,14 @@ export class MediaJobManager {
 			clearInterval(this.pfileBeat);
 			this.pfileBeat = null;
 		}
+	}
+
+	/** Stop a job started before its owner's stop mark ({@link stopJobsOfUser}). `marks`: one read per user and beat. */
+	private honourStopMark(record: JobRecord, marks: Map<number, number | null>): void {
+		const owner = record.user_id;
+		if (typeof owner !== 'number') return;
+		if (!marks.has(owner)) marks.set(owner, userStopMark(owner));
+		if (isStartedBefore(record, marks.get(owner))) this.stop(record.id);
 	}
 
 	/** Fire (once) and drop the submit site's onTerminal callback. */
@@ -2851,6 +2886,22 @@ export class MediaJobManager {
 		if (controller === undefined) return false;
 		controller.abort(jobAbortReason({ cause: 'stop' }));
 		return true;
+	}
+
+	/**
+	 * Stop EVERY live job of one account: its access was revoked (security/revocation.ts,
+	 * RDA-915). Same cooperative cancel as {@link stop}: what a job committed stays. The jobs
+	 * of this process are told now; the mark reaches those of another process sharing the
+	 * processes dir at its next beat (JOB_PFILE_BEAT_MS). Returns how many of this process.
+	 */
+	stopJobsOfUser(userId: number): number {
+		const live = [...this.registry.values()].filter(
+			(record) =>
+				record.user_id === userId && this.controllers.get(record.id)?.signal.aborted === false,
+		);
+		for (const record of live) this.stop(record.id);
+		replaceFileSync(userStopMarkPath(userId), String(Date.now()));
+		return live.length;
 	}
 
 	/**

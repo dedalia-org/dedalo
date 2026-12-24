@@ -100,7 +100,9 @@ working day. Set it to `0` to disable it and keep the idle limit only.
     re-derives the enqueuing principal from `owner_user_id` at run time
     (`diffusion/runner.ts`). A **publication run or a massive import therefore
     survives its owner's logout**, and reattaches to the same user after
-    re-login (`listBackgroundJobs` filters by `userId`).
+    re-login (`listBackgroundJobs` filters by `userId`). A **revocation** is
+    another matter: changing the account's password, deactivating or deleting it
+    stops its jobs (`core/security/revocation.ts`).
 
 ### Expiry as the client sees it
 
@@ -197,7 +199,9 @@ value is bound as a parameter (`$3`), never interpolated.
 
 ### Argon2id verification
 
-Verification is `Bun.password.verify(password, hash)`. `auth.ts` refuses any
+Verification is `verifyStoredPassword(password, hash)`
+(`core/security/password_hash.ts`): Argon2id, refusing without running it a stored
+hash that declares a cost above the server's ceiling. `auth.ts` refuses any
 stored value that does **not** start with `$argon2` — there is no fallback
 algorithm and no "try the old scheme" branch.
 
@@ -378,7 +382,7 @@ and verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `login(username, password, clientIp)` | The credential gate. Runs throttle → `findUserByUsername()` → Argon2id verify (`Bun.password.verify`) → maintenance-mode gate → `createSession()`. Returns `{ ok, message, sessionToken?, userId? }`. Every deny path returns the same ambiguous `LOGIN_FAILED_MESSAGE`; the failing signals feed the throttle. |
+| `login(username, password, clientIp)` | The credential gate. Runs throttle → `findUserByUsername()` → Argon2id verify (`verifyStoredPassword`) → maintenance-mode gate → `createSession()`. Returns `{ ok, message, sessionToken?, userId? }`. Every deny path returns the same ambiguous `LOGIN_FAILED_MESSAGE`; the failing signals feed the throttle. |
 | `LOGIN_FAILED_MESSAGE` | The single ambiguous message ("User does not exist or password is invalid") — never reveals whether the account exists. |
 
 ### Sessions & throttle (`session_store.ts`)
@@ -480,7 +484,7 @@ Gates: `test/unit/change_lang.test.ts`.
   gate rejects it first, which is the structural "not logged ⇒ 0".
 - **Credentials.** Hashing and the credential lifecycle are owned by
   [`component_password`](../components/component_password.md); verification here
-  is `Bun.password.verify` against the stored Argon2id hash.
+  is `verifyStoredPassword` against the stored Argon2id hash.
 - **Media protection.** A successful login arms the media-auth cookie — see
   [Media protection](media_protection.md).
 
@@ -488,7 +492,7 @@ Gates: `test/unit/change_lang.test.ts`.
 flowchart TB
     JS["client login.js"] -->|"action:'login' {username, auth}"| API["dd_utils_api login handler"]
     API --> L["login() (auth.ts)"]
-    L -->|verify| PW["Bun.password.verify (Argon2id)"]
+    L -->|verify| PW["verifyStoredPassword (Argon2id)"]
     L -->|throttle| TH["session_store: isThrottled / recordFailedAttempt"]
     L -->|admin flag| SEC["security (isGlobalAdmin)"]
     L --> CS["createSession() → sqlite sessions row + CSRF"]
@@ -497,7 +501,7 @@ flowchart TB
 
 **Prose description of the diagram above:** The client posts `action:'login'` to
 the `dd_utils_api` login handler, which calls `login()` in `auth.ts`. That runs
-the throttle check, verifies the password with `Bun.password.verify` (Argon2id),
+the throttle check, verifies the password with `verifyStoredPassword` (Argon2id),
 resolves the admin flag, and calls `createSession()` — inserting a row in the
 sqlite `sessions` store (with a per-session CSRF token) and returning the raw
 token. The HTTP layer sets it as the `HttpOnly; SameSite=Lax` `dedalo_ts_session`

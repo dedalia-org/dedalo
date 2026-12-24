@@ -9,7 +9,7 @@
  * USAGE
  *   bun run root:password                  # asks the new password twice (hidden)
  *   bun run root:password --stdin          # reads ONE line from stdin (automation)
- *   bun run root:password --end-sessions   # ends root's open sessions only
+ *   bun run root:password --end-sessions   # ends root's open sessions and jobs, no password change
  *
  * The password is NEVER taken from argv or the environment (both are readable by
  * other accounts of the machine: `ps`, /proc), never printed and never logged.
@@ -27,7 +27,7 @@ const TAG = '✖ root:password:';
 const USAGE = `usage:
   bun run root:password                  ask the new password twice (hidden)
   bun run root:password --stdin          read the new password from the first line of stdin
-  bun run root:password --end-sessions   end root's open sessions only`;
+  bun run root:password --end-sessions   end root's open sessions and background jobs, change no password`;
 const KNOWN_FLAGS = new Set(['--stdin', '--end-sessions', '--help', '-h']);
 
 class CliRefusal extends Error {}
@@ -106,6 +106,8 @@ async function main(argv: readonly string[]): Promise<number> {
 	const { endRootSessions, resetRootPassword } = await import(
 		'../src/core/security/root_password_reset.ts'
 	);
+	// Root's publication runs are cancelled too (RDA-915); the server stops its other jobs.
+	(await import('../src/write_process_boot.ts')).registerAccountRunStop();
 	if (argv.includes('--end-sessions')) {
 		const outcome = await endRootSessions(cliActor());
 		console.log(`✔ ${sessionsLine(outcome.sessionsEnded)}`);

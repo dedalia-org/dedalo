@@ -36,6 +36,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { MediaJobManager } from '../../src/core/media/jobs.ts';
 import {
 	layAuthMarker,
 	overrideMediaProtectionPathsForTests,
@@ -54,6 +55,11 @@ import {
 	SESSION_DB_PATH,
 } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	deleteJobsForTests,
+	enqueueDiffusionJob,
+	getJobById,
+} from '../../src/diffusion/jobs/queue.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -360,11 +366,48 @@ describe('bun run root:password — the command line', () => {
 		expect(JSON.stringify(await rootPasswordItems())).toBe(before);
 	}, 60000);
 
-	test('--end-sessions ends root’s sessions only', async () => {
+	test('--end-sessions ends root’s sessions and jobs, and changes no password (RDA-915)', async () => {
 		const before = JSON.stringify(await rootPasswordItems());
-		const run = await cli(['--end-sessions'], null);
-		expect(run.code, `${run.out}\n${run.err}`).toBe(0);
-		expect(run.out).toContain('root session');
-		expect(JSON.stringify(await rootPasswordItems())).toBe(before);
+		// A publication run lives in the database; a job of the SERVER is told through the
+		// processes dir, which the command shares with it.
+		const section = 'zzrootcli1';
+		const { job } = await enqueueDiffusionJob({
+			ownerUserId: ROOT_ID,
+			clientProcessId: `process_diffusion_${ROOT_ID}_zzrootcli_${section}`,
+			spec: {
+				diffusion_element_tipo: `zzrootcli${process.pid}`,
+				section_tipo: section,
+				type: 'sql',
+				sqo: { section_tipo: [section], limit: 10, offset: 0 },
+				estimated_total: 1,
+				options: {},
+			},
+		});
+		const server = new MediaJobManager({ pfileBeatMs: 0 });
+		const stopped = Promise.withResolvers<string>();
+		server.submit(
+			'zzrootcli',
+			({ signal }) =>
+				new Promise<void>((resolve) => {
+					signal.addEventListener('abort', () => resolve(), { once: true });
+				}),
+			{
+				lane: 'maintenance',
+				userId: ROOT_ID,
+				onTerminal: (record) => stopped.resolve(record.status),
+			},
+		);
+		try {
+			const run = await cli(['--end-sessions'], null);
+			expect(run.code, `${run.out}\n${run.err}`).toBe(0);
+			expect(run.out).toContain('root session');
+			expect(JSON.stringify(await rootPasswordItems())).toBe(before);
+			expect((await getJobById(job.job_id))?.state).toBe('cancelled');
+			server.beatPfilesNow();
+			expect(await stopped.promise).toBe('stopped');
+		} finally {
+			server.interruptLive('gate over');
+			await deleteJobsForTests([job.job_id]);
+		}
 	}, 60000);
 });

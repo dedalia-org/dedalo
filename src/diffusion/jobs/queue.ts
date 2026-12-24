@@ -629,24 +629,38 @@ export async function requestCancel(
 	clientProcessId: string,
 	ownerUserId: number | null,
 ): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
-	return cancelActive('client_process_id = $1 AND ($2::int IS NULL OR owner_user_id = $2::int)', [
-		clientProcessId,
-		ownerUserId,
-	]);
+	return firstOf(
+		await cancelActive('client_process_id = $1 AND ($2::int IS NULL OR owner_user_id = $2::int)', [
+			clientProcessId,
+			ownerUserId,
+		]),
+	);
 }
 
 /** Cancellation of ONE run by its job_id, any owner — the maintenance panel's row (RDA-467). */
 export async function requestCancelJob(
 	jobId: string,
 ): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
-	return cancelActive('job_id::text = $1', [jobId]);
+	return firstOf(await cancelActive('job_id::text = $1', [jobId]));
+}
+
+/** Cancellation of EVERY active run of one account: its access was revoked (RDA-915). How many. */
+export async function cancelRunsOfOwner(ownerUserId: number): Promise<number> {
+	return (await cancelActive('owner_user_id = $1::int', [ownerUserId])).length;
+}
+
+function firstOf(matched: readonly DiffusionJobRow[]): {
+	cancelled: boolean;
+	job: DiffusionJobRow | null;
+} {
+	return { cancelled: matched.length > 0, job: matched[0] ?? null };
 }
 
 async function cancelActive(
 	/** Authored here, never caller text: `$n` placeholders over `params`. */
 	predicate: string,
 	params: unknown[],
-): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
+): Promise<DiffusionJobRow[]> {
 	await ensureDiffusionJobTables();
 	const rows = (await sql.unsafe(
 		`UPDATE "${DIFFUSION_JOBS_TABLE}"
@@ -659,7 +673,6 @@ async function cancelActive(
 		params,
 	)) as unknown;
 	const matched = normalizeJobRows(rows);
-	if (matched.length === 0) return { cancelled: false, job: null };
 	// SEC7-194: finalize ALL matched queued rows (not only index 0) and notify every running row.
 	for (const row of matched) {
 		if (row.state === 'queued') {
@@ -674,7 +687,7 @@ async function cancelActive(
 			await notifyProgress(row.job_id);
 		}
 	}
-	return { cancelled: true, job: matched[0] ?? null };
+	return matched;
 }
 
 /** Runner-side check between batches. */

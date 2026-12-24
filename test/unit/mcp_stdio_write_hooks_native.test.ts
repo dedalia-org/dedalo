@@ -9,7 +9,7 @@
  * MCP never queued a re-index and the old text stayed retrievable.
  *
  * Outcome: with every slot cleared, `prepareStdioMcp` (exactly what the entry
- * point runs before connecting the transport) fills all three registrations of
+ * point runs before connecting the transport) fills every registration of
  * `registerWriteProcessHooks`: a record event AND a media-ingest event each land
  * a real `rag_index_queue` marker in the suite database, the media-index ops
  * are registered, and the native diffusion SQL-delete executor is handed to its
@@ -24,6 +24,10 @@ import { Glob } from 'bun';
 import { prepareStdioMcp } from '../../src/ai/mcp/server.ts';
 import { ensureRagQueueTable } from '../../src/ai/rag/queue.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import {
+	cancelAccountRuns,
+	registerAccountRunCanceller,
+} from '../../src/core/diffusion_bridge/account_runs.ts';
 import * as diffusionDelete from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	getNativeMediaIndexOps,
@@ -40,6 +44,7 @@ import {
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import * as ownedRunsFacade from '../../src/diffusion/api/owned_runs.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 
 /** The boot slots a RECORD or MEDIA write fires into: `prepareStdioMcp` must fill each (outcome leg below); the census at the end derives the boot slots and holds this list exact. */
@@ -48,6 +53,7 @@ const WRITE_SIDE = [
 	'src/core/media/ingest/ingest_event.ts#registerMediaIngestHook',
 	'src/core/diffusion_bridge/diffusion_delete.ts#registerNativeDiffusionSqlDelete',
 	'src/core/diffusion_bridge/diffusion_delete.ts#registerNativeMediaIndex',
+	'src/core/diffusion_bridge/account_runs.ts#registerAccountRunCanceller',
 ];
 
 const SECTION = 'test3';
@@ -100,6 +106,7 @@ afterAll(async () => {
 		SECTION,
 		RECORD,
 	]);
+	registerAccountRunCanceller(null);
 	registerRagRecordHook(priorHook);
 	registerMediaIngestHook(null);
 	resetNativeMediaIndexForTests();
@@ -138,6 +145,11 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
 		}
 		filled['src/core/diffusion_bridge/diffusion_delete.ts#registerNativeMediaIndex'] =
 			getNativeMediaIndexOps() !== null;
+		// a revoked account's publication runs: the slot answers through the queue itself
+		const ownedRuns = spyOn(ownedRunsFacade, 'cancelRunsOfOwner').mockResolvedValue(7);
+		filled['src/core/diffusion_bridge/account_runs.ts#registerAccountRunCanceller'] =
+			(await cancelAccountRuns(RECORD)) === 7;
+		ownedRuns.mockRestore();
 		// RAG save/delete hook: a record event lands a marker
 		await fireRagRecordEvent({ kind: 'index', sectionTipo: SECTION, sectionId: RECORD });
 		filled['src/core/section_record/save_event.ts#registerRagRecordHook'] =

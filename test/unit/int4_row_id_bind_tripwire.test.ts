@@ -113,7 +113,7 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 		reason: 'the LIMIT of the walk: the node budget, a constant of the caller.',
 	},
 	'src/diffusion/jobs/queue.ts': {
-		binds: 17,
+		binds: 18,
 		reason:
 			'the attempt epoch, the running cap, a pid and a retention window; owner_user_id is the authenticated principal’s user id, never request text.',
 	},

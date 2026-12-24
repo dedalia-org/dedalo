@@ -346,6 +346,9 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// executor above): boot-registered marker-store ops functions, never
 	// request identity.
 	'core/diffusion_bridge/diffusion_delete.ts:nativeMediaIndexOps',
+	// The canceller of a revoked account's publication runs (RDA-915, same pattern):
+	// boot-registered function, never request identity.
+	'core/diffusion_bridge/account_runs.ts:canceller',
 	// Scheduler pause switch (admin flow control via the diffusion_server_control
 	// widget) — process-wide operational state, no request identity.
 	'diffusion/jobs/scheduler.ts:paused',
