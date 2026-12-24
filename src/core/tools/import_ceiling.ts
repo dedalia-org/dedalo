@@ -179,16 +179,20 @@ function skipBareScalar(text: string, from: number): number {
 	return at;
 }
 
+/** Maximum JSON nesting depth accepted before JSON.parse (SEC7-150; as SERVER_REQUEST_MAX_DEPTH). */
 const JSON_MAX_NESTING_DEPTH = 64;
+
+/** The refusal of a too deep document: names the file and the bound (as importCeilingExceeded). */
+function importTooDeep(label: string): DedaloError {
+	const sentence = `${label}: its JSON is nested more than ${JSON_MAX_NESTING_DEPTH} levels deep`;
+	return new DedaloError('request.invalid', { message: sentence, publicMessage: sentence });
+}
 
 export const __test = { JSON_MAX_NESTING_DEPTH };
 
 function isScalarEnd(kind: number): boolean {
 	return kind === JsonChar.Delimiter || kind === JsonChar.Close;
 }
-
-/** Maximum JSON nesting depth enforced before JSON.parse (SEC7-150, matches SERVER_REQUEST_MAX_DEPTH). */
-/** Guard JSON nesting depth (SEC7-150). */
 
 /** One step per character class; each returns the index the scan resumes at. */
 const JSON_STEPS: readonly ((scan: JsonScan, at: number) => number)[] = [
@@ -197,10 +201,7 @@ const JSON_STEPS: readonly ((scan: JsonScan, at: number) => number)[] = [
 		noteValue(scan);
 		scan.depth += 1;
 		if (scan.depth > JSON_MAX_NESTING_DEPTH) {
-			throw new DedaloError('request.invalid_data', {
-				message: `${scan.label}: JSON nesting depth exceeds ${JSON_MAX_NESTING_DEPTH}`,
-				publicMessage: `JSON nesting depth exceeds maximum (${JSON_MAX_NESTING_DEPTH})`,
-			});
+			throw importTooDeep(scan.label);
 		}
 		return at + 1;
 	},

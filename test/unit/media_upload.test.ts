@@ -309,16 +309,16 @@ describe('staged files — listing, deletion, confinement (WC-078)', () => {
 		writeFileSync(join(stagingDir(USER, KEY, ROOT), '0-pending.jpg.blob'), 'x');
 		writeFileSync(join(stagingDir(USER, KEY, ROOT), 'pending.jpg.assembling'), 'x');
 
-		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
-		const listed = stagedFilesTest.listStagedFiles(USER, KEY, ROOT);
+		const { listStagedFilesAsync } = await import('../../src/core/media/ingest/staged_files.ts');
+		const listed = await listStagedFilesAsync(USER, KEY, ROOT);
 		expect(listed.map((f) => f.name)).toEqual(['listed.jpg']);
 		expect(listed[0]?.url).toBe('/dedalo/upload_tmp/staged_kd/listed.jpg');
 		expect(listed[0]?.size).toBeGreaterThan(0);
 	});
 
 	test('a staging dir that does not exist lists as empty, not as an error', async () => {
-		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
-		expect(stagedFilesTest.listStagedFiles(USER, 'never_created', ROOT)).toEqual([]);
+		const { listStagedFilesAsync } = await import('../../src/core/media/ingest/staged_files.ts');
+		expect(await listStagedFilesAsync(USER, 'never_created', ROOT)).toEqual([]);
 	});
 
 	test.if(HAVE_MAGICK)('deleting removes the file; a second delete is a no-op', async () => {
@@ -454,7 +454,7 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 	const KEY = 'kd_gc';
 
 	test('an abandoned transfer is removed; a fresh one and completed files are not', async () => {
-		const { sweepStagedOrphans, STAGING_ORPHAN_TTL_MS } = await import(
+		const { __test: stagingGcTest, STAGING_ORPHAN_TTL_MS } = await import(
 			'../../src/core/media/ingest/staging_gc.ts'
 		);
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0xff, 0xd9]);
@@ -481,14 +481,14 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 		expect(existsSync(upDir(abandoned.uploadId))).toBe(true);
 
 		// Nothing is old enough yet: a sweep NOW must remove nothing at all.
-		expect(sweepStagedOrphans(USER, KEY, ROOT)).toBe(0);
+		expect(stagingGcTest.sweepStagedOrphans(USER, KEY, ROOT)).toBe(0);
 
 		// Wind the clock past the retention window. Both in-flight transfers are
 		// then abandoned by the rule — which is the honest answer: a transfer
 		// untouched for 24 h cannot be live (the client fails a stalled part in
 		// under a minute).
 		const later = Date.now() + STAGING_ORPHAN_TTL_MS + 1000;
-		expect(sweepStagedOrphans(USER, KEY, ROOT, later)).toBe(2);
+		expect(stagingGcTest.sweepStagedOrphans(USER, KEY, ROOT, later)).toBe(2);
 		expect(existsSync(upDir(abandoned.uploadId))).toBe(false);
 		expect(existsSync(upDir(live.uploadId))).toBe(false);
 		// The completed file survives every sweep — it is the user's data.
@@ -496,7 +496,7 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 	});
 
 	test('legacy flat artifacts (<i>-<name>.blob / <name>.assembling) are collected too', async () => {
-		const { sweepStagedOrphans, STAGING_ORPHAN_TTL_MS } = await import(
+		const { __test: stagingGcTest, STAGING_ORPHAN_TTL_MS } = await import(
 			'../../src/core/media/ingest/staging_gc.ts'
 		);
 		const { writeFileSync, mkdirSync } = await import('node:fs');
@@ -506,7 +506,7 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 		writeFileSync(join(dir, 'old.jpg.assembling'), 'x');
 		writeFileSync(join(dir, 'real.jpg'), 'x');
 		const later = Date.now() + STAGING_ORPHAN_TTL_MS + 1000;
-		expect(sweepStagedOrphans(USER, 'kd_gc_legacy', ROOT, later)).toBe(2);
+		expect(stagingGcTest.sweepStagedOrphans(USER, 'kd_gc_legacy', ROOT, later)).toBe(2);
 		expect(existsSync(join(dir, 'real.jpg'))).toBe(true);
 	});
 
@@ -647,8 +647,8 @@ describe('join rejection quarantines the transfer instead of deleting it', () =>
 		expect(readFileSync(join(upDir, 'rejected.master.jpg'))).toEqual(Buffer.from(pdf));
 		// Nothing was staged as an importable file, though: a refused upload must not
 		// become a row anything can ingest.
-		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
-		expect(stagedFilesTest.listStagedFiles(USER, KEY, ROOT)).toEqual([]);
+		const { listStagedFilesAsync } = await import('../../src/core/media/ingest/staged_files.ts');
+		expect(await listStagedFilesAsync(USER, KEY, ROOT)).toEqual([]);
 
 		// The read side: a quarantined transfer is discoverable with its reason.
 		const quarantined = listQuarantinedUploads(USER, KEY, ROOT);

@@ -202,7 +202,7 @@ function abortedStatus(signal: AbortSignal): 'stopped' | 'error' | null {
 /**
  * THE WORK CLASS a job draws its slot from — its LANE.
  *
- * Five classes, because five kinds of work compete for genuinely different
+ * One class per kind of work, because these kinds compete for genuinely different
  * resources and have genuinely different urgencies:
  *
  *  - `media`         ffmpeg/ImageMagick derivative building. CPU + IO heavy, and

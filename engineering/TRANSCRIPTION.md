@@ -63,9 +63,6 @@ transcriber: a `transcriber_config` entry in the tool config carrying `uri` and
 `key`.
 
 ```
-GET  <uri>/models        → { "models": [ { "name": "large-v3", "label": "…",
-                                          "languages": "99", "notes": "…" } ] }
-
 POST <uri>/jobs          multipart: audio (the 16 kHz mono WAV), language (ISO 639-1),
                                     model, entity_name, user_id
                          → { "id": "job-42" }
@@ -80,6 +77,13 @@ GET  <uri>/jobs/<id>     → { "state": "queued" | "running" | "done" | "error",
 
 Notes that are not optional:
 
+- **`model` is the name the user picked in the tool, sent unchanged.** The engine never asks the
+  box what it offers. The picker lists the tool's `transcriber_quality`, whose shipped entries
+  are browser models (`onnx-community/whisper-large-v3-ONNX`…). So the administrator adds the
+  box's own names there, each with `"tier": "server"` (without it the entry is taken for a
+  browser model and offered for download to the model store), or the box maps the names it
+  receives. The picker shows every entry for every engine: say in the `label` which ones are
+  the box's.
 - **Segments carry `end` and, when the engine diarizes, `speaker`.** Both are
   what the paragraph grouper breaks on; an engine that returns only `start` will
   produce a readable transcript with worse paragraphs.

@@ -60,6 +60,7 @@ import {
 	buildImageVersion,
 	buildMasterNormalizedCopy,
 	buildThumbVersion,
+	companionDisagreesWithMaster,
 	derivedTwinQualities,
 	regenerate3d,
 	regeneratePdf,
@@ -393,8 +394,8 @@ export async function regenerateMissingDerivatives(
 		pathOpts,
 	);
 
-	// 1. delete_normalized_files — see retireNormalizedFiles. Undone below when the
-	//    rebuild left no default file: nothing is retired without its replacement.
+	// 1. delete_normalized_files — see retireNormalizedFiles. Undone below, file by file,
+	//    where the pass left nothing in its place: nothing is retired without its replacement.
 	const retired = options.deleteNormalized
 		? retireNormalizedFiles({ model, spec, identity, pathOpts, source, options, errors })
 		: [];
@@ -410,9 +411,7 @@ export async function regenerateMissingDerivatives(
 			errors,
 		});
 	} finally {
-		if (!existsSync(defaultLocation.absolutePath)) {
-			for (const { backup, path } of retired) restoreBackedUp(backup, path, 'regenerate');
-		}
+		errors.push(...(await putBackUnreplaced(model, identity, source, retired, defaultLocation)));
 	}
 	errors.push(...(await reworkedPdfNotice(model, identity, source, retired)));
 	if (
@@ -425,6 +424,58 @@ export async function regenerateMissingDerivatives(
 		);
 	}
 	return errors;
+}
+
+/**
+ * Put back every retired file the pass left without a replacement — the default version, a
+ * twin or a PDF cover this host cannot write (RDA-1691: only a missing default was undone,
+ * so a working avif was taken away with an error line that did not say so). The original has
+ * not changed, so the previous file still shows it. The exception: a twin of a tier the
+ * operator had rotated or cropped, once that tier is rebuilt from the original — it would be
+ * a companion of a different picture, so it stays in deleted/, and the line says it. The
+ * proportions decide (companionDisagreesWithMaster): a half turn is not seen, and that
+ * companion is kept.
+ */
+async function putBackUnreplaced(
+	model: string,
+	identity: MediaIdentity,
+	source: string | null,
+	retired: readonly { backup: string; path: string }[],
+	defaultLocation: { readonly absolutePath: string },
+): Promise<string[]> {
+	const rebuilt = existsSync(defaultLocation.absolutePath);
+	const missing = retired.filter(({ path }) => !existsSync(path));
+	if (missing.length === 0) return [];
+	const previous = retired.find(({ path }) => path === defaultLocation.absolutePath);
+	const reworked =
+		rebuilt &&
+		model === 'component_image' &&
+		(await carriesOwnTransform(source, previous?.backup ?? null)) === true;
+	const lines: string[] = [];
+	for (const { backup, path } of missing) {
+		const what = `${buildMediaIdentifier(identity)}: the previous .${path.slice(path.lastIndexOf('.') + 1)} file`;
+		if (reworked) {
+			lines.push(`${what} could not be rebuilt and was removed: it carried a rotation or crop`);
+			continue;
+		}
+		restoreBackedUp(backup, path, 'regenerate');
+		if (rebuilt) lines.push(`${what} could not be rebuilt and was kept`);
+	}
+	return lines;
+}
+
+/** Whether a tier's previous file was rotated or cropped after it was built; null when unknown. */
+async function carriesOwnTransform(
+	source: string | null,
+	previousDefault: string | null,
+): Promise<boolean | null> {
+	if (source === null || previousDefault === null) return null;
+	try {
+		return (await companionDisagreesWithMaster(source, previousDefault)) !== null;
+	} catch {
+		// swallow:probe an unreadable previous file proves no transform: its companion is kept
+		return null;
+	}
 }
 
 /**

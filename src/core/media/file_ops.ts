@@ -27,11 +27,9 @@
  * which is not a quality and which neither PHP-side caller could reach through
  * files_info either.
  *
- * Datestamp note: PHP has TWO formats, per call-site.
- * `move_deleted_file` (:1929 — the soft-delete every record-level and tier-level
- * delete goes through, INCLUDING the section delete) uses `Y-m-d_Hi`;
- * `rename_old_files` (:1226 — the pre-overwrite backup on upload) uses
- * `Y-m-d_Gis`. Do NOT unify: time-machine scanners and humans read both.
+ * Datestamp note: this engine WRITES one stamp, `Y-m-d_Hi` (`deletedStampHi`), with a
+ * `-1`, `-2`… ladder for a second move in one minute. PHP's pre-overwrite backup
+ * (`rename_old_files` :1226) wrote `Y-m-d_Gis`, so the `deleted/` readers read BOTH.
  */
 
 import { existsSync, linkSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';

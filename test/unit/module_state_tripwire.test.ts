@@ -349,6 +349,8 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// The canceller of a revoked account's publication runs (RDA-915, same pattern):
 	// boot-registered function, never request identity.
 	'core/diffusion_bridge/account_runs.ts:canceller',
+	// The same, for what a revoked account runs in a tool's own service (RDA-915).
+	'core/tools/account_work.ts:stopper',
 	// Scheduler pause switch (admin flow control via the diffusion_server_control
 	// widget) — process-wide operational state, no request identity.
 	'diffusion/jobs/scheduler.ts:paused',
@@ -505,6 +507,9 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// SEC7-034: per-(userId, keyDir) timestamp throttle (bounded LRU <= 1024 entries)
 	// preventing repeated request-path staging sweeps; cleared on resetRequestSweepThrottleForTests.
 	'core/media/ingest/staging_gc.ts:lastRequestSweepAt',
+	// RDA-1619: the running request sweep per (userId, keyDir), so parts refused together wait for
+	// the ONE sweep; deleted when it settles (finally) — never outlives the sweep, holds no answer.
+	'core/media/ingest/staging_gc.ts:requestSweepsInFlight',
 	// SEC7-017: active in-flight robots.txt loads (capped at ROBOTS_MAX_INFLIGHT=64), deleted on
 	// settlement/abort so evicted origins still coalesce; cleared by clearRobotsCache.
 	'core/harvest/robots.ts:inFlightRobots',
@@ -1586,7 +1591,7 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 		'src/core/db/postgres.ts',
 	]);
 
-	test('only the job manager imports the transaction-ALS escape hatch', () => {
+	test('only the frozen callers import the transaction-ALS escape hatch', () => {
 		const glob = new Glob('**/*.ts');
 		const importers: string[] = [];
 		// src/ AND tools/: a tool handler imports postgres.ts directly (e.g.
@@ -1607,12 +1612,22 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 		const unexpected = importers.filter((rel) => !ALLOWED_IMPORTERS.has(rel));
 		if (unexpected.length > 0) {
 			throw new Error(
-				`runDetachedFromTransaction used outside the job-manager submit path:\n  ${unexpected.join('\n  ')}\nDetaching hides a write from the ambient transaction: it cannot be rolled back and cannot read the transaction's own uncommitted rows. Only work that OUTLIVES the request (a supervised background job) may detach. See engineering/REQUEST_ISOLATION.md.`,
+				`runDetachedFromTransaction used outside its frozen callers:\n  ${unexpected.join('\n  ')}\nDetaching hides a write from the ambient transaction: it cannot be rolled back and cannot read the transaction's own uncommitted rows. Only work that OUTLIVES the request (a supervised background job) may detach. See engineering/REQUEST_ISOLATION.md.`,
 			);
 		}
 		expect(unexpected).toEqual([]);
 		// Allowlist stays honest — a stale entry means the rule guards nothing.
 		expect([...ALLOWED_IMPORTERS].filter((rel) => !importers.includes(rel))).toEqual([]);
+	});
+
+	test('the contract names every legal caller, and the home of the hatch (RDA-1041)', () => {
+		const contract = readFileSync(
+			join(SRC_DIR, '..', 'engineering', 'REQUEST_ISOLATION.md'),
+			'utf8',
+		);
+		for (const path of [...ALLOWED_IMPORTERS, 'core/db/tx_runtime.ts']) {
+			expect(contract.includes(path), path).toBe(true);
+		}
 	});
 });
 

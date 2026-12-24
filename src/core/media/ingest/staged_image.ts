@@ -24,8 +24,8 @@
  * (`REFERENCE_IMAGE_KEY_DIRS`: `assistant`, `identify`), staged less than
  * `REFERENCE_IMAGE_TTL_MS` (1 h) ago (stamped with this server's clock at staging);
  * past it the file is refused here ('expired') and deleted by the next sweep of
- * that dir (staging_gc.ts — run before every upload's quota check, so an expired
- * picture never counts against an upload), so query pictures never accumulate.
+ * that dir (staging_gc.ts — run before the quota refuses an upload, so an expired
+ * picture never costs one), so query pictures never accumulate.
  * Read, not consumed: a request retried after a relogin names the same bytes.
  */
 

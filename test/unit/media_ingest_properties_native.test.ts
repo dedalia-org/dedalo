@@ -56,7 +56,7 @@ import { ingestAndPersistDeferred } from '../../src/core/media/ingest/ingest_and
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
 	deleteStagedFile,
-	__test as stagedFilesTest,
+	listStagedFilesAsync,
 } from '../../src/core/media/ingest/staged_files.ts';
 import {
 	readStagedDisplayName,
@@ -64,7 +64,7 @@ import {
 } from '../../src/core/media/ingest/staged_name_record.ts';
 import {
 	STAGING_ORPHAN_TTL_MS,
-	sweepStagedOrphans,
+	__test as stagingGcTest,
 } from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	displayFileName,
@@ -1029,9 +1029,9 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		// Recorded while the file is staged...
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// ...and never offered to the client as a file of its own.
-		const listed = stagedFilesTest
-			.listStagedFiles(USER_ID, 'kd_residue', ROOT)
-			.map((entry) => entry.name);
+		const listed = (await listStagedFilesAsync(USER_ID, 'kd_residue', ROOT)).map(
+			(entry) => entry.name,
+		);
 		expect(listed).toEqual([tmpName]);
 
 		await ingestAsToolUploadDoes(sectionId, 'kd_residue', tmpName);
@@ -1059,14 +1059,14 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		// would stay green with the sweeper's call to it removed.
 		//
 		// Live: the staged file is there, so no age makes its record collectable.
-		expect(sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(0);
+		expect(stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(0);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// Orphaned but YOUNG: still kept (a record can precede its own file).
 		rmSync(`${dir}/${tmpName}`, { force: true });
-		expect(sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, Date.now())).toBe(0);
+		expect(stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, Date.now())).toBe(0);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// Orphaned and past the retention window: collected.
-		expect(sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(1);
+		expect(stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(1);
 		expect(readStagedDisplayName(dir, tmpName)).toBeNull();
 	});
 

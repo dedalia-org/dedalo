@@ -17,18 +17,23 @@
     sanitizes the whole text, as every save). A referenced file missing from the web folder is
     reported (`detail.missing`), its text untouched. A slice stored under a lang the save would not
     write (`effectiveSaveLang`: a non-translatable text holding `lg-eng`) or a component with
-    lang-less items is HELD (`detail.held`) — a `set_data` save would add a copy / drop items.
+    lang-less items is HELD (`detail.held`) — a `set_data` save would add a copy / drop items; so is
+    a text the section no longer defines. A text whose save is refused is listed in `detail.failed`,
+    its new copy is deleted, and the run goes on (RDA-1596).
     Apply is root only (it makes login-only files public).
   - `web_image_exposure` (boot, dry): drift = a web-folder file whose name parses to a key with a
-    `pub/` marker while that record's own text does not embed it; files younger than 24 h are held
+    `pub/` marker while that record's own text does not use it; files younger than 24 h are held
     (`detail.recent`). Apply (root only) links (or, without hardlinks, exclusively copies) it to
     `<stem>.legacy[N].<ext>` — out of the grammar, a `_lg-xxx` suffix included — repoints every
     embedding text found by the `_<tipo>_<id>` needle (raw, %- or entity-encoded; TM row), and
     unlinks the old name only once a re-scan of every string of those records resolves nothing to
-    it; a held slice, a failed save or a reference outside a rewritable text keeps both names.
+    it; a held slice, a failed save or a reference outside a rewritable text keeps both names. A
+    reference is any url of the web folder in the text — a link, any quoting, a bare path — not only
+    an `<img src>` (RDA-1620); only an `<img src="…">` is repointed.
   - Both run DRY in `POST_RESTORE_PLAN`.
 - **Reason:** delivered with the code update to every installation and visible remotely (gauge), with
   "re-run reports 0" as the proof — never an operator-only script.
 - **Limits:** a Time Machine snapshot taken before a `web_image_exposure` rename shows its image broken
-  to logged-in users; `src` values single-quoted are not matched (none measured).
+  to logged-in users; single-quoted `src` values are not rewritten (none measured), and the
+  exposure re-scan reads the records' `string` column only (a `component_iri` value is not text).
 - **Gate reconciliation:** no parity fixture holds a rich-text image (no re-harvest needed).

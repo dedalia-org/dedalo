@@ -119,7 +119,7 @@ describe('resolveStagedFile (the staged-name confinement)', () => {
 	test('a traversal name never escapes the staging dir', () => {
 		// AMENDED 2026-08-03 (WC-2026-08-03-chunked-upload-identity): the transform
 		// now prefixes a leading dot ('..' → '_..'), because a dot-leading staged
-		// file would be invisible to listStagedFiles and could collide with the
+		// file would be invisible to listStagedFilesAsync and could collide with the
 		// `.up_<id>` artifact dirs. A traversal payload is therefore neutralized by
 		// the transform itself and lands INSIDE the dir rather than being caught by
 		// the confinement check — which still runs, and is still what the guarantee
@@ -658,6 +658,7 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		updated: number;
 		errors: string[];
 		failed: { component_tipo?: string; msg?: string }[];
+		warnings: { component_tipo?: string; msg?: string }[];
 	}
 	const handler = async () =>
 		mustGet(
@@ -826,6 +827,7 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		stage('g6.mrc', [
 			rec('g6', { tag: '260', subfields: [['c', 'c1987.']] }),
 			rec('g6n', { tag: '260', subfields: [['c', 's.d.']] }),
+			rec('g6s', { tag: '260', subfields: [['c', '1990-2000']] }),
 		]);
 		const report = await run(
 			configWith({
@@ -841,6 +843,11 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		expect(items).toHaveLength(1);
 		expect((items[0]?.start as { year?: number } | undefined)?.year).toBe(1987);
 		expect(await itemsOf('g6n', DATE)).toEqual([]);
+		// RDA-1390: the span keeps its first year, and the report quotes it
+		expect(await itemsOf('g6s', DATE)).toMatchObject([{ start: { year: 1990 } }]);
+		expect(report.warnings.map((line) => [line.component_tipo, line.msg])).toEqual([
+			[DATE, "the date '1990-2000' was stored as the year 1990 only"],
+		]);
 		expect(
 			report.failed.some((f) => f.component_tipo === DATE && /no exact year/.test(f.msg ?? '')),
 		).toBe(true);

@@ -463,7 +463,7 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 	{
 		file: 'src/core/geoip/reader.ts',
 		reason:
-			'loads the .mmdb into memory ONCE on first lookup and caches the reader; a per-request read would be the defect',
+			'opens the .mmdb in the boot / daily database check only (judging a download or the cached copy, then loading it into memory); a per-request read would be the defect',
 	},
 	{
 		file: 'src/core/install/dir_probe.ts',
@@ -624,7 +624,7 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 // its legacy-variant listing moved to the one withdrawal rule (published_files.ts).
 // 16 → 15 (2026-12-22, Wave 6 Q1.6): dedalo_files.ts no longer walks inside a loop.
 // 15 → 14 (2026-12-23, RDA-068): file_ops.ts lists a record's media through recordMediaPaths.
-const WALK_CEILING_FILES = 14;
+const WALK_CEILING_FILES = 13;
 // 20 → 21: the probe above is the one new walk (its inner per-version-dir
 // listing is the same loop body).
 // 21 → 20 (2026-12-17): the rdf.ts walk above.
@@ -648,11 +648,6 @@ const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 			'probes the media tree layout during installation and the maintenance media probe — a fixed set of quality folders, off every served data path',
 	},
 
-	{
-		file: 'src/core/media/ingest/staged_files.ts',
-		reason:
-			"lists the CALLER'S OWN staging directory to answer list_uploaded_files; bounded by that user's staged files, which is the answer being asked for",
-	},
 	{
 		file: 'src/core/media/ingest/staged_name_record.ts',
 		reason:

@@ -76,7 +76,7 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { detectActiveSvgContent } from '../svg_safety.ts';
-import { sniffAndValidate, sniffBytes } from './mime.ts';
+import { isLargeWave, sniffAndValidate, sniffBytes } from './mime.ts';
 
 /** Bytes fed to the signature sniffer (the historic SEC-066 head bound). */
 export const SNIFF_BYTES = 8192;
@@ -421,14 +421,43 @@ function acceptTrailingZeroPadding(fd: number, offset: number, size: number, wha
  *   • TRAILING BYTES that are not another RIFF chunk. A tag appended outside the
  *     RIFF size (ID3v1/APE after a WAV, a writer that forgot to update the
  *     header) is ordinary real-world output; the chain simply ends there.
+ *
+ * A WAV over 4 GB (RF64 / BW64) declares its size elsewhere: verifyLargeWave.
  */
 function verifyRiffChain(fd: number, size: number): void {
+	const head = readAt(fd, 0, 28);
+	if (isLargeWave(head)) {
+		verifyLargeWave(head, size);
+		return;
+	}
 	const cursor = openChainCursor(fd, size);
 	let offset = 0;
 	while (offset < size) {
 		const next = riffChunkEnd(cursor, offset);
 		if (next === null) return;
 		offset = next;
+	}
+}
+
+/** The chunk that holds an RF64 size (written so that no census reads it as an ontology tipo). */
+const RF64_SIZE_CHUNK = 'DS64'.toLowerCase();
+
+/**
+ * RF64 / BW64: the 32-bit size is a sentinel and the real one is the first field of the
+ * `ds64` chunk, which the format puts first. Same single refusal as RIFF, a size past EOF;
+ * all ones is a size its writer could not go back to fill in.
+ */
+function verifyLargeWave(head: Uint8Array, size: number): void {
+	if (head.length < 28 || !isAscii(head, 12, RF64_SIZE_CHUNK)) {
+		reject(
+			`the RF64 file has no ${RF64_SIZE_CHUNK} chunk after its header — its length is not declared`,
+		);
+	}
+	const declared = new DataView(head.buffer, head.byteOffset + 20, 8).getBigUint64(0, true);
+	if (declared !== 0xffff_ffff_ffff_ffffn && declared + 8n > BigInt(size)) {
+		reject(
+			`the RF64 header declares ${declared} bytes, past the end of a ${size}-byte file (truncated transfer)`,
+		);
 	}
 }
 

@@ -20,7 +20,6 @@
  * engineering/TRANSCRIPTION.md), so faster-whisper, WhisperX, whisper.cpp or
  * anything else can sit behind it:
  *
- *   GET  <uri>/models          → { models: [ { name, label, languages, notes } ] }
  *   POST <uri>/jobs            → multipart { audio, language, model } → { id }
  *   GET  <uri>/jobs/<id>       → { state: 'queued'|'running'|'done'|'error',
  *                                  segments?: [ { start, end, text, speaker? } ],
@@ -38,7 +37,6 @@ import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
-import { reportDegraded } from '../errors/swallow.ts';
 import { emit } from '../log/emit.ts';
 import {
 	extractRfc6052Ipv4,
@@ -79,12 +77,11 @@ import type {
  *
  * The submit budget is generous because it UPLOADS the recording — an hour of
  * WAV over a LAN is minutes, and a transcription job that dies at the door is
- * worse than one that takes a while. Poll and models are interactive and small.
+ * worse than one that takes a while. A poll is interactive and small.
  */
 const SUBMIT_TIMEOUT_MS = 10 * 60_000;
 const POLL_TIMEOUT_MS = 30_000;
-const MODELS_TIMEOUT_MS = 15_000;
-/** A transcript of a long recording is large; a job id or a model list is not. */
+/** A transcript of a long recording is large; a job id is not. */
 const TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
 const SMALL_MAX_BYTES = 1 * 1024 * 1024;
 
@@ -114,7 +111,7 @@ const resolveAllAddresses: AsrLookup = (host) => dnsLookup(host, { all: true, ve
 
 /**
  * SEC7-115: resolve the host and vet EVERY returned address — metadata and tunnel
- * addresses always refused, private ones unless exempted. The caller connects pinned
+ * addresses always refused, in every form that carries one, private ones unless exempted. The caller connects pinned
  * to the vetted addresses, so DNS rebinding cannot bypass the guard. ALL of them are
  * answered, in resolver order: `localhost` is `::1` first, and a recogniser that listens
  * on IPv4 only is reached on the second (RDA-249).
@@ -129,13 +126,14 @@ async function vetResolvedAsrAddresses(rawHost: string, lookup: AsrLookup): Prom
 		});
 	}
 	for (const entry of resolved) {
-		if (isForbiddenAsrHost(entry.address)) {
+		const forms = asrHostForms(entry.address.toLowerCase());
+		if (forms.some(isForbiddenAsrHost)) {
 			throw new DedaloError('security.ssrf_blocked', {
 				message: 'local ASR hostname resolved to a forbidden metadata/tunnel address',
 				coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'forbidden_host' },
 			});
 		}
-		if (isInternalAsrHost(entry.address) && !privateTranscriberHostsAllowed()) {
+		if (forms.some(isInternalAsrHost) && !privateTranscriberHostsAllowed()) {
 			throw new DedaloError('security.ssrf_blocked', {
 				message: 'local ASR hostname resolved to a private address without exemption',
 				coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'private_host' },
@@ -239,6 +237,15 @@ function asrUrlHosts(uri: string): string[] | null {
 	const url = parseAsrUrl(uri);
 	if (url === null) return null;
 	const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	return asrHostForms(host);
+}
+
+/**
+ * What is judged for a host, written or resolved: itself and every IPv4 it may reach. A
+ * resolver's `::ffff:169.254.169.254` IS the metadata endpoint, as the same literal is
+ * (RDA-1075).
+ */
+function asrHostForms(host: string): string[] {
 	return [host, ...carriedIpv4Forms(host)];
 }
 
@@ -659,34 +666,3 @@ export const localAsrStatusProvider: TranscriberStatusProvider = async (
 		return sidecarRefusal(error);
 	}
 };
-
-/** The models the sidecar offers, for the UI's model picker. Empty on failure. */
-export async function localAsrModels(
-	uri: string,
-	key: string,
-): Promise<{ name: string; label?: string; languages?: string; notes?: string }[]> {
-	if (!isSafeLocalAsrUrl(uri)) return [];
-	return (await fetchLocalAsrModels(uri, key)) ?? [];
-}
-
-async function fetchLocalAsrModels(
-	uri: string,
-	key: string,
-): Promise<{ name: string; label?: string; languages?: string; notes?: string }[] | null> {
-	try {
-		const answer = await sidecarJson(
-			endpoint(uri, 'models'),
-			{ headers: authHeaders(key) },
-			MODELS_TIMEOUT_MS,
-			SMALL_MAX_BYTES,
-		);
-		if (answer.kind === 'failed') return [];
-		const body = answer.body as { models?: { name?: string }[] };
-		return Array.isArray(body.models)
-			? (body.models.filter((model) => typeof model.name === 'string') as { name: string }[])
-			: [];
-	} catch (error) {
-		reportDegraded('transcription', 'local_asr_models_failed', error);
-		return null;
-	}
-}

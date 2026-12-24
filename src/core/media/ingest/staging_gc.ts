@@ -25,7 +25,7 @@
  * possible client-side stall — which it is by three orders of magnitude.
  *
  * WHERE IT RUNS (RCY-115 / RCX-091 / RCZ-031). Per (user, key_dir): on
- * `listStagedFiles` and on a completed join — the caller's own tree, path rebuilt
+ * `listStagedFilesAsync` and on a completed join — the caller's own tree, path rebuilt
  * through `stagingDir`, bounded by that user's staging ceilings (staging_quota.ts).
  * INSTALL-WIDE: {@link maybeSweepAllStaging} walks EVERY user's every key_dir, at
  * most once per {@link STAGING_SWEEP_INTERVAL_MS}, from a BACKGROUND TIMER
@@ -52,10 +52,10 @@
  * file there EXPIRES {@link REFERENCE_IMAGE_TTL_MS} after it was staged (its mtime,
  * stamped with this server's clock — {@link stampReferenceImage}). From then the
  * readers refuse it, and the next sweep of that dir deletes it with its preview
- * thumbnail and display-name record. The uploading user's own sweep runs before
- * every upload's quota check (`sweepReferenceImagesAsync` in upload.ts
- * receiveUpload — so an expired picture never refuses an upload), and the
- * install-wide walk runs hourly in the background.
+ * thumbnail and display-name record. When the quota refuses an upload, the uploading
+ * user's own expired pictures are swept and the quota is judged again
+ * (`sweepReferenceImagesAsync` in upload.ts admitStagedIntake — so an expired picture
+ * never refuses an upload), and the install-wide walk runs hourly in the background.
  * On an idle install an expired file may stay on disk until then; it counts against
  * nobody's upload. Not consumed on read: a request retried after a relogin names the
  * same bytes.
@@ -122,7 +122,7 @@ const THUMB_DIR = 'thumbnail';
 
 /**
  * Directory prefix for one logical upload's in-flight artifacts. The leading dot
- * keeps it out of `listStagedFiles` (which skips dotfiles) and out of
+ * keeps it out of `listStagedFilesAsync` (which skips dotfiles) and out of
  * `resolveStagedPath` (which only ever accepts `<key_dir>[/thumbnail]/<name>`).
  */
 export const UPLOAD_DIR_PREFIX = '.up_';
@@ -189,7 +189,7 @@ function lastActivity(path: string): number {
  * Best effort by contract: it runs on the listing path, where a GC failure must
  * never turn into a failed render.
  */
-export function sweepStagedOrphans(
+function sweepStagedOrphans(
 	userId: number,
 	keyDir: string,
 	mediaRoot?: string,
@@ -295,6 +295,9 @@ function requestSweepKey(userId: number, keyDir: string): string {
 }
 
 const FORCE_SWEEP_COOLDOWN_MS = 5_000;
+
+/** The request sweep running now for a (user, keyDir): a forced caller the throttle stops waits for it. */
+const requestSweepsInFlight = new Map<string, Promise<number>>();
 
 function shouldRunRequestSweep(
 	userId: number,
@@ -414,7 +417,9 @@ async function sweepEntriesAsync(
 /**
  * Async, yielding, throttled variant of {@link sweepStagedOrphans} for request paths
  * (SEC7-034): uses `node:fs/promises`, yields every 64 entries, and runs at most once
- * per 30s per (user, keyDir) unless `force` is true.
+ * per 30 s per (user, keyDir) — 5 s with `force`. A forced call the throttle stops waits
+ * for the sweep still running, so when it answers that sweep's space is free (RDA-1619).
+ * Answers what THIS call's sweep removed: 0 never means there was nothing to free.
  */
 export async function sweepStagedOrphansAsync(
 	userId: number,
@@ -424,7 +429,23 @@ export async function sweepStagedOrphansAsync(
 	force = false,
 ): Promise<number> {
 	const dir = existingStagingDir(userId, keyDir, mediaRoot);
-	if (dir === null || !shouldRunRequestSweep(userId, keyDir, now, force)) return 0;
+	if (dir === null) return 0;
+	const key = requestSweepKey(userId, keyDir);
+	if (!shouldRunRequestSweep(userId, keyDir, now, force)) {
+		if (force) await requestSweepsInFlight.get(key);
+		return 0;
+	}
+	const sweep = sweepStagingDirAsync(dir, keyDir, now);
+	requestSweepsInFlight.set(key, sweep);
+	try {
+		return await sweep;
+	} finally {
+		if (requestSweepsInFlight.get(key) === sweep) requestSweepsInFlight.delete(key);
+	}
+}
+
+/** One pass over one staging dir ({@link sweepStagedOrphansAsync} holds the throttle). */
+async function sweepStagingDirAsync(dir: string, keyDir: string, now: number): Promise<number> {
 	const entries = (await safeReaddirAsync(dir)) ?? [];
 	let removed = await sweepEntriesAsync(entries, (entry) =>
 		removeIfAbandonedAsync(dir, entry, now),
@@ -611,3 +632,5 @@ function safeReaddir(dir: string): string[] {
 		return [];
 	}
 }
+
+export const __test = { sweepStagedOrphans };

@@ -118,7 +118,11 @@ import {
 	mediaRootIsMarked,
 	testMediaGuardArmed,
 } from '../media/test_media_root.ts';
-import { bareMediaRootReason, linkedQualityFolders } from '../media/type_folders.ts';
+import {
+	bareMediaRootReason,
+	foreignOwnedTypeFolderLinks,
+	linkedQualityFolders,
+} from '../media/type_folders.ts';
 import { dirIsWritable } from './dir_probe.ts';
 
 /**
@@ -849,6 +853,42 @@ export function summarizeMediaTreeReport(report: MediaTreeReport): string {
 }
 
 /**
+ * Name, once per start, the linked folders whose files will not open: a linked QUALITY
+ * folder is refused by the engine's own path law (RDA-276); a linked TYPE folder is
+ * followed by the engine but refused by the web server when link and target have
+ * different owners (RDA-1753).
+ */
+function reportLinkedFolders(root: string): void {
+	for (const { path, target } of linkedQualityFolders(root)) {
+		emit({
+			severity: 'error',
+			subsystem: 'media_tree',
+			event: 'quality_folder_is_a_link',
+			fields: {
+				path,
+				target,
+				effect: 'every file below it is REFUSED (upload, build, delete, restore)',
+				do: 'mount that directory in its place (a bind mount) instead of linking it',
+			},
+		});
+	}
+	for (const { path, linkUid, targetUid } of foreignOwnedTypeFolderLinks(root)) {
+		emit({
+			severity: 'error',
+			subsystem: 'media_tree',
+			event: 'type_folder_link_owner_differs',
+			fields: {
+				path,
+				link_uid: linkUid,
+				target_uid: targetUid,
+				effect: 'the web server refuses every file below it (403), the records look right',
+				do: 'mount that directory in its place (a bind mount), or give the link the owner of its target (chown -h)',
+			},
+		});
+	}
+}
+
+/**
  * THE PRODUCTION ENTRY POINT — the per-BOOT provisioning pass, called from
  * `src/server.ts` on every start.
  *
@@ -896,19 +936,7 @@ export function provisionMediaTreeAtBoot(
 		);
 		return bareRootReport(configured, bare);
 	}
-	for (const { path, target } of linkedQualityFolders(configured)) {
-		emit({
-			severity: 'error',
-			subsystem: 'media_tree',
-			event: 'quality_folder_is_a_link',
-			fields: {
-				path,
-				target,
-				effect: 'every file below it is REFUSED (upload, build, delete, restore)',
-				do: 'mount that directory in its place (a bind mount) instead of linking it',
-			},
-		});
-	}
+	reportLinkedFolders(configured);
 	const budgetMs = options.budgetMs ?? readNumber('MEDIA_TREE_BOOT_BUDGET_MS');
 	let report: MediaTreeReport;
 	try {

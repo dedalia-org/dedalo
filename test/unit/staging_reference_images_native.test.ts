@@ -10,13 +10,15 @@
  *     reader refuses any other;
  *   - it expires `REFERENCE_IMAGE_TTL_MS` after it was staged — refused by the reader,
  *     collected (with its thumbnail and name record) by every sweep of those dirs;
- *   - the uploading user's expired pictures are swept BEFORE every upload's quota check.
+ *   - the uploading user's expired pictures are swept when the quota refuses an upload,
+ *     and the quota is judged again before the refusal stands.
  *
  * Legs: (1) the sweep collects an expired reference picture + thumbnail + name record,
  * keeps a fresh one, and never touches a completed file of an ordinary key_dir;
  * (2) THE QUOTA: the staging filled to the quota by an expired reference picture — the
  * next real upload is ADMITTED (and the picture is gone); control: filled by a FRESH one,
- * the same upload is refused (the fill is real); (3) the install-wide walk collects it;
+ * the same upload is refused (the fill is real); (2c) the parts of ONE upload arriving together are all admitted (RDA-1619);
+ * (3) the install-wide walk collects it;
  * (4) the reader: an expired file and a file outside the reserved dirs are refused.
  *
  * Mutants proven red (2026-12-13): see the commit message.
@@ -43,8 +45,9 @@ import {
 	maybeSweepAllStaging,
 	REFERENCE_IMAGE_KEY_DIRS,
 	REFERENCE_IMAGE_TTL_MS,
+	__test as stagingGcTest,
 	stampReferenceImage,
-	sweepStagedOrphans,
+	sweepReferenceImagesAsync,
 } from '../../src/core/media/ingest/staging_gc.ts';
 import { stagedBytesOfUser, stagingQuotaBytes } from '../../src/core/media/ingest/staging_quota.ts';
 import { type ParsedUpload, receiveUpload } from '../../src/core/media/ingest/upload.ts';
@@ -127,12 +130,12 @@ describe('by-reference images: a bounded lifetime', () => {
 		expect(existsSync(nameRecord), 'the receiver records the display name').toBe(true);
 		age(join(dir, old), EXPIRED);
 
-		expect(sweepStagedOrphans(user, 'assistant', ROOT)).toBeGreaterThanOrEqual(1);
+		expect(stagingGcTest.sweepStagedOrphans(user, 'assistant', ROOT)).toBeGreaterThanOrEqual(1);
 		expect(existsSync(join(dir, old))).toBe(false);
 		expect(existsSync(join(dir, STAGED_THUMB_DIR, `${old}.jpg`))).toBe(false);
 		expect(existsSync(nameRecord)).toBe(false);
 		expect(existsSync(join(dir, fresh)), 'a picture inside its lifetime is kept').toBe(true);
-		sweepStagedOrphans(user, 'kd_media', ROOT);
+		stagingGcTest.sweepStagedOrphans(user, 'kd_media', ROOT);
 		expect(existsSync(mediaPath), 'a completed media upload is never collected').toBe(true);
 	});
 
@@ -157,6 +160,43 @@ describe('by-reference images: a bounded lifetime', () => {
 		);
 		expect(refusal.code).toBe('media.upload_rejected');
 		expect(existsSync(filler)).toBe(true);
+	});
+
+	test('2c. the parts of one upload arrive together: every one is admitted, not only the one that sweeps', async () => {
+		const user = 56;
+		const quota = stagingQuotaBytes() as number;
+		const filler = holdSparse(user, 'identify', 'filler.png', quota);
+		age(filler, EXPIRED);
+		const PARTS = 12;
+		const parts = Array.from({ length: PARTS }, (_, chunkIndex) =>
+			receiveUpload(
+				{
+					...single('kd_media', 'record.png', PNG),
+					chunked: true,
+					chunkIndex,
+					totalChunks: PARTS,
+					uploadId: 'zz_together',
+				},
+				user,
+				ROOT,
+			).then(
+				() => 'admitted',
+				(error: Error) => error.message,
+			),
+		);
+		expect(await Promise.all(parts)).toEqual(Array(PARTS).fill('admitted'));
+		expect(existsSync(filler)).toBe(false);
+	});
+
+	test('2d. a second forced sweep answers only when the one running has freed its space', async () => {
+		const user = 57;
+		for (let n = 0; n < 200; n += 1) holdSparse(user, 'identify', `a_fresh_${n}.png`, 1);
+		const filler = holdSparse(user, 'identify', 'z_filler.png', 1);
+		age(filler, EXPIRED);
+		const running = sweepReferenceImagesAsync(user, ROOT, Date.now(), true);
+		await sweepReferenceImagesAsync(user, ROOT, Date.now(), true);
+		expect(existsSync(filler)).toBe(false);
+		expect(await running).toBe(1);
 	});
 
 	test('1b. the staging stamp is THIS server’s clock, and only in a reserved dir', async () => {

@@ -4,8 +4,10 @@
  * The upload allowlist is a small, closed universe (engineering/MEDIA_SPEC.md §3), so
  * we sniff by well-known file signatures rather than pulling in a MIME library
  * or trusting the client's Content-Type (never trusted — PHP uses finfo on the
- * temp file). This is finfo-parity and stronger: our signature DB is exactly the
- * allowlist, so anything unrecognized fails closed.
+ * temp file). Our signature DB is the allowlist, so anything unrecognized fails
+ * closed — which is why a format needs every header its real files open with
+ * (RDA-1401: BigTIFF, RF64, QuickTime without `ftyp`), and why `raw`, which no
+ * signature admits, cannot be uploaded.
  *
  * PHP references: dd_utils_api::upload finfo sniff (:1079), get_known_mime_types
  * (:3035), chunked re-sniff SEC-066 (:1481-1498).
@@ -43,6 +45,43 @@ function asciiAt(bytes: Uint8Array, offset: number, text: string): boolean {
 	return true;
 }
 
+/** TIFF, either byte order: classic (0x2A) or BigTIFF (0x2B, 64-bit offsets: scans over 4 GB). */
+function isTiff(bytes: Uint8Array): boolean {
+	return [0x2a, 0x2b].some(
+		(magic) =>
+			matchAt(bytes, 0, [0x49, 0x49, magic, 0x00]) || matchAt(bytes, 0, [0x4d, 0x4d, 0x00, magic]),
+	);
+}
+
+/** A WAV over 4 GB: the RIFF id is RF64 (EBU Tech 3306) or BW64 (ITU-R BS.2088). */
+export function isLargeWave(bytes: Uint8Array): boolean {
+	return (asciiAt(bytes, 0, 'RF64') || asciiAt(bytes, 0, 'BW64')) && asciiAt(bytes, 8, 'WAVE');
+}
+
+/** The atoms a QuickTime file written before the `ftyp` box existed may open with. */
+const CLASSIC_QUICKTIME_ATOMS = ['moov', 'mdat', 'wide', 'free', 'skip', 'pnot'] as const;
+
+/**
+ * A classic QuickTime file: no `ftyp`, its first atom is one of the format's own. The atom
+ * names are ordinary words, so a TEXT whose fifth letter starts one of them is not a film:
+ * an atom's binary size or payload always holds a byte no text does.
+ */
+function isClassicQuickTime(bytes: Uint8Array): boolean {
+	return CLASSIC_QUICKTIME_ATOMS.some((atom) => asciiAt(bytes, 4, atom)) && !looksLikeText(bytes);
+}
+
+/**
+ * MP3: an ID3v2 tag, or a bare Layer III frame — the 11 sync bits, then the version (MPEG 1,
+ * 2 or 2.5) and either value of the CRC bit.
+ */
+const MP3_FRAME_SECOND_BYTES: ReadonlySet<number | undefined> = new Set([
+	0xfb, 0xfa, 0xf3, 0xf2, 0xe3, 0xe2,
+]);
+
+function isMp3(bytes: Uint8Array): boolean {
+	return asciiAt(bytes, 0, 'ID3') || (bytes[0] === 0xff && MP3_FRAME_SECOND_BYTES.has(bytes[1]));
+}
+
 /**
  * Sniff a buffer to a media kind. Returns null when the signature is unknown —
  * the caller MUST fail closed. Order matters (container checks before generic).
@@ -53,8 +92,7 @@ export function sniffBytes(bytes: Uint8Array): SniffResult | null {
 	if (matchAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
 		return { kind: 'png', extensions: ['png'] };
 	if (matchAt(bytes, 0, [0x42, 0x4d])) return { kind: 'bmp', extensions: ['bmp'] };
-	if (matchAt(bytes, 0, [0x49, 0x49, 0x2a, 0x00]) || matchAt(bytes, 0, [0x4d, 0x4d, 0x00, 0x2a]))
-		return { kind: 'tiff', extensions: ['tif', 'tiff'] };
+	if (isTiff(bytes)) return { kind: 'tiff', extensions: ['tif', 'tiff'] };
 	if (matchAt(bytes, 0, [0x38, 0x42, 0x50, 0x53])) return { kind: 'psd', extensions: ['psd'] };
 	// RIFF containers: WEBP (image) and WAV/AVI (av) share the RIFF header.
 	if (asciiAt(bytes, 0, 'RIFF')) {
@@ -62,6 +100,7 @@ export function sniffBytes(bytes: Uint8Array): SniffResult | null {
 		if (asciiAt(bytes, 8, 'WAVE')) return { kind: 'wav', extensions: ['wav', 'wave'] };
 		if (asciiAt(bytes, 8, 'AVI ')) return { kind: 'avi', extensions: ['avi'] };
 	}
+	if (isLargeWave(bytes)) return { kind: 'wav', extensions: ['wav', 'wave'] };
 	// ISO-BMFF (ftyp box): heic/avif (image) and mp4/mov (av) — dispatch on the brand.
 	if (asciiAt(bytes, 4, 'ftyp')) {
 		const brand = String.fromCharCode(bytes[8] ?? 0, bytes[9] ?? 0, bytes[10] ?? 0, bytes[11] ?? 0);
@@ -72,16 +111,12 @@ export function sniffBytes(bytes: Uint8Array): SniffResult | null {
 		// isom/mp42/mp41/M4V/dash… → mp4 family
 		return { kind: 'mp4', extensions: ['mp4', 'mov', 'm4v'] };
 	}
+	if (isClassicQuickTime(bytes)) return { kind: 'mov', extensions: ['mov'] };
 
 	// --- Audio/Video ---
 	if (asciiAt(bytes, 0, 'FORM') && (asciiAt(bytes, 8, 'AIFF') || asciiAt(bytes, 8, 'AIFC')))
 		return { kind: 'aiff', extensions: ['aiff', 'aif'] };
-	if (
-		matchAt(bytes, 0, [0x49, 0x44, 0x33]) ||
-		matchAt(bytes, 0, [0xff, 0xfb]) ||
-		matchAt(bytes, 0, [0xff, 0xf3])
-	)
-		return { kind: 'mp3', extensions: ['mp3'] };
+	if (isMp3(bytes)) return { kind: 'mp3', extensions: ['mp3'] };
 	if (asciiAt(bytes, 0, 'FLV')) return { kind: 'flv', extensions: ['flv'] };
 	// MPEG program stream (VOB/MPG/MPEG): pack header 00 00 01 BA, or sequence 00 00 01 B3.
 	if (matchAt(bytes, 0, [0x00, 0x00, 0x01, 0xba]) || matchAt(bytes, 0, [0x00, 0x00, 0x01, 0xb3]))

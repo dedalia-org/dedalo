@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { wireMessage } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { buildCropArgv, buildRotateArgv } from '../../src/core/media/engine/imagemagick.ts';
 import { buildExtractArgv } from '../../src/core/media/engine/pdf.ts';
@@ -17,6 +18,7 @@ import {
 	weighJsonArray,
 } from '../../src/core/tools/import_ceiling.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { refusalOfSync } from '../helpers/refusal.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -24,9 +26,14 @@ const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 describe('SEC7-150: weighJsonArray enforces JSON_MAX_NESTING_DEPTH', () => {
 	test('rejects nesting deeper than JSON_MAX_NESTING_DEPTH before JSON.parse', () => {
 		const deep = `${'['.repeat(ceilingTest.JSON_MAX_NESTING_DEPTH + 1)}1${']'.repeat(ceilingTest.JSON_MAX_NESTING_DEPTH + 1)}`;
-		expect(() =>
+		// RDA-1659: a bound of the uploaded file is the caller's to fix, and the sentence names it.
+		const refusal = refusalOfSync(() =>
 			weighJsonArray(deep, openImportCeiling({ maxRecords: 1000, maxUnits: 10_000 }), 'test.json'),
-		).toThrow(/depth/i);
+		);
+		expect(refusal.code).toBe('request.invalid');
+		expect(wireMessage(refusal)).toBe(
+			`test.json: its JSON is nested more than ${ceilingTest.JSON_MAX_NESTING_DEPTH} levels deep`,
+		);
 		const okDepth = `${'['.repeat(ceilingTest.JSON_MAX_NESTING_DEPTH)}1${']'.repeat(ceilingTest.JSON_MAX_NESTING_DEPTH)}`;
 		expect(() =>
 			weighJsonArray(

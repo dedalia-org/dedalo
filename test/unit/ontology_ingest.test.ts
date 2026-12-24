@@ -111,6 +111,48 @@ describe('confinement + COPY sanity + gunzip guards', () => {
 		).rejects.toThrow(/ENOENT/);
 	}, 5000); // short: the unguarded sink hangs (or kills the run) rather than rejecting
 
+	// The disk is full for the LAST write only: the file opens, then a size limit stops it.
+	// A child, because the limit is the process's own (8 blocks of 512 bytes = 4096 bytes).
+	test.each([2_000, 14_340, 160_000])(
+		'RDA-1683: a %d-byte output cut by a full disk REJECTS and leaves no file',
+		async (bytes) => {
+			const dir = join(SCRATCH_ROOT, `cut_${bytes}`);
+			mkdirSync(dir, { recursive: true });
+			const [gz, out, script] = ['in.gz', 'out.copy', 'child.ts'].map((n) => join(dir, n)) as [
+				string,
+				string,
+				string,
+			];
+			writeFileSync(gz, gzipSync(Buffer.alloc(bytes, 7)));
+			const module = join(import.meta.dir, '..', '..', 'src/core/files/gunzip_capped.ts');
+			writeFileSync(
+				script,
+				`import { gunzipCapped } from ${JSON.stringify(module)};
+const caps = { maxBytes: 1e9, maxRatio: 1e9, ratioFloorBytes: 1e9 };
+console.log(await gunzipCapped(${JSON.stringify(gz)}, ${JSON.stringify(out)}, caps).then((n) => 'RESOLVED ' + n, () => 'REJECTED'));
+`,
+			);
+			const run = async (blocks: string): Promise<string> => {
+				const child = Bun.spawn(
+					[
+						'/bin/sh',
+						'-c',
+						`trap '' XFSZ; ulimit -f ${blocks}; exec "$0" "$1"`,
+						process.execPath,
+						script,
+					],
+					{ cwd: dir, stdout: 'pipe', stderr: 'ignore' },
+				);
+				return (await new Response(child.stdout).text()).trim();
+			};
+			// the control: with room, the same child writes the whole file
+			expect(await run('unlimited')).toBe(`RESOLVED ${bytes}`);
+			rmSync(out);
+			expect(await run(bytes === 2_000 ? '1' : '8')).toBe('REJECTED');
+			expect(existsSync(out)).toBe(false);
+		},
+	);
+
 	test('every write stream under src/ and tools/ has an error listener or rides pipeline', () => {
 		const root = join(import.meta.dir, '..', '..');
 		const naked: string[] = [];

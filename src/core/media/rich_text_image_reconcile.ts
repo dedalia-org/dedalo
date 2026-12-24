@@ -49,6 +49,7 @@ import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry
 import { filterItemsByLang, readComponentItems } from '../resolve/component_data.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
+import { isSectionStoredTipo } from '../section/record/stored_members.ts';
 import {
 	claimKeyedWebImage,
 	confinedWebFolderFile,
@@ -306,7 +307,8 @@ interface TextSlice {
 	lang: string;
 	items: unknown[];
 	/**
-	 * Why this slice is never SAVED (reported instead), else null. A `set_data`
+	 * Why this slice is never SAVED (reported instead), else null. A component the section
+	 * does not define is refused by the save door. A `set_data`
 	 * save replaces the EFFECTIVE-lang slice (effectiveSaveLang) and drops the
 	 * component's lang-less items: a slice stored under another lang would gain
 	 * a copy instead of being rewritten, and lang-less items would be lost.
@@ -316,6 +318,9 @@ interface TextSlice {
 
 /** Why a lang-less item set is never SAVED: any save of the component drops it. */
 const LANG_LESS_HELD = 'items without a lang (any save of this component drops them)';
+
+/** Why a text the section no longer defines is never SAVED: the save door refuses it. */
+const NOT_STORED_HELD = 'the section does not define this field (a save of it is refused)';
 
 /** Whether a text item carries a usable `lang`. */
 function hasLang(lang: unknown): lang is string {
@@ -335,6 +340,16 @@ async function saveHeldReason(componentTipo: string, lang: string): Promise<stri
 		: `stored as ${lang} but saved as ${effective} (a save would add a copy, not rewrite it)`;
 }
 
+/** Why no slice of this component can be saved, or null when its langs decide. */
+async function componentHeldReason(
+	sectionTipo: string,
+	componentTipo: string,
+	hasLangLess: boolean,
+): Promise<string | null> {
+	if (!(await isSectionStoredTipo(sectionTipo, componentTipo))) return NOT_STORED_HELD;
+	return hasLangLess ? LANG_LESS_HELD : null;
+}
+
 /** The slices of ONE text_area component: one per lang it stores, plus its lang-less items. */
 async function componentTextSlices(
 	record: MatrixRecord,
@@ -342,7 +357,7 @@ async function componentTextSlices(
 ): Promise<TextSlice[]> {
 	const items = readComponentItems(record, componentTipo, 'component_text_area') ?? [];
 	const langLess = items.filter((item) => !hasLang(langOf(item)));
-	const held = langLess.length === 0 ? null : LANG_LESS_HELD;
+	const held = await componentHeldReason(record.section_tipo, componentTipo, langLess.length > 0);
 	const base = { sectionTipo: record.section_tipo, sectionId: record.section_id, componentTipo };
 	const slices: TextSlice[] = [];
 	for (const lang of [...new Set(items.map(langOf))].filter(hasLang)) {
@@ -402,6 +417,9 @@ class SliceSaveRefused extends DedaloError {
  * without one, before its files were checked and copied: a save of its items put back a
  * text a curator had replaced meanwhile. So `map` is applied again to the text read here,
  * and the lock is held until the save commits.
+ *
+ * Any refusal of the save is an answer about THIS text, also one it throws (RDA-1596): the
+ * run lists it and goes on. An untyped error (the database gone) still ends the run.
  */
 async function rewriteUnderLock(
 	slice: TextSlice,
@@ -418,6 +436,7 @@ async function rewriteUnderLock(
 		});
 	} catch (error) {
 		if (error instanceof SliceSaveRefused) return { failure: error.reason };
+		if (error instanceof DedaloError) return { failure: wireReason(error) };
 		throw error;
 	}
 }
@@ -698,6 +717,21 @@ async function savePlan(slice: TextSlice, plan: SlicePlan, ctx: RunContext): Pro
 	return { ...base, ...(await applyTargets(slice, plan, ctx)) };
 }
 
+/** Save the planned srcs the text still has, each noted in `found`; a failed plan saves nothing. */
+async function writePlan(
+	slice: TextSlice,
+	plan: SlicePlan,
+	found: Map<string, string>,
+): Promise<SliceWrite> {
+	if (plan.failure !== null) return { failure: plan.failure };
+	return rewriteUnderLock(slice, (src) => {
+		const target = plan.targets.get(src);
+		if (target === undefined) return null;
+		found.set(src, target);
+		return target;
+	});
+}
+
 /** Rewrite the planned srcs the text still has; the copies of the others are taken back. */
 async function applyTargets(
 	slice: TextSlice,
@@ -705,17 +739,15 @@ async function applyTargets(
 	ctx: RunContext,
 ): Promise<Pick<SliceOutcome, 'applied' | 'held' | 'failure'>> {
 	const found = new Map<string, string>();
-	const write: SliceWrite =
-		plan.failure !== null
-			? { failure: plan.failure }
-			: await rewriteUnderLock(slice, (src) => {
-					const target = plan.targets.get(src);
-					if (target === undefined) return null;
-					found.set(src, target);
-					return target;
-				});
-	const landed = write.failure === null && write.written;
-	await takeBackUnused(plan, ctx, new Set(landed ? found.values() : []));
+	let landed = false;
+	let write: SliceWrite;
+	try {
+		write = await writePlan(slice, plan, found);
+		landed = write.failure === null && write.written;
+	} finally {
+		// Also when the run ends here: a copy no text uses must not stay public.
+		await takeBackUnused(plan, ctx, new Set(landed ? found.values() : []));
+	}
 	if (write.failure !== null) return { applied: 0, held: null, failure: write.failure };
 	return {
 		applied: landed ? found.size : 0,
@@ -946,11 +978,60 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
 	return out;
 }
 
-/** Whether ANY string of the record's `string` column has an `<img src>` resolving to `name`. */
+/**
+ * Whether ANY string of the record's `string` column uses `name`: an `<img src>`, or any other
+ * url of the web folder — a link, a single-quoted or unquoted attribute, a bare path. The old
+ * name is deleted when nobody answers here, and a link to it would break unsaid (RDA-1620).
+ */
 function embeds(record: MatrixRecord, relDir: string, name: string): boolean {
-	return stringsIn(record.columns.string).some((html) =>
-		imgSrcs(html).some((src) => parseLegacyWebImageSrc(src, relDir) === name),
+	return stringsIn(record.columns.string).some(
+		(html) =>
+			imgSrcs(html).some((src) => parseLegacyWebImageSrc(src, relDir) === name) ||
+			mentionsUrlOf(html, relDir, name),
 	);
+}
+
+/** What ends a url's last path segment, in any quoting (a `/` also bounds the scan: linear). */
+const URL_SEGMENT_END = /["<>/\n]/g;
+/** What stands before a url: a space, a quote, `=`, a bracket. */
+const URL_START = /[\s"'<>()=]/;
+/** How far back a url's start is looked for (the host and the prefix fit). */
+const URL_PREFIX_WINDOW = 1024;
+
+/** Whether `html` holds a url of THIS install's web folder that names `name`, anywhere. */
+function mentionsUrlOf(html: string, relDir: string, name: string): boolean {
+	const marker = `/${relDir}/`;
+	let at = html.indexOf(marker);
+	while (at !== -1) {
+		const from = at + marker.length;
+		if (
+			segmentNames(html, from, name) &&
+			isOwnPrefix(html.slice(Math.max(0, at - URL_PREFIX_WINDOW), at))
+		)
+			return true;
+		at = html.indexOf(marker, from - 1);
+	}
+	return false;
+}
+
+/**
+ * Whether the path segment at `from` is `name`, in any stored encoding. Read twice — whole,
+ * and cut at the first space or query, because prose after a bare path may not decode — and
+ * compared as a beginning: where a bare url ends is not known, and a wrong yes keeps a file.
+ */
+function segmentNames(html: string, from: number, name: string): boolean {
+	URL_SEGMENT_END.lastIndex = from;
+	const segment = html.slice(from, URL_SEGMENT_END.exec(html)?.index ?? html.length);
+	const cut = segment.search(/[\s?#]/);
+	return [segment, cut === -1 ? segment : segment.slice(0, cut)].some((candidate) =>
+		decodeFileName(decodeHtmlSpecialChars(candidate)).startsWith(name),
+	);
+}
+
+/** Whether the text before the web folder is a prefix of this install, not another host. */
+function isOwnPrefix(before: string): boolean {
+	const prefix = before.split(URL_START).at(-1) ?? '';
+	return belowWebBase(`${prefix}/`, config.media.webBase) !== null;
 }
 
 /** Same bytes on disk: the same inode (a link) or, on a store without links, equal content. */
@@ -1077,7 +1158,7 @@ async function stillEmbeddedBy(
  * `_lg-xxx` suffix included) and point every text that embeds it at the new
  * name. Link (or, on a store without hardlinks, exclusive copy) first, texts
  * next, unlink last — and only once a re-scan finds NO string left that
- * resolves to the old name (an encoded form, a lang-less item, another
+ * resolves to the old name (a link, an encoded form, a lang-less item, another
  * component): otherwise both names stay (still drift, reported; a re-run
  * reuses the new one). Never a text pointing at nothing.
  */
@@ -1097,6 +1178,18 @@ async function withdrawExposed(name: string, ctx: ExposureContext): Promise<stri
 	if (embedder !== null) {
 		return `${embedder} still uses '${name}' outside a rewritable text: both names kept`;
 	}
-	await unlink(join(ctx.webDir, name));
-	return null;
+	return removeOldName(ctx.webDir, name);
 }
+
+/** Delete the name nothing uses any more; a refusal of the file system is this file's line. */
+async function removeOldName(webDir: string, name: string): Promise<string | null> {
+	try {
+		await unlink(join(webDir, name));
+		return null;
+	} catch (error) {
+		return wireLine('the old name could not be removed', error);
+	}
+}
+
+/** Test seam: the url scan, for its linear-time gate. */
+export const __test = { mentionsUrlOf };

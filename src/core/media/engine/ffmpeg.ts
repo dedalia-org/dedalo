@@ -570,7 +570,7 @@ export interface AudioTrackSplit {
 	tracks: number[];
 	/** How many are left out for their language: what the upload tells the curator. */
 	left: number;
-	/** The main language (empty when none is declared). */
+	/** The main language: the first one a usable track declares (empty when none does). */
 	language: string;
 	/** How many this ffmpeg cannot decode. */
 	undecodable: number;
@@ -586,8 +586,9 @@ export function isSoundUndecodable(split: AudioTrackSplit): boolean {
  * conversation — except
  *  - those this ffmpeg cannot decode (a phone's spatial-audio track beside its stereo one):
  *    a track named in a filter must be decodable, or the whole encode fails (RDA-920);
- *  - those that declare another language than the first usable one: an interpretation of the
- *    same words, mixed in, leaves neither of them intelligible (RDA-772).
+ *  - those that declare another language than the first usable track that declares one: an
+ *    interpretation of the same words, mixed in, leaves neither of them intelligible
+ *    (RDA-772). A track that declares none is always carried, first or not (RDA-1754).
  * What is left out stays in the original.
  */
 export async function audioTracksOf(source: string): Promise<AudioTrackSplit> {
@@ -601,9 +602,9 @@ export async function splitAudioTracks(streams: readonly MediaStream[]): Promise
 	const usable = audio.flatMap((stream, track) =>
 		canDecode(stream) ? [{ track, language: declaredLanguage(stream) }] : [],
 	);
-	const main = usable[0]?.language ?? '';
+	const main = usable.find(({ language }) => language !== '')?.language ?? '';
 	const tracks = usable
-		.filter(({ language }) => language === '' || main === '' || language === main)
+		.filter(({ language }) => language === '' || language === main)
 		.map(({ track }) => track);
 	return {
 		tracks,

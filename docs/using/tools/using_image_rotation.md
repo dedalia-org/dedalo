@@ -2,11 +2,11 @@
 
 > See also: [Tools user guide](index.md) · [Developer reference](../../development/tools/reference/tool_image_rotation.md)
 
-Image rotation is an interactive editor for straightening and reframing an image already attached to a record — it rotates and crops every web-sized copy while leaving the preserved master untouched.
+Image rotation is an interactive editor for straightening and reframing an image already attached to a record — it rotates and crops every web-sized copy while leaving the uploaded original untouched.
 
 ## What it's for
 
-An image component keeps a preserved master plus several generated copies (a web-sized version, a small preview, a thumbnail). When a scan or photo comes out crooked or with an unwanted border, you do not want to re-scan and re-upload — you want to straighten it in place. Image rotation opens the picture in an editor, lets you pick a precise angle and draw a crop rectangle, and re-renders all the derived copies to match. The original master is always kept intact, so you can redo the transform later from the pristine file.
+An image component keeps a preserved master plus several generated copies (a web-sized version, a small preview, a thumbnail). When a scan or photo comes out crooked or with an unwanted border, you do not want to re-scan and re-upload — you want to straighten it in place. Image rotation opens the picture in an editor, lets you pick a precise angle and draw a crop rectangle, and re-renders all the derived copies to match. The uploaded original is always kept intact.
 
 The same panel offers **background removal**: it can isolate the subject and drop the background using a neural network that runs in your browser.
 
@@ -51,7 +51,11 @@ Image rotation surfaces as a button on `component_image` components in the recor
     Turn on **Expand** before rotating a rectangular image — otherwise the slider crops the corners as it turns, and you lose the parts you were trying to keep.
 
 !!! warning
-    Applying a rotation or crop re-renders every derived copy and cannot be undone from within this tool. The preserved master (the `original` quality) is never overwritten, so if you need to start over, use [Media versions](using_media_versions.md) to rebuild the copies from the master.
+    Applying a rotation or crop re-renders every derived copy and cannot be undone from within this tool. The uploaded file (the `original` quality) is never overwritten, so if you need to start over, use [Media versions](using_media_versions.md) to rebuild the copies.
+
+    **When the image has a retouched version** (the `modified` quality, which **Remove background** creates), that version is rotated and cropped too, and every copy is rebuilt from it, not from the original. To start over, first delete the `modified` quality in Media versions, or upload the retouched image again into it, and then rebuild. Its previous file is kept in the `deleted` folder of that quality on the server.
+
+    A retouched version with several layers or pages is refused: nothing is changed, and the tool says so.
 
 !!! info
     Background removal runs the neural network entirely in your browser; a WebGPU-capable browser makes it practical, and you are prompted before it starts on an incompatible one.

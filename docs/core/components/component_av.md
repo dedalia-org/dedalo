@@ -146,7 +146,7 @@ When the media lives **outside** Dédalo (the `external_source` property points 
 - `defaultQuality` -> `DEDALO_AV_QUALITY_DEFAULT` = `"404"` (the served streaming quality).
 - `originalQuality` -> `DEDALO_AV_QUALITY_ORIGINAL` = `"original"`.
 - the `audio` quality is generated on original upload, when the source carries sound the server's ffmpeg can decode (`submitAvTranscode()`, `src/core/media/ingest/process_uploaded_file.ts`).
-- every version mixes all the audio tracks of the original, except those that declare another language than the first and those the server's ffmpeg cannot decode (`audioTracksOf()`, `src/core/media/engine/ffmpeg.ts`); the upload answer names in `ingest_notices` how many were left out for their language. A film with sound of which no track can be decoded gets silent video versions and no `audio` quality, and the upload answer says so; the sound stays in the original.
+- every version mixes all the audio tracks of the original, except those that declare another language than the first one declared and those the server's ffmpeg cannot decode (`audioTracksOf()`, `src/core/media/engine/ffmpeg.ts`); the upload answer names in `ingest_notices` how many were left out for their language. A film with sound of which no track can be decoded gets silent video versions and no `audio` quality, and the upload answer says so; the sound stays in the original.
 - `thumbQuality()` -> `"thumb"` (a JPG), generated from the poster frame.
 - `defaultExtension` -> `DEDALO_AV_EXTENSION` = `"mp4"`; `allowedExtensions` -> `DEDALO_AV_EXTENSIONS_SUPPORTED` (mp4, mov, avi, mpeg, wav, mp3, vob, zip, …).
 
@@ -273,7 +273,7 @@ Modes:
 
 - **edit** — read/write a real record: upload, generate/rebuild qualities, set the poster frame, manage subtitles, drive the player. The datum carries `posterframe_url` and a per-language `subtitles` block.
 - **list / tm** — read-only listing. The list value keeps only the `default_quality` (`404`) and `thumb` `files_info` entries; the value shown is the poster-frame URL. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
-- **search** — one text input per filter feeding the SQO through the shared search builders (`src/core/search/conform.ts`); saves are blocked.
+- **search** — one text input per filter feeding the SQO through the shared search builders (`src/core/search/conform.ts`); nothing is saved.
 
 ## Import / export model
 

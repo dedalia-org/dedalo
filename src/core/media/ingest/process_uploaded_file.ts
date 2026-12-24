@@ -821,6 +821,53 @@ function invalidateAvDerivatives(
 }
 
 /**
+ * One step past the irreversible move, its failure put where the operator reads it. Never
+ * throws: the new original is in place, and an abort here would leave it on disk with the
+ * record still describing the previous one and no transcode queued (RDA-1577).
+ */
+async function reportingFailure(
+	what: string,
+	derivativeErrors: string[],
+	step: () => Promise<void>,
+): Promise<void> {
+	try {
+		await step();
+	} catch (error) {
+		derivativeErrors.push(wireLine(what, error));
+	}
+}
+
+/**
+ * The clips and copies cut from the version this upload replaces, out of the served tree.
+ * Tier by tier: one folder that refuses must not leave the other tiers' clips served as cuts
+ * of the new recording.
+ */
+async function retireClips(
+	{ spec, identity }: IngestInput,
+	pathOpts: MediaPathOptions,
+	tiers: ReturnType<typeof clippedTiers>,
+	derivativeErrors: string[],
+): Promise<void> {
+	const what = `removing the clips and copies cut from the previous ${buildMediaIdentifier(identity)}`;
+	for (const tier of tiers) {
+		await reportingFailure(`${what} (${tier})`, derivativeErrors, () =>
+			retireTierCompanions(spec, identity, pathOpts, [tier]),
+		);
+	}
+}
+
+/** {@link noteUnmixedTracks}, its failure reported like every step past the move. */
+function noteTracks(
+	identity: MediaIdentity,
+	original: string,
+	masterNotices: string[],
+	derivativeErrors: string[],
+): Promise<void> {
+	const what = `reading the audio tracks of ${buildMediaIdentifier(identity)}`;
+	return reportingFailure(what, derivativeErrors, () => noteUnmixedTracks(original, masterNotices));
+}
+
+/**
  * SAY WHICH VOICES THE WEB VERSIONS LACK (RDA-772): audio tracks that declare another
  * language than the first are not mixed, and the curator who uploaded an interpreted
  * interview must know it now, not after transcribing it. And when none of the sound can be
@@ -1007,8 +1054,8 @@ async function ingestStaged(
 		: inputPathOpts;
 
 	let startTranscode: (() => string) | null = null;
-	// NON-FATAL FROM HERE ON. The catch (buildUploadedDerivatives) covers EXACTLY the derivative pass, and
-	// nothing else: everything above it either runs BEFORE the move
+	// NON-FATAL FROM HERE ON. The catches (buildUploadedDerivatives; reportingFailure around
+	// the previous recording's clean-up) cover only those: all above runs BEFORE the move
 	// (assertIngestableQuality / assertNormalizedExtensionForTier) or IS the move
 	// (addFile), and those must stay fatal — a refused upload has to leave the
 	// staging dir and the media tree untouched. Everything below it (the
@@ -1023,7 +1070,7 @@ async function ingestStaged(
 	if (isMaster && spec.model === 'component_av') {
 		invalidateAvDerivatives(spec, identity, pathOpts, derivativeErrors, masterNotices);
 	}
-	await retireTierCompanions(spec, identity, pathOpts, clippedTiers(spec, quality, isOriginal));
+	await retireClips(input, pathOpts, clippedTiers(spec, quality, isOriginal), derivativeErrors);
 	await buildUploadedDerivatives(
 		{ spec, identity, pathOpts, quality, extension: added.extension },
 		isMaster,
@@ -1121,7 +1168,7 @@ async function ingestStaged(
 		// is one ffmpeg frame off the file that is already on disk, so it costs the
 		// upload milliseconds and does not depend on the transcode at all.
 		if (isMaster) {
-			await noteUnmixedTracks(added.originalFilePath, masterNotices);
+			await noteTracks(identity, added.originalFilePath, masterNotices, derivativeErrors);
 			derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
 			derivativeErrors.push(
 				...(await mintPosterframe(spec, identity, pathOpts, added.originalFilePath)),

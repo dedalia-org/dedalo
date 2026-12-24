@@ -14,6 +14,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
 import {
 	buildConformHeaderArgv,
@@ -760,13 +761,59 @@ describe('pdf argv recipes (PHP component_pdf)', () => {
 	// THE OCR's LIVENESS (G2-R2-media-serve-2). The job kills the run after 30 minutes of
 	// SILENCE (pdf_ocr.ts), so the recipe must make the real binary speak on EVERY page:
 	// silent, that cap is a total one and a long scan is killed while it works. Measured
-	// from the child's own clock-ordered output, between the first page and the last.
+	// over the WHOLE run, spawn and exit included (RDA-1533): a child that says nothing and
+	// then prints every page line by line is as dead to that cap as a silent one.
+	const listenForPages = async (argv: string[], pages: number, env: Record<string, string>) => {
+		const started = performance.now();
+		const child = Bun.spawn(argv, {
+			stdout: 'ignore',
+			stderr: 'pipe',
+			env: { ...env, ...magickTestEnv() },
+		});
+		const decoder = new TextDecoder();
+		const firstSeen: (number | null)[] = Array(pages).fill(null);
+		let output = '';
+		let last = started;
+		let longest = 0;
+		for await (const chunk of child.stderr) {
+			output += decoder.decode(chunk, { stream: true });
+			const now = performance.now();
+			longest = Math.max(longest, now - last);
+			last = now;
+			for (let page = 0; page < pages; page += 1) {
+				// a line of its own for each page number (ocrmypdf prefixes a page's lines with it)
+				if (new RegExp(`^\\s+${page + 1}\\s\\S`, 'm').test(output)) firstSeen[page] ??= now;
+			}
+		}
+		const exitCode = await child.exited;
+		const ended = performance.now();
+		const whole = ended - started;
+		const seen = firstSeen.filter((at): at is number => at !== null);
+		return {
+			exitCode,
+			output,
+			heardPages: firstSeen.flatMap((at, page) => (at === null ? [] : [page + 1])),
+			/** The longest silence, and the time between the first page's word and the last's, of the run. */
+			silence: Math.max(longest, ended - last) / whole,
+			spread: (Math.max(...seen) - Math.min(...seen)) / whole,
+		};
+	};
+	const MAX_SILENCE = 0.85;
+	const MIN_SPREAD = 0.05;
+
+	test('ocr liveness, the control: silent and then every page at the end is NOT live', async () => {
+		const mute = 'sleep 1; for n in 1 2 3 4 5; do echo "    $n words" >&2; sleep 0.002; done';
+		const heard = await listenForPages(['/bin/sh', '-c', mute], 5, { PATH: '/usr/bin:/bin' });
+		expect(heard.heardPages).toEqual([1, 2, 3, 4, 5]);
+		expect(heard.silence).toBeGreaterThan(MAX_SILENCE);
+	});
+
 	test.if(ocrBinaries.every((bin) => existsSync(bin)))(
 		'ocr (real binary): it writes output for every page it works on, not only at the end',
 		async () => {
 			const PAGES = 5;
 			const dir = mkdtempSync(join(tmpdir(), 'dedalo-ocr-live-'));
-			const spawnEnv = { ...(process.env as Record<string, string>), ...magickTestEnv() };
+			const spawnEnv = process.env as Record<string, string>;
 			try {
 				const ps = join(dir, 'pages.ps');
 				const page = '72 600 moveto (HERITAGE LEDGER) show showpage';
@@ -780,30 +827,13 @@ describe('pdf argv recipes (PHP component_pdf)', () => {
 					{ stderr: 'pipe' },
 				);
 				expect(raster.exitCode, raster.stderr.toString()).toBe(0);
-				const child = Bun.spawn(buildOcrArgv(pdf, join(dir, 'out.pdf'), 'lg-eng'), {
-					stdout: 'ignore',
-					stderr: 'pipe',
-					env: spawnEnv,
-				});
-				let output = '';
-				const bursts: number[] = [];
-				const decoder = new TextDecoder();
-				for await (const chunk of child.stderr) {
-					output += decoder.decode(chunk, { stream: true });
-					bursts.push(performance.now());
-				}
-				expect(await child.exited, output.slice(-2000)).toBe(0);
-				// a line of its own for each page number (ocrmypdf prefixes a page's lines with it)
-				for (let number = 1; number <= PAGES; number += 1) {
-					expect(output, `page ${number} was silent`).toMatch(
-						new RegExp(`^\\s+${number}\\s\\S`, 'm'),
-					);
-				}
+				const argv = buildOcrArgv(pdf, join(dir, 'out.pdf'), 'lg-eng');
+				const heard = await listenForPages(argv, PAGES, spawnEnv);
+				expect(heard.exitCode, heard.output.slice(-2000)).toBe(0);
+				expect(heard.heardPages).toEqual([1, 2, 3, 4, 5]);
 				// ...and they came as the pages went by, not in one burst when the child ended
-				const longest = Math.max(...bursts.slice(1).map((at, i) => at - (bursts[i] as number)));
-				const whole = (bursts.at(-1) as number) - (bursts[0] as number);
-				expect(bursts.length).toBeGreaterThan(PAGES);
-				expect(longest).toBeLessThan(whole);
+				expect(heard.silence).toBeLessThan(MAX_SILENCE);
+				expect(heard.spread).toBeGreaterThan(MIN_SPREAD);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -860,6 +890,75 @@ describe('mime sniffer (magic bytes, no library)', () => {
 		expect(() => sniffAndValidate(new Uint8Array(0), 'csv')).toThrow();
 		// Binary declared as csv → rejected.
 		expect(() => sniffAndValidate(bytesOf(0xff, 0xd8, 0xff), 'csv')).toThrow();
+	});
+
+	test('RDA-1401: every extension accepted by default has a real first signature the sniffer admits', () => {
+		const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0));
+		const at4 = (text: string) => [0, 0, 0, 0x20, ...ascii(text)];
+		const riff = (form: string) => ascii(`RIFF....${form}`);
+		const ole = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+		const mpeg = [0x00, 0x00, 0x01, 0xba];
+		const SAMPLES: Record<string, number[][]> = {
+			jpg: [[0xff, 0xd8, 0xff, 0xe0]],
+			jpeg: [[0xff, 0xd8, 0xff, 0xe1]],
+			png: [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+			// classic and BigTIFF, each byte order
+			tif: [
+				[0x49, 0x49, 0x2a, 0x00],
+				[0x49, 0x49, 0x2b, 0x00, 0x08, 0x00],
+			],
+			tiff: [
+				[0x4d, 0x4d, 0x00, 0x2a],
+				[0x4d, 0x4d, 0x00, 0x2b, 0x00, 0x08],
+			],
+			bmp: [ascii('BM')],
+			psd: [ascii('8BPS')],
+			webp: [riff('WEBP')],
+			heic: [at4('ftypheic')],
+			avif: [at4('ftypavif')],
+			mp4: [at4('ftypisom')],
+			m4v: [at4('ftypM4V ')],
+			// with and without the `ftyp` box
+			mov: [at4('ftypqt  '), ...['moov', 'mdat', 'wide', 'free', 'skip', 'pnot'].map(at4)],
+			wav: [riff('WAVE'), ascii('RF64....WAVE'), ascii('BW64....WAVE')],
+			wave: [riff('WAVE')],
+			avi: [riff('AVI ')],
+			aiff: [ascii('FORM....AIFF')],
+			aif: [ascii('FORM....AIFC')],
+			mp3: [ascii('ID3'), ...[0xfb, 0xfa, 0xf3, 0xf2, 0xe3, 0xe2].map((second) => [0xff, second])],
+			mpg: [mpeg],
+			mpeg: [[0x00, 0x00, 0x01, 0xb3]],
+			vob: [mpeg],
+			flv: [ascii('FLV')],
+			pdf: [ascii('%PDF-1.7')],
+			doc: [ole],
+			ppt: [ole],
+			pages: [ascii('PK\x03\x04')],
+			odt: [ascii('PK\x03\x04')],
+			ods: [ascii('PK\x03\x04')],
+			zip: [ascii('PK\x03\x04')],
+			rtf: [ascii('{\\rtf1')],
+			svg: [ascii('<svg xmlns=')],
+			glb: [ascii('glTF')],
+		};
+		// Advertised, and admitted by no signature: whether it leaves the default is the owner's.
+		const NO_SIGNATURE = ['raw'];
+		const shipped = Object.entries(CONFIG_CATALOG)
+			.filter(([key]) => key.endsWith('_EXTENSIONS_SUPPORTED'))
+			.flatMap(([, entry]) => (Array.isArray(entry.default) ? (entry.default as string[]) : []));
+		expect(shipped.length).toBeGreaterThan(30);
+		expect(shipped.filter((ext) => SAMPLES[ext] === undefined)).toEqual(NO_SIGNATURE);
+		for (const [ext, samples] of Object.entries(SAMPLES)) {
+			for (const sample of samples) {
+				expect(sniffAndValidate(new Uint8Array(sample), ext)).toBe(ext);
+			}
+		}
+		// the QuickTime atoms are words: a text that holds one there is still a text
+		const text = new TextEncoder().encode('abc free entry,1\n');
+		expect(sniffAndValidate(text, 'csv')).toBe('csv');
+		expect(() => sniffAndValidate(text, 'mov')).toThrow();
+		// a UTF-16 mark is not an MP3 frame
+		expect(() => sniffAndValidate(new Uint8Array([0xff, 0xfe, 0x00, 0x01]), 'mp3')).toThrow();
 	});
 
 	test('sniffAndValidate: matches, mismatches fail closed', () => {
@@ -1004,6 +1103,72 @@ describe('content verification: real encoder output is never refused', () => {
 		// version of this verifier recognised it explicitly and refused it anyway.
 		expect(verifyFileContent(stage('pipe.wav', wav('sentinel', 4096)), 'wav')).toBe('wav');
 	});
+
+	test('RDA-1401: a WAV over 4 GB (RF64 / BW64) is judged by the size its extra chunk declares', () => {
+		const large = (id: string, declared: bigint, payload: number): Uint8Array => {
+			const size = [...new Uint8Array(new BigUint64Array([declared]).buffer)];
+			const sizes = [0x64, 0x73, 0x36, 0x34, ...le32(28), ...size, ...new Array(20).fill(0)];
+			const data = [...chars('data'), 255, 255, 255, 255, ...new Array(payload).fill(0x7f)];
+			return new Uint8Array([
+				...chars(id),
+				255,
+				255,
+				255,
+				255,
+				...chars('WAVE'),
+				...sizes,
+				...data,
+			]);
+		};
+		const whole = BigInt(large('RF64', 0n, 4096).length - 8);
+		const judge = (name: string, bytes: Uint8Array) => () =>
+			verifyFileContent(stage(name, bytes), 'wav');
+		expect(judge('rf64.wav', large('RF64', whole, 4096))()).toBe('wav');
+		expect(judge('bw64.wav', large('BW64', whole, 4096))()).toBe('wav');
+		expect(judge('rf64_open.wav', large('RF64', 0xffff_ffff_ffff_ffffn, 4096))()).toBe('wav');
+		expect(judge('rf64_cut.wav', large('RF64', whole, 1024))).toThrow(/past the end/);
+		expect(judge('rf64_bare.wav', new Uint8Array(chars('RF64....WAVEdata')))).toThrow(
+			/length is not declared/,
+		);
+	});
+
+	test.if(existsSync(config.media.binaries.ffmpeg))(
+		'RDA-1401: a real RF64 and a real QuickTime film without `ftyp` are accepted whole, refused cut',
+		() => {
+			const encode = (name: string, ...args: string[]): Buffer => {
+				const path = join(dir, name);
+				const run = Bun.spawnSync([
+					config.media.binaries.ffmpeg,
+					'-v',
+					'error',
+					'-y',
+					...args,
+					path,
+				]);
+				expect(run.exitCode, run.stderr.toString()).toBe(0);
+				return readFileSync(path);
+			};
+			const sound = encode(
+				'real64.wav',
+				...['-f', 'lavfi', '-i', 'sine=duration=1', '-rf64', 'always'],
+			);
+			const film = encode(
+				'real.mov',
+				...['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=5:duration=1', '-c:v', 'mjpeg'],
+			);
+			// the layout written before the box existed: no `ftyp`, an ordinary atom in its place
+			film.write('free', 4, 'latin1');
+			for (const [extension, bytes] of [
+				['wav', sound],
+				['mov', film],
+			] as const) {
+				const whole = stage(`whole.${extension}`, bytes);
+				expect(verifyFileContent(whole, extension)).toBe(extension);
+				const cut = stage(`cut.${extension}`, bytes.subarray(0, bytes.length - 200));
+				expect(() => verifyFileContent(cut, extension)).toThrow(/past the end/);
+			}
+		},
+	);
 
 	test('a WAV with a trailing tag OUTSIDE the RIFF size is accepted', () => {
 		// An ID3v1/APE tag (or any writer that did not update the header) leaves

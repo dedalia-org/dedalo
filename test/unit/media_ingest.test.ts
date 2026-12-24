@@ -11,7 +11,15 @@
 // `libx264`, the ffmpeg H.264 encoder, not a tipo. `libx` is not an install TLD.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { AUDIO_TR_QUALITY, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { updateMatrixKeysData } from '../../src/core/db/matrix_write.ts';
@@ -1086,6 +1094,10 @@ describe('a replaced av original', () => {
 				]);
 				expect(interpreted.derivativeErrors).toEqual([]);
 				expect((await uploadTracks(987, ['spa', 'und', 'spa'])).notices).toEqual([]);
+				// the first track declares nothing: the two languages after it are still two
+				const untagged = await uploadTracks(988, ['und', 'spa', 'eng']);
+				expect(untagged.notices).toHaveLength(1);
+				expect(untagged.notices?.[0]).toEndWith(': 1.');
 			});
 		},
 	);
@@ -1191,6 +1203,41 @@ describe('a replaced av original', () => {
 				['720', av.defaultExtension],
 			] as const) {
 				expect(existsSync(at(id, quality, extension)), quality).toBe(false);
+			}
+		},
+		60_000,
+	);
+
+	// Root removes a file from any folder: the case needs an ordinary account.
+	test.if(HAVE_FFMPEG && process.getuid?.() !== 0)(
+		'RDA-1577: a clip that cannot be removed is reported; the new original is indexed and converted',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 89 };
+			mustGet((await upload(id, 'mp4', 1)).releaseBuildClaim, 'claim release')();
+			const stuck = fragmentLocation(av, id, av.defaultQuality, '4', 'mp4', pathOpts).absolutePath;
+			await clip(stuck, 1);
+			// the folders before and after the stuck one: its refusal must not keep their clips
+			const others = av.qualities
+				.filter((quality) => quality !== av.defaultQuality)
+				.map((quality) => fragmentLocation(av, id, quality, '4', 'mp4', pathOpts).absolutePath);
+			for (const other of others) await clip(other, 1);
+			const folder = stuck.slice(0, stuck.lastIndexOf('/'));
+			chmodSync(folder, 0o500);
+			try {
+				const second = await upload(id, 'mov', 1);
+				mustGet(second.releaseBuildClaim, 'claim release')();
+				expect(second.derivativeErrors).toHaveLength(1);
+				expect(second.derivativeErrors[0]).toContain('removing the clips');
+				expect(existsSync(stuck)).toBe(true); // CONTROL: the folder did refuse
+				expect(others.length).toBeGreaterThan(3);
+				for (const other of others) expect(existsSync(other), other).toBe(false);
+				expect(second.derivativeErrors[0]).not.toContain(ROOT);
+				expect(second.filesInfo.map((entry) => `${entry.quality}.${entry.extension}`)).toContain(
+					`${av.originalQuality}.mov`,
+				);
+				expect(second.startTranscode).not.toBeNull();
+			} finally {
+				chmodSync(folder, 0o700);
 			}
 		},
 		60_000,

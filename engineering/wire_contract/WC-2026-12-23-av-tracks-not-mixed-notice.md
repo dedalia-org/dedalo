@@ -12,7 +12,8 @@ of `tool_upload.process_uploaded_file` (`notices` of the MCP media upload) said 
 ## Shape after (TS)
 
 - The versions mix every audio track the server's ffmpeg can decode, except those that declare another
-  language than the first of them. A track it cannot decode (a phone's spatial audio) stays in the
+  language than the first of them that declares one; a track that declares none is always mixed, in
+  any position (RDA-1754). A track it cannot decode (a phone's spatial audio) stays in the
   original; the server log says so (`audio_tracks_without_decoder`), the upload does not (RDA-920).
 - When a film has sound and none of it can be decoded, its video versions are built without
   sound (they failed before), no `audio` version is built, and the upload adds the label

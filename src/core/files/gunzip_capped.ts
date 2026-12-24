@@ -46,7 +46,10 @@ export async function closeSink(sink: FileSink): Promise<void> {
 	});
 }
 
-/** Decompress `srcPath` into `sink`; the byte count, or the first failure of either stream. */
+/**
+ * Decompress `srcPath` into `sink`; the byte count handed to it, or the first failure of
+ * either stream. The last writes may still be pending: {@link settledOnDisk} judges them.
+ */
 async function gunzipInto(srcPath: string, sink: FileSink, limits: GunzipLimits): Promise<number> {
 	const compressed = statSync(srcPath).size;
 	const source = createReadStream(srcPath);
@@ -72,10 +75,29 @@ async function gunzipInto(srcPath: string, sink: FileSink, limits: GunzipLimits)
 			gunzip.destroy();
 			reject(error);
 		});
-		gunzip.on('end', () => sink.end(() => resolveDone()));
+		gunzip.on('end', () => resolveDone());
 		source.pipe(gunzip);
 	});
 	return out;
+}
+
+/**
+ * End the sink and answer only once its LAST write is known to be on disk. `end`'s own
+ * callback runs before the stream emits 'error', so a disk that filled on the last write
+ * read as a success, and an empty file as a valid empty export (RDA-1683).
+ */
+async function settledOnDisk(sink: FileSink, destPath: string, written: number): Promise<number> {
+	await closeSink(sink);
+	const failure = sink.errored ?? shortOnDisk(statSync(destPath).size, written);
+	if (failure !== null) throw failure;
+	return written;
+}
+
+/** What a file of `size` bytes breaks when `written` were handed to it, as an Error, or null. */
+function shortOnDisk(size: number, written: number): Error | null {
+	return size === written
+		? null
+		: new Error(`decompressed file is ${size} bytes on disk, expected ${written}`);
 }
 
 /** Stream-gunzip `srcPath` to `destPath`. Throws on a ceiling, a zlib or an I/O error; the partial file is removed. */
@@ -86,7 +108,7 @@ export async function gunzipCapped(
 ): Promise<number> {
 	const sink = createWriteStream(destPath);
 	try {
-		return await gunzipInto(srcPath, sink, limits);
+		return await settledOnDisk(sink, destPath, await gunzipInto(srcPath, sink, limits));
 	} catch (error) {
 		// `createWriteStream` opens the fd ASYNCHRONOUSLY. On a fast failure (a non-gzip
 		// body errors on the first chunk) that open is still pending here, so a bare rmSync

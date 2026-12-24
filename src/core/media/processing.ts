@@ -889,7 +889,7 @@ const COMPANION_ASPECT_TOLERANCE = 0.02;
  * after any rebuild — then a twin is built from the master and transformed like
  * its companion, and no heuristic is needed.
  */
-async function companionDisagreesWithMaster(
+export async function companionDisagreesWithMaster(
 	master: string,
 	tierFile: string,
 ): Promise<string | null> {

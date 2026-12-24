@@ -191,6 +191,11 @@ const LANGLESS_EMBEDDER_ID = 990076;
 const OTHER_COMPONENT_ID = 990077;
 const TRAVERSAL_ID = 990078;
 const RACE_ID = 990079;
+const REFUSED_ID = 990080;
+const AFTER_ID = 990081;
+const LINKER_ID = 990082;
+/** A component_text_area of another section: test3 does not store it. */
+const TEXT_ELSEWHERE = 'testaa1008';
 /** test3's component_input_text: not a text the reconcile rewrites. */
 const INPUT_TEXT = 'test52';
 const IDS = [
@@ -203,6 +208,9 @@ const IDS = [
 	OTHER_COMPONENT_ID,
 	TRAVERSAL_ID,
 	RACE_ID,
+	REFUSED_ID,
+	AFTER_ID,
+	LINKER_ID,
 ];
 
 describe.if(DB_READY)('the reconciles on the suite database', () => {
@@ -427,6 +435,77 @@ describe.if(DB_READY)('the reconciles on the suite database', () => {
 		);
 		for (const path of files.splice(0)) rmSync(path, { force: true });
 	}, 30_000);
+
+	test('RDA-1596 a text the save refuses is listed, its copy taken back, and the next record done', async () => {
+		plantFile('zzrt_refused.jpg');
+		const img = `<p><img src="${prefix}/zzrt_refused.jpg"></p>`;
+		await plantRaw(REFUSED_ID, {
+			// an item id no save accepts: the save THROWS
+			[TEXT]: [{ id: 'x1', lang: 'lg-eng', value: img }],
+			// a text of another section: held, and said by the dry run
+			[TEXT_ELSEWHERE]: [{ id: 1, lang: 'lg-eng', value: img }],
+		});
+		await plantText(AFTER_ID, { 'lg-eng': img });
+		const before = await rawString(REFUSED_ID);
+		const lines = (list: unknown) =>
+			(list as string[]).filter((line) => line.startsWith(`${SECTION}/${REFUSED_ID} `));
+		const scope = [SECTION];
+		const notDefined = `${SECTION}/${REFUSED_ID} ${TEXT_ELSEWHERE} lg-eng: the section does not define this field (a save of it is refused)`;
+		const dry = await runRichTextImages({ apply: false, scope });
+		expect(lines(dry.detail.held)).toEqual([notDefined]);
+
+		const applied = await runRichTextImages({ apply: true, scope });
+		expect(lines(applied.detail.held)).toEqual([notDefined]);
+		expect(lines(applied.detail.failed)).toHaveLength(1);
+		expect(lines(applied.detail.failed)[0]).toStartWith(
+			`${SECTION}/${REFUSED_ID} ${TEXT} lg-eng: `,
+		);
+		expect(await rawString(REFUSED_ID)).toBe(before);
+		expect(existsSync(join(webDir(), `zzrt_refused_${SECTION}_${REFUSED_ID}.jpg`))).toBe(false);
+		expect(await textOf(AFTER_ID, 'lg-eng')).toContain(`zzrt_refused_${SECTION}_${AFTER_ID}.jpg`);
+	});
+
+	test('RDA-1596 / RDA-1620 web_image_exposure: a refused text and a link keep both names; the next file is done', async () => {
+		const at = (stem: string, dot = '') => `zzrt_${stem}_${SECTION}_${EXPOSED_ID}${dot}.jpg`;
+		const refused = at('b1');
+		const forms: Record<string, (url: string) => string> = {
+			c1: (url) => `<p><a href="${url}">plan</a></p>`,
+			c2: (url) => `<p><img src='${url}'></p>`,
+			c3: (url) => `<p>see ${url}. It is 100% done</p>`,
+			c4: (url) => `<p><a href=${url}?123>plan</a></p>`,
+		};
+		// Used by nobody: another host's file of the same name, a longer name.
+		const free = at('d1');
+		for (const name of [refused, free, ...Object.keys(forms).map((stem) => at(stem))]) {
+			plantFile(name);
+		}
+		for (const id of [REFUSED_ID, LINKER_ID]) {
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SECTION,
+				id,
+			]);
+		}
+		await plantRaw(REFUSED_ID, {
+			[TEXT]: [{ id: 'x1', lang: 'lg-eng', value: `<p><img src="${prefix}/${refused}"></p>` }],
+		});
+		const linking = Object.entries(forms).map(([stem, write]) => write(`${prefix}/${at(stem)}`));
+		linking.push(`<p><a href="https://cdn.example.org${prefix}/${free}">x</a></p>`);
+		await plantText(LINKER_ID, { 'lg-eng': linking.join('') });
+
+		const applied = await runWebImageExposure({
+			apply: true,
+			isPublished: async (key) => key === `${SECTION}_${EXPOSED_ID}`,
+			only: (name) => /^zzrt_[bcd]\d_/.test(name),
+		});
+		const failed = applied.detail.failed as string[];
+		const kept = [refused, ...Object.keys(forms).map((stem) => at(stem))];
+		expect(failed.map((line) => line.split(':')[0])).toEqual(kept);
+		for (const name of kept) expect(existsSync(join(webDir(), name)), name).toBe(true);
+		expect(applied.applied).toBe(1);
+		expect(existsSync(join(webDir(), free))).toBe(false);
+		expect(existsSync(join(webDir(), at('d1', '.legacy')))).toBe(true);
+		for (const path of files.splice(0)) rmSync(path, { force: true });
+	});
 
 	test('RCY-066: an encoded traversal src or a planted link copies NOTHING into the public folder', async () => {
 		// A file OUTSIDE the web folder (a master, ../private/.env …) and a link in the web

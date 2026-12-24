@@ -158,7 +158,7 @@ export const RECORD_SCOPE_POSTURE: ReadonlyMap<string, RecordScopePosture> = new
 	['dd_utils_api:get_login_context', none('the login form')],
 	[
 		'dd_utils_api:list_uploaded_files',
-		{ records: 'own', via: 'listStagedFiles(principal.userId)' },
+		{ records: 'own', via: 'listStagedFilesAsync(principal.userId)' },
 	],
 	['dd_utils_api:delete_uploaded_file', write('removes a staged file')],
 	['dd_utils_api:login', write('session creation')],

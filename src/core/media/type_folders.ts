@@ -19,7 +19,7 @@
  * folder literal: an install that renames a type folder gets its folder.
  */
 
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { trimChars } from '../../config/linear_text.ts';
@@ -179,6 +179,35 @@ export function linkedQualityFolders(root: string): { path: string; target: stri
 			const leaves = resolveInside(absolute, name, { realpath: true }) === null;
 			return target !== null && leaves ? [{ path, target }] : [];
 		});
+	});
+}
+
+/** Whether `path` is a symbolic link whose own owner is not its target's; null = no such link. */
+function linkOwnerMismatch(path: string): { linkUid: number; targetUid: number } | null {
+	try {
+		const link = lstatSync(path);
+		if (!link.isSymbolicLink()) return null;
+		const targetUid = statSync(path).uid;
+		return link.uid === targetUid ? null : { linkUid: link.uid, targetUid };
+	} catch {
+		// swallow:probe a missing folder or a dangling link is the provisioner's report
+		return null;
+	}
+}
+
+/**
+ * The TYPE folders of `root` linked to another place by an account that does not own that
+ * place. The engine follows such a link, but the web server's rules follow a link only when
+ * it and its target have ONE owner (nginx `disable_symlinks if_not_owner`, Apache
+ * `SymLinksIfOwnerMatch`): every file of that type answers 403 while the records look
+ * right. The boot names them (RDA-1753).
+ */
+export function foreignOwnedTypeFolderLinks(
+	root: string,
+): { path: string; linkUid: number; targetUid: number }[] {
+	return mediaTypeFolders(resolve(root)).flatMap((path) => {
+		const mismatch = linkOwnerMismatch(path);
+		return mismatch === null ? [] : [{ path, ...mismatch }];
 	});
 }
 

@@ -24,6 +24,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1294,6 +1295,31 @@ describe('media tree boot: repair, never install', () => {
 			expect(report?.created.length).toBeGreaterThan(0);
 		});
 	});
+
+	// Root owns both ends of any link it makes here, so the case needs an ordinary account.
+	test.skipIf(process.getuid?.() === 0)(
+		'RDA-1753: a linked type folder whose owner is not its target’s is named once; a same-owner link is not',
+		() => {
+			withScratchRoot((root) => {
+				const own = mkdtempSync(join(tmpdir(), 'dedalo_media_tree_disk_'));
+				symlinkSync('/usr', join(root, 'image')); // ours → root's
+				symlinkSync(own, join(root, 'av')); // ours → ours
+				const errors: string[] = [];
+				const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+					errors.push(args.map(String).join(' '));
+				});
+				try {
+					provisionMediaTreeAtBoot({ root, create: false });
+				} finally {
+					spy.mockRestore();
+					rmSync(own, { recursive: true, force: true });
+				}
+				const named = errors.filter((line) => line.includes('type_folder_link_owner_differs'));
+				expect(named).toHaveLength(1);
+				expect(named[0]).toContain(join(root, 'image'));
+			});
+		},
+	);
 });
 
 /**

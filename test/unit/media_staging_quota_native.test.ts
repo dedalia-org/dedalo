@@ -11,7 +11,7 @@
  * size is what the quota counts, it costs no disk); (3) the install-wide sweep —
  * collects every user's every key_dir's abandoned artifacts, keeps completed files
  * and young transfers, and is throttled by the stamp FILE; (4) a listing by one user
- * collects another user's abandoned transfer (the RCX-091 case).
+ * leaves another user's abandoned transfer to that sweep (RCZ-031).
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import {
@@ -28,7 +28,7 @@ import {
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
-import { __test as stagedFilesTest } from '../../src/core/media/ingest/staged_files.ts';
+import { listStagedFilesAsync } from '../../src/core/media/ingest/staged_files.ts';
 import * as stagingGc from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	maybeSweepAllStaging,
@@ -143,7 +143,7 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 		expect(statSync(stamp).mtimeMs).toBeGreaterThan(past.getTime());
 	});
 
-	test('RCZ-031: no request path walks the install — a listing leaves ANOTHER user’s transfer to the background sweep', () => {
+	test('RCZ-031: no request path walks the install — a listing leaves ANOTHER user’s transfer to the background sweep', async () => {
 		const orphan = plantArtifact(
 			61,
 			'never_listed_again',
@@ -156,7 +156,7 @@ describe('the install-wide staging sweep (RCX-091)', () => {
 		const sweep = spyOn(stagingGc, 'maybeSweepAllStaging');
 		let calls = -1;
 		try {
-			stagedFilesTest.listStagedFiles(62, 'image', ROOT);
+			await listStagedFilesAsync(62, 'image', ROOT);
 			calls = sweep.mock.calls.length;
 		} finally {
 			sweep.mockRestore();

@@ -28,7 +28,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { config } from '../../src/config/config.ts';
-import { mediaTypeOf, THUMB_SOURCE_BY_MODEL } from '../../src/core/concepts/media.ts';
+import {
+	type MediaTypeSpec,
+	mediaTypeOf,
+	THUMB_SOURCE_BY_MODEL,
+} from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
@@ -293,8 +297,14 @@ describe('the repair sweep can restore any model’s thumb', () => {
 // nothing took its place, with no error reported.
 describe('nothing is deleted unless its replacement can be built', () => {
 	/** Bytes the pass never opens (a model it must refuse), or a real image. */
-	async function plant(model: string, sectionId: number, original: string, valid = true) {
-		const spec = mustGet(mediaTypeOf(model), model);
+	async function plant(
+		model: string,
+		sectionId: number,
+		original: string,
+		valid = true,
+		config: Partial<MediaTypeSpec> = {},
+	) {
+		const spec = { ...mustGet(mediaTypeOf(model), model), ...config };
 		const identity: MediaIdentity = {
 			componentTipo: 'test99',
 			sectionTipo: 'test3',
@@ -330,7 +340,7 @@ describe('nothing is deleted unless its replacement can be built', () => {
 				bulkProcessId: null,
 			});
 		};
-		return { web, originalPath, run };
+		return { web, originalPath, run, at };
 	}
 	const isStale = (path: string) => readFileSync(path, 'utf8') === 'STALE';
 
@@ -369,6 +379,76 @@ describe('nothing is deleted unless its replacement can be built', () => {
 		await expect(run('png')).rejects.toThrow();
 		expect(existsSync(web)).toBe(true);
 		expect(isStale(web)).toBe(true);
+	});
+
+	// RDA-1691: the default file came back, so its companions stayed in deleted/ unreplaced.
+	const picture = (path: string, size: string) =>
+		runBinary([resolveMagick(), '-size', size, 'xc:red', path], {
+			nice: false,
+			env: magickTestEnv(),
+		});
+
+	test.if(HAVE_BOTH)('a companion this server cannot write is put back, and said', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run, at } = await plant('component_image', 65, 'png', true, {
+			alternateExtensions: ['zznofmt'],
+		});
+		const twin = at(config.media.image.defaultQuality, 'zznofmt');
+		writeFileSync(twin, 'STALE');
+		await picture(web, '32x32');
+		const before = readFileSync(web);
+		const errors = await run('png');
+		expect(readFileSync(web).equals(before)).toBe(false);
+		expect(existsSync(twin)).toBe(true);
+		expect(isStale(twin)).toBe(true);
+		expect(errors.join(' ')).toContain('.zznofmt file could not be rebuilt and was kept');
+	});
+
+	test.if(HAVE_BOTH)(
+		'a companion of a rotated tier is not put back beside the rebuilt one',
+		async () => {
+			resetMediaRoot(ROOT);
+			const { web, run, at } = await plant('component_image', 66, 'png', true, {
+				alternateExtensions: ['zznofmt'],
+			});
+			const twin = at(config.media.image.defaultQuality, 'zznofmt');
+			writeFileSync(twin, 'STALE');
+			await picture(web, '32x64');
+			const errors = await run('png');
+			expect(existsSync(web)).toBe(true);
+			expect(existsSync(twin)).toBe(false);
+			expect(errors.join(' ')).toContain('it carried a rotation or crop');
+		},
+	);
+
+	test.if(HAVE_BOTH)('a companion is put back when the thumb build ends the pass', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run, at } = await plant('component_image', 68, 'png', true, {
+			alternateExtensions: ['zznofmt'],
+		});
+		const twin = at(config.media.image.defaultQuality, 'zznofmt');
+		writeFileSync(twin, 'STALE');
+		await picture(web, '32x32');
+		// a FILE where the thumb folder goes: no thumb can be written there
+		const { quality, extension } = config.media.thumb;
+		const thumb = at(quality, extension);
+		const folder = thumb.slice(0, thumb.lastIndexOf(`/${quality}/`) + quality.length + 1);
+		rmSync(folder, { recursive: true, force: true });
+		writeFileSync(folder, 'not a folder');
+		await expect(run('png')).rejects.toThrow();
+		expect(existsSync(web)).toBe(true);
+		expect(existsSync(twin)).toBe(true);
+	});
+
+	test.if(HAVE_BOTH)('a PDF cover that cannot be rebuilt is put back', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run, at } = await plant('component_pdf', 67, 'pdf', false);
+		const cover = at(config.media.pdf.defaultQuality, 'jpg');
+		writeFileSync(cover, 'STALE');
+		await run('pdf');
+		expect(isStale(web)).toBe(false);
+		expect(existsSync(cover)).toBe(true);
+		expect(isStale(cover)).toBe(true);
 	});
 
 	test('the sweep tool offers the option only where the pass rebuilds', async () => {
