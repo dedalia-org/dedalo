@@ -285,35 +285,77 @@ export const too_large_message = (engine_name, alternatives) =>
 	`The '${engine_name}' model is too large to load on this device.${smaller_model_advice(alternatives, engine_name)}`; //end too_large_message
 
 /**
- * STRIP_FENCES
- * Unwrap the answer from whatever a model wrapped it in: <<< >>> fences, 《…》 / 「…」
- * quotes, a 'Here is the translation:' preamble. (v6 40bf5eaacf)
- * @param {string} text - Raw model response.
+ * COUNT_OF
+ * How many times a global pattern occurs in a text.
+ * @param {string} text
+ * @param {RegExp} pattern - with the 'g' flag
+ * @returns {number}
+ */
+const count_of = (text, pattern) => (text.match(pattern) ?? []).length;
+
+/**
+ * STRIP_ADDED_PREAMBLE
+ * The 'Here is the translation:' / 'Translation:' label a model put before its answer. A
+ * segment that begins with a label of its own ('Traducción: María Pérez') is answered with
+ * one: there it is an addition only when the answer carries more colons than the segment.
+ * @param {string} text
+ * @param {string} source - The block text sent to the model.
  * @returns {string}
  */
-export const strip_fences = (text) => {
-	if (!text) {
-		return '';
+const strip_added_preamble = (text, source) => {
+	const labelled = /^[^\n:：]{1,80}[:：](?:\D|$)/.test(source.trim());
+	if (labelled && count_of(text, /[:：]/g) <= count_of(source, /[:：]/g)) {
+		return text;
 	}
+	return text.replace(/^(?:here (?:is|'s)[^\n:]{0,40}:|translation:|traducci[oó]n:)\s*/i, '');
+}; //end strip_added_preamble
 
-	const fenced = text.match(/<<<\s*([\s\S]*?)\s*>>>/);
+/**
+ * STRIP_ADDED_QUOTES
+ * The 《…》 / 「…」 pair a model put around its answer: only when the answer carries more of
+ * those quotes than the segment, and only as a pair ('「A」 and 「B」' is no pair). A quote
+ * whose other side is nowhere in the answer goes when the segment has none at all.
+ * @param {string} text
+ * @param {string} source - The block text sent to the model.
+ * @returns {string}
+ */
+const strip_added_quotes = (text, source) => {
+	const quotes = /[《「『》」』]/g;
+	const in_source = count_of(source, quotes);
+	const in_text = count_of(text, quotes);
+	if (in_text <= in_source) {
+		return text;
+	}
+	const inner = text.match(/^[《「『]([\s\S]*)[》」』]$/)?.[1];
+	if (inner !== undefined && /^[^》」』]*(?:[《「『]|$)/.test(inner)) {
+		return inner.trim();
+	}
+	return in_source === 0 && in_text === 1
+		? text.replace(/^[《「『]|[》」』]$/, '').trim()
+		: text;
+}; //end strip_added_quotes
+
+/**
+ * STRIP_FENCES
+ * Unwrap the answer from whatever a model wrapped it in: <<< >>> fences, 《…》 / 「…」
+ * quotes, a 'Here is the translation:' preamble (v6 40bf5eaacf). Compared with the segment
+ * it translated, as strip_added_paragraph does: what the record itself carries is the
+ * record's, and stays (RDA-1374).
+ * @param {string} text - Raw model response.
+ * @param {string} source - The block text sent to the model.
+ * @returns {string}
+ */
+export const strip_fences = (text, source) => {
+	const own_fences = /<<<|>>>/.test(source);
+	const fenced = own_fences ? null : text.match(/<<<([\s\S]*?)>>>/);
 	if (fenced) {
 		return fenced[1].trim();
 	}
 
-	const quoted = text.trim().match(/^[《「『]\s*([\s\S]*?)\s*[》」』]$/);
-	if (quoted) {
-		return quoted[1].trim();
-	}
+	const answer = strip_added_preamble(text.trim(), source);
+	const unfenced = own_fences ? answer : answer.replace(/^<<</, '').replace(/>>>$/, '').trim();
 
-	return text
-		.trim()
-		.replace(/^(?:here (?:is|'s)[^\n:]{0,40}:|translation:|traducci[oó]n:)\s*/i, '')
-		.replace(/^<<<\s*/, '')
-		.replace(/\s*>>>$/, '')
-		.replace(/^[《「『]\s*/, '')
-		.replace(/\s*[》」』]$/, '')
-		.trim();
+	return strip_added_quotes(unfenced, source);
 }; //end strip_fences
 
 /**
@@ -478,7 +520,7 @@ export const to_global_tokens = (text, restore_map) => {
 const clean_output = (raw, source, known, find_marks) => {
 	const invented = [];
 	const keep_quads = /\[\[\[\[\d+\]\]\]\]/.test(String(source));
-	const answer = strip_fences(String(raw ?? ''));
+	const answer = strip_fences(String(raw ?? ''), String(source));
 	const marks = find_marks(answer);
 	const normalised = normalize_placeholders(answer, keep_quads).replace(placeholder_re(), (token) => {
 		if (known.has(token)) {

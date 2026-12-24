@@ -561,12 +561,34 @@ describe('detect_repetition / strip_fences', () => {
 	});
 
 	test.each([
-		['<<<Hola mundo>>>', 'Hola mundo'],
-		['「Hola mundo」', 'Hola mundo'],
-		['Here is the translation: Hola mundo', 'Hola mundo'],
-		['Hola mundo', 'Hola mundo'],
-	])('strip_fences(%p)', (raw, expected) => {
-		expect(strip_fences(raw)).toBe(expected);
+		['<<<Hola mundo>>>', 'Hello world', 'Hola mundo'],
+		['<<<Hola mundo', 'Hello world', 'Hola mundo'],
+		['「Hola mundo」', 'Hello world', 'Hola mundo'],
+		['Hola mundo」', 'Hello world', 'Hola mundo'],
+		['Here is the translation: Hola mundo', 'Hello world', 'Hola mundo'],
+		['Translation: 「Hola mundo」', 'Hello world', 'Hola mundo'],
+		['Translation: Vista a las 10.30', 'View at 10:30', 'Vista a las 10.30'],
+		['Translation: Author: Ann', 'Autora: Ann', 'Author: Ann'],
+		['「He said 「yes」 to 「A」」', '「はい」と「A」', 'He said 「yes」 to 「A」'],
+		['Hola mundo', 'Hello world', 'Hola mundo'],
+	])('strip_fences(%p) of %p', (raw, source, expected) => {
+		expect(strip_fences(raw, source)).toBe(expected);
+	});
+
+	test.each([
+		['Traducción: María Pérez', 'Translation: María Pérez'],
+		['Translation: John Smith, 1950.', 'Traducción: John Smith, 1950.'],
+		['Traducción: Nota: x', 'Translation: Note: x'],
+		['「A」と「B」', '「A」 and 「B」'],
+		['《罗马》与《希腊》', '《Rome》 and 《Greece》'],
+		['《罗马》是一本书。', '《Rome》 is a book.'],
+		['书名是《罗马》', '《Rome》 is its title'],
+		['「羅生門」', '「Rashomon」'],
+		['A y 「B」', '「B」 and A'],
+		['<<<A>>> y B', '<<<A>>> and B'],
+	])('the record’s own label, quotes or fences stay: %p (RDA-1374)', async (source, faithful) => {
+		const block = { text: source, placeholders: [], restore_map: {}, sep: '' };
+		expect((await process_block(async () => faithful, block)).text).toBe(faithful);
 	});
 });
 
