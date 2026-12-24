@@ -92,7 +92,7 @@ Each instance is one long-lived process supervised by systemd, running as **its 
 - [ ] `sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"` (the socket's directory is `0750`).
 - [ ] `curl --fail https://<address>/health` → the same `200`, through the web server.
 - [ ] Log in, create, save and reload a record; upload an image — the derivative and thumbnail appear.
-- [ ] `curl -I -H 'Range: bytes=0-99' -H 'Cookie: <your session cookie>' https://<address>/dedalo/media/image/thumb/<file>.jpg` → `206` (nothing is in the media byte path). Without the cookie, an unpublished file answers `404`: the gate fails closed.
+- [ ] `curl -I -H 'Range: bytes=0-99' -H 'Cookie: dedalo_media_auth=<value>' https://<address>/dedalo/media/image/thumb/<file>.jpg` → `206` (nothing is in the media byte path). This is the media cookie, not the session cookie: copy its value from the browser after logging in. Without the cookie, an unpublished file answers `404`: the gate fails closed.
 - [ ] `sudo -u postgres psql -Atc "SELECT has_database_privilege('<other instance's service user>', 'dedalo_<i>', 'CONNECT')"` → `f`.
 - [ ] `sudo -u <this instance's service user> cat <the other's install folder>/private/.env` fails with *Permission denied* — the boundary holds.
 - [ ] `systemctl reboot`; every instance, socket and site comes back on its own.
@@ -109,6 +109,7 @@ The fix depends on the path, because the re-render below reads the install's ans
 
 - **`MEDIA_PATH`, `DEDALO_BACKUP_DIR` or `SERVER_UNIX_SOCKET`** are install answers. The web server, the backup units and the unit's roots all use the answer, so a re-render puts back the same roots and the start is refused again. Set the key in `.env` back to the value the message names. To keep media or backups on other storage, mount that storage at the planned path instead of changing the key.
 - **Any other path** (the export, ontology or GeoIP directories, the session store…) is not an answer: move it back under one of the listed roots, or mount the other storage under one.
+- **A media folder that is a symbolic link** (`MEDIA_PATH/image`, linked to another disk): the unit cannot write behind the link. Remove the link and mount that disk at the folder's own place, `<media>/image`.
 - **A manifest without the plan's places.** A manifest written by an earlier release has no `planned` entry, so the message cannot say which value to put back: it tells you to set the key back to the value the install wrote and names the re-render command. The re-render opens nothing new — it rewrites the manifest from the install's plan, so the next start (refused again while the key is still moved) names the value. A planned path that sits at its planned value and is still outside the roots happens only with a hand-edited manifest; for that case the message names the re-render command, which fixes it.
 
 A code update runs as the service user and never touches `/etc/systemd` or `/etc/nginx`. Three situations call for a re-render, and one command does all of them, as root. It is the installer's one maintenance command, run from the release archive of the version the instance runs:

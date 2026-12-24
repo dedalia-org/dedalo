@@ -66,7 +66,7 @@ export interface RuntimePathEntry {
 	readonly consumer: string;
 	/** The EFFECTIVE path right now; null = unconfigured. */
 	readonly resolve: () => string | null;
-	/** The updater's remedy when the generic "move it, or set <key>" is wrong advice
+	/** The updater's remedy when the generic "move it AND set <key> to its new place" is wrong advice
 	 * (a function: it may depend on the install's role, read at refusal time). */
 	readonly remedy?: () => string;
 	/**

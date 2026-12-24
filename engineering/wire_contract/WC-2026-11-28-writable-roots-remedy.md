@@ -45,3 +45,9 @@
   `install_state_boot` (legacy manifest names the re-render; with `planned` it does not),
   `update_run_state_machine_native` (readHostUnitsState legacy manifest → `manifest_predates_plan`;
   the predicate offers it).
+- **Addendum (2026-12-24, RDA-897):** the media tree is judged where its links lead. `MEDIA_PATH`
+  and each entry directly under it that is a symbolic link to a directory are resolved, and a target
+  outside the roots (as written and as resolved) is refused like any other path, a fifth class,
+  **linked**: the line names `MEDIA_PATH/<type> (a symbolic link to <target>)` and the remedy
+  `replace the link with a mount of that volume at <media>/<type>`. Before, the start was accepted and
+  every write into that folder failed. Gate: `install_state_boot` (RDA-897 case).

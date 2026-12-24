@@ -14,7 +14,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
@@ -233,6 +241,48 @@ describe("the writable roots: a configured path outside the unit's roots refuses
 		expect(
 			writableRootsViolations(['/home/ded_zzisb'], [{ label: 'HOME', path: '/home/ded_zzisb2' }]),
 		).toEqual(['HOME /home/ded_zzisb2']);
+	});
+
+	test('a media folder linked to a volume outside the roots refuses the boot; one linked inside them does not (RDA-897)', () => {
+		const at = join(realpathSync(SCRATCH), 'rda897');
+		const [home, volume] = [join(at, 'home'), join(at, 'volume')];
+		const media = join(home, 'media');
+		for (const dir of [join(media, 'image'), join(home, 'spare/av'), join(volume, 'av')])
+			mkdirSync(dir, { recursive: true });
+		writeFileSync(join(volume, 'note.txt'), '');
+		const roots = (list: string[]) =>
+			file('rda897.json', manifest({ read_write_paths: list, planned: { MEDIA_PATH: media } }));
+		const refusal = (root = media, list = [home]) =>
+			writableRootsRefusal(roots(list), [
+				{ label: 'MEDIA_PATH', path: root, key: 'MEDIA_PATH', value: root },
+			]);
+
+		// inside the roots, dangling, and a link to a file: nothing the unit would refuse as a folder
+		symlinkSync(join(home, 'spare/av'), join(media, 'av'));
+		symlinkSync(join(volume, 'gone'), join(media, 'dangling'));
+		symlinkSync(join(volume, 'note.txt'), join(media, 'note.txt'));
+		expect(refusal()).toBeNull();
+		// a root that is itself reached through a link: the unit opens its real place
+		symlinkSync(home, join(at, 'home_link'));
+		expect(refusal(join(at, 'home_link/media'), [join(at, 'home_link')])).toBeNull();
+
+		// outside: named with its target and the one remedy that works
+		rmSync(join(media, 'av'));
+		symlinkSync(join(volume, 'av'), join(media, 'av'));
+		const linked = refusal();
+		expect(linked).toContain(`MEDIA_PATH/av (a symbolic link to ${join(volume, 'av')})`);
+		expect(linked).toContain(
+			`Replace the link with a mount of that volume at ${join(media, 'av')}`,
+		);
+		expect(linked).not.toContain('in .env');
+		expect(linked).not.toContain('--refresh-units');
+		expect(linked).not.toContain('note.txt');
+
+		// the media root itself
+		symlinkSync(volume, join(home, 'media_link'));
+		expect(refusal(join(home, 'media_link'))).toContain(
+			`MEDIA_PATH (a symbolic link to ${volume})`,
+		);
 	});
 
 	test('a manifest that is named but missing, not JSON, or malformed → refused (fail closed), naming the re-render script', () => {
