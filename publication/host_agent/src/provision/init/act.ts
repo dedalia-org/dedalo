@@ -520,7 +520,7 @@ const OLD_V2_SHARED_MODE = 0o750;
  * Undefined for a path whose parent is not one of the two — or v2's old `shared/`, as v7.0.0-beta.10
  * provisioned it, which init reads until `provision apply` carried its file (observe.ts v2EnvNow).
  */
-export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, path: string): PinExpectation | undefined {
+export function sharedPin(ctx: Pick<ActContext, 'layout' | 'root'> & { readonly exec: Pick<ProvisionExec, 'groupId'> }, path: string): PinExpectation | undefined {
   const parent = dirname(path);
   const { uid, gid: rootGid } = ctx.root ?? { uid: 0, gid: 0 };
   if (ctx.layout.v1 !== null && parent === ctx.layout.v1.dirs.shared) return { parent, uid, gid: rootGid, mode: MODES.v1Shared.mode };

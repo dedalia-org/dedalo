@@ -114,7 +114,7 @@ describe('editOperatorFile', () => {
     other.host.seedFile('/etc/apache2/conf-enabled/zz-c9-break.conf', 'InvalidDirectiveC9\n');
     const theirs = editOperatorFile(edit(), other.ports);
     expect(theirs).toMatchObject({ outcome: 'rolled_back', exit1: 1, exit2: 1 });
-    expect(theirs.reason).toContain('The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added');
+    expect(theirs.reason).toContain('The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines Dédalo changed');
     expect(theirs.configtestSaid?.length).toBe(1);
   });
 

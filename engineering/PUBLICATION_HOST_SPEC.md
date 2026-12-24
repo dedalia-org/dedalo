@@ -623,7 +623,7 @@ then be enough to drive the host. With mTLS it is useless without the engine's c
   zero markers is what a host nothing was published to answers and exactly what an unmounted
   export answers (the mountpoint directory stays, empty), and a wrong `media.root` — the agent
   cannot tell which, the work system can. It has published n and the host counts none →
-  `blocked` `no_markers_of_<n>:<cause>`; nothing is published yet but its `.publication` is
+  `blocked` `no_markers_of_<n>:<cause>` (n past 1000 reads `1000_or_more`: the count stops there); nothing is published yet but its `.publication` is
   there and the host's root has none → `blocked` `store_not_seen:<cause>`; its own `pub/` could
   not be listed → `unknown` `work_store_unreadable`; ONLY "the work system published nothing AND
   the host sees nothing" is `ok` `nothing_published_yet`. `<cause>` is the probe's
@@ -1598,7 +1598,10 @@ socket group (owner ruling 2026-12-17, Q5/Q6, RCZ-049): `/usr/sbin/groupadd --sy
 <instance>_v2sock` (`v2SocketGroupProblem(instance, group)`: exactly `v2SocketGroup(instance)`, Q11) and `/usr/sbin/usermod -aG
 <instance>_v2sock <web account>` (`v2SocketMemberProblem`: `www-data`, `apache` or `nginx`
 only)); none creates an account.
-Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `COMMAND_TIMEOUT_MS`,
+`uninstallExec()` is a third closed set, of **3** commands, for `provision uninstall` alone (§9.18):
+`systemctl stop`, `disable` and `reset-failed` of one bare unit, `/usr/sbin/userdel <name>` and
+`/usr/sbin/groupdel <name>` (never `-r`; never root, a web server's or everybody's account, nor `dedalo_pubhost`).
+Every command of these sets spawns with a finite timeout (SIGKILL, exit 124): `COMMAND_TIMEOUT_MS`,
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs (`ROOT_UNIT_START_WAIT_MS` for the agent's start of root's
 oneshots), `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
@@ -2554,7 +2557,7 @@ it by path any more), then `rm -rf --one-file-system` — the 25th provisioner c
 admitted only for a root 0700 directory of that name; GNU rm walks descriptor-relative and never
 follows a link. A leftover `.retired` (or a pool backup awaiting its reload) is finished by the
 next run. SELinux rows need nothing new: the v1 specs leave `selinux.state`'s desired set and are
-deleted by the registration lifecycle (§9.8) in the same import. Accounts are never removed.
+deleted by the registration lifecycle (§9.8) in the same import. Apply never removes an account (`provision uninstall` does, §9.18).
 Gates: `publication/host_agent/tests/provision_retire.test.ts` (FakeHost: the plan, the
 convergence and the empty second plan, the FPM failure and restore, the resume, a moved pool, the
 guards one by one, SELinux), `tests/provision_host_io.test.ts` (a real tree: the v1 tree removed,
@@ -2698,3 +2701,29 @@ redirect MUTATION cases that must stay candidates and the forms that must stay r
 decision; certbot :80 + a TLS www→bare rule chooses the TLS vhost), `tests/init_draft.test.ts`,
 `tests/init_compare.test.ts`, `tests/init_act.test.ts`, `tests/init_diff.test.ts`. A change to
 `parse/redirect.ts` trips the EL drill ratchet (§9.11).
+
+### 9.18 `provision uninstall` (owner ruling 2026-12-24)
+
+`sh <INIT_BASE>/<instance>/kept/install.sh <instance> uninstall` takes an instance off its host. The plan is
+pure (`src/provision/uninstall_plan.ts`: what goes, in which order, what never does); `src/provision/uninstall.ts`
+observes, prints the whole list, asks once at the terminal and performs it. No flag answers for the operator:
+without a terminal it lists and exits 3.
+
+- **Order.** The marked pair of lines in the vhost (`removeReference`, through `editOperatorFile`) → the services whose
+  unit file carries our stamp → the web include, then the PHP pool (each set aside, configtest, reload, then removed;
+  put back on failure) → every other stamped file (rendered, or named by `provisioned.json`) → daemon-reload → the
+  directories with files of the accounts closed to root 0700, so that a reused uid reaches nothing → the accounts →
+  their groups → the fapolicyd rule file, last (it admits the Bun this program runs on).
+- **Whose.** A file goes only with an intact stamp of this instance and kind. No stamp, or another instance's: left and
+  named. An edited one: the run is refused before anything changes. `_host` files, and `dedalo_pubhost`, stay while
+  another instance is declared (the group always stays).
+- **Accounts.** Only a system uid (below 1000) with a nologin shell that no sibling uses; a group only when nothing
+  else is in it, the engine's own group (`…_pubagent`) and the socket group apart.
+- **Data.** No database and no media is ever dropped: they are named with the command that would. The declaration, the
+  state trees, the credentials, init's own directory, the host-wide one and the code stay, named.
+- **Again.** The plan is made from what is there, so a run after a partial one plans what is left. A failed
+  `provision init` prints it first in its undo list once the declaration is on the host.
+
+Gates: `tests/provision_uninstall.test.ts` (fake host: outcome, list, refusals, a failure at every command then a second
+run), `tests/init_install_sh_questions.test.ts` (the entry). Not proven without a real host: `userdel` under a running
+process, systemd's own answers, a real configtest and reload, SELinux and fapolicyd.

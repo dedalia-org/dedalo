@@ -277,6 +277,7 @@ socket request proves it).
 bun run provision render <instance>    # print every artifact; writes nothing, no root needed
 bun run provision check  <instance>    # development only; root runs its kept install.sh. Plan only; exit 0 (1 on drift with --exit-code), 3 when refused
 bun run provision apply  <instance>    # development only; root runs its kept install.sh. Converge; writes only what drifted
+bun run provision uninstall <instance> # development only; root runs its kept install.sh. Lists what it takes away, asks, removes it
 ```
 
 The arguments are positional. The same command runs from the repo root as
@@ -285,7 +286,7 @@ The arguments are positional. The same command runs from the repo root as
 nothing was checked). `apply` takes the instance lock exclusive and `check` shared, before
 reading the declaration (`src/provision/lock.ts`).
 
-On an installed host, root's entry for `apply` and `check` is the kept installer (owner ruling
+On an installed host, root's entry for `apply`, `check` and `uninstall` (`src/provision/uninstall.ts`, spec §9.18) is the kept installer (owner ruling
 2026-12-17, Q8; `check` the same entry, one for every host): `sh <INIT_BASE>/<instance>/kept/install.sh
 <instance> apply|check` (`keptVerbCommand`, `init/constants.ts`; `apply` takes nothing after it, `check` only `--exit-code`). It walks `agent_dir` (`agent_tree_trusted`) before
 Bun runs any of it, then runs the installed `bun_bin` on `agent_dir/src/provision/cli.ts

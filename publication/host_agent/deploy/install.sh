@@ -11,6 +11,7 @@ set +eu # no -e: a death inside $(…) exits only its subshell, so each such lin
 # Dédalo publication host — THE ONLY ENTRY POINT of `provision init` (spec §1.1, S3, S7).
 #
 #   sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply | check [--exit-code]   (provision apply/check, root's entry: Q8)
+#   sh <INIT_BASE>/<instance>/kept/install.sh <instance> uninstall   (provision uninstall: lists what it removes, then asks)
 #   sh <agent_dir>/deploy/install.sh <instance> --keep   (once, ending the manual install: Q10)
 #   sh deploy/install.sh <instance> [--source <dir>] [--draft <file>]
 #                        [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>]
@@ -156,8 +157,9 @@ QUESTIONS_STAGE_PREFIX=questions.
 Q_ARMED=
 # how this run last had fapolicyd read rules.d: '' (not yet) | reload | restart (fapolicyd_load)
 FAPOLICYD_LOAD=
-# set while confirm_terminal's reader runs (`$!`): confirm_stopped ends it
-CONFIRM_READING=
+# confirm_terminal's reader and its tick, while they run: confirm_stopped ends the one, waits for the other
+CONFIRM_READER=
+CONFIRM_TICK=
 
 die() {
   printf 'install.sh: %s\n' "$*" >&2
@@ -1291,28 +1293,57 @@ confirm_terminal() {
   # and drops a signal there; a background job ignores SIGINT). The reader is ONE process, awk,
   # whose status is the answer (0: y/yes, else 1; end-of-file or no terminal: 1), so nothing it read
   # outlives it. The question is printed after the reader started: a stop from then on ends the run.
-  # `$!` is the reader: it is this run's only background job (its only `&`).
-  CONFIRM_READING=1
+  # THE TICK (confirm_tick): a signal that arrives after the shell looked for one and before `wait`
+  # sleeps is noted, not acted on, and nothing would wake that `wait` again (bash under load: 2 of 50
+  # stops at the instant the question shows waited for a typed line). So each `wait` has a USR1 of this
+  # run's own on its way: the wait it ends runs the trap of whatever came before it, and is entered again.
   LC_ALL=C awk 'NR == 1 { exit ($0 ~ /^(y|Y|yes|YES)$/) ? 0 : 1 } END { if (NR == 0) exit 1 }' 2>/dev/null </dev/tty &
+  CONFIRM_READER=$!
+  trap : USR1
   printf '%s' "$1"
-  if wait "$!"; then _answer=yes; else _answer=''; fi
-  CONFIRM_READING=''
+  while :; do
+    confirm_tick &
+    CONFIRM_TICK=$!
+    if wait "$CONFIRM_READER"; then _answer=0; else _answer=$?; fi
+    # above 128 with the reader still there: a signal ended the wait, not an answer
+    if [ "$_answer" -le 128 ] || ! kill -0 "$CONFIRM_READER" 2>/dev/null; then break; fi
+    wait "$CONFIRM_TICK" 2>/dev/null
+  done
+  CONFIRM_READER=''
+  confirm_tick_over
   trap - HUP
   arm_exit
-  [ -n "$_answer" ]
+  [ "$_answer" -eq 0 ]
+}
+
+# confirm_tick: one USR1 to this run, half a second from now, whoever waits then.
+confirm_tick() {
+  sleep 0.5 >/dev/null 2>&1 # its input is /dev/null already: a job in the background
+  kill -s USR1 "$$" 2>/dev/null
+}
+
+# confirm_tick_over: the last tick ended and reaped (at most half a second), its signal dropped.
+confirm_tick_over() {
+  trap '' USR1
+  [ -z "$CONFIRM_TICK" ] || wait "$CONFIRM_TICK" 2>/dev/null
+  CONFIRM_TICK=''
+  trap - USR1
 }
 
 # confirm_stopped <status> <signal>: a signal at the question — the run leaves nothing it made (the
 # --questions undo on EXIT, or nothing_ran_undo), says so with the re-run command, ends of <status>.
 confirm_stopped() {
-  trap - INT TERM HUP
-  if [ -n "$CONFIRM_READING" ]; then
-    kill -s KILL "$!" 2>/dev/null
+  # ignored, not default: a second Ctrl-C while the last tick is waited for would end the run before its undo
+  trap '' INT TERM HUP
+  if [ -n "$CONFIRM_READER" ]; then
+    kill -s KILL "$CONFIRM_READER" 2>/dev/null
     # reaped HERE, not left to the machine's PID 1 (a container's init does not reap): the reader
     # this run killed must not stand in its group when the run ends (C10 S3 #4). Silent: the
     # "Killed" job notice is not for the operator.
-    wait "$!" 2>/dev/null
+    wait "$CONFIRM_READER" 2>/dev/null
   fi
+  confirm_tick_over
+  trap '' USR1 # a stop between a tick's start and its name (CONFIRM_TICK): that one still comes
   arm_exit
   nothing_ran_undo
   printf '\ninstall.sh: stopped at the question (SIG%s): %s\nthen re-run: %s\n' "$2" "$CONFIRM_LEAVES" "$RERUN_TEXT" >&2
@@ -1573,20 +1604,21 @@ installed_trusted() {
   [ -f "$BUN" ] || die "$BUN is not a regular file"
 }
 
-# installed_verb_gate <apply|check> <entry> <bunfig>: the same door a re-run's installed Bun passes
+# installed_verb_gate <apply|check|uninstall> <entry> <bunfig>: the same door a re-run's installed Bun passes
 # (fapolicyd_gate), for the verbs that start it without a stage (RDA-491). `check` changes nothing, a
 # fapolicyd that reads its rules included: it says what would.
 installed_verb_gate() {
   fapolicyd_active || return 0
   fapolicyd_read_known "$BUN" "$2" "$3" "" && return 0
-  [ "$1" = apply ] ||
+  [ "$1" != check ] ||
     die "fapolicyd denies $BUN the code it runs ($2), so nothing was checked, and check changes nothing. When $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-$INSTANCE.rules names $(dirname "$BUN"), apply has fapolicyd read it: sh $0 $INSTANCE apply. When it does not (a new bun_bin), run install.sh with the kit (--kit, or --source): its staged Bun is admitted by a rule of its own, and it writes and loads that file"
   installed_bun_gate "$BUN" "$2" "$3" "$INSTANCE"
 }
 
-# provision_verb <apply|check> [--exit-code] (owner ruling 2026-12-17, Q8; `check` the same entry, one for every
+# provision_verb <apply|check|uninstall> [--exit-code] (owner ruling 2026-12-17, Q8; `check` the same entry, one for every
 # host): `sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply|check` is THE root entry for
-# `provision apply`/`provision check` on a host. It runs the declared Bun on the declared agent tree
+# `provision apply`/`provision check` on a host, and `uninstall` for `provision uninstall`, which asks at
+# this terminal (owner ruling 2026-12-24). It runs the declared Bun on the declared agent tree
 # only after installed_trusted, with no environment, no env file, no install and an empty bunfig,
 # from the instance's root-only state directory, and only once fapolicyd lets that Bun read it
 # (installed_verb_gate). `check --exit-code` (RDA-525) is the one flag taken after a verb: a scheduled
@@ -1691,7 +1723,7 @@ keep_verb() {
 }
 
 usage() {
-  die 'usage: sh deploy/install.sh <instance> apply | sh deploy/install.sh <instance> check [--exit-code] | sh deploy/install.sh <instance> --keep | sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
+  die 'usage: sh deploy/install.sh <instance> apply | sh deploy/install.sh <instance> check [--exit-code] | sh deploy/install.sh <instance> uninstall | sh deploy/install.sh <instance> --keep | sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
 }
 
 main() {
@@ -1707,11 +1739,11 @@ main() {
   shift
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"
   case "${1-}" in
-    apply | check)
+    apply | check | uninstall)
       if [ "$1" = check ] && [ "${2-}" = --exit-code ] && [ $# -eq 2 ]; then
         provision_verb check --exit-code
       fi
-      [ $# -eq 1 ] || die "$1 takes nothing after it$([ "$1" = apply ] || echo ' but --exit-code'): sh $0 $INSTANCE $1"
+      [ $# -eq 1 ] || die "$1 takes nothing after it$([ "$1" != check ] || echo ' but --exit-code'): sh $0 $INSTANCE $1"
       provision_verb "$1"
       ;;
   esac

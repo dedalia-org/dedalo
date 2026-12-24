@@ -66,7 +66,8 @@ sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org a
 ```
 
 This is the `apply` command init prints, for example under a refused *provision apply*.
-`apply` takes nothing after it.
+`apply` takes nothing after it. `uninstall` in its place takes the instance off this server:
+see [Uninstalling a publication host](publication_host_operations.md#uninstall).
 
 | `install.sh` option | What it does |
 | --- | --- |
@@ -321,7 +322,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | 1 | a dry run (or no terminal without `--yes`) found something to change; nothing it compared was changed (see `--dry-run` below for the one file it withdraws) |
 | 2 | the command line is wrong |
 | 3 | refused: a decision is still open, a blocking item needs your action, you declined, a check failed, a secret was needed without a terminal, or another run holds the instance |
-| 4 | a change failed: what was rolled back, and how, is printed. A web server change its configuration test refused is put back, and the test's own error lines are printed under it; when the test fails with the previous file too, init says the configuration was already broken elsewhere. What the run had already changed stays (a re-run keeps it and goes on); the commands that would take it back (the accounts, groups and databases it created, newest first, the Apache modules it enabled, and the owners and booleans it changed, also those of the step that failed) are printed apart, under *to undo what this run changed*, and are only for abandoning the install, never steps to finish it. The list does not name the services, the files `provision apply` wrote nor the lines in the virtual host: when the run got that far, stop the services and take those away first, because an account that still runs a process cannot be removed |
+| 4 | a change failed: what was rolled back, and how, is printed. A web server change its configuration test refused is put back, and the test's own error lines are printed under it; when the test fails with the previous file too, init says the configuration was already broken elsewhere. What the run had already changed stays (a re-run keeps it and goes on); the commands that would take it back (the accounts, groups and databases it created, newest first, the Apache modules it enabled, and the owners and booleans it changed, also those of the step that failed) are printed apart, under *to undo what this run changed*, and are only for abandoning the install, never steps to finish it. When the run got as far as installing the agent and its declaration, the list starts with [`uninstall`](publication_host_operations.md#uninstall), which takes away the services, the files `provision apply` wrote, the lines in the virtual host and the accounts: run it first, because an account that still runs a process cannot be removed |
 | 5 | `provision check` only: init or `provision apply` is changing the instance; nothing was checked |
 | 130 | you pressed Ctrl-C at a question. init stops there: no later question is asked or answered for you, nothing is changed after that point, and the journal records where it stopped. Run the same command again to go on (Ctrl-D only leaves the one question unanswered). At the one question asked after the install converged, whether to remove the kit, the install stays done and the kit stays in place. On a host with fapolicyd, init still removes the rule file of the install's own Bun on the way out |
 

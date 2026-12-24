@@ -127,6 +127,8 @@ export function installScriptWhole(text: string): boolean {
 export const KEPT_APPLY_VERB = 'apply';
 /** And for `provision check`: the same entry, the same walk before Bun (owner decision 2026-12-17). */
 export const KEPT_CHECK_VERB = 'check';
+/** And for `provision uninstall` (owner ruling 2026-12-24). */
+export const KEPT_UNINSTALL_VERB = 'uninstall';
 
 /**
  * THE root entry for `provision apply` on an installed host (owner ruling 2026-12-17, Q8): root's
@@ -138,7 +140,7 @@ export function keptApplyCommand(initBase: string, instance: string): string {
 }
 
 /** `sh <initBase>/<instance>/kept/install.sh <instance> <verb>`: root's entry for a provision verb. */
-export function keptVerbCommand(initBase: string, instance: string, verb: typeof KEPT_APPLY_VERB | typeof KEPT_CHECK_VERB): string {
+export function keptVerbCommand(initBase: string, instance: string, verb: typeof KEPT_APPLY_VERB | typeof KEPT_CHECK_VERB | typeof KEPT_UNINSTALL_VERB): string {
   return `sh ${initBase}/${instance}/${KEPT_DIR_NAME}/${KEPT_INSTALL_NAME} ${instance} ${verb}`;
 }
 

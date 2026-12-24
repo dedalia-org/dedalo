@@ -23,7 +23,7 @@ import { accessAsArgv, adminProvisionStatements, listedScratchInstances, SELINUX
 import type { AccountGroups } from '../../src/provision/access';
 import type { ProvisionIo, V2MoveDoors } from '../../src/provision/apply';
 import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
-import type { AccessRequest, AdminProvisionRequest, ExecResult, FapolicydExec, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind } from '../../src/provision/exec_contract';
+import type { AccessRequest, AdminProvisionRequest, ExecResult, FapolicydExec, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, UninstallExec } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
 import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
@@ -1352,6 +1352,28 @@ export class FakeInitHost extends FakeHost implements InitIo {
       },
     };
   }
+
+  /** `provision uninstall`'s doors: systemd's and shadow-utils' effects, userdel taking the account's own group with it. */
+  readonly uninstallExec: UninstallExec = {
+    stopAndDisable: unitName => {
+      const result = this.command(`stop+disable ${unitName}`);
+      if (result.code === 0) this.units.set(unitName, { ...this.unit(unitName), active: false, enabled: false });
+      return result;
+    },
+    userRemove: name => {
+      const result = this.command(`userdel ${name}`);
+      if (result.code !== 0) return result;
+      this.users.delete(name);
+      this.accountGroups.delete(name);
+      this.groups.delete(name);
+      return result;
+    },
+    groupRemove: name => {
+      const result = this.command(`groupdel ${name}`);
+      if (result.code === 0) this.groups.delete(name);
+      return result;
+    },
+  };
 
   /** What the permission bits give an accessAs identity on its directory (POSIX: the first class that matches decides). */
   private bitsAllow(request: AccessRequest): boolean {

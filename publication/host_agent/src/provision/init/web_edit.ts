@@ -142,6 +142,34 @@ export function insertNginxReference(text: string, instance: string, includePath
   return insertReference(text, instance, `include ${path.slice(0, -1)}[${path.slice(-1)}];`, 'nginx', atLine);
 }
 
+/** What removeReference found: the text without our lines, and the 1-based lines that name the include and are not ours to take. */
+export interface ReferenceRemoval {
+  readonly text: string;
+  readonly removed: number;
+  readonly byHand: readonly number[];
+}
+
+/**
+ * Takes an instance's references out again (`provision uninstall`): each marker line WITH the include line
+ * right under it, wherever they stand, and no other byte. A marker whose next line is something else, and an
+ * include of the same file without our marker, are the operator's: listed, left.
+ */
+export function removeReference(text: string, instance: string, includePath: string): ReferenceRemoval {
+  const path = checkedInclude(includePath);
+  const marker = `# ${REFERENCE_MARKER(instance)}`;
+  const spellings = [`IncludeOptional ${path}`, `include ${path.slice(0, -1)}[${path.slice(-1)}];`];
+  const eol = eolOf(text);
+  const lines = splitLines(text, eol);
+  const isMarker = (line: string): boolean => line.trim() === marker || line.trim().startsWith(`${marker} `);
+  const ours = lines.flatMap((line, index) => (isMarker(line) && spellings.includes((lines[index + 1] ?? '').trim()) ? [index, index + 1] : []));
+  const names = (line: string): boolean => !line.trim().startsWith('#') && [path, `${path.slice(0, -1)}[${path.slice(-1)}]`].some(spelling => line.includes(spelling));
+  return {
+    text: lines.filter((_, index) => !ours.includes(index)).join(eol),
+    removed: ours.length / 2,
+    byHand: lines.flatMap((line, index) => (!ours.includes(index) && (names(line) || isMarker(line)) ? [index + 1] : [])),
+  };
+}
+
 /**
  * Removes the given 1-based lines (the guide's hand-written Dédalo lines that compare listed),
  * keeping every other byte and the line ending. A line out of range or listed twice throws.

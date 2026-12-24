@@ -344,12 +344,12 @@ function checked(label: string, result: ExecResult): void {
   }
 }
 
-function said(result: ExecResult): string {
+export function said(result: ExecResult): string {
   return firstLine(result.stderr, OUTPUT_LINE_CAP) || firstLine(result.stdout, OUTPUT_LINE_CAP) || 'no output';
 }
 
 /** The host web lock (spec S12 3), exclusive, through the io's flock door. Throws when the io has none. */
-function takeWebLock(io: ProvisionIo, ref: HostLockRef): LockHandle {
+export function takeWebLock(io: ProvisionIo, ref: HostLockRef): LockHandle {
   if (io.lockIo === undefined) {
     throw new Error('apply: this io has no lock door — the host web lock cannot be taken, so nothing is configtested or reloaded');
   }
@@ -357,7 +357,7 @@ function takeWebLock(io: ProvisionIo, ref: HostLockRef): LockHandle {
 }
 
 /** The configtest a validator or a reload rollback runs. */
-function configtest(io: ProvisionIo, target: { readonly kind: 'web'; readonly server: 'apache' | 'nginx'; readonly bin: string } | { readonly kind: 'fpm'; readonly bin: string }): ExecResult {
+export function configtest(io: ProvisionIo, target: { readonly kind: 'web'; readonly server: 'apache' | 'nginx'; readonly bin: string } | { readonly kind: 'fpm'; readonly bin: string }): ExecResult {
   return target.kind === 'web' ? io.exec.webConfigtest(target.bin, target.server) : io.exec.fpmConfigtest(target.bin);
 }
 
@@ -379,7 +379,7 @@ const REMOVAL_NAME_CAP = 180;
  * removal, which would skip every later action of this and each next run (RDA-930): a name too long
  * to take the suffix is not repeated, and an entry its owner removed meanwhile is a removal done.
  */
-function removeThroughTemp(io: ProvisionIo, path: string): void {
+export function removeThroughTemp(io: ProvisionIo, path: string): void {
   const name = basename(path);
   const temp = tempPath(join(dirname(path), Buffer.byteLength(name) > REMOVAL_NAME_CAP ? 'removed' : name));
   try {
@@ -594,7 +594,7 @@ function retireV2Tree(action: V2TreeRetireAction, io: ProvisionIo): void {
 }
 
 /** True when `unit` stayed active for the whole poll (spec §5.9: an inactive unit after a reload is a failure). */
-function staysActive(io: ProvisionIo, unit: string): boolean {
+export function staysActive(io: ProvisionIo, unit: string): boolean {
   const sleep = io.sleepSync?.bind(io) ?? ((ms: number) => Bun.sleepSync(ms));
   for (let attempt = 0; attempt < RELOAD_POLL.count; attempt += 1) {
     if (!io.exec.unitState(unit).active) return false;

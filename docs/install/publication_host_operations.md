@@ -559,3 +559,40 @@ taken.
     a private address*. It never treats an internal address as public: a check that
     reached the site from inside would show what an insider sees, not what the public
     sees.
+
+## Uninstalling a publication host {#uninstall}
+
+To retire an instance, or to abandon an install that failed after it installed the agent:
+
+```bash
+# publication host, as root, at a terminal
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org uninstall
+```
+
+It lists everything it is going to remove and everything it leaves, then asks once. Before you
+answer yes, nothing is changed; without a terminal it only prints the list. It removes, in this order:
+
+1. the two lines init added to the site's virtual host;
+2. the services of the instance, stopped and disabled;
+3. the web include and the v1 API's PHP-FPM pool, each tested with the server's own
+   configuration test and put back if the test fails;
+4. the other files `provision apply` wrote for this instance. The files shared by every publication
+   host of the server go only with the last instance;
+5. the instance's accounts and groups. Before that, the folders with their files are closed to every
+   account but root. An account that can log in, is not a system account, or is used by another
+   instance is kept.
+
+A file without the mark `provision apply` writes in its files is never removed: it is left and named.
+A marked file that was edited by hand stops the command before anything changes; move the file
+aside and run it again.
+
+**It never removes published data.** The published databases and the published media stay, and the list
+names them with the command that deletes each one, for you to run if you want to. It also leaves, and
+names, the instance's declaration, the API releases and the audit trail, the certificates and the token,
+the agent's code, and [what init keeps](publication_host_init.md#what-init-keeps-and-what-a-hand-run-provision-sees). Remove the declaration last: `uninstall` reads it. Then remove the host in the work
+system's **Publication hosts** panel.
+
+If a step fails, the command stops there and says why. Put it right and run the same command again: it goes on
+with what is left. PHP-FPM does not start without any pool: when the instance's pool is the only one of
+that PHP version, give PHP-FPM another pool, or stop and disable it if nothing else uses it, and run
+the command again.

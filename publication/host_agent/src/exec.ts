@@ -49,6 +49,7 @@ import type {
   PublicProbeRequest,
   RestoreconTarget,
   SemanageKind,
+  UninstallExec,
 } from './provision/exec_contract';
 import {
   APACHE_MODULES,
@@ -97,12 +98,14 @@ import {
   FAGENRULES,
   FAPOLICYD_CLI,
   FAPOLICYD_UNIT,
+  FORBIDDEN_V1_USERS,
   FPM_BIN_PATTERN,
   HOST_MAP_UNIT,
   INSTANCE_PATTERN,
   isBackendHttpd,
   isConfigtestBinary,
   PHP_CLI_PATTERN,
+  PUBHOST_GROUP,
   RULES_UNIT_PREFIX,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
@@ -1049,6 +1052,34 @@ export function v2SocketMemberProblem(user: string): string | null {
 function refusedIf(problem: string | null, value: string): string {
   if (problem !== null) throw new Error(`exec: ${problem}`);
   return value;
+}
+
+/* ── uninstallExec ────────────────────────────────────────────────────────────────── */
+
+/** Accounts and groups no uninstall removes, whatever plan names them. */
+const NEVER_REMOVED: readonly string[] = ['root', PUBHOST_GROUP, ...FORBIDDEN_V1_USERS, ...WEB_SERVER_ACCOUNTS];
+
+function removableName(name: string): string {
+  if (NEVER_REMOVED.includes(name)) throw new Error(`exec: '${name}' is never removed`);
+  return provisionName(name);
+}
+
+/** `provision uninstall`'s closed set (exec_contract.ts UninstallExec). */
+export function uninstallExec(spawner: SyncSpawner = provisionSpawner): UninstallExec {
+  const run = (argv: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS): ExecResult =>
+    spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs });
+  return Object.freeze({
+    stopAndDisable(unit: string): ExecResult {
+      const name = provisionUnit(unit);
+      const stopped = run(['systemctl', 'stop', name], UNIT_JOB_TIMEOUT_MS);
+      if (stopped.code !== 0) return stopped;
+      const disabled = run(['systemctl', 'disable', name]);
+      run(['systemctl', 'reset-failed', name]);
+      return disabled;
+    },
+    userRemove: (name: string) => run(['/usr/sbin/userdel', removableName(name)]),
+    groupRemove: (name: string) => run(['/usr/sbin/groupdel', removableName(name)]),
+  });
 }
 
 /* ── initExec ─────────────────────────────────────────────────────────────────────── */

@@ -6505,7 +6505,10 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       // The undo of what THIS run created, newest first: the two files, then the account, then the database.
       const undoAt = w.out.indexOf('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
       expect(undoAt).toBeGreaterThan(-1);
-      expect(w.out.slice(undoAt + 1, undoAt + 5)).toEqual([
+      expect(w.out.slice(undoAt + 1, undoAt + 7)).toEqual([
+        // The declaration is on the host: the verb that takes the provisioned files and services away comes first.
+        '  $ sh /home/example.org/host_agent/deploy/install.sh test --keep',
+        '  $ sh /var/lib/dedalo_publication_host_init/test/kept/install.sh test uninstall',
         `  $ rm -f -- ${w.layout.v1?.dirs.shared}/server_config_api.php`,
         `  $ rm -f -- ${w.layout.state.apis.v2.shared}/v2.env`,
         `  $ mariadb --socket=/run/mysqld/mysqld.sock -e "DROP USER 'museo_ro'@'localhost'"`,

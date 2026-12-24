@@ -113,6 +113,8 @@ import {
   installScriptWhole,
   KEPT_DIR_NAME,
   KEPT_INSTALL_NAME,
+  KEPT_UNINSTALL_VERB,
+  keptVerbCommand,
   MARIADB_SOCKET_CANDIDATES,
   MARIADB_TCP_PORT,
   RERUN_ARGS_NAME,
@@ -2392,7 +2394,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.out('still to do:');
       for (const line of still) sinks.out(`  ${line}`);
     }
-    printUndo(sinks, report.ok ? [] : report.undoIfAbandoned);
+    printUndo(sinks, report.ok ? [] : report.undoIfAbandoned, report.ok ? [] : uninstallCommands(world, layout, initDir));
     // The non-blocking needs_action decisions (a blocking one refused above): last, with their facts
     // and commands, and how to run init again once they are done (the kept copy is looked for NOW:
     // this run's keep_ref may just have written it).
@@ -2717,13 +2719,30 @@ function needsActionAfter(needsAction: readonly Item[], changed: boolean, rejudg
 }
 
 /**
+ * The first lines of that list once this run installed the agent and its declaration (owner ruling
+ * 2026-12-24): `provision uninstall`, which takes away what the lines below it do not — services, files,
+ * PHP pool, virtual host lines, accounts. Root's own install.sh runs it; before init kept one, `--keep`
+ * makes it from the installed tree, after the same walk. None while either is missing: nothing was provisioned.
+ */
+function uninstallCommands(world: InitWorld, layout: AgentLayout | null, initDir: string): string[] {
+  const isFile = (path: string): boolean => world.fs.lstat(path)?.type === 'file';
+  if (layout === null || !isFile(layout.declarationPath)) return [];
+  const uninstall = keptVerbCommand(world.initBase, layout.instance, KEPT_UNINSTALL_VERB);
+  if (isFile(join(initDir, KEPT_DIR_NAME, KEPT_INSTALL_NAME))) return [uninstall];
+  const installed = `${layout.agentDir}/deploy/install.sh`;
+  return isFile(installed) ? [`sh ${installed} ${layout.instance} --keep`, uninstall] : [];
+}
+
+/**
  * What a failed run left changed, and how to take it back — ONLY for an operator who abandons the
  * install (C8 S4 F3). Never "still to do": a re-run keeps these changes and goes on from them.
  */
-function printUndo(sinks: Sinks, undo: readonly string[]): void {
+function printUndo(sinks: Sinks, own: readonly string[], uninstall: readonly string[]): void {
+  const undo = [...uninstall, ...own];
   if (undo.length === 0) return;
   sinks.out('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
   for (const line of undo) sinks.out(`  $ ${line}`);
+  if (uninstall.length > 0) sinks.out('  uninstall lists what it removes and asks first: the services, the files, the virtual host lines and the accounts. A userdel or groupdel below it then finds nothing to remove');
 }
 
 /**

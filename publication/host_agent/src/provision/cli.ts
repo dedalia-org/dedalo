@@ -4,6 +4,7 @@
  *   bun run src/provision/cli.ts render <instance> [--declaration <file>]   print the artifacts
  *   bun run src/provision/cli.ts check  <instance> [--declaration <file>]   dry run (root)
  *   bun run src/provision/cli.ts apply  <instance> [--declaration <file>]   converge (root)
+ *   bun run src/provision/cli.ts uninstall <instance>                       take the instance away again (root, a terminal; uninstall.ts)
  *   <bun> src/provision/cli.ts init <instance> …   the guided install (init/run.ts), started ONLY
  *                                                  through deploy/install.sh (spec §1.1)
  *
@@ -17,7 +18,7 @@
  * see declarationTrustProblems. Exit codes and
  * the secret guard are copied from publication/site_builder/src/provision/cli.ts (EXIT,
  * secretShapedAssignment incl. its placeholder exemption, guarded sinks); the fleet, adopt
- * and remove verbs are not.
+ * and remove verbs are not (`uninstall` is this package's own).
  *
  * `apply` CONVERGES IN ONE RUN, in this order:
  *   1. the plan's FILESYSTEM actions (directories, marker, the token — minted here on a first
@@ -45,7 +46,7 @@ import type { ProvisionIo } from './apply';
 import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recordOwedRestarts, recordProvisioning, writeAtomic } from './apply';
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
-import { STAGE_DIR_NAME } from './init/constants';
+import { KEPT_UNINSTALL_VERB, STAGE_DIR_NAME } from './init/constants';
 import { apacheReferencesOnly, bareWord, CREDENTIAL_NAME, credentialArgument, credentialComparisons, credentialDirective, QUOTED_HEADER, variablesOnly } from './init/report';
 import { runInit } from './init/run';
 import type { AgentLayout } from './layout';
@@ -61,6 +62,7 @@ import type { Sibling, SiblingIds } from './siblings';
 import { anySiblingHomeBound, siblingRefusals } from './siblings';
 import type { TlsIo } from './tls';
 import { ensureTls } from './tls';
+import { runUninstall } from './uninstall';
 
 export const EXIT = Object.freeze({
   /** Did what was asked, or there was nothing to do. */
@@ -95,6 +97,8 @@ export const VERBS = ['render', 'check', 'apply'] as const;
 export type Verb = (typeof VERBS)[number];
 /** The guided install: its own argv grammar (init/args.ts), dispatched to init/run.ts runInit. */
 export const INIT_VERB = 'init';
+/** Takes an instance away again (uninstall.ts): it asks at the terminal, so it is dispatched apart too. */
+export const UNINSTALL_VERB = KEPT_UNINSTALL_VERB;
 
 /* ── the secret guard ─────────────────────────────────────────────────────────────── */
 
@@ -256,6 +260,7 @@ export function usageLines(): string[] {
     'usage: bun run src/provision/cli.ts <render|check|apply> <instance> [--declaration <file>] [--exit-code]',
     `  the declaration defaults to ${DEFAULT_PATHS.configBase}/<instance>.json`,
     `       <bun> src/provision/cli.ts ${INIT_VERB} <instance> [...]   the guided install — start it with deploy/install.sh`,
+    `       bun run src/provision/cli.ts ${UNINSTALL_VERB} <instance>   takes the instance away again: lists it, then asks`,
     '  exit: 0 ok (check: also when it lists changes) · 1 drift (check --exit-code) · 2 usage · 3 refused · 4 failed' +
       ' · 5 busy (check: init or apply holds the instance)',
   ];
@@ -286,6 +291,7 @@ export function parseArgs(argv: readonly string[]): ProvisionArgs | { readonly e
   const [verb, instance, ...rest] = positional;
   if (verb === undefined) return { error: 'no verb' };
   if (verb === INIT_VERB) return { error: `'${INIT_VERB}' has its own command line: init/run.ts runInit (start it with deploy/install.sh)` };
+  if (verb === UNINSTALL_VERB) return { error: `'${UNINSTALL_VERB}' asks at the terminal: uninstall.ts runUninstall` };
   if (!(VERBS as readonly string[]).includes(verb)) return { error: `unknown verb '${verb}'` };
   if (instance === undefined) return { error: 'no instance' };
   if (!INSTANCE_PATTERN.test(instance)) return { error: `instance '${instance}' must match ${INSTANCE_PATTERN.source}` };
@@ -512,6 +518,17 @@ function readSiblings(
   deps: ProvisionDeps,
   judged: Set<string>,
 ): { problems: string[]; siblings: Sibling[] } {
+  const { problems, siblings } = trustedSiblings(layout, source, deps, judged);
+  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds())], siblings };
+}
+
+/** Every other declaration of the config base, trusted and parsed; `problems` names each that is not. Nothing is compared. */
+export function trustedSiblings(
+  layout: AgentLayout,
+  source: string,
+  deps: Pick<ProvisionDeps, 'canonical' | 'lstat' | 'listDeclarations' | 'readDeclaration'>,
+  judged: Set<string>,
+): { problems: string[]; siblings: Sibling[] } {
   // Compared canonically: `--declaration ./x.json`, a doubled '/' or a symlinked config base
   // still names this instance's own file, never a sibling.
   const own = new Set([source, join(layout.configBase, `${layout.instance}.json`)].map(path => deps.canonical(path)));
@@ -547,7 +564,7 @@ function readSiblings(
       );
     }
   }
-  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds())], siblings };
+  return { problems, siblings };
 }
 
 export interface RunOptions {
@@ -874,7 +891,10 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
 // The hand-over mark: taken by init itself once it can own the rule (init/handover.ts), never here.
 export { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME, takeInitHandover } from './init/handover';
 
-if (import.meta.main) {
-  const argv = process.argv.slice(2);
-  process.exit(argv[0] === INIT_VERB ? await runInit(argv.slice(1)) : run(argv));
+function dispatch(argv: readonly string[]): number | Promise<number> {
+  if (argv[0] === INIT_VERB) return runInit(argv.slice(1));
+  if (argv[0] === UNINSTALL_VERB) return runUninstall(argv.slice(1));
+  return run(argv);
 }
+
+if (import.meta.main) process.exit(await dispatch(process.argv.slice(2)));

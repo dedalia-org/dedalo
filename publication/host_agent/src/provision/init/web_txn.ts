@@ -215,7 +215,7 @@ function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<T
     const left = onFail();
     const again = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
     // Failing again with the previous file: the error is not in init's lines (another file, C9 S4 F6).
-    const before = again.code === 0 ? '' : '. The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added — fix it, then run init again';
+    const before = again.code === 0 ? '' : '. The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines Dédalo changed — fix it, then run the same command again';
     return {
       ...extra,
       outcome: 'rolled_back',

@@ -1595,6 +1595,17 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 			expect(rerun(() => {}, undefined, ['museo', 'apply', '--exit-code']).ran).toBe(false);
 		});
 
+		// Owner ruling 2026-12-24: the same entry takes the instance away again.
+		test('uninstall: the installed Bun, judged first, runs cli.ts uninstall; nothing is taken after it', () => {
+			const { run, argv, agent } = rerun(() => {}, undefined, ['museo', 'uninstall']);
+			expect(run.err).toBe('');
+			expect(argv).toEndWith(` ${agent}/src/provision/cli.ts uninstall museo`);
+			const extra = rerun(() => {}, undefined, ['museo', 'uninstall', '--yes']);
+			expect([extra.run.code, extra.ran]).toEqual([3, false]);
+			const bad = rerun((tree) => chmodSync(join(tree, 'src', 'provision', 'init', 'run.ts'), 0o664), undefined, ['museo', 'uninstall']);
+			expect([bad.run.code, bad.ran]).toEqual([3, false]);
+		});
+
 		// RDA-525: the scheduled certificate check needs the status that says "something is to do".
 		test('check --exit-code: the flag reaches cli.ts, after the same walk', () => {
 			const { run, argv, agent } = rerun(() => {}, undefined, ['museo', 'check', '--exit-code']);
@@ -2240,7 +2251,7 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 		60000,
 	);
 
-	// beta9 review of c2ec420fc2..7530f1ecb1: confirm_stopped REAPS the reader it KILLs (`wait "$!"`),
+	// beta9 review of c2ec420fc2..7530f1ecb1: confirm_stopped REAPS the reader it KILLs (`wait "$CONFIRM_READER"`),
 	// never leaving it for the machine's PID 1 (a container's init does not reap). The session check
 	// above counts no zombie, and after the run a reaping PID 1 (launchd) removes the evidence — so
 	// the reap is read HERE: install.sh's own children, listed from outside while it is halted at the
@@ -2251,7 +2262,7 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 	// fifo read (measured 2026-12-04: a planted zombie gone 8/30, the mutant green 1/30) — each
 	// hides a missing reap. Under dash (Debian's /bin/sh) only: bash also reaps on SIGCHLD at no
 	// fixed moment, so it cannot show a missing `wait` every time. Measured with the exec halt:
-	// green 30/30, `wait "$!"` deleted red 30/30, the planted zombie seen 30/30.
+	// green 30/30, that `wait` deleted red 30/30, the planted zombie seen 30/30.
 	const HALTED_RUN = `script=$0; dir=$1; plant=$2; set -- --lib; . "$script"
 arm_exit() { :; }
 nothing_ran_undo() {
@@ -2260,8 +2271,23 @@ nothing_ran_undo() {
 CONFIRM_LEAVES='nothing was run'; RERUN_TEXT='sh install.sh museo'
 sleep 30 </dev/null >/dev/null 2>&1 &
 if [ "$plant" = plant ]; then kill -s KILL "$!"; nothing_ran_undo; exit 0; fi
-CONFIRM_READING=1
+CONFIRM_READER=$!
 confirm_stopped 143 TERM`;
+
+	test('a second signal, or a late tick, while a stopped run tidies up does not end it before its undo', () => {
+		const stopped = `script=$0; set -- --lib; . "$script"
+arm_exit() { :; }
+nothing_ran_undo() { kill -s USR1 "$$"; echo undone; }
+CONFIRM_LEAVES='nothing was run'; RERUN_TEXT='sh install.sh museo'
+sleep 0.5 </dev/null >/dev/null 2>&1 &
+CONFIRM_TICK=$!
+(sleep 0.1; kill -s INT "$$"; kill -s TERM "$$") </dev/null >/dev/null 2>&1 &
+confirm_stopped 143 TERM`;
+		for (const shell of [HAS_BASH ? BASH : '/bin/sh', HAS_DASH ? DASH : '/bin/sh']) {
+			const run = spawnSync(shell, ['-c', stopped, INSTALL_SH], { encoding: 'utf8', timeout: 20000 });
+			expect([shell, run.status, run.signal, run.stdout]).toEqual([shell, 143, null, 'undone\n']);
+		}
+	});
 
 	/** The run halted before its exit: its children (pid + ps state), listed until `settled` holds. */
 	async function childrenWhenHalted(plant: 'plant' | 'reader', settled: (states: string[]) => boolean) {
