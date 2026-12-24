@@ -41,6 +41,8 @@ When you upload a new original over an existing one, the previous original is mo
 
 A recording may hold one audio track per microphone. The web version, the audio version and the audio used for the transcription mix them all. A track that declares **another language** than the first, such as an interpreter's, is not mixed: the upload shows a note with how many were left out. They are kept in the original file. If the languages were declared by mistake, correct them in the file with your video editor and upload it again.
 
+The server may be unable to read a track, such as the spatial audio of some phones: the other tracks are used. When none of the sound of a film can be read, its web version has picture only and the upload tells you so. The sound is kept in the original file: to hear it in Dédalo, convert the sound to a common format such as AAC with your video editor and upload the film again.
+
 ## PDFs: the transcription and OCR
 
 When you upload a PDF, Dédalo also copies its text into the record's transcription field — the text area linked to the PDF, such as *Transcription* next to *Document* in the resources media section. Each page starts with a page tag that marks where that page begins. The text is saved in your current data language.

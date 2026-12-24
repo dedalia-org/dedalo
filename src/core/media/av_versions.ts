@@ -33,6 +33,7 @@ import {
 	isQuarterTurned,
 	type MediaStream,
 	probeStreams,
+	splitAudioTracks,
 	standardFromFps,
 	transcodeTwoPass,
 } from './engine/ffmpeg.ts';
@@ -93,6 +94,7 @@ function pickAspect(video: MediaStream): AvAspect | null {
 export interface AvSourceProfile {
 	standard: 'pal' | 'ntsc';
 	aspect: AvAspect | null;
+	/** Sound this server can decode (a track it cannot leaves the versions silent, M-1). */
 	hasAudio: boolean;
 	hasVideo: boolean;
 	/**
@@ -127,7 +129,7 @@ export async function probeAvSource(source: string): Promise<AvSourceProfile> {
 	return {
 		standard: standardFromFps(video?.avg_frame_rate),
 		aspect: pickAspect(video ?? {}),
-		hasAudio: probe?.streams?.some((entry) => entry.codec_type === 'audio') ?? false,
+		hasAudio: (await splitAudioTracks(probe.streams)).tracks.length > 0,
 		hasVideo: video !== undefined,
 		durationSeconds: longestStreamDuration(probe?.streams),
 	};
@@ -216,7 +218,8 @@ export async function encodeAvQuality(
 
 	if (isAudioTier(quality)) {
 		// A silent/video-only source makes ffmpeg emit "Output file does not
-		// contain any stream" and exit non-zero — a skip, not a failure.
+		// contain any stream" and exit non-zero — a skip, not a failure. So is a film
+		// whose sound cannot be decoded: its other versions are the picture alone.
 		if (!profile.hasAudio) return { skipped: 'no_audio_stream' };
 		// `extractAudio` is atomic in its own right (it is also called with a SERVED
 		// path by tools/transcription.ts), so there is no temp to hand-roll here.
@@ -675,7 +678,9 @@ async function preflightAvBuild(
 function assertTierIsEncodable(quality: string, profile: AvSourceProfile): void {
 	if (isAudioTier(quality)) {
 		if (!profile.hasAudio) {
-			throw new AvBuildRefused(`build_version: the source has no audio stream ('${quality}')`);
+			throw new AvBuildRefused(
+				`build_version: the source has no audio stream this server can decode ('${quality}')`,
+			);
 		}
 		return;
 	}

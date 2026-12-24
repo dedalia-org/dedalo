@@ -194,6 +194,11 @@ case " $* " in
     echo " A..... libfdk_aac           Fraunhofer FDK AAC (codec aac)"
     exit 0
     ;;
+  # The decoder table, asked of every source with sound: the same trap.
+  *" -codecs"*)
+    echo " DEAIL. aac                  AAC (Advanced Audio Coding)"
+    exit 0
+    ;;
   *" -movflags "*)
     if [ -n "$FAKE_MOVFLAGS_FAILS" ]; then echo "fake ffmpeg: movflags refused" >&2; exit 1; fi
     cat "$input" > "$out" 2>/dev/null || : > "$out"
@@ -513,7 +518,8 @@ describe('ffmpeg runners fail hard', () => {
 		rmSync(argvLog, { force: true });
 		writeScript(
 			'ffmpeg',
-			`case " $* " in *" -encoders"*) echo " A..... libfdk_aac  Fraunhofer FDK AAC"; exit 0 ;; esac
+			`case " $* " in *" -codecs"*) echo " DEAIL. aac  AAC"; exit 0 ;; esac
+case " $* " in *" -encoders"*) echo " A..... libfdk_aac  Fraunhofer FDK AAC"; exit 0 ;; esac
 printf '%s\\n' "$*" >> "${argvLog}"
 out=""
 for a in "$@"; do out="$a"; done

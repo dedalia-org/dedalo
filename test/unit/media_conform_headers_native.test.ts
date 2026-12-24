@@ -33,12 +33,15 @@ import {
 	removeSectionMediaFiles,
 	restoreDeletedSectionMediaFiles,
 } from '../../src/core/media/file_ops.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
 } from '../../src/core/media/path.ts';
 import { conformHeadersCore, deleteAndResyncCore } from '../../src/core/media/tools/versions.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const HAVE_FFMPEG =
@@ -167,6 +170,16 @@ describe('what people hear carries every microphone (RDA-772)', () => {
  */
 function undecodableSecondTrack(path: string, format = 'apac'): void {
 	twoAudioClip(path);
+	spoilLastAudioTrack(path, format);
+}
+
+/** The same with ONE audio track: nothing the decoder can read is left. */
+function undecodableOnlyTrack(path: string, format: string): void {
+	twoAudioClip(path, ['-map', '-2']);
+	spoilLastAudioTrack(path, format);
+}
+
+function spoilLastAudioTrack(path: string, format: string): void {
 	const bytes = readFileSync(path);
 	// the entry of the sample table, never the same four letters inside the picture's data
 	const entry = bytes.lastIndexOf('mp4a', bytes.lastIndexOf('stsd') + 24);
@@ -239,6 +252,69 @@ describe('a track no decoder reads is left out, not fatal (RDA-920)', () => {
 			const named = (await probeStreams(original))?.streams.map((stream) => stream.codec_name);
 			expect(named, 'the situation: a named codec').toContain('mpegh_3d_audio');
 			expect(await audioTracksOf(original)).toMatchObject({ tracks: [0], undecodable: 1 });
+		},
+		60_000,
+	);
+
+	for (const [sectionId, format] of [
+		[53, 'apac'], // a codec ffmpeg cannot name
+		[54, 'mhm1'], // one it names and cannot decode
+	] as const) {
+		test.if(HAVE_FFMPEG)(
+			`a film whose ONLY sound is '${format}' gets a silent version; sound alone is refused with the reason`,
+			async () => {
+				const warned = spyOn(console, 'warn').mockImplementation(() => {});
+				try {
+					const identity = { ...IDENTITY, sectionId };
+					const place = (quality: string, extension: string) =>
+						buildMediaLocation(SPEC, identity, quality, extension, PATH_OPTS).absolutePath;
+					const original = place(SPEC.originalQuality, 'mov');
+					undecodableOnlyTrack(original, format);
+					const profile = await probeAvSource(original);
+					const encode = (quality: string) =>
+						encodeAvQuality(SPEC, identity, PATH_OPTS, quality, original, profile);
+					expect(await encode(SPEC.defaultQuality)).toHaveProperty('built');
+					const web = (await probeStreams(place(SPEC.defaultQuality, 'mp4')))?.streams ?? [];
+					expect(web.map((stream) => stream.codec_type)).toEqual(['video']);
+					expect(await encode('audio')).toEqual({ skipped: 'no_audio_stream' });
+					const speech = `${dirname(original)}/speech_${sectionId}.wav`;
+					await expect(extractAudio(original, speech, 'audio_tr')).rejects.toMatchObject({
+						code: 'media.unsupported_operation',
+					});
+					expect(existsSync(speech)).toBe(false);
+				} finally {
+					warned.mockRestore();
+				}
+			},
+			60_000,
+		);
+	}
+
+	test.if(HAVE_FFMPEG)(
+		'the upload tells the curator that the sound stays only in the original (M-1)',
+		async () => {
+			const staging = stagingDir(1, 'silent', ROOT);
+			undecodableOnlyTrack(`${staging}/film.mov`, 'apac');
+			undecodableSecondTrack(`${staging}/phone.mov`);
+			const upload = async (sectionId: number, tmpName: string) => {
+				const identity = { ...IDENTITY, sectionId };
+				const staged = { userId: 1, keyDir: 'silent', tmpName, extension: 'mov' };
+				const done = await processUploadedFile({
+					spec: SPEC,
+					identity,
+					pathOpts: PATH_OPTS,
+					...staged,
+				});
+				done.releaseBuildClaim?.(); // the transcode is not started here
+				expect(done.derivativeErrors, 'the poster frame is made').toEqual([]);
+				return done.notices;
+			};
+			await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, async () => {
+				expect(await upload(55, 'film.mov')).toEqual([
+					'El sonido de esta grabación está en un formato que este servidor no puede decodificar. Sus versiones web solo tienen imagen; el sonido se conserva en el archivo original.',
+				]);
+				expect(await upload(56, 'phone.mov'), 'one track is left to hear').toEqual([]);
+			});
 		},
 		60_000,
 	);

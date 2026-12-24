@@ -197,7 +197,8 @@ export function buildTranscodePass1Argv(
 
 /**
  * Two-pass libx264 video encode — PASS 2 argv (PHP :773-775): adds the audio
- * track and writes the temp output.
+ * track and writes the temp output. `silent`: no track of the source can be decoded, so
+ * the version is the picture alone (owner ruling M-1).
  */
 export function buildTranscodePass2Argv(
 	profile: FfmpegProfile,
@@ -205,7 +206,7 @@ export function buildTranscodePass2Argv(
 	passLog: string,
 	tempTarget: string,
 	audioCodec: string,
-	tracks: readonly number[] = [],
+	tracks: readonly number[] | 'silent' = [],
 ): string[] {
 	if (profile.videoCodec === null)
 		throw new Error(`Profile ${profile.name} is audio-only, no video pass`);
@@ -230,6 +231,24 @@ export function buildTranscodePass2Argv(
 		profile.force,
 		'-passlogfile',
 		passLog,
+		...(tracks === 'silent' ? ['-an'] : videoAudioArgv(profile, audioCodec, tracks)),
+		// Not in PHP's recipe. Logging only — the encoded bytes are identical — but a
+		// failing pass 2 then reports its ERROR line instead of a stderr tail of
+		// banner, stream dump and per-frame stats (the pass 1 twin above).
+		'-loglevel',
+		'error',
+		'-y',
+		tempTarget,
+	];
+}
+
+/** The audio half of pass 2, the picture's mapping before it. */
+function videoAudioArgv(
+	profile: FfmpegProfile,
+	audioCodec: string,
+	tracks: readonly number[],
+): string[] {
+	return [
 		...pictureMapArgv(tracks),
 		...audioMixArgv(tracks),
 		'-acodec',
@@ -240,13 +259,6 @@ export function buildTranscodePass2Argv(
 		profile.audioBitrate ?? '128k',
 		'-ac',
 		String(profile.audioChannels ?? 2),
-		// Not in PHP's recipe. Logging only — the encoded bytes are identical — but a
-		// failing pass 2 then reports its ERROR line instead of a stderr tail of
-		// banner, stream dump and per-frame stats (the pass 1 twin above).
-		'-loglevel',
-		'error',
-		'-y',
-		tempTarget,
 	];
 }
 
@@ -526,9 +538,11 @@ export async function probeStreams(source: string): Promise<{ streams: MediaStre
 /**
  * The audio tracks a derivative names, as positions among the source's audio tracks: none
  * when the source has a single one (nothing to choose, ffmpeg's own pick is that track).
+ * `silent` when it has sound and none of it can be decoded.
  */
-async function derivativeAudioTracks(source: string): Promise<number[]> {
-	const { tracks, left, language, undecodable } = await audioTracksOf(source);
+async function derivativeAudioTracks(source: string): Promise<number[] | 'silent'> {
+	const split = await audioTracksOf(source);
+	const { tracks, left, language, undecodable } = split;
 	const file = basename(source);
 	if (left > 0) {
 		emit({
@@ -546,6 +560,7 @@ async function derivativeAudioTracks(source: string): Promise<number[]> {
 			fields: { file, tracks: undecodable, effect: 'left in the original' },
 		});
 	}
+	if (isSoundUndecodable(split)) return 'silent';
 	return tracks.length + left + undecodable > 1 ? tracks : [];
 }
 
@@ -561,6 +576,11 @@ export interface AudioTrackSplit {
 	undecodable: number;
 }
 
+/** Does the source have sound, all of it out of this ffmpeg's reach? */
+export function isSoundUndecodable(split: AudioTrackSplit): boolean {
+	return split.undecodable > 0 && split.tracks.length === 0;
+}
+
 /**
  * THE ONE RULE for the audio of a derivative: every track — the microphones of one
  * conversation — except
@@ -571,9 +591,12 @@ export interface AudioTrackSplit {
  * What is left out stays in the original.
  */
 export async function audioTracksOf(source: string): Promise<AudioTrackSplit> {
-	const audio = ((await probeStreams(source))?.streams ?? []).filter(
-		(stream) => stream.codec_type === 'audio',
-	);
+	return splitAudioTracks((await probeStreams(source))?.streams ?? []);
+}
+
+/** {@link audioTracksOf}, of a source already probed. */
+export async function splitAudioTracks(streams: readonly MediaStream[]): Promise<AudioTrackSplit> {
+	const audio = streams.filter((stream) => stream.codec_type === 'audio');
 	const canDecode = await audioDecoderCheck(audio);
 	const usable = audio.flatMap((stream, track) =>
 		canDecode(stream) ? [{ track, language: declaredLanguage(stream) }] : [],
@@ -603,13 +626,13 @@ function isUnnamedCodec(stream: MediaStream): boolean {
 
 /**
  * Can this ffmpeg decode a track? A codec ffprobe cannot name, never; a named one, by the
- * binary's own table (asked only when there is a choice between tracks), or yes when that
- * table could not be read.
+ * binary's own table (asked only when the source has sound), or yes when that table could
+ * not be read.
  */
 async function audioDecoderCheck(
 	audio: readonly MediaStream[],
 ): Promise<(stream: MediaStream) => boolean> {
-	const undecodable = audio.length > 1 ? await undecodableCodecs() : new Set<string>();
+	const undecodable = audio.length > 0 ? await undecodableCodecs() : new Set<string>();
 	return (stream) => !isUnnamedCodec(stream) && !undecodable.has(stream.codec_name ?? '');
 }
 
@@ -1002,6 +1025,15 @@ export async function conformHeader(
 	});
 }
 
+/** The refusal of an audio-only file that could carry nothing. */
+function soundUndecodable(source: string): DedaloError {
+	return new DedaloError('media.unsupported_operation', {
+		message: `audio extraction: no audio track of ${basename(source)} can be decoded`,
+		publicMessage:
+			'The sound of this file is in a format this server cannot decode, so no audio can be made from it. The original file was not changed.',
+	});
+}
+
 /**
  * Extract the audio (or audio_tr) quality — ATOMICALLY. The extraction writes a
  * scratch sibling and only a PROVEN file is renamed onto `target`.
@@ -1011,6 +1043,9 @@ export async function conformHeader(
  * in place left a truncated WAV that was then cached permanently and fed to the
  * recogniser as if it were the whole interview. A producer owns the atomicity of
  * its own output; a caller cannot be asked to remember it.
+ *
+ * A source whose sound this ffmpeg cannot decode is refused with that reason: a file of
+ * sound has nothing else to carry.
  */
 export async function extractAudio(
 	source: string,
@@ -1020,6 +1055,7 @@ export async function extractAudio(
 ): Promise<void> {
 	const audioCodec = kind === 'audio_tr' ? null : await getAudioCodec();
 	const tracks = await derivativeAudioTracks(source);
+	if (tracks === 'silent') throw soundUndecodable(source);
 	await writeAtomically(target, async (temp) => {
 		const argv =
 			audioCodec === null
@@ -1068,7 +1104,7 @@ export async function transcodeTwoPass(
 		withProgressReader(spawnOptions, progress, index * 0.5, 0.5);
 	try {
 		const pass1 = await runProducer(
-			buildTranscodePass1Argv(profile, source, passLog, tracks),
+			buildTranscodePass1Argv(profile, source, passLog, tracks === 'silent' ? [] : tracks),
 			passOptions(0),
 		);
 		assertSpawnOk(pass1, `ffmpeg pass 1 failed (${settingName})`);

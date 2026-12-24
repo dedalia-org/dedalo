@@ -37,7 +37,7 @@ import { currentApplicationLang, currentDataLang } from '../../resolve/request_l
 // media-versions tool's per-quality build (see that module's header).
 import { avComponentTarget } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
-import { audioTracksOf } from '../engine/ffmpeg.ts';
+import { audioTracksOf, hasVideoStream, isSoundUndecodable } from '../engine/ffmpeg.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import {
 	dropTranscribableAudio,
@@ -823,13 +823,20 @@ function invalidateAvDerivatives(
 /**
  * SAY WHICH VOICES THE WEB VERSIONS LACK (RDA-772): audio tracks that declare another
  * language than the first are not mixed, and the curator who uploaded an interpreted
- * interview must know it now, not after transcribing it.
+ * interview must know it now, not after transcribing it. And when none of the sound can be
+ * decoded, that the versions of the film are silent (owner ruling M-1): the picture plays,
+ * so nothing else would say it. A recording without picture gets no version at all, and its
+ * failed job says why.
  */
 async function noteUnmixedTracks(original: string, masterNotices: string[]): Promise<void> {
-	const { left } = await audioTracksOf(original);
-	if (left === 0) return;
+	const split = await audioTracksOf(original);
 	const labels = await getLabels(currentApplicationLang());
-	masterNotices.push((labels.av_tracks_not_mixed ?? '').replace('${count}', String(left)));
+	if (split.left > 0) {
+		masterNotices.push((labels.av_tracks_not_mixed ?? '').replace('${count}', String(split.left)));
+	}
+	if (isSoundUndecodable(split) && (await hasVideoStream(original))) {
+		masterNotices.push(labels.av_sound_not_decodable ?? '');
+	}
 }
 
 /**
