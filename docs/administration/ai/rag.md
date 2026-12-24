@@ -425,8 +425,10 @@ Both are read-only by default and additive on top of `dd_rag_api` — the MCP/ag
 
 - **Drain (required).** Wire the CLI to cron — without it, markers never index:
   ```cron
-  * * * * * cd /path/to/dedalo-ts && bun run src/ai/rag/cli/rag_drain.ts >> /var/log/dedalo/rag_drain.log 2>&1
+  # /etc/cron.d/dedalo-rag-<i> : every minute, as the instance's service user
+  * * * * * ded_<i> /opt/dedalo/bun/<pin>/bun run --cwd /home/ded_<i>/dedalo src/ai/rag/cli/rag_drain.ts 2>&1 | logger -t dedalo-rag-<i>
   ```
+  cron does not have `bun` on its `PATH`: name the pinned runtime by its full path ([details](rag_cookbook.md#r3-wire-the-drain-to-cron-required-in-production)).
   It no-ops cleanly (logs and exits 0) when `DEDALO_RAG_ENABLED` is off; it is safe to overlap (single-flighted by `pg_try_advisory_lock`, key `918273645`). A failing record backs off exponentially (`2^attempts` minutes, capped at 30) and past `DrainOptions.maxAttempts` (default 5) is **parked**, never dropped: the marker stays queued, is retried every 30 minutes but only after fresh markers (a batch claims ready un-parked work first, so a stuck collection never starves new edits), is logged once when it parks, and is counted by `RagQueue.stats(maxAttempts).parked` (pass the cap the drain uses) — a fixed cause (provider back, section_map corrected) reindexes it without a new save.
 - **Linked records.** Text a group quotes from a linked record follows that record: saving or deleting it queues the records that quote it, once per drain, so renaming a mint re-indexes its coins. A record that had nothing stored when the link changed (for example, it was never indexed) is not found this way; its own save, or `--reindex`, indexes it.
 - **Failed reads.** A read that fails while a record is being indexed (its `section_map`, a linked record, an image) keeps its marker and its stored rows. It is retried, never taken for an empty record.

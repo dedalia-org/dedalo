@@ -253,7 +253,7 @@ Duration is a function of how many rows you have. There is no progress bar: the 
 
 Maintenance mode stays **on**, and the v6 engine stays unreachable to users, until you have verified v7 in [§7](#7-verify). Any v6 write made after the dump below is lost — there is no re-sync.
 
-Dump the migrated database and restore it into the **empty** database created in production step 7:
+Dump the migrated database and restore it into the **empty** database you created with [Install by hand › `host_database`](manual_install.md#manual-host_database):
 
 ```shell
 # on the v6 host, after Phase A
@@ -277,7 +277,14 @@ Then copy the media tree. The per-type folder names do not change between v6 and
 A v6 install keeps its settings as ~200 `define()` statements in `<dedalo>/config/`. v7 reads one file, `../private/.env`. `dedalo:migrate-config` turns the first into the second. It does not guess: it reads your v6 config, tells you exactly what it will write, what it will drop and why, and what it cannot migrate — and it writes nothing until you say so.
 
 !!! note "Where every `bun` command on this page runs"
-    On the **v7 host**, from the install root (`/var/www/dedalo/master_dedalo` in the production guide), **as the service user**: `sudo -u dedalo bun run …`. Relative paths such as `../private/.env` are relative to that directory. Run as root and you get a root-owned `.env` the service cannot read.
+    On the **v7 host**, **as the service user**, with the pinned runtime by its full path: `bun` is not on the `PATH` of `sudo`. So a `bun run dedalo:…` or `bun scripts/….ts` of this page is typed as:
+
+    ```shell
+    sudo -u <service user> /opt/dedalo/bun/<pin>/bun run --cwd <install folder>/dedalo dedalo:migrate-config …
+    sudo -u <service user> /opt/dedalo/bun/<pin>/bun run --cwd <install folder>/dedalo scripts/media_repair_files_info.ts …
+    ```
+
+    `<install folder>/dedalo` is the release tree ([Install by hand › The layout](manual_install.md#the-layout)). Relative paths such as `../private/.env` are relative to that directory. Where this page puts a variable before `bun`, put `/usr/bin/env <VARIABLE>=<value>` before the runtime's path. Run as root and you get a root-owned `.env` the service cannot read.
 
 The spine is three commands. The rest of this section is what each one tells you.
 
@@ -497,10 +504,10 @@ Widget by widget, the panels are described in [area_maintenance](../core/areas/a
 ## 7. Verify
 
 ```shell
-sudo curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/health
+sudo -u <service user> curl --fail --unix-socket <SERVER_UNIX_SOCKET of .env> http://localhost/health
 ```
 
-Expected: HTTP 200 with `db` reporting `ok`. If you run on a TCP port instead of a socket, `curl --fail http://localhost:<port>/health`. No socket file at all means the process is not running — `journalctl -u dedalo -n 100`. Put the engine under systemd and the reverse proxy **after** this verification passes — that is [Phase E](#8-phase-e-run-it-as-a-service). Then, in the browser, as a normal user:
+Expected: HTTP 200 with `db` reporting `ok`. If you run on a TCP port instead of a socket, `curl --fail http://localhost:<port>/health`. No socket file at all means the process is not running: read the output of the terminal where you started it. There is no unit yet, so the system journal has nothing about it. (After Phase E, it is `journalctl -u dedalo-ts@<i> -n 100`.) If that output says `ENOENT … listen`, the directory of the socket does not exist. Only the unit creates `/run/dedalo-<i>/`: until Phase E, set `SERVER_UNIX_SOCKET=/tmp/dedalo_ts.sock` in `../private/.env` and start the server again, and set the final path in [step 8.3](#83-the-unit). Put the engine under systemd and the reverse proxy **after** this verification passes — that is [Phase E](#8-phase-e-run-it-as-a-service). Then, in the browser, as a normal user:
 
 | Check | Expected |
 | --- | --- |
@@ -558,10 +565,19 @@ sudo chown -R _dedalo_user:_dedalo_user /home/dedalo.dev   # home, repo, ../priv
 sudo chown -R _dedalo_user:_dedalo_user /srv/dedalo/media         # and MEDIA_PATH, wherever it is
 ```
 
-**Do not add `www-data` to this group.** On Apache the instance's own backend account `dw_<i>` reads the instance's files, and it is created in this group when you set up the backend ([Install by hand › the instance's own Apache backend](manual_install.md#manual-host_web_site)). Putting the host's `www-data` in the group lets that shared account, and every PHP site that runs as it, read the instance's media and client and connect to its engine socket directly, past the backend's checks. With a second instance it is also the cross-instance link race that the per-instance backend exists to close. If an earlier version of this guide had you add `www-data` to this group, take it out again:
+Who else joins this group depends on the web server.
+
+**On nginx**, the web server's user must be in it: through the group it reaches the socket, the client tree and the media. Without it every request is a `502`. The account is `www-data` on Debian and Ubuntu, `nginx` on the RHEL family:
 
 ```shell
-sudo gpasswd -d www-data _dedalo_user
+sudo usermod -aG _dedalo_user www-data      # nginx only
+sudo systemctl reload nginx
+```
+
+**On Apache, do not add `www-data` to this group.** The instance's own backend account `dw_<i>` reads the instance's files, and it is created in this group when you set up the backend ([Install by hand › the instance's own Apache backend](manual_install.md#manual-host_web_site)). Putting the host's `www-data` in the group lets that shared account, and every PHP site that runs as it, read the instance's media and client and connect to its engine socket directly, past the backend's checks. With a second instance it is also the cross-instance link race that the per-instance backend exists to close. If an earlier version of this guide had you add `www-data` to this group on an Apache host, take it out again:
+
+```shell
+sudo gpasswd -d www-data _dedalo_user    # Apache only: nginx needs it
 sudo systemctl restart apache2      # RESTART, not reload: running workers keep the groups they started with
 ```
 
@@ -569,11 +585,11 @@ Then check the two things that break silently:
 
 ```shell
 stat -c '%U:%G %a' /home/dedalo.dev/private/.env   # _dedalo_user:_dedalo_user 600
-ls -ld /home/dedalo.dev                            # 0751, or 0750 (the backend account is in the group)
-id -nG www-data                                    # must NOT list _dedalo_user
+ls -ld /home/dedalo.dev                            # 0751, or 0750 (the web account is in the group)
+id -nG www-data                                    # Apache: must NOT list _dedalo_user; nginx: MUST list it
 ```
 
-The home must stay traversable by the instance's web backend, or it can reach neither `client/` nor the media tree. `private/` stays `0700` and `.env` `0600` — the web server has no business in either.
+The home must stay traversable by the account that serves the instance (nginx's user, or the instance's Apache backend), or it can reach neither `client/` nor the media tree. `private/` stays `0700` and `.env` `0600` — the web server has no business in either.
 
 !!! danger "Leaving the primary group at `www-data` *works*, and quietly removes the boundary"
     The unit starts, the socket is reachable, everything serves. But `UMask=0007` makes the socket group-writable, so **every member of the web-server group can connect to the engine**, and every group-readable file under the install is readable by them. On a host with a second install, or any other web application, that is the whole isolation boundary gone. Use a per-install group even when there is only one install today.
@@ -626,13 +642,30 @@ and `DocumentRoot` lines point into the old tree and cannot be reused as they ar
 ### 8.5 Verify the service identity
 
 ```shell
-systemctl show dedalo-ts -p User -p Group -p WorkingDirectory
-ls -l /run/dedalo/dedalo_ts.sock          # srw-rw-rw- <service user> <service group>
-ls -ld /run/dedalo                        # drwxr-x--- <service user> <service group> — what guards the socket
-id -nG dw_<i>                             # exactly the service group
-sudo -u dw_<i> test -w /run/dedalo/dedalo_ts.sock && echo "backend can connect"
-sudo -u www-data test -w /run/dedalo/dedalo_ts.sock || echo "host Apache cannot (correct)"
+I=<i>                                     # the instance name
+SOCK=/run/dedalo-$I/dedalo_ts.sock        # SERVER_UNIX_SOCKET of .env
+systemctl show "dedalo-ts@$I" -p User -p Group -p WorkingDirectory
+sudo ls -l "$SOCK"                        # srw-rw---- <service user> <service group>
+ls -ld "/run/dedalo-$I"                   # drwxr-x--- <service user> <service group>
 ```
+
+If `ls` finds no socket, stop here: the engine is not running, and the checks below prove nothing.
+
+On Apache (the host's account is `apache` instead of `www-data` on the RHEL family):
+
+```shell
+id -nG "dw_$I"                            # exactly the service group
+sudo -u "dw_$I" test -w "$SOCK" && echo "backend can connect"
+sudo -u <service user> test -S "$SOCK" && { sudo -u www-data test -w "$SOCK" && echo "WRONG: the host Apache can connect" || echo "host Apache cannot (correct)"; }
+```
+
+On nginx (`nginx` instead of `www-data` on the RHEL family):
+
+```shell
+sudo -u www-data test -w "$SOCK" && echo "nginx can connect"
+```
+
+Nothing printed means that nginx's user is not in the group ([8.2](#82-give-the-adopted-user-its-own-group)), and every request is a `502`.
 
 On Apache the host's `www-data` must **not** reach the socket: only the instance's backend account `dw_<i>` does. A `502` on every request through the proxy, with a healthy engine on the socket, means the backend is down or cannot connect — see [every request is a 502](troubleshooting.md#every-request-is-a-502); never fix it by adding `www-data` to the group.
 
@@ -669,7 +702,7 @@ Most trouble is found by the deep preflight, **before** the migration. The rule 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The server log says `[boot] DATABASE NOT MIGRATED`, `/health` answers 503 with `"data_version": {"state": "unreachable"}`, and the *Update data* panel says the database is a Dédalo v6 database | the v7 engine was started on a database still at a 6.x data version: Phase A never ran on it. No *Update data* of v7 starts from a v6 database | v7 ran no migration on it and the watchdog does not restart it, but the fix is not on v7's side: the v7 database is the copy restored in [Phase B](#4-phase-b-move-the-database-and-the-media), so running Phase A on v6 alone changes nothing here. Stop the v7 server; run [Phase A](#3-phase-a-transform-the-data-on-v6) on the v6 install; dump it again; drop and re-create the **empty** v7 database (production step 7); restore the new dump into it as in Phase B; then start v7 |
+| The server log says `[boot] DATABASE NOT MIGRATED`, `/health` answers 503 with `"data_version": {"state": "unreachable"}`, and the *Update data* panel says the database is a Dédalo v6 database | the v7 engine was started on a database still at a 6.x data version: Phase A never ran on it. No *Update data* of v7 starts from a v6 database | v7 ran no migration on it and the watchdog does not restart it, but the fix is not on v7's side: the v7 database is the copy restored in [Phase B](#4-phase-b-move-the-database-and-the-media), so running Phase A on v6 alone changes nothing here. Stop the v7 server; run [Phase A](#3-phase-a-transform-the-data-on-v6) on the v6 install; dump it again; drop and re-create the **empty** v7 database ([Install by hand › `host_database`](manual_install.md#manual-host_database)); restore the new dump into it as in Phase B; then start v7 |
 | Nobody can log in, and the server log says `[boot] LEGACY PASSWORDS` | the passwords were not migrated | [migrate the passwords](#62-migrate-the-passwords) |
 | A component shows the wrong or no value | the row failed to reformat and was carried past the stamp | search the log for the record. A re-run is refused after the stamp: enter the value again on v7, reading it from the pre-migration backup, or [redo Phase A from that backup](#34-after-the-run-what-to-check) |
 | Widget with a subsidiary form shows nothing / duplicated rows | dataframe frames left legacy or orphaned | [dataframe frames](#92-dataframe-frames-v7) |

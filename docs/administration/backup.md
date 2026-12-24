@@ -88,6 +88,12 @@ through systemd, which drops a backslash outside quotes, so the backup would use
 password than the engine. The installer writes such a value quoted; check a line written
 by hand, or by an installer older than this rule.
 
+**With `DB_SSLMODE=verify-ca` or `verify-full`**, the nightly `pg_dump` checks the certificate
+of the PostgreSQL server too, and it does not read the authorities the engine knows. Put the
+authority's certificate in `~/.postgresql/root.crt` of the service user, or name the file in
+`../private/.env` with `PGSSLROOTCERT=<file>`. For a public authority and `verify-full`, use
+`PGSSLROOTCERT=system` (PostgreSQL 16 programs or newer). Without it the backup fails.
+
 **A host set up by hand** runs the SAME units: the shared templates
 `dedalo-backup@.service` and `dedalo-backup@.timer`, each with the instance's own
 drop-in `/etc/systemd/system/dedalo-backup@<i>.service.d/10-dedalo-install.conf`
@@ -169,15 +175,21 @@ You can perform a backup in different ways:
 
 ### Automatic backup
 
-You can change the backup configuration — directory, cadence and other parameters — by editing Dédalo's [backup](configuration/config.md#ops) settings in `../private/.env`.
+The database is dumped every night by the timer of your host or by the `backup`
+service of your container stack: see [The nightly backup](#the-nightly-backup). To
+change the hour, change that timer or that service. The server itself schedules
+nothing: neither a login nor a save starts a backup.
 
-!!! warning "Gap: no automatic trigger on save"
-    `initBackupSequence()` (`src/core/area_maintenance/backup.ts`) implements
-    the throttle window (an 8-hour minimum between non-forced dumps, per
-    `DEDALO_BACKUP_TIME_RANGE`) and a stable file-naming scheme, but nothing in
-    the save/write path calls it automatically yet — it only runs when the
-    "Make backup" button (or its API action) is invoked. Until this is wired
-    in, treat backups as **manual/cron only** (see below).
+Two keys of `../private/.env` belong to backups:
+
+- `DEDALO_BACKUP_DIR` is the directory of every database dump: the nightly ones, those
+  of the *Make backup* button and those made before an update. Keep it on another disk
+  than the database. On an instance with systemd units, do not change the key to do
+  that: mount the other storage at the directory the installation chose, or the server
+  refuses to start ([Re-rendering the units](../install/multi_instance.md#re-rendering-the-units)).
+- [`DEDALO_BACKUP_TIME_RANGE`](configuration/config.md#defining-backup-time-range) is
+  the age, in hours, at which a code update judges the newest dump too old and asks
+  for a new one. It makes no backup.
 
 ### Manual backup
 
@@ -307,20 +319,31 @@ A Docker stack has none of these units: use
     message says so: switch it off from the maintenance area if you will not
     run the door again.
 
-3. Restore the media files from a backup generation older than the problem
-   ([with this command](#backup-of-media-files)), rebuild the derivatives with the *update cache* tool, and start
-   the engine **and its watchdog timer** again. Stopping a timer leaves it off
-   until the next boot, and without it a failed code update is never rolled
+3. With the engine still stopped, restore the media files from a backup
+   generation older than the problem ([with this command](#backup-of-media-files)).
+   If you restored any, raise the record counters above the media files again, so
+   that no new record takes the files of a lost one. Without `--apply` the command
+   only lists what it would change:
+
+    ```shell
+    cd /home/ded_<i>/dedalo
+    sudo -u ded_<i> /opt/dedalo/bun/<pin>/bun scripts/reconcile.ts run counters_media --apply
+    ```
+
+4. Start the engine **and its watchdog timer** again. Stopping a timer leaves it
+   off until the next boot, and without it a failed code update is never rolled
    back:
 
     ```shell
     systemctl start dedalo-ts@<i>.service dedalo-ts-watchdog@<i>.timer
     ```
 
-    Switch maintenance mode off from the maintenance area once you have read
-    the report.
+    Maintenance mode is still on, so only superusers can enter. Log in as `root`
+    and rebuild the media derivatives with the *update cache* tool. It is a tool
+    of the running engine: it cannot run while the engine is stopped. Then switch
+    maintenance mode off from the maintenance area, once you have read the report.
 
-4. When the restored system is accepted, drop the previous copy — it is a full
+5. When the restored system is accepted, drop the previous copy — it is a full
    second database on the same disk:
 
     ```sql
@@ -373,7 +396,16 @@ media directory you restore into; without it, the link is replaced by a
 directory on the system disk. Links deeper in the tree are copied as links, and
 Dédalo does not use the files behind them. On a production installation, mount the
 volume at the type directory instead of linking it: the service cannot write
-behind such a link ([`MEDIA_PATH`](configuration/config.md#defining-media-base-path)).
+behind such a link ([`MEDIA_PATH`](configuration/config.md#defining-media-base-path)),
+and it does not start with one. Elsewhere, the link must belong to the account
+that runs Dédalo. The web server follows a link only when it and its target have
+the same owner, and a link that root makes belongs to root: every file of that type
+then answers 403, while Dédalo itself reads them. Make the link again as the account
+that runs Dédalo:
+
+```shell
+sudo -u <service user> ln -sfn "<the volume's image directory>" "<media directory>/image"
+```
 
 The media backup fails, and raises the backup alarm, when the media directory is
 empty, or one of its media type directories is missing or holds no file, while an
@@ -439,11 +471,16 @@ tar zcf mysql_dump_my_publishing_database-$(date +%Y-%m-%d-%H.%M.%S).sql.tar.gz 
 
 ## Restore a backup of publishing system
 
-You can use Adminer or other database tools to import the file that you previously created, or restore the DB backup by running the following command:
+You can use Adminer or other database tools to import the file that you previously created, or restore the DB backup by running the following command. The name after the options is the database to restore into, not the name of the file:
 
 ```shell
-mysql -u publishing_bd_user_name -p -v  mysql_dump_my_publishing_database < mysql_dump_my_publishing_database.sql
+mysql -u publishing_bd_user_name -p -v my_publishing_database < mysql_dump_my_publishing_database.sql
 ```
+
+The database must exist: the file creates the tables, not the database. If it was lost, create it first with an account that may do so: `CREATE DATABASE my_publishing_database;`, and give the publishing user its access again.
+
+!!! note "Using MariaDB"
+    If you are using MariaDB > 11.0, use `mariadb` instead of `mysql`
 
 ## Backup of site-builder instances
 

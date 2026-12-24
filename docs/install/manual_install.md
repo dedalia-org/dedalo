@@ -536,7 +536,7 @@ Environment="DEDALO_BACKUP_EXPECTED_STORES=matrix_db media private"
 ExecStart=
 ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run matrix_db /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-db-backup.sh --label timer --dir-key DEDALO_BACKUP_DIR --dir @@BACKUP_DIR@@/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump @@PG_BIN@@/pg_dump --pg-restore @@PG_BIN@@/pg_restore
 ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run media /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label media --source-key MEDIA_PATH --dest @@BACKUP_DIR@@/media --keep 14
-ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run --last private /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label private --source @@DIR@@/private/ --dest @@BACKUP_DIR@@/private --keep 14 --exclude backups --exclude /export_artifacts
+ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run --last private /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label private --source @@DIR@@/private/ --dest @@BACKUP_DIR@@/private --keep 14 --exclude /backups/db --exclude /backups/rag --exclude /export_artifacts
 EOF
 ```
 
@@ -665,7 +665,7 @@ On the RHEL family with SELinux, the engine must run in its own domain:
 /usr/bin/ps -o label= -p "$(systemctl show -p MainPID --value "dedalo-ts@$I")"   # …:dedalo_engine_t:…
 ```
 
-**Verify:** `systemctl status "dedalo-ts@$I" --no-pager` shows `active (running)`; `sudo ls -l "$SOCK"` is `srw-rw-rw-`, owned by the service user and group. The server opens the socket itself; what guards it is its directory: `ls -ld /run/dedalo-$I` is `drwxr-x---`, service user and service group, so only the service group (the web server's user among it) reaches the socket.
+**Verify:** `systemctl status "dedalo-ts@$I" --no-pager` shows `active (running)`; `sudo ls -l "$SOCK"` is `srw-rw----`, owned by the service user and group. The server opens the socket itself; what guards it is its directory: `ls -ld /run/dedalo-$I` is `drwxr-x---`, service user and service group, so only the service group (the web server's user among it) reaches the socket.
 
 ## `host_watchdog` — arm the watchdog {#manual-host_watchdog}
 

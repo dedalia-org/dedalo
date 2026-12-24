@@ -62,6 +62,9 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance
 sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
 
+If `sudo` answers `bun: command not found`, write `/opt/dedalo/bun/<pin>/bun` in place of `bun`, here and
+in every other command of this page ([why](site_builder.md#the-commands)).
+
 `apply` mints the shared bearer into `secrets/SERVICE_TOKEN` itself. You never type it, and
 re-running the provisioner never rewrites it.
 
@@ -100,7 +103,7 @@ runs as this museum's user.
 Building and publishing need the same two things:
 
 - the `tool_sitebuilder` tool, granted through the user's profile as you grant any tool
-  (administrators have it automatically);
+  (administrators included; only the root user has every tool without a grant);
 - the **developer** or **global administrator** flag on the user.
 
 A curator with the tool and without the flag can open nothing in it: the engine refuses every
@@ -117,8 +120,11 @@ reaches the launcher.
 
 1. Open **Area maintenance**, find the **Site builder** panel (Publication subsystem), and
    click **Open site builder**.
-2. In the left pane, type a slug (lowercase letters, digits, hyphens — e.g. `photo-archive`)
-   and a name, then create the site. The daemon scaffolds a starter project and points its
+2. In the left pane, type the site's slug, a name and its domain, then create the site. The
+   slug and the domain are not free: they must be exactly one pair of `sites[]` in the
+   instance's declaration, already applied ([Recipe 9](#recipe-9-multiple-sites-and-a-custom-domain)).
+   Ask your administrator for them. With the declaration of Recipe 1 they are `coleccion` and
+   its domain. The daemon scaffolds a starter project and points its
    data helpers at your publication API.
 3. In the chat, describe what you want. Work in stages rather than one big prompt (Recipe 4).
 4. When the agent stops, click **Build**.
@@ -316,7 +322,8 @@ host to write and no document root to point anywhere.
 
 - Each entry in `sites[]` gets a production vhost and a pre-production vhost, generated.
 - `serving.aliases` maps an *extra* hostname onto a declared slug — the target must be a
-  slug you declared, and it must not already be another site's canonical domain.
+  slug you declared, and it must not already be another site's canonical domain. It redirects
+  `http://` only: `https://` links to that name need a server and a certificate of your own.
 - `sites[].webspace` overrides where the site's directory lives, for a museum whose site is
   already served from somewhere the host's convention does not cover.
 
@@ -336,6 +343,7 @@ as many sites as the declaration's `limits.max_sites` allows.
 | The host stops matching what you think you configured | Somebody edited a generated file | `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` names every drifted artifact; `apply` restores them. Change the declaration, never the generated file. |
 | The launcher is missing entirely, or every action is refused | You are not an admin/developer, or the tool is not granted | Both are needed: the flag on the user and `tool_sitebuilder` in their profile (Recipe 2). |
 | Creating a site is refused: the server does not state the public address | The declaration has no `publication_api.public_url`, and `url` is not an address visitors can reach | Declare it and run `apply`. |
+| Creating a site is refused: the domain is taken, or the site's web space is not ready | The slug and domain typed are not one pair of `sites[]`, the declaration was not applied, or another site already has that domain | Type the declared pair (Recipe 9). For a new one, add it to `sites[]` and run `apply`. |
 | A build fails | The agent's code does not build | Read the build log in the chat; ask the agent to fix the specific error it reports. |
 | The draft shows no data | The site's page could not read the API, or a runtime error | Check that `publication_api.public_url` answers from your own browser. A site keeps the address it was created with: if it changed, ask the agent to correct it in the site's source, then build again. Otherwise, ask the agent to handle empty results and check the browser console; confirm the table and column names with `get_schema`. |
 | "No agents available" | No coding-agent binary is installed at the absolute path the declaration names | Install the CLI, correct `agent.bins` in `instance.json`, place the provider key in the `secrets/` file the declaration names, and `apply`. |

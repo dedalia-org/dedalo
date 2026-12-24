@@ -571,10 +571,10 @@ report it.
 
 **Cause.** The web server cannot connect to the unix socket. Connecting to a
 unix socket needs **write** permission on the socket file. The server makes the
-socket `srw-rw-rw-` itself; what guards it is its directory, `/run/dedalo-<i>/`,
-which the unit creates `drwxr-x---` (service user, service group). On nginx the
+socket `srw-rw----` itself (service user, service group), inside `/run/dedalo-<i>/`,
+which the unit creates `drwxr-x---` for the same two. On nginx the
 installer adds the web server's user (`www-data` or `nginx`) to the service group
-so that it can enter that directory; on Apache the connecting process is the
+so that it can enter that directory and open the socket; on Apache the connecting process is the
 instance's own backend, `dedalo-web@<i>`, whose account `dw_<i>` has the service
 group as its only group ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)).
 A web server started before that membership, a unit edited by hand, or the RHEL
@@ -583,7 +583,7 @@ family with the engine outside its SELinux domain all break it.
 **Fix.**
 
 ```shell
-ls -l /run/dedalo-<i>/dedalo_ts.sock     # → srw-rw-rw- ded_<i> ded_<i>
+ls -l /run/dedalo-<i>/dedalo_ts.sock     # → srw-rw---- ded_<i> ded_<i>
 ls -ld /run/dedalo-<i>                   # → drwxr-x--- ded_<i> ded_<i>
 id www-data                              # nginx (www-data or nginx) — must list ded_<i>
 systemctl restart nginx                  # group membership is read when a process starts
@@ -720,21 +720,29 @@ include /etc/nginx/dedalo/<instance>/media_protection.conf;       # server{} sco
 
 ### nginx: `pcre2_compile() failed: missing closing parenthesis`
 
-**Cause.** A known defect in the generated `publication`-mode rules: the rule-B
-`location` regex is emitted **unquoted** and contains `{2,12}`, which nginx's
-configuration lexer reads as a block delimiter.
+**Cause.** nginx reads an old or hand-edited copy of the media rules. The rule-B
+`location` regex contains `{2,12}`, and nginx accepts it only between double
+quotes. This release always writes them; files generated before 2026-07-12 had none.
 
-**Fix.** Quote that one regex. See
-[The web server site](reverse_proxy.md).
+**Fix.** Do not edit the rules by hand: the engine rewrites its files at every
+boot. Start the engine once, then refresh root's copy with
+`dedalo-media-rules.sh`
+([Production › Changing the media access mode](production.md#changing-the-media-access-mode)).
 
 ### nginx: `open() … dedalo_media_protection.nginx.conf failed`
 
-**Cause.** The engine has not written the rule files yet. It writes them at boot
-— but only when a media access mode is configured.
+**Cause.** The site includes the engine's own file, and the engine has not
+written it yet. A site must include **root's copy**
+(`/etc/nginx/dedalo/<instance>/media_protection.conf`), never a file in
+`MEDIA_PATH`, which the instance can write.
 
-**Fix.** Set `DEDALO_MEDIA_ACCESS_MODE`, start the engine once, then reload
-nginx. Bring the proxy up with the two `include` lines commented out if you need
-the site before then.
+**Fix.** Make the copy with `dedalo-media-rules.sh`
+([Production › Changing the media access mode](production.md#changing-the-media-access-mode))
+and include it, with its map, as shown in the entry above. Before the engine's
+first start, run it without `--require-source`: it writes a copy with the
+hardening alone, so the site can start. Start the engine once (it writes its
+rules in every mode), then run it again with `--require-source`. Do not start the
+site with the `include` lines commented out: it would have no media rules.
 
 ### A large export or a long tool action dies after about a minute
 
@@ -1083,7 +1091,7 @@ markers it never matches, so Rule A is the only door for unpublished media.
 
     ```shell
     curl -s -o /dev/null -w '%{http_code}\n' \
-      -H "Cookie: dedalo_media_auth=<today's value>" \
+      -H "Cookie: dedalo_media_auth=<value from the browser>" \
       https://example.org/dedalo/media/image/thumb/0/<a real file>.jpg
     ```
 

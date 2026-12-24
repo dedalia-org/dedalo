@@ -28,7 +28,11 @@ once the archive is downloaded.
 from the environment when a pool names no TLS mode. No engine pool leaves it
 unnamed: the matrix pools and the vector store's pool all pass `DB_SSLMODE`
 (default `disable`), so the ambient variables do not decide their TLS. The
-`psql` / `pg_dump` children are libpq clients and read `PGSSLMODE` themselves.
+`psql` / `pg_dump` children of the installer (`pg_exec.ts` `pgClientEnv`) and the
+nightly dump (`dedalo-db-backup.sh`) get the same value as `PGSSLMODE`. They are libpq
+clients: with `verify-ca` or `verify-full` they look for the CA in
+`~/.postgresql/root.crt` of the account that runs them, or where `PGSSLROOTCERT` says
+(`PGSSLROOTCERT=system` in `.env`: the host's own CAs, `verify-full` only).
 
 **Verified on 1.4.0 (2026-08-25), the version-coupled behaviours above:** the
 `Bun.sql` jsonb double-encode trap is UNCHANGED, so the `$n::text::jsonb` idiom
@@ -151,7 +155,11 @@ dir the swap renames in and the temp dir — against the roots and REFUSES (exit
 never restarted) naming the path and THE REMEDY THAT FIXES IT when one lies outside
 (RCD-33 — the re-render renders the plan, never `.env`: a planned key moved in `.env` →
 set it back / mount other storage at the planned place; a planned place at its value but
-uncovered → the re-render command; any other path → move it under a listed root); a named
+uncovered → the re-render command; any other path → move it under a listed root; the
+media tree is judged where its links LEAD, `MEDIA_PATH` itself and each folder directly
+under it: a type folder linked to a directory outside the roots is refused, with the
+remedy of a mount at `<media>/<type>`, because the unit cannot write behind the link —
+RDA-897); a named
 manifest that is missing or malformed refuses too (fail closed). Unset manifest
 (docker, trial, developer): no check. So a `.env` path moved outside the roots is a
 refusal at boot with the fix in the line, never an `EROFS` in the middle of an upload.
@@ -1232,12 +1240,12 @@ cannot even be attempted before step 1:
    #    Run it as the SERVICE USER (the unit's `User=`), as docs/administration/
    #    backup.md does: what it writes under ../private must stay the service's.
    cd /opt/dedalo/app/master_dedalo     # <instance dir>/master_dedalo (§2.2)
-   sudo -u <service user> bun scripts/restore.ts /opt/dedalo/app/private/backups/db/2026-08-29_033000.dedalo.custom.backup
+   #    The runtime by its full path (sudo's PATH holds no `bun`): the root bin dir's here,
+   #    `/opt/dedalo/bun/<pin>/bun` on an installer instance.
+   sudo -u <service user> /opt/dedalo/bin/bun scripts/restore.ts /opt/dedalo/app/private/backups/db/2026-08-29_033000.dedalo.custom.backup
    ```
 
-   What the door does, in order — each phase gates the next, and the shell
-   recipe below is what it runs, kept here so the procedure is readable
-   without the code:
+   What the door does, in order — each phase gates the next:
 
    1. **Proves the artifact with a FULL READ.** NOT `--list`: the table of
       contents sits at the FRONT of a custom archive, so a dump cut in half
@@ -1251,7 +1259,10 @@ cannot even be attempted before step 1:
       `maintenance_mode: true` in `ts_state.json`, so an engine started before
       you have read the report boots refusing non-superusers.
    3. **Restores into a SIDECAR** `<db>_restoring_<stamp>`, created empty from
-      `template0`, with `--single-transaction --exit-on-error --no-owner
+      `template0` with encoding UTF8 and the target's locale. It then gets the
+      target's access rights (`PUBLIC` revoked, each role granted what it had);
+      its encoding and its access rights are read back and compared before
+      anything is restored into it. The restore runs with `--single-transaction --exit-on-error --no-owner
       --no-privileges`, and ACTS on the exit status. `pg_restore` continues
       past errors by default: a run that reports nothing but leaves a table
       whose `COPY` failed keeps that table's OLD rows beside restored
@@ -1278,16 +1289,11 @@ cannot even be attempted before step 1:
       whatever `--drop-previous` said, maintenance mode stays on — never
       `recovery.restore_failed`, whose "untouched" belongs to phases 1–4 (exit 1).
 
-   ```bash
-   # The equivalent by hand (what the door runs), for a host without bun:
-   pg_restore -f /dev/null "$ARTIFACT" || { echo "NOT A USABLE DUMP"; exit 1; }
-   createdb -T template0 -O "$DB_USER" "${DB_NAME}_restoring"
-   pg_restore --dbname "${DB_NAME}_restoring" --no-owner --no-privileges \
-              --single-transaction --exit-on-error "$ARTIFACT" \
-     || { dropdb "${DB_NAME}_restoring"; echo "RESTORE FAILED - $DB_NAME untouched"; exit 1; }
-   psql -d postgres -c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"${DB_NAME}_pre_restore\"" \
-                    -c "ALTER DATABASE \"${DB_NAME}_restoring\" RENAME TO \"$DB_NAME\""
-   ```
+   There is no by-hand equivalent: the door also copies the database's encoding,
+   locale and access rights, and a restore without them lets every role of the
+   cluster connect. A host that runs the engine always has Bun: when `bun` is not
+   on the `PATH` (an installer host never puts it there), call the pinned one,
+   `/opt/dedalo/bun/<pin>/bun scripts/restore.ts …`.
 
    `--single-transaction` makes the restore atomic — it lands completely or
    the sidecar stays empty — and already implies `--exit-on-error`; both are
@@ -1306,11 +1312,8 @@ cannot even be attempted before step 1:
    verifies, restores and swaps (phases 1, 3, 4; the zero-backends check still
    guards the rename) and reports `mode: "rehearsal"`, `reconcile: null`; it
    never writes to the live database or its `ts_state.json`, so it is safe
-   while the engine serves. Start `dedalo-ts.service dedalo-ts-watchdog.timer` again
-   after the whole order below has run — not between steps; a stopped timer stays off
-   until the next boot, and without it a failed code update is never rolled back
-   (RCX-222) — and **lift maintenance
-   mode** from the maintenance area once the journal's `held` list is decided.
+   while the engine serves. **Leave the engine and its watchdog timer stopped
+   until the end of step 5**, which starts them.
 3. **RAG pgvector DB** (store 2) if enabled; it is derived from the matrix DB
    and can also be re-embedded rather than restored.
 4. **Media originals** (store 3), from a DATED GENERATION of the tree backup
@@ -1322,15 +1325,17 @@ cannot even be attempted before step 1:
    unpublished since. If the live store is lost, or an old one was put back: Maintenance →
    media access control → *Rebuild media index*)
    (`--keep-dirlinks`: a type folder that is a link to another volume is a real
-   directory in the generation (RDA-600), and must be restored THROUGH the link). Then
-   rebuild derivatives with `tool_update_cache` — do not restore derivatives.
+   directory in the generation (RDA-600), and must be restored THROUGH the link).
+   Do not restore derivatives: step 5 rebuilds them once the engine runs.
    The restore door does NOT copy media; this step is yours.
 5. **RECONCILE THE ID COUNTERS AGAINST THE MEDIA TREE** — the door's
    `POST_RESTORE_PLAN` already APPLIED `counters_media` (raise-only) against
    the media tree as it stood at restore time; if step 4 changed the tree
-   AFTER the door ran, run it again: maintenance area → *Dédalo counters
-   status* → **reconcile media counters** (or `bun scripts/reconcile.ts run
-   counters_media --apply`). Run it DRY first and read the list.
+   AFTER the door ran, run it again, with the engine still stopped, as the
+   service user and from the same directory as the door: `sudo -u <service user>
+   /opt/dedalo/bin/bun scripts/reconcile.ts run counters_media`, DRY first; read
+   the list, then add `--apply`. (On a running engine: maintenance area →
+   *Dédalo counters status* → **reconcile media counters**.)
 
    A restore rolls `matrix_counter` back WITH the data. The media filesystem was
    not rolled back: it still holds the files of every record created between the
@@ -1338,7 +1343,7 @@ cannot even be attempted before step 1:
    `{component_tipo}_{section_tipo}_{section_id}`, so if the allocator re-mints
    those ids each new record keys straight into a dead record's files —
    `component_av` re-derives `files_info` from disk and plays the dead object's
-   derivatives, and `tool_update_cache` (step 4, which you just ran) PERSISTS the
+   derivatives, and `tool_update_cache` (the rebuild below) PERSISTS the
    wrong attachment. Nothing else notices: no collision fires, because the rows
    are gone.
 
@@ -1347,6 +1352,14 @@ cannot even be attempted before step 1:
    remembers.** The action is raise-only and idempotent; a surprising number
    usually means the media root is not the one this database belongs to, which is
    why it is dry by default.
+
+   **Then start the engine**: `systemctl start dedalo-ts.service
+   dedalo-ts-watchdog.timer`. The timer too: a stopped timer stays off until the
+   next boot, and without it a failed code update is never rolled back (RCX-222).
+   The door left maintenance mode on, so only superusers get in. Log in to
+   Dédalo as its `root` user and rebuild the derivatives with `tool_update_cache`: it is a tool of the running
+   engine and has no command-line form. **Lift maintenance mode** from the
+   maintenance area once they are built and the journal's `held` list is decided.
 6. **Each site-builder instance** (store 5), in this order and no other:
    1. `config/` back to `/etc/dedalo_sites/instances/<instance>/` — the
       declaration and its `secrets/`, root-owned, modes preserved. Everything
@@ -1361,7 +1374,8 @@ cannot even be attempted before step 1:
       are dot-prefixed, and a root that comes back non-empty and unmarked is
       refused by the provisioner (SITE_BUILDER_INSTANCES.md §5). A restore that
       skips dotfiles produces a host that will not converge.
-   3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>`.
+   3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>`
+      (the runtime by its full path when `sudo` does not find `bun`, as in step 2).
       That directory is the ROOT-OWNED copy of the package; on a new host make it
       first, from the verified release (`docs/administration/site_builder.md` →
       *The commands*). Never run the provisioner from an engine checkout, a restored
@@ -1380,7 +1394,8 @@ cannot even be attempted before step 1:
    5. If the engine's `DEDALO_SITE_BUILDER_TOKEN` was lost with its `.env`,
       re-pair from the restored credential:
       `sudo cat /etc/dedalo_sites/instances/<instance>/secrets/SERVICE_TOKEN | sudo -u <engine user> <bun> run --cwd <checkout> scripts/site_builder_pair.ts /etc/dedalo_sites/instances/<instance>/engine.env.fragment --token-stdin`
-      (never as root: the engine user can rewrite its checkout).
+      (never as root: the engine user can rewrite its checkout). Then restart the
+      engine: it reads `.env` only when it starts.
 
 ### 6.2 The reconciliation rule
 
@@ -1805,7 +1820,7 @@ quoting of list keys and the mangled value then outranks the file).
   manifest (`install_seed_manifest_tripwire`). ONE installer drives it, in the
   terminal: `./install.sh` (the bootstrap) or `bun run scripts/install.ts` (npm
   `dedalo:install`) — full-screen, plain line mode or flags/answers file over one
-  plan. See **`docs/install/ts_native_install.md`** for the operator guide. PHP is no longer required to
+  plan. See **`docs/install/production.md`** for the operator guide, and `docs/install/manual_install.md` for the same install by hand. PHP is no longer required to
   install a TS instance.
 
 ### 7.1 A server that is not installed refuses to start
@@ -2140,8 +2155,14 @@ down vector store never fails a save); ALL embedding work happens in the
 out-of-band drain:
 
 ```cron
-* * * * * cd /srv/dedalo-ts && bun run src/ai/rag/cli/rag_drain.ts >> /var/log/dedalo/rag_drain.log 2>&1
+# /etc/cron.d/dedalo-rag-<i> : every minute, as the instance's service user
+* * * * * ded_<i> /opt/dedalo/bun/<pin>/bun run --cwd /home/ded_<i>/dedalo src/ai/rag/cli/rag_drain.ts 2>&1 | logger -t dedalo-rag-<i>
 ```
+
+The pinned runtime by its full path, never a bare `bun`: neither cron's `PATH` nor sudo's
+holds one on an installer host. A pin change edits this line too. A hand-made host names
+its own service user, root bin dir and install folder (§2.2). Output:
+`journalctl -t dedalo-rag-<i>`.
 
 Deliberately an EXTERNAL short-lived process, not an in-server timer:
 - **request-path isolation** — embedding is heavy (network to the sidecar,
@@ -2155,9 +2176,12 @@ Deliberately an EXTERNAL short-lived process, not an in-server timer:
   the same cron line on every app host is redundancy, not contention.
 
 Idle cost ≈ zero (empty queue → one SELECT; RAG disabled → no-op). Failures
-back off exponentially (`2^attempts` min, 5-attempt cap, `last_error` kept);
-watch `RagQueue.stats()` — `{pending, ready, blocked, failed, oldestAgeSec}` —
-in monitoring (cookbook R10). Pool budget: the drain is one more Postgres
+back off exponentially (`2^attempts` min, at most 30; `last_error` kept). After 5
+attempts a marker is **parked**: kept, retried every 30 minutes behind fresh work,
+never dropped, so it indexes by itself once its cause is fixed. Watch
+`RagQueue.stats()` — `{pending, ready, blocked, failed, parked, oldestAgeSec}` —
+in monitoring (cookbook R10), with the alarm on `parked`: `failed` also counts a
+marker that is only backing off. Pool budget: the drain is one more Postgres
 client — already counted in the §4 `DB_POOL_MAX` example.
 
 **2. The embedding sidecar (for real semantic quality).** Any HTTP service
@@ -2761,6 +2785,14 @@ VERIFIED in a private staging directory first, so a failed issue leaves the
 install as it was. The archive is a copy: what is served, and the authority that
 signed it, stay in place until the new pair is served.
 
+`--mode existing` records the certificate it published
+(`<cert dir>/dedalo-certificate-supplied`, its fingerprint). The renewal timer of a
+local-CA install goes on calling `--mode renew`; while that certificate is the one
+served, the run exits 0 and says until when it is valid, and `--force` is refused
+(RDA-1650). Once it has expired the run fails. Nothing here renews an institution's certificate: install the next one the
+same way. A directory with neither a local CA nor that record is still a failure:
+after a switch made before the record existed, run `--mode existing` once more.
+
 ```shell
 # a new local certificate authority + site certificate (repeat --host for every
 # address staff type: the server name, a LAN name, an IPv4 address)
@@ -2914,7 +2946,7 @@ list (a pre-2026-10-16, unconstrained authority): the native route refuses it
 fail daily for want of names); the docker route keeps it working as before,
 but only while its site certificate names every answered address (read from
 the certificate itself), else it is refused the same way. Gates:
-`install_host_steps_native` (g), `install_stack_local_ca_native`.
+`install_host_steps_native` (g), `install_host_local_ca_native`.
 
 **IPv4 extra addresses: both routes (native since 2026-10-16).** A browser
 sends no SNI for an IP-literal URL (RFC 6066 §3), so the web server picks the
@@ -3086,8 +3118,9 @@ for the doors it can reach. Know which is which before you assume an account is 
 **What a write to the record does automatically** (`src/core/security/revocation.ts`,
 fired from the record-write chokepoint): deactivating (dd131 = No), renaming (dd132),
 changing the password (dd133), flipping global-admin (dd244) or deleting the record
-ENDS that user's sessions, unlinks their per-session media markers, and drops pending
-password-recovery codes. There is nothing to run by hand and no cache to clear.
+ENDS that user's sessions, unlinks their per-session media markers, drops pending
+password-recovery codes and STOPS every background job of the account, queued or
+running. There is nothing to run by hand and no cache to clear.
 A profile (dd1725), project (dd170) or developer-flag (dd515) change does NOT end
 sessions (that would be a mass logout on every permission edit): it takes effect on
 the next request, while the session's media cookie keeps reading until the session
@@ -3096,12 +3129,27 @@ by `stat()`ing a marker file, so a session that ends without its marker going wi
 leaves a cookie that still reads the whole archive — that is why the two are one
 operation and not two.
 
-**Two surfaces a revocation cannot reach by ending sessions.** The first is a
-background job the account already started (a bulk propagate, an import, an
-update-cache run): it keeps the rights it was launched with, record after record, until
-it finishes or is stopped. Two kinds ask again on their own: a diffusion job re-checks
-the account when it starts or is requeued, a transcription when it saves. The second is
-a long-lived process that holds no session: the MCP stdio server (`DEDALO_MCP_USER_ID`). It re-asks
+**The jobs it left running.** A background job (a bulk propagate, an import, an export,
+a transcode, a publication run) carries the rights it was launched with, so the
+revocation stops it through its own cancel, exactly like the Stop button: it ends at its
+next checkpoint as `stopped` (a publication run: `cancelled`) and what it had committed
+stays. Every job of the account stops: also when a person changes their OWN password
+(only the acting session is kept), and also a job that itself wrote its owner's account.
+The activity row of the revocation says how many (`jobs_stopped`), and `failed: true` when
+a job store could not be reached. Three limits:
+
+- A job run by ANOTHER engine process sharing `../private/processes` stops at that
+  process's next beat, within a minute. It is told by the file `stop_u<user id>.mark`
+  there, which stops only jobs started before it was written.
+- A request already being served when the account is revoked completes with the rights it
+  started with, and a job it submits after that instant is not stopped. A second
+  revocation (save the password again) reaches it.
+- An agent turn the account started in the **Site builder** tool runs in the site-builder
+  daemon, not here: it goes on until it ends or a global administrator stops that session
+  in the tool. The account cannot send it another message or publish.
+
+**One surface a revocation cannot reach by ending sessions:** a long-lived process that
+holds no session, the MCP stdio server (`DEDALO_MCP_USER_ID`). It re-asks
 the account's standing on every tool call, so a deactivation or a deletion takes effect
 on the next call without a restart — but a process is not a session and will not
 disappear. If the service account itself is the compromised one, stop the process.
@@ -3115,13 +3163,11 @@ being able to log in and it looks finished.
    Deactivation refuses the LOGIN door; it is a policy state, and a policy state is the
    thing an operator un-flips by accident. A changed password invalidates what the
    attacker holds. Both end every live session and every media marker.
-2. **Stop the jobs it left running.** An administrator's activity tray lists only their
-   OWN jobs, so the account's do not appear there. Look in the processes directory
-   (`../private/processes`): a job's file is named `<kind>_u<user id>_…`, and one whose
-   `status` is `queued` or `running` is still at work. The remedy that needs nothing else is to
-   RESTART THE ENGINE, after step 1: every in-process job ends there as `interrupted`,
-   what it had committed stays. (A global admin may also call
-   `dd_utils_api::stop_process` with that file's name.)
+2. **Check that its jobs ended.** Step 1 stopped them. An administrator's activity tray
+   lists only their OWN jobs, so look in the processes directory (`../private/processes`):
+   a job's file is named `<kind>_u<user id>_…`, and one whose `status` is still `queued`
+   or `running` a minute later did not reach a checkpoint yet. Restarting the engine
+   ends it (`interrupted`).
 3. **Deal with what the account left behind.** Sessions and markers are gone; these
    are not: any MCP/agent process configured as that user (stop it, then repoint
    `DEDALO_MCP_USER_ID`), any API integration holding a token minted for it, and the
@@ -3144,15 +3190,16 @@ INSTALLATION'S ACCOUNT (the session store is a 0600 sqlite file under the privat
 ```bash
 bun run root:password                  # asks the new password twice, hidden
 bun run root:password --stdin          # automation: the first line of stdin
-bun run root:password --end-sessions   # end root's open sessions only
+bun run root:password --end-sessions   # end root's open sessions and jobs, no password change
 ```
 
 A reset checks the engine's password policy, hashes with Argon2id, writes it under
 root's row lock — on a live, sealed install too (unlike the installer's first set,
 which only writes over an empty password) — then ends EVERY open root session with its
-media marker and drops pending recovery codes (`revokeAccountAccess(-1)`), and records
+media marker, stops root's background jobs (the server's own within a minute) and drops
+pending recovery codes (`revokeAccountAccess(-1)`), and records
 one activity row (`root_password.reset`, via `cli`, the OS account, the number of
-sessions ended — never the password or its hash). The password is never read from
+sessions ended and jobs stopped — never the password or its hash). The password is never read from
 argv or the environment. `--end-sessions` writes nothing to the record and logs a
 `root_sessions.end` row: it is the follow-up of the fallback below.
 
@@ -3326,7 +3373,13 @@ holds DB load on the `export_file` lane the whole time. Size
 `DB_POOL_MAX` and this lane's budget with that in mind.
 
 - `DEDALO_JOB_LANE_EXPORT_CONCURRENCY` (default 1, at least 1) is the walk
-  lane's budget. Raise it on a machine with the cores and disk to spare.
+  lane's budget. Raise it on a machine with the cores and disk to spare. Each
+  running walk holds one database connection for its whole life, and one process
+  reads at most `max(1, floor(DB_POOL_MAX / 4))` selections at once, streamed
+  exports included: 2 with the default pool of 10, none with a pool of 1. Past
+  that a background walk waits for a free slot and a streamed one is refused with
+  `export.busy`, so raise `DB_POOL_MAX` with the lane
+  ([configuration](../docs/administration/configuration/config.md)).
 - `DEDALO_JOB_LANE_EXPORT_FILE_CONCURRENCY` (default 2, at least 1) is the file
   lane's: two, so one large media ZIP does not make the next user's CSV wait.
 - `DEDALO_JOB_DEADLINE_EXPORT_FILE_S` (default `0` = no deadline): a media ZIP
@@ -3354,14 +3407,12 @@ holds DB load on the `export_file` lane the whole time. Size
   of a page to 1,000 and its columns to one window of 100 (a wide export is
   paged sideways), so a page's cells are bounded however wide the export.
 - The record walk runs in the server process and yields at every hydrate batch.
-  Its memory is the selection's ID LIST (`{section_id, section_tipo}` per
-  record, read once when the walk opens and kept until it ends: O(records),
-  roughly a hundred bytes each, so ~1 GB for ten million records) plus one
-  hydrate batch and one row per writer. The id list is read in ONE statement on
-  purpose: it is the export's snapshot (the `meta` line's `total`, and every
-  record the walk visits, come from the same instant), and a cursor held open
-  for a multi-hour walk would pin a Postgres snapshot for as long. Size the
-  process for the largest selection you let users export.
+  Its memory does not grow with the selection: it holds one page of at most
+  10,000 record ids, one hydrate batch and one row per writer. The selection is a
+  `WITH HOLD` cursor: PostgreSQL computes it once, when the walk opens, and keeps
+  the list on its own side (in a temporary file when it is long) until the walk
+  ends. So the `meta` line's `total` and every record the walk visits come from the
+  same instant, and no snapshot stays pinned for a multi-hour walk.
 - A media ZIP holds O(files ARCHIVED) in memory (the ZIP central directory and
   the archived-name list, written last by the format). Refused candidates never
   stay in memory: they go to an unlinked scratch file in the job directory that

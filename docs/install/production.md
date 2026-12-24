@@ -321,7 +321,7 @@ Starts `dedalo-ts@<i>` and waits, with progress, for `/health` on the socket to 
 
     ```shell
     systemctl status dedalo-ts@<i> --no-pager      # active (running), not activating (auto-restart)
-    sudo ls -l /run/dedalo-<i>/dedalo_ts.sock     # srw-rw-rw- <service user> <service group>
+    sudo ls -l /run/dedalo-<i>/dedalo_ts.sock     # srw-rw---- <service user> <service group>
     ls -ld /run/dedalo-<i>                        # drwxr-x--- <service user> <service group> — what guards the socket
     sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
     # {"result":"ok","entity":"<entity>","db":"ok",…}
@@ -417,6 +417,8 @@ With a **local CA**, the *To do on this host* list names the authority's file, `
 
 Check from a staff computer: `curl --cacert dedalo-local-ca.pem https://<address>/health` answers `200`. The certificate renews itself; the authority lasts ten years. To replace it (a compromised server, an authority near its end), rotate it with the same script, as root: `/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode local-ca --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit <nginx|apache2|httpd> --host <address> [--host …]` — then each staff computer trusts the new authority and deletes the old one. Give exactly the addresses in `/opt/dedalo/instances/<i>/tls/dedalo-local-ca.names`, in its order (the address first): an address left out is no longer certified, and a `--resume` refuses an authority whose list differs from the install's. On nginx, an instance that claims an IP address keeps its site key readable by the web server's group through the rotation: the script reads the group from `tls/dedalo-key-group` ([Reaching an instance by IP address](reverse_proxy.md#reaching-an-instance-by-ip-address)).
 
+To change to a certificate your institution issues, run the same script as root: `/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode existing --cert <fullchain.pem> --key <privkey.pem> --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit <nginx|apache2|httpd>`. The daily renewal then finds nothing to do and says until when the certificate is valid: install the next one with the same command before that date.
+
 A rotation does not add an address. The web site answers only to the addresses it was installed with (its site file names them; another name meets the host's catch-all, or Apache's `421`), and an installed instance cannot change its addresses yet — the installer does not run over a completed install. Choose every address staff will type before you install.
 
 Open `https://<address>/dedalo/core/page/` and log in as **`root`**. Then follow [After the install](index.md#after-the-install): an admin user, users and projects, the thesauri and toponymies you need (from Maintenance), and a restore test of the backups.
@@ -457,7 +459,7 @@ DEDALO_SLOW_REQUEST_MS=5000
 
 ### Changing the media access mode
 
-Set `DEDALO_MEDIA_ACCESS_MODE` in `.env` and restart the engine, which regenerates the rule files in `MEDIA_PATH`. The web server never reads those files: the site includes root's own copy of them, so refresh it as root (the installer prints this command on Done):
+Set `DEDALO_MEDIA_ACCESS_MODE` in `.env` and restart the engine, which regenerates the rule files in `MEDIA_PATH`. **A mode chosen in the maintenance panel wins over `.env`**: if one was ever set there, first put the selector of the *media control* panel back to *Use config file value*, or this change does nothing ([the order of precedence](../administration/configuration/media_protection.md#dedalo_media_access_mode)). The web server never reads those files: the site includes root's own copy of them, so refresh it as root (the installer prints this command on Done):
 
 ```shell
 # nginx
@@ -470,6 +472,12 @@ sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i
 ```
 
 On Apache the copy is served by the instance's own web backend, `dedalo-web@<i>.service`: the script tests that backend's configuration (`--config`) and reloads it, and the host's Apache is not touched. When the backend is not running, the script neither tests nor reloads it: the configuration names the unit's runtime directory, which exists only while the unit runs. The unit tests the new copy itself at its next start (`systemctl start dedalo-web@<i>.service`), and a failed test fails that start.
+
+Then check the result. The *media control* panel shows the mode in force and where it comes from. With the gate on, a file of an unpublished record answers `404` to a request without cookies:
+
+```shell
+curl -s -o /dev/null -w '%{http_code}\n' https://<address>/dedalo/media/image/thumb/<a-real-file>.jpg
+```
 
 The script accepts a rule file only if it is this release's rules with only the values the engine fills in changed, and a copy that fails the configuration test is put back. With `--require-source`, a missing rule file is refused and the current copy stays: the engine writes its rule files in every mode once it has started, so a missing one means the media tree is not mounted. The site itself does not change with the mode: with the gate off, the copy holds only the hardening (no access gate), so turning the gate on later is this refresh, never a new site.
 

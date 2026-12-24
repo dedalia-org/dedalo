@@ -234,16 +234,29 @@ TRUST_PROXY=true
 
 ### Mode B — Nginx reverse proxy
 
-Same shape as Apache, fronted by Nginx. Config at `publication/server_api/v2/nginx/dedalo_api.conf`.
+Config at `publication/server_api/v2/nginx/dedalo_api.conf`. It holds only the `location` blocks of the API: they go **inside the `server` block that already answers for the site's name**, so the API is served on that name and with its certificate.
 
-```bash
-sudo cp nginx/dedalo_api.conf /etc/nginx/conf.d/
-sudo nginx -t && sudo nginx -s reload
+1. Copy the file next to the nginx configuration, not into `conf.d/` (nginx refuses a `location` outside a `server` block):
 
-bun run start
-```
+    ```bash
+    sudo cp nginx/dedalo_api.conf /etc/nginx/dedalo_api.conf
+    ```
 
-Set the mode and start the Bun service:
+2. Add this line to the site's `server { … }` block. On a site with TLS that is the block that listens on port 443:
+
+    ```nginx
+    include /etc/nginx/dedalo_api.conf;
+    ```
+
+3. Test the configuration, reload nginx and start the service:
+
+    ```bash
+    sudo nginx -t && sudo nginx -s reload
+
+    bun run start
+    ```
+
+Relevant `.env`:
 
 ```env
 DEPLOYMENT_MODE=nginx
@@ -253,10 +266,10 @@ BASE_PATH=/publication/server_api/v2
 TRUST_PROXY=true
 ```
 
-The supplied config defines an `upstream dedalo_api_v2` (with `keepalive 32`), forwards `Host`, `X-Real-IP`, `X-Forwarded-For` and `X-Forwarded-Proto`, applies the same four security headers, and disables buffering plus extends `proxy_read_timeout` to `3600s` on the `/mcp` SSE block. A commented HTTPS server block is included as a starting point for TLS.
+The supplied config proxies to `http://127.0.0.1:3100/` (change it in the file if `PORT` is another), forwards `Host`, `X-Real-IP`, `X-Forwarded-For` and `X-Forwarded-Proto`, applies the same four security headers, and disables buffering plus extends `proxy_read_timeout` to `3600s` on the `/mcp` SSE block.
 
 !!! tip "Forwarded headers and `TRUST_PROXY`"
-    Both proxy configs pass `X-Forwarded-For`/`X-Real-IP`, and the `apache`/`nginx` modes derive `TRUST_PROXY=true` for exactly that reason, so the rate limiter attributes requests to the real client IP rather than the proxy's. Because both **append**, the trustworthy address is the one your proxy wrote — the rightmost — which is why the caller is read at `length - TRUSTED_PROXY_HOPS` and never as the first hop. Expose Bun directly (`standalone`) and the derivation flips to `false` by itself — you do not have to remember to write it.
+    Both proxies send `X-Forwarded-For`, and the `apache`/`nginx` modes derive `TRUST_PROXY=true` for exactly that reason, so the rate limiter attributes requests to the real client IP rather than the proxy's. Because both **append**, the trustworthy address is the one your proxy wrote — the rightmost — which is why the caller is read at `length - TRUSTED_PROXY_HOPS` and never as the first hop. The nginx config also sends `X-Real-IP`; the API never reads it. Expose Bun directly (`standalone`) and the derivation flips to `false` by itself — you do not have to remember to write it.
 
 ### Mode C — Standalone
 
@@ -274,6 +287,8 @@ Binding port 80 needs root, and root then runs the service's code: run it from a
 ```bash
 sudo bun run --cwd /opt/dedalo/publication_api_v2 start
 ```
+
+If `sudo` answers `bun: command not found`, write the full path of a root-owned Bun in place of `bun`: `sudo` looks only in its own path.
 
 With `BASE_PATH=` the API is served at the root (`GET /`, `GET /databases`, …). There is no trusted proxy here, so `TRUST_PROXY` derives to `false` and forwarding headers are ignored for rate limiting — nothing to set. Forcing it on (`TRUST_PROXY=true`) is refused at startup unless `TRUST_PROXY_IN_STANDALONE=true` states that a proxy you control terminates every request.
 
@@ -296,7 +311,7 @@ with a read-only user.
 The API is designed so that most repeat traffic never touches MariaDB.
 
 - **Connection pool per database.** One pool per `DB_NAMES` entry, capped at `DB_POOL_MAX` connections each (worst case `DB_NAMES.length × DB_POOL_MAX`). Keep-alive is enabled and the pool reuses connections across requests. Pools are closed cleanly on `SIGINT`/`SIGTERM`.
-- **Schema cache (30 s).** Table listings, per-table schema and the inverse-relation map are held in a TTL cache for **30 seconds** (`src/services/schema.service.ts`, `resolve.service.ts`). Introspection (`/{db}/tables`, `/{db}/tables/{table}`) therefore hits the database at most twice per table per 30 s window.
+- **Schema cache (30 s).** Table listings, per-table schema and the inverse-relation map are held in a TTL cache for **30 seconds** (`src/services/schema.service.ts`, `resolve.service.ts`). Introspection (`/{db}/tables`, `/{db}/tables/{table}`) therefore costs a few statements per 30 s window, not per request: two for the table list, and three for one table (its columns, an exact row count and its FULLTEXT indexes).
 - **COUNT only on demand.** Record listing and search skip the extra `COUNT(*)` query unless `count=true` is passed. `pagination.total` is present only when counted; use `limit=0&count=true` for a count-only request.
 - **ETag / 304.** Cacheable JSON responses carry `Cache-Control: public, max-age=N` (from `CACHE_MAX_AGE`; `0` → `no-cache`; `private` instead of `public`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`. A matching `If-None-Match` short-circuits to `304 Not Modified` before compression, so unchanged data costs no body transfer.
 - **Gzip ≥ 1 KB.** Responses of at least **1024 bytes** are gzip-compressed when the client sends `Accept-Encoding: gzip` (`src/middleware/compress.ts`). The ETag is computed on the uncompressed body.
@@ -321,7 +336,7 @@ Confirm the timing header:
 
 ```bash
 curl -sI "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?limit=1" | grep -i x-response-time
-# X-Response-Time: 4.21
+# X-Response-Time: 4.21ms
 ```
 
 ## Health checks
