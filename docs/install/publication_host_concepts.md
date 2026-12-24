@@ -105,7 +105,7 @@ request that names a file outside the agent's own directories and the copy media
 | --- | --- |
 | status | reports the agent and API versions, which APIs the host serves (v2, and v1 when declared), the installed releases, the applied media-rule hash, the media mount and free disk |
 | media probe | checks that the media mount is present, read-only and readable |
-| apply media rules | hands the include to a root service (`dedalo-pubhost-rules-<instance>`), which checks it again, installs it, runs the web server's configuration test and reloads; if the test fails, the previous include is put back and nothing is reloaded |
+| apply media rules | hands the include to a root service (`dedalo-pubhost-rules-<instance>`), which checks it again, installs it, runs the web server's configuration test and reloads; if the test fails, the previous include is put back and nothing is reloaded. If the web server stops at the reload although the test passed, the previous include is put back and the service restarts the web server, with every site it serves |
 | install an API release | unpacks a release of Publication API v1 or v2, checks it, switches to it. **v2:** tested in a scratch copy of the v2 service first, then switched; if it is unhealthy after the switch, the previous release is put back. **v1:** every PHP file is linted (`php -l`) and the shared configuration linked, then switched; v1 has no health check. A v2-only host refuses a v1 release (`api_not_served`) without reading it |
 | roll back an API release | switches back to the previous release |
 | copy media: put, delete, mark, list | copy mode only: the path is relative and confined under the copy media root |

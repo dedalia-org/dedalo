@@ -58,6 +58,7 @@ import {
 import type { HostDeclaration } from '../../publication/host_agent/src/provision/layout';
 import {
 	BUN_KERNEL_FLOOR,
+	DECLARATION_KEY_ORDER,
 	derive,
 	FORBIDDEN_V1_USERS,
 	fpmLayout,
@@ -82,6 +83,7 @@ import {
 	apacheWebInclude,
 	PHP_HANDLER_PATTERN,
 } from '../../publication/host_agent/src/provision/render/web_include';
+import { parseDeclaration } from '../../publication/host_agent/src/provision/schema';
 import { selinuxRules } from '../../publication/host_agent/src/provision/selinux';
 import {
 	selinuxModulePath,
@@ -140,6 +142,9 @@ function fenceAfter(marker: string, lang: string): string {
 	const close = page.indexOf('\n```', open + 4 + lang.length);
 	return page.slice(open + 4 + lang.length, close + 1);
 }
+
+/** DECLARATION_KEY_ORDER's shape: a key, and the keys inside it. */
+type KeyOrder = { readonly [key: string]: KeyOrder | null };
 
 /** Markdown table rows (first cell, every cell) of a section. */
 function rows(text: string): string[][] {
@@ -783,6 +788,41 @@ describe('the manual path follows decision A (the v1 pool) and the host map (Q1)
 		expect(new Set(listed)).toEqual(new Set(APACHE_MODULES.map((m) => `${m}_module`)));
 		expect(listed.length).toBe(APACHE_MODULES.length);
 		expect(step9).toContain(NGINX_MAP_INCLUDE_PATH);
+	});
+
+	test('the declaration table names every key a declaration may hold (RDA-992)', () => {
+		const table = rows(section('### 2. Declare the instance', '### 3.'));
+		/** `<key>` and the keys inside it, each to be named in the row(s) of the top-level key. */
+		const inside = (order: KeyOrder): string[] =>
+			Object.entries(order).flatMap(([key, below]) => [
+				key,
+				...(below === null ? [] : inside(below)),
+			]);
+		const unnamed = Object.entries(DECLARATION_KEY_ORDER as KeyOrder)
+			// paths: test-only overrides, which its row tells the reader to leave out.
+			.filter(([key]) => key !== 'paths')
+			.flatMap(([key, below]) => {
+				const text = table
+					.filter(([field]) => field === `\`${key}\`` || field?.startsWith(`\`${key}.`))
+					.map((row) => row.join(' '))
+					.join(' ');
+				if (text === '') return [key];
+				return (below === null ? [] : inside(below))
+					.filter((name) => !new RegExp(`\\b${name}\\b`).test(text))
+					.map((name) => `${key}.${name}`);
+			});
+		expect(unnamed).toEqual([]);
+	});
+
+	test('the media block for an installer-made work system on Apache is accepted, and proxies to its backend (RDA-992)', () => {
+		const block = fenceAfter('On Apache, when the **installer** installed the work system', 'json');
+		const { media } = JSON.parse(`{${block.trim().replace(/,$/, '')}}`) as Pick<
+			HostDeclaration,
+			'media'
+		>;
+		const { layout } = parseDeclaration({ ...stepTwoDeclaration(), media }, 'the manual');
+		expect(layout.media.backend?.unit).toBe('dedalo-web@museum');
+		expect(apacheWebInclude(layout)).toContain(`127.0.0.1:${media.backend?.port}`);
 	});
 
 	test('the v2-only declaration (the recommended shape) derives with no v1, and its include is EXACTLY the v2 proxy', () => {

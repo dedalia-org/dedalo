@@ -79,9 +79,11 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 `-f d` is the directory alone; `a` a whole subtree. The site's web server logs need no rule of
 ours: `/var/log/httpd/museum.org` and `/var/log/nginx/museum.org` are `httpd_log_t` by the
 policy's own `/var/log/httpd(/.*)?` and `/var/log/nginx(/.*)?` rules. Everything else keeps a type `httpd_t`
-cannot read: the v2 configuration (`v2.env`), the v2 releases and the audit log above all. The
-v1 configuration is readable by `httpd_t` (the v1 pool must read it) and is protected by its
-owner and mode instead (`museum_org_v1`, `0400`). v2 has no port: it listens on its own unix
+cannot read: the v2 releases and the audit log above all. **Two files are not protected by SELinux,
+only by their owner and mode.** The v2 configuration, `/etc/dedalo_publication_host/<instance>/v2.env`,
+holds the v2 API's database password and has the type of everything under `/etc`, `etc_t`, which
+`httpd_t` can read: keep it `root:root 0600`. The v1 configuration must be readable by `httpd_t`
+(the v1 pool reads it): it is `museum_org_v1`, `0400`. Check both after restoring a backup or editing by hand. v2 has no port: it listens on its own unix
 socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, and a v2 port label an earlier
 `provision apply` registered is removed.
 

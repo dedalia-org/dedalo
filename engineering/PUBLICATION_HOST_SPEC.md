@@ -791,8 +791,9 @@ release, state outside the code:
   pushes the older release too.
   - **Release id** = `<DEDALO_VERSION>_<INSTALLED_DIGEST[0:7]>` (the digest is
     `src/core/update/install_stamp.ts`'s). An install with no digest (a development
-    checkout, or a tree installed before this feature) has no verified release, so the
-    push is REFUSED, never guessed.
+    checkout, or a tree installed before this feature) has no verified release: the
+    confirmed-boot hook and the reconcile refuse (`unreleased_needs_root_push`), and only root's
+    explicit `push_apis` proceeds, under a marked `-unreleased` id (above).
   - **What ships is what was verified.** The verified zip is deleted after the swap, so
     `updateCode` writes a per-file sha256 manifest of `publication/server_api/**` at
     extract time, beside the install stamp
@@ -1332,7 +1333,7 @@ are spelled out one per API (the copy-mode media path travels in the query of
 | (pairing) | `GET /health` | liveness + `instance_fingerprint` (§2.3); unauthenticated |
 | `status` | `GET /v1/status` | agent + Bun version, platform, fingerprint, per-API `current`/`previous` release, applied rule hash, media probe, state-root free bytes |
 | `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` and `web_account` (the web server's account — www-data on Debian/Ubuntu, else `apache`/`nginx` — may SEARCH every directory from `/` down to `.publication/pub` of the media root's real path, so it can stat a marker: the agent computes the kernel's discretionary answer from each level's owner, group, mode and POSIX access list — `getfacl`, the exec door's `mediaAccessLists`, confined to exactly that chain — and the account's uid and groups from /etc/passwd and /etc/group (`src/media/web_access.ts`); without getfacl installed the mode bits are the list, said in the line. `false` = a level refuses the account, with a `problems[]` line naming it and the `setfacl` that grants it — every published file 404s; `null` = not measured — mode `none`, root absent, an access list, the account or the mount table could not be read, or a level is on a network/FUSE filesystem (its server decides: never computed from what this host displays), said in `problems[]`; SELinux labels the web server's domain, not its account, and is not judged), marker count (`pub_markers`: exact below `PUB_COUNT_REUSE_MIN` = 10 000 markers; above it a count at most `PUB_COUNT_MAX_AGE_MS` = 60 s old, of the SAME `pub/` — a replaced or remounted store, a racy same-tick count and a lost read grant are never answered from the cache — RCZ-183, `media/probe.ts`: Bun's opendir lists the whole directory, so a ~1M-marker store cost a full read per engine poll), `publication_dir` (`<root>/.publication` is a directory) and `own_filesystem` (the root is on another device than its parent directory — `st_dev`, not the mount table: the agent's unit runs in its own mount namespace, where systemd binds the paths it grants, so the root is a mount point there whatever is mounted on the host, while a bind keeps the device of what it binds). The agent judges neither of the last two: they are the facts the panel's `media_mount` needs (§2.3). The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
-| `rules.apply {server, text, hash}` | `POST /v1/rules/apply` | write the include, `configtest`, reload; on a failed configtest restore the previous file, re-run configtest, never reload |
+| `rules.apply {server, text, hash}` | `POST /v1/rules/apply` | (root's oneshot, §1 point 5) write the include, `configtest`, reload; on a failed configtest restore the previous file, re-run configtest, never reload; when the server dies at a reload that returned 0, restore the previous file, configtest, RESTART the web unit and check it is up: `reload_failed` with `restored` and `active`, no `applied_hash`, no `reload_pending` (`wire_contract/WC-2026-12-23-publication-host-rules-rolled-back.md`); when the reload itself fails, `reload_failed` with `applied_hash` and `reload_pending` |
 | `rules.map {text, hash}` | `POST /v1/rules/map` | nginx only (§9.7). Validate the pushed http{} map against the closed map grammar, write THIS instance's contribution (one envelope) into the host-wide sticky `contrib/` store, start the root map renderer (`dedalo-pubhost-map.service`) and answer from its `result.json`: `{hash, host_hash, contributions, reloaded}`. The agent never writes the live map. `map_unmanaged` (409) when the host's `web.nginx_map` is `none`; `server_mismatch` on apache |
 | `release.install {api: v1, release, sha256, bundle}` | `POST /v1/releases/v1` | §3 install of a v1 release; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
 | `release.install {api: v2, release, sha256, bundle}` | `POST /v1/releases/v2` | §3 install of a v2 release, auto-rollback on failed health; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
@@ -1895,9 +1896,11 @@ and vhosts no declaration names — and its body is host-wide, so no fence deriv
 declarations is right for all of them (`render/host_map_unit.ts`; gate
 `tests/host_map_unit_sandbox.test.ts`, which DERIVES the worst case by driving `runTxn` on every
 path with each spawn charged its own kill bound — an `is-active` `ACTIVE_CHECK_TIMEOUT_MS`, 5 s,
-RCZ-294). The agent's own `rules.apply` runs the same active poll (`systemctl is-active` of its
-web unit, unprivileged): a server the reload killed is `reload_failed` with the marker kept — the
-agent has no restart grant (RCZ-198). The
+RCZ-294). `rules.apply` runs the same transaction in root's oneshot (`rules/rules_apply_main.ts`,
+which holds `webRestart`): a server the reload killed gets the previous include back, a configtest
+and a restart, and the pending marker goes once it is up (RDA-411). The marker is KEPT, and the
+answer says `reload_pending`, only when the reload command itself failed. The agent's in-process
+transaction (test runs only) has no restart, so there a killed server keeps the marker (RCZ-198). The
 renderer's spawns are a closed set (`src/exec.ts` `rendererExec`: `nginx -t`, `systemctl reload
 nginx.service`, `systemctl is-active nginx.service`, `systemctl restart nginx.service`). After a
 reload that returned 0 the unit is watched for the provisioner's window (`txn.ts`
@@ -2455,7 +2458,8 @@ kit for a saved draft from the INSTALLED release: its source is the publication 
 kit census (`src/core/update/publication_manifest.ts` writes `publication/host_agent/**`,
 `.bun-version` and `.bun-sha256` beside the API files at extract time), re-proved before the
 build (`verifyKitSourceTree`) and re-hashed file by file as it is read. A dev checkout (no
-verified release), a manifest an older updater wrote (no kit census) or a drifted file is
+verified release) builds a marked `-unreleased` kit from its own tree (§3, *Unreleased build*;
+root's action only). A manifest an older updater wrote (no kit census) or a drifted file is
 `publication_host_setup.kit_refused` with its `reason`, naming `bun run hostagent:pack`. The
 agent's production dependencies are installed exactly as the API bundles' v2 dependencies are
 (`installV2DepsReal`: the pinned Bun, frozen, production, hoisted, no scripts, the minimal
@@ -2514,7 +2518,8 @@ of the previous record and what this run renders (RDA-841: a run that stops has 
 and they must be retirable), and by the tail's LAST action (`provision-record`), reduced to what is
 rendered — a run that fails earlier keeps the union, so the next one retires again; an absent record equals an empty one (an instance with nothing retirable never gets the file).
 `publication/host_agent/src/provision/retire.ts` owns the closed tables: the retirable kinds
-(`fpm_pool` with its FPM install's unit and binary, `logrotate`, `logrotate_v1`) and trees
+(`RETIRABLE_KINDS`: `fpm_pool` with its FPM install's unit and binary, `logrotate`, `logrotate_v1`,
+and the three fapolicyd kinds `trust_unit`, `fapolicyd_trust`, `fapolicyd_rules`) and trees
 (`v1_api` = `<state_root>/publication_api/v1`, `v1_var` = `<v1_var_base>/<instance>`). Retired =
 recorded − rendered: files by PATH (a pool that moves to another PHP version's directory is
 retired, or two pools of one name would meet), trees by KIND (a relocated tree is the operator's
@@ -2561,25 +2566,29 @@ cannot drift between them. Four kinds, decided in this order:
 1. **`needs_action`** — every option resolves `manual`: init can do nothing about it. Not
    asked; answered with its manual option and listed under *needs your action* with its facts,
    its commands and the re-run command.
-2. **`typed`** — an option carries `ItemOption.confirm: 'typed'`. The operator types an
-   option; Enter takes nothing (`enterRefusedLine`). The mark is the PRODUCER's, never a label
-   read later: `compare.ts` `ACT_TYPED` on `web.vhost.*`, `web.manual_lines.*` and
-   `web.nginx_manual_map.*`, the SELinux boolean options (`home_traverse`, `proxy_connect`,
-   `db_connect`, `media_access`), the `media_access` `mount` option and label act
-   (`operatorFile` + `hostWide`); `pair.ts` the `pair.package` remove option and the `replace`
-   option of an already-registered pairing. Gate: `typedMarkProblems` over EVERY row compare
-   emits (`tests/init_compare.test.ts`; it asserts it saw each kind, so it cannot pass empty) —
-   an acting option whose action is in `TYPED_ACTION_KINDS` (`vhost_reference`,
-   `vhost_manual_removal`, `nginx_map_seed`, `sebool`, `pair_package_remove`), that sits on an
-   `operatorFile`/`hostWide` item, or that replaces the pairing, must carry the mark.
+2. **`typed`** — an option carries `ItemOption.confirm: 'typed'`. The operator picks an option
+   like in any other decision (its number, or Enter for the recommended one); when the picked
+   option is the marked one, init asks for a typed `yes`, so Enter ALONE never settles it. Only
+   five things are typed (owner decisions 2026-11-28 and 2026-11-30), and NOTHING ELSE: an edit of
+   a file of the operator's (`web.vhost.*`, `web.manual_lines.*`, `web.nginx_manual_map.*`), the
+   site home given to root (`home.root`), the removal of the pairing package (`pair.package`), the
+   replacement of an existing pairing (`pair.engine` `replace`), and a new password for a MariaDB
+   account that already exists. An SELinux boolean or another host-wide setting is an ordinary
+   numbered choice (kind 4). The mark is the PRODUCER's (`compare.ts`, `pair.ts`), never a label
+   read later. Gate: `typedMarkProblems` over EVERY row compare emits (`tests/init_compare.test.ts`;
+   it asserts it saw each kind, so it cannot pass empty), BOTH ways — an acting option whose action
+   is in `TYPED_ACTION_KINDS` (`vhost_reference`, `vhost_manual_removal`, `nginx_map_seed`,
+   `pair_package_remove`), that sits on an `operatorFile` item, or that is one of the other three
+   above, must carry the mark, and no other option may.
 3. **`auto`** — exactly ONE option in total, neither `manual` nor typed: resolved without
    asking and printed `[<id>] auto: the only option — <option>: <label>`. One acting option PLUS
    `manual` (or `skip`) is NOT `auto`: `manual` is a real alternative (kind 4).
 4. **`choose`** — the rest: Enter takes the shown default; with none, Enter takes nothing.
 
-The prompt says which: `(default <id> — type it)` for a typed decision, `(default <id> — Enter
-takes it)` otherwise (the drill's prompt rule, `scripts/publication_host_init_drill.ts`,
-accepts both and still types the default by id).
+The prompt is the same for `typed` and `choose`: `Your choice [1-<n>, Enter = <recommended>]: `
+(no `Enter =` when nothing is recommended). A marked option then asks `<its label>: type yes to
+confirm, anything else to go back: `. Both wordings are a contract: the drill's prompt table
+(`scripts/publication_host_init_drill.ts` `PROMPTS`) reads them.
 
 **Interactive runs only.** `--yes` and a run without a terminal consult none of this: no
 decision is resolved for the operator (§9.1), so a manual-only decision stays an OPEN decision
@@ -2596,8 +2605,8 @@ older rule (`heldBackByManual`): the other changes run and those after it wait.
 **The report** gains list **4. needs your action** — printed only when there is one, and only
 on a terminal (a `--dry-run` on a terminal included: it previews the interactive run; the
 `interactive` flag `renderLists` and `countLine` require is the prompter's terminal state, not
-the dry-run state). Each typed decision carries the hint line *type the option: this changes
-your files or the whole host, so Enter takes nothing*; the count line ends `…, N need your
+the dry-run state). A typed option is marked *asks you to type yes* beside its label
+(`TYPED_MARK`); the count line ends `…, N need your
 action`. After acting, `renderNeedsAction` lists the manual items left with their facts and
 commands, then `then re-run: <command>` (`rerunCommand`: `sh <INIT_BASE>/<instance>/kept/install.sh
 <instance>` — root's own copy, owner ruling 2026-12-16, RCZ-053 — once that copy exists
@@ -2613,10 +2622,10 @@ only when the operator answered something. Gates: `tests/init_run.test.ts` (C7/C
 `tests/init_install_sh.test.ts` (`invocation_text` round-trip through sh).
 
 Gates: `publication/host_agent/tests/init_decision_class.test.ts` (the classification),
-`tests/init_tty.test.ts` (Enter takes the default, Enter refused for a typed one),
+`tests/init_tty.test.ts` (Enter takes the default, a marked option asks for a typed `yes`),
 `tests/init_run.test.ts` (each kind at `settleDecisions` level and in whole runs; the blocking
 stop; `--yes` keeps a blocking manual-only decision open; the dry run on a terminal),
-`tests/init_report.test.ts` (list 4, the hint, the count line), `tests/init_pair.test.ts`
+`tests/init_report.test.ts` (list 4, the typed mark, the count line), `tests/init_pair.test.ts`
 (`pair.package` remove is typed). The operator page quotes the printed lines
 (`test/unit/publication_host_operator_doc.test.ts`).
 

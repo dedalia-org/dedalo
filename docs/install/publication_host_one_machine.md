@@ -438,7 +438,8 @@ On Apache, the installer runs each work system behind its **own** web backend
 (`dedalo-web@<instance>`, account `dw_<instance>`), the only account in the instance's group
 besides Dédalo itself. The server's Apache account cannot read the media, by design. When the
 publication site shares that media directory, init finds the backend in the installer's records
-and declares it as `media.backend`, so you have nothing to answer:
+and declares it as `media.backend`, so you have nothing to answer (a declaration written by hand must
+state it: [step 2](publication_host_manual.md#2-declare-the-instance)):
 
 - the site's include sends `/dedalo/media/` to the backend, under a reserved name
   (`publication-media.dedalo.invalid`) that only the backend's publication part answers;
