@@ -181,10 +181,10 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 		}), { status: 429, headers: { 'Content-Type': 'application/json' } })
 
 		/** Opens the panel of a running process; `answers` are the streams' responses, in order. */
-		const follow = async function(answers, {connected=true}={}) {
+		const follow = async function(answers, {connected=true, processes=[{ process_id: PROCESS, started_at: 1 }]}={}) {
 			const instance = new tool_diffusion()
 			instance.get_tool_label = () => null
-			instance.active_processes = [{ process_id: PROCESS, started_at: 1 }]
+			instance.active_processes = processes
 			const followed = []
 			const original_fetch = window.fetch
 			window.fetch = async function(url, init) {
@@ -220,6 +220,21 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 			assert.isFalse(button.classList.contains('loading'), 'unlocked at the end of the run')
 			assert.include(panel.textContent, 'zz finished')
 			assert.lengthOf(panel.querySelectorAll('.msg_node'), 1, 'one panel, not one per stream')
+		})
+
+		it('a panel opened again follows the run the server says is running (RDA-1306)', async function() {
+			const original_fetch = window.fetch
+			const running = { process_id: PROCESS, is_running: true, started_at: 1 }
+			window.fetch = async () => new Response(JSON.stringify({ ok: true, request_id: 'zz', data: { processes: [running] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+			let processes = null
+			try {
+				processes = await new tool_diffusion().get_active_processes()
+			} finally {
+				window.fetch = original_fetch
+			}
+			assert.deepEqual(processes, [running], 'what list_processes answered')
+			const { followed } = await follow([() => stream_of(frame({ is_running: false }))], { processes })
+			assert.deepEqual(followed, [PROCESS])
 		})
 
 		it('a refused stream unlocks the panel and says why', async function() {

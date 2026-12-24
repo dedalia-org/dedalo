@@ -436,14 +436,11 @@ tool_diffusion.prototype.take_skip_publication_state_check = function() {
 /**
 * GET_ACTIVE_PROCESSES
 * Fetches the list of currently running and recently finished diffusion processes
-* from the Bun server's in-memory process registry.
+* of the user, so that a panel opened again follows its own run (check_process_data in
+* render_tool_diffusion.js finds it by `process_id`).
 *
-* Maps to the Bun-only `list_processes` action (index.ts `get_all_processes()`).
-* PHP is not involved. The Bun server returns:
-*   { result: true, processes: ProcessLog[] }
-*
-* Each ProcessLog entry typically carries: { id, section_tipo, diffusion_tipo,
-* status ('running'|'finished'|'cancelled'), started_at, finished_at, error? }.
+* `list_processes` answers the ordinary envelope, `data: { processes: progress_data[] }`:
+* the same frames the progress stream sends ({ process_id, is_running, started_at, ... }).
 *
 * On network error resolves with [] so the render layer can always safely iterate
 * `self.active_processes`.
@@ -470,7 +467,7 @@ tool_diffusion.prototype.get_active_processes = function() {
 			if(SHOW_DEBUG===true) {
 				console.log('-> get_active_processes API response:', response);
 			}
-			resolve(response.processes || [])
+			resolve(response_data(response)?.processes || [])
 		})
 		.catch(function(err){
 			console.error('get_active_processes error:', err)
