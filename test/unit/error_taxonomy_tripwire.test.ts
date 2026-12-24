@@ -68,6 +68,8 @@
  *     C1c a `reason` is ONLY for a code nothing references: a referenced code
  *        carrying one would stay green after its last throw site is deleted
  *        (its why goes in a comment above the row instead);
+ *     C4 every `new DedaloError('<code>', …)` gives the details its label is
+ *        written with, or the user reads a raw `${count}`;
  *     C2 every code string the CLIENT speaks resolves: the literals in
  *        client/dedalo/core/common/js/error_policy.js (CORE_POLICY keys — a
  *        `<domain>.*` wildcard needs a registered domain) and every
@@ -554,6 +556,49 @@ function resolves(code: string): boolean {
 	return Object.hasOwn(ERROR_REGISTRY, code);
 }
 
+/** The object literal's own keys, or null when a part of it is not written there (spread, variable). */
+function literalKeys(node: AstNode | undefined): string[] | null {
+	if (node?.type !== 'ObjectExpression') return null;
+	const properties = node.properties as AstNode[];
+	if (properties.some((property) => property.type === 'SpreadElement')) return null;
+	return properties.map((property) => nameOf(property.key));
+}
+
+/** The details keys a construction gives, or null when they are not all written at the site. */
+function givenDetails(options: AstNode | undefined): string[] | null {
+	if (options === undefined) return [];
+	const keys = literalKeys(options);
+	if (keys === null) return null;
+	if (!keys.includes('details')) return [];
+	const details = (options.properties as AstNode[]).find((p) => nameOf(p.key) === 'details');
+	return literalKeys(details?.value as AstNode | undefined);
+}
+
+/**
+ * C4 — `<code>: <missing keys>` of every `new DedaloError('<code>', …)` that leaves out a
+ * detail its label is written with (label placeholders ≡ details_keys, error_registry_native):
+ * the user reads the raw `${count}` (RDA-1177). `reason_key` fills no placeholder.
+ */
+function unfilledDetails(source: string): string[] {
+	const out: string[] = [];
+	walkAst(parseModule('details census', source).program, [], (node) => {
+		if (node.type !== 'NewExpression' || nameOf(node.callee) !== 'DedaloError') return;
+		const [codeNode, options] = node.arguments as AstNode[];
+		const code = literalSpecifier(codeNode);
+		if (code === null || !(ERROR_CODES as readonly string[]).includes(code)) return;
+		const given = givenDetails(options);
+		if (given === null) return;
+		const missing = (specOf(code as ErrorCode).details_keys ?? []).filter(
+			(key) => key !== 'reason_key' && !given.includes(key),
+		);
+		if (missing.length > 0) out.push(`${code}: ${missing.join(', ')}`);
+	});
+	return out;
+}
+
+/** The constructions still without them: a fixed one leaves this list. */
+const UNFILLED_DETAILS: Record<string, string[]> = {};
+
 // ---------------------------------------------------------------------------
 // The gate
 // ---------------------------------------------------------------------------
@@ -828,6 +873,13 @@ describe('C. vocabulary totality', () => {
 				named: true,
 			});
 		}
+	});
+
+	test('C4 — a construction gives every detail its label is written with (RDA-1177)', () => {
+		const found = CORPUS.map((file) => [file.path, unfilledDetails(file.source)] as const).filter(
+			([, missing]) => missing.length > 0,
+		);
+		expect(Object.fromEntries(found)).toEqual(UNFILLED_DETAILS);
 	});
 
 	test('C2 — every code the CLIENT speaks resolves to the registry (or is client.*)', () => {
@@ -1263,6 +1315,37 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 			"stream.on('error', (err) => { state.lines.push(err.message); });",
 			['push'],
 		],
+		[
+			'an AWAITED helper',
+			'async function say(e: Error) { return e.message; } async function f() { try { x() } catch (e) { return { msg: await say(e) }; } }',
+			['property'],
+		],
+		[
+			'a SPREAD of its lines',
+			"try { x() } catch (e) { errors.push(...e.message.split('\\n')); }",
+			['push'],
+		],
+		['an optional call', 'try { x() } catch (e) { report?.push(e.message); }', ['push']],
+		[
+			'an optional call that passes it on',
+			'function keep(t: string) { out.push(t); } try { x() } catch (e) { keep?.(e.message); }',
+			['push'],
+		],
+		[
+			'a YIELDED frame',
+			'function* f() { try { x() } catch (e) { yield `data: ${e.message}`; } }',
+			['yield'],
+		],
+		[
+			'a helper whose parameter has a DEFAULT',
+			'function say(e: unknown = null) { return String(e); } try { x() } catch (e) { return { msg: say(e) }; }',
+			['property'],
+		],
+		[
+			'a parameter with a DEFAULT, landed in the callee',
+			"function keep(t = '') { out.push(t); } try { x() } catch (e) { keep(e.message); }",
+			['push'],
+		],
 		['a Map.set', 'try { x() } catch (e) { report.set(id, e.message); }', ['call']],
 		['a Response body', 'try { x() } catch (e) { return new Response(e.message); }', ['call']],
 		[
@@ -1449,6 +1532,20 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 		expect(isCodeReferenced('perm.denied', "throw new DedaloError('perm.out_of_scope')")).toBe(
 			false,
 		);
+	});
+	test('C4 details of a construction', () => {
+		const make = (options: string) =>
+			unfilledDetails(`throw new DedaloError('tool.too_many_items'${options});`);
+		expect(make('')).toEqual(['tool.too_many_items: count, limit']);
+		expect(make(", { publicMessage: 'x' }")).toEqual(['tool.too_many_items: count, limit']);
+		expect(make(', { details: { count: 1 } }')).toEqual(['tool.too_many_items: limit']);
+		for (const complete of [
+			', { details: { count: 1, limit } }',
+			', { details }',
+			', { ...rest }',
+			', options',
+		])
+			expect(make(complete)).toEqual([]);
 	});
 	test('C2 client code extraction + resolution', () => {
 		expect(codeLiterals("'auth.not_logged': {a:1}, 'perm.*': {}, 'zzz.nope': {}")).toEqual([

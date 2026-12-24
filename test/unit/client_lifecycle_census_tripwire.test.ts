@@ -684,6 +684,20 @@ describe('Q7.3 — every long-lived client registration is owned or reasoned', a
 		).toBe('unowned');
 	});
 
+	test('planted: a stash is not paired by the remove-then-add of the adding function, nor by another module (RDA-1517)', () => {
+		const replace =
+			"function render(self) { if (self.h) document.removeEventListener('keydown', self.h); self.h = f; document.addEventListener('keydown', self.h) }";
+		expect(one({ 'core/a/js/render_a.js': replace })[0]?.cls).toBe('unowned');
+		const destroy = "function destroy(self) { document.removeEventListener('keydown', self.h) }";
+		expect(one({ 'core/a/js/render_a.js': replace, 'core/b/js/b.js': destroy })[0]?.cls).toBe(
+			'unowned',
+		);
+		expect(one({ 'core/a/js/render_a.js': replace, 'core/a/js/a.js': destroy })[0]?.cls).toBe(
+			'paired',
+		);
+		expect(one({ 'core/a/js/render_a.js': `${replace}\n${destroy}` })[0]?.cls).toBe('paired');
+	});
+
 	test('planted: an element listener is not a long-lived registration', () => {
 		expect(
 			one({
