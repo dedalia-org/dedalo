@@ -1875,6 +1875,37 @@ describe('TOOL_EXPORT REFERENCES CHECKBOX (calculated relations, per data format
 		set_applied_preset(tool, null)
 	})
 
+	it("a column added with '+' while its check is pending: once, and never into a later selection (RDA-1628)", async function() {
+		select_format('value')
+		const slow = async () => {
+			await new Promise(resolve => setTimeout(resolve, 150))
+			return probe_answer(true)
+		}
+		const row = document.createElement('li')
+		row.ddo = related_ddo(false)
+		const path = row.ddo.path
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			assert.isTrue(tool.add_export_component_from_row(row, path))
+			tool.add_export_component_from_row(row, path) // before the first check answers
+			await new Promise(resolve => setTimeout(resolve, 400))
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), [row.ddo.tipo], 'one column for two taps')
+		})
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			tool.add_export_component_from_row(row, path)
+			await apply_export_preset({
+				self		: tool,
+				config		: {ar_ddo_to_export: [column_ddo('test52', 'component_input_text', false)]},
+				section_id	: null
+			})
+			await new Promise(resolve => setTimeout(resolve, 400))
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'the preset alone')
+			assert.equal(tool.user_selection_list.children.length, 1, 'and in the list')
+		})
+		set_applied_preset(tool, null)
+	})
+
 	// the presets section answered by the case; every other request is served for real
 	const with_preset_read = async function(answer, callback) {
 		const request = data_manager.request
@@ -2046,6 +2077,7 @@ describe('TOOL_EXPORT DROP MODEL (one zone, one marker)', function() {
 			compose_id				: (ddo) => ddo.tipo,
 			sync_ar_ddo_to_export() { this.synced = order() },
 			update_local_db_data() { this.saved = true },
+			add_export_components	: tool_export.prototype.add_export_components,
 			build_export_component	: async (ddo) => make_row(ddo.id)
 		}
 	}
@@ -2161,6 +2193,7 @@ describe('TOOL_EXPORT PHONE GESTURES (tap to add, buttons to reorder)', function
 			on_drop					: on_drop,
 			sync_ar_ddo_to_export() { this.synced = order() },
 			update_local_db_data() { this.saved = true },
+			add_export_components	: tool_export.prototype.add_export_components,
 			build_export_component	: async (ddo) => make_row(ddo.id),
 			add_export_component_from_row	: add_export_component_from_row,
 			move_export_component			: move_export_component,

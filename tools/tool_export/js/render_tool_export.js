@@ -3410,16 +3410,17 @@ render_tool_export.prototype.component_has_calculated_relations = async function
 
 /**
  * ADD_EXPORT_COMPONENTS
- * THE way several columns enter the selection (restore, 'Activate all',
- * presets — RDA-291): the rows are BUILT together (a relation column asks the
+ * THE way columns enter the selection (restore, 'Activate all', presets —
+ * RDA-291 —, one dropped or added with '+' — RDA-1628): the rows are BUILT together (a relation column asks the
  * server first, a plain one does not) and PLACED in the given order. A column
  * already in the list is not added twice; one that cannot be built is logged
  * and skipped. The state follows the DOM (sync_ar_ddo_to_export). When the
  * selection was REPLACED during the build, nothing is added (RDA-699).
  * @param {Array|null|undefined} ar_ddo - Column descriptors, in display order
- * @returns {Promise<void>}
+ * @param {HTMLElement|null} [before] - the row they go before; the end without it
+ * @returns {Promise<Array<HTMLElement>>} the rows placed
  */
-render_tool_export.prototype.add_export_components = async function(ar_ddo) {
+render_tool_export.prototype.add_export_components = async function(ar_ddo, before=null) {
 
 	const self = this
 
@@ -3429,9 +3430,12 @@ render_tool_export.prototype.add_export_components = async function(ar_ddo) {
 		(Array.isArray(ar_ddo) ? ar_ddo : []).map(ddo => self.build_export_component(ddo))
 	)
 	if (run!==self.selection_run) {
-		return
+		return []
 	}
-	const present = new Set([...container.children].map(node => node.ddo?.id))
+	// the row may have been removed while the columns were built
+	const anchor	= before?.parentNode===container ? before : null
+	const placed	= []
+	const present	= new Set([...container.children].map(node => node.ddo?.id))
 	for (const {value: node, reason} of built) {
 		if (!node) {
 			console.error('Export column not built:', reason)
@@ -3441,9 +3445,12 @@ render_tool_export.prototype.add_export_components = async function(ar_ddo) {
 			continue
 		}
 		present.add(node.ddo.id)
-		container.appendChild(node)
+		container.insertBefore(node, anchor)
+		placed.push(node)
 	}
 	self.sync_ar_ddo_to_export()
+
+	return placed
 }//end add_export_components
 
 

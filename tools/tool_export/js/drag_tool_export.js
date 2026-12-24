@@ -340,13 +340,14 @@ export const on_drop = function(zone, event) {
 		value_with_references	: false, // per-component calculated relations export (checkbox in the item)
 		path				: payload.path // full path from current section replaces ddo single path
 	}
-	self.build_export_component(new_ddo)
-	.then((export_component_node)=>{
-		// the reference row may have been removed while the node was built
-		const anchor = ref && ref.parentNode===list ? ref : null
-		list.insertBefore(export_component_node, anchor)
-		flash(export_component_node)
-		self.sync_ar_ddo_to_export()
+	// the one door columns enter by: it drops the column when the selection was replaced
+	// or already has it by the time it is built (RDA-1628)
+	self.add_export_components([new_ddo], ref)
+	.then((placed) => {
+		if (placed.length===0) {
+			return
+		}
+		placed.forEach(flash)
 		self.update_local_db_data()
 	})
 
