@@ -99,7 +99,7 @@ for (const level of ['error', 'warn']) {
 		try {
 			log_tail.push( args.map( arg => (typeof arg==='string' ? arg : String(arg && arg.message ? arg.message : arg)) ).join(' ') );
 			if (log_tail.length > LOG_TAIL_MAX) log_tail.shift();
-		} catch (capture_error) {
+		} catch {
 			// The capture must never be why a message is lost.
 		}
 		original(...args);
