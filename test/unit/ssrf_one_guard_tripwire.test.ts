@@ -124,27 +124,71 @@ const HARVEST_DOOR = 'src/core/harvest/harvest.ts';
 const AGENT_CHANNEL = 'src/core/publication_host/transport.ts';
 
 /**
- * An outbound CALL — `await fetch(`, `= fetch(`, `return fetch(`, `(fetch(`.
- * Deliberately not a bare `fetch(`: `Bun.serve({ fetch(request) {…} })` is a
- * handler DEFINITION — the INBOUND direction — and flagging it makes the gate
- * cry wolf in `src/server.ts`, which is how a gate gets deleted. Hence `[ \t]`
- * and not `\s`: an earlier draft spanned the newline after the preceding
- * property's comma and matched that handler anyway. `=>` is listed before `=`
- * so the arrow in `((t, i) => fetch(t, i))` — src/external's real door — is not
- * read as an assignment and missed.
+ * Is this identifier `fetch` BOUND here, not read: a declaration's or parameter's name
+ * (through any pattern), or the target of an assignment (a stub)?
  */
-const OUTBOUND_CALL = /(?:await|return|=>|=|\(|\?\?)[ \t]*fetch[ \t]*\(/;
+function isBindingTarget(node: AstNode, ancestors: readonly AstNode[]): boolean {
+	let child = node;
+	for (let index = ancestors.length - 1; index >= 0; index--) {
+		const parent = ancestors[index] as AstNode;
+		if (!PATTERN_PART.test(parent.type)) return bindsChild(parent, child);
+		// a default value (`{ f = fetch }`) and a computed key are READ
+		if (parent.type === 'AssignmentPattern' && parent.left !== child) return false;
+		if (parent.type === 'ObjectProperty' && parent.value !== child) return false;
+		child = parent;
+	}
+	return false;
+}
+
+/** The nodes a binding pattern is made of (an `ObjectProperty` of a literal ends the same way). */
+const PATTERN_PART =
+	/^(ObjectPattern|ArrayPattern|RestElement|AssignmentPattern|ObjectProperty|TSParameterProperty)$/;
+
+/** Does `parent` introduce (or assign) the names of `child`? */
+function bindsChild(parent: AstNode, child: AstNode): boolean {
+	if (isParameterOf(child, parent)) return true;
+	if (parent.type === 'AssignmentExpression') return parent.left === child;
+	if (parent.type === 'CatchClause') return parent.param === child;
+	return /(Declarator|Declaration|FunctionExpression|ClassExpression)$/.test(parent.type)
+		? parent.id === child
+		: false;
+}
+
+/** The key of a method (`Bun.serve({ fetch(request) {} })` — INBOUND) or of a member declaration. */
+function isMethodKey(node: AstNode, parent: AstNode | undefined): boolean {
+	return (
+		/^(ObjectMethod|ClassMethod|TSDeclareMethod|ClassAccessorProperty)$/.test(parent?.type ?? '') &&
+		parent?.key === node &&
+		parent.computed !== true
+	);
+}
+
+/** Places an identifier named `fetch` is no use of the global: an import/export name, `#fetch`. */
+const NOT_A_USE = /^(ImportDeclaration|ExportSpecifier|PrivateName)$/;
 
 /**
- * `fetch` handed over as a VALUE — `deps.fetch ?? fetch`, `fetchImpl: fetch`,
- * `impl: typeof fetch = fetch` — and called later under another name. That is a
- * socket the call pattern above cannot see: measured 2026-09-29, six modules
- * dialled out this way unseen (the four model providers, the error-report relay,
- * the update reachability probe). Not a key (`fetch:`), not a member (`x.fetch`),
- * not a type (`typeof fetch`); run on code with literals BLANKED, so a sentence
- * saying "fetch" is not a socket.
+ * How many times a module USES the bare name `fetch` — called in any position, or handed on
+ * as a value (`deps.fetch ?? fetch`, `fetchImpl: fetch`, `fetch.preconnect(u)`), which is the
+ * same socket under another name. Read from the AST by node, never by the token in front of
+ * the call: the regexes this replaced knew six of those, and `void fetch(u)`,
+ * `Promise.race([fetch(u), t])`, `ok && fetch(u)` and `return (\n fetch(u)\n)` walked past
+ * (RDA-1541). Not a use: a property or method NAME (`deps.fetch`, `fetch:`, the inbound
+ * `Bun.serve` handler), a type, a `typeof` probe, a declaration of the name. A local binding
+ * called `fetch` is NOT followed: its calls count (over-read, never blind).
  */
-const OUTBOUND_VALUE = /(?<![\w$.])(?<!typeof\s+)fetch(?![\w$])(?!\s*(?:\(|\??:))/;
+function bareFetchUses(file: string, code: string): number {
+	if (!/\bfetch\b/.test(code)) return 0;
+	let uses = 0;
+	walkAst(parseProgram(file, code).body, [], (node, ancestors) => {
+		if (node.type !== 'Identifier' || node.name !== 'fetch') return;
+		const parent = ancestors[ancestors.length - 1];
+		if (isNameOnly(node, parent) || isMethodKey(node, parent)) return;
+		if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return;
+		if (ancestors.some((a) => TYPE_POSITION.test(a.type) || NOT_A_USE.test(a.type))) return;
+		if (!isBindingTarget(node, ancestors)) uses++;
+	});
+	return uses;
+}
 
 /**
  * The frozen burn-down (CARRY-14). Each reason says what the site talks to and
@@ -179,7 +223,7 @@ const EXEMPT: Record<string, string> = {
 	'src/core/ontology/data_io_import.ts':
 		'Ontology/code import from a configured master. NOT YET on the guarded transport ' +
 		'(CARRY-14) — the largest remaining one, since the URL is operator-entered.',
-	// SEEN 2026-09-29, when the census learned OUTBOUND_VALUE — pre-existing
+	// SEEN 2026-09-29, when the census learned `fetch` handed on as a value — pre-existing
 	// sockets it had been blind to, not new doors. Same burn-down, same rule.
 	'src/core/update/status.ts':
 		'advertisedUrlReachableCheck: a code server probes its OWN advertised release URL ' +
@@ -236,22 +280,17 @@ function scriptFiles(): { file: string; code: string }[] {
 
 /**
  * Every non-test `.ts` under src/ and tools/ — the shared census toolkit's floored walk
- * (test/helpers/door_census.ts). `code`: comments stripped, literals kept. `blanked`:
- * literal bodies blanked too.
+ * (test/helpers/door_census.ts). `code`: comments stripped, literals kept.
  */
-function sourceFiles(): { file: string; code: string; blanked: string }[] {
-	return engineTreeFiles().map(({ file, source }) => ({
-		file,
-		code: stripComments(source),
-		blanked: stripComments(source, { blankStrings: true, blankRegexBodies: true }),
-	}));
+function sourceFiles(): { file: string; code: string }[] {
+	return engineTreeFiles().map(({ file, source }) => ({ file, code: stripComments(source) }));
 }
 
 describe('outbound SSRF: one guard', () => {
 	const scanned = sourceFiles();
 	const raw = scanned
 		.filter((entry) => entry.file !== GUARD)
-		.filter((entry) => OUTBOUND_CALL.test(entry.code) || OUTBOUND_VALUE.test(entry.blanked))
+		.filter((entry) => bareFetchUses(entry.file, entry.code) > 0)
 		.map((entry) => entry.file);
 
 	test('the scan actually sees the tree (anti-vacuity)', () => {
@@ -286,6 +325,50 @@ describe('outbound SSRF: one guard', () => {
 		).toEqual([]);
 	});
 
+	test('the socket census counts a USE of `fetch`, whatever stands in front of it (RDA-1541)', () => {
+		const uses = (source: string) => bareFetchUses('src/core/planted.ts', stripComments(source));
+		for (const [source, count] of [
+			['await fetch(u);', 1],
+			['void fetch(u);', 1],
+			['fetch(u).catch(() => {});', 1],
+			['await Promise.race([fetch(u), t]);', 1],
+			['await Promise.all([\n\tfetch(u),\n\tfetch(v),\n]);', 2],
+			['const r = a ? fetch(u) : b;', 1],
+			['ok && fetch(u);', 1],
+			['x || fetch(u);', 1],
+			['const go = () => {\n\treturn (\n\t\tfetch(u)\n\t);\n};', 1],
+			['fetch?.(u);', 1],
+			['(fetch as Dial)(u);', 1],
+			['const dial = deps.fetch ?? fetch;', 1],
+			['run({ fetchImpl: fetch });', 1],
+			['run({ fetch });', 1],
+			['run({ [fetch.name]: 1 });', 1],
+			['function get(impl: typeof fetch = fetch) {}', 1],
+			['const { dial = fetch } = deps;', 1],
+			['class C { dial = fetch; }', 1],
+			['fetch.preconnect(u);', 1],
+			['fetch.call(null, u);', 1],
+			['const text = `${await fetch(u)}`;', 1],
+			// a name the module binds itself: its CALL still counts (over-read, stated)
+			['const { fetch } = deps;\nawait fetch(u);', 1],
+		] as const)
+			expect(uses(source), source).toBe(count);
+		for (const clean of [
+			'Bun.serve({ fetch(request) { return x; } });',
+			'Bun.serve({\n\tport: 1,\n\tasync fetch(request, server) { return x; },\n});',
+			'class S { fetch(u: string) {} }',
+			'class S { #fetch(u: string) {} go() { return this.#fetch(u); } }',
+			'await deps.fetch(u);',
+			"const key = { fetch: 1, 'fetch': 2 };",
+			"if (typeof fetch === 'function') go();",
+			'let impl: typeof fetch;',
+			'interface Deps { fetch?: (u: string) => void; fetchImpl?: typeof fetch }',
+			'function run(fetch: Dial) {}',
+			"const why = 'could not fetch(u)'; // await fetch(u)",
+		])
+			expect(uses(clean), clean).toBe(0);
+	});
+
 	test('the burn-down list may only SHRINK', () => {
 		// An exemption for a file that no longer opens a socket is a hole nobody
 		// is looking at any more — and hides that the debt was actually paid.
@@ -314,7 +397,7 @@ describe('outbound SSRF: one guard', () => {
 			expect(code, `${door} no longer routes through fetchGuardedText`).toContain(
 				'fetchGuardedText(',
 			);
-			expect(code, `${door} opened a raw socket again`).not.toMatch(OUTBOUND_CALL);
+			expect(bareFetchUses(door, code), `${door} opened a raw socket again`).toBe(0);
 		}
 	});
 
@@ -334,7 +417,7 @@ describe('outbound SSRF: one guard', () => {
 // ---------------------------------------------------------------------------
 // EVERY TRANSPORT, NOT ONLY `fetch` (RCY-387, 2026-12-11).
 //
-// The socket census above reads `fetch` spellings. A socket opened any other way — a
+// The socket census above reads uses of the bare `fetch`. A socket opened any other way — a
 // node built-in client, `Bun.connect`, `Bun.udpSocket`, `new WebSocket`, a client
 // package, or a `curl`/`wget` child the engine runs — passed it green, while
 // engineering/OUTBOUND_SPEC.md told reviewers this file holds the line. This census
@@ -354,7 +437,7 @@ describe('outbound SSRF: one guard', () => {
 //     `import()` is a PROMISE, so a member read off it is a Promise method: `.then`'s
 //     callback parameter is the module (a name → a namespace, a destructuring → its keys),
 //     any other method — or a callback handed on as a value — is the whole module.
-//   - `Bun.connect` / `Bun.udpSocket` (`.x`, `?.x`, `['x']`, destructured from `Bun`),
+//   - Bun's outbound clients (`BUN_DIALLERS`: `Bun.connect`, `Bun.udpSocket` …) (`.x`, `?.x`, `['x']`, destructured from `Bun`),
 //     the same through `globalThis`/`global`/`self`/`window` or a plain alias
 //     (`const B = Bun`), the same names imported from `bun`; and the Bun global handed on
 //     whole or read by a key the scanner cannot read (kind `Bun`). `typeof Bun`, a
@@ -399,7 +482,10 @@ const NODE_DIALLERS: Readonly<Record<string, readonly string[]>> = {
  * client `SQL` / default `sql` (review-diff #4): a Postgres/MySQL wire connection to any
  * host:port reaches loopback and RFC1918 like any socket. T1 (`sql_confinement_tripwire`)
  * reads only the spelling `new SQL(`; here every form is counted, and each sanctioned
- * pool owner is a TRANSPORT_EXEMPT row.
+ * pool owner is a TRANSPORT_EXEMPT row. `postgres` IS `sql` under a second name,
+ * `FetchSession` a `fetch` with its own pool, `WebView` a browser that navigates to a URL
+ * (RDA-1761). The list is not trusted to be complete: every name the running Bun exports is
+ * here or in `BUN_NOT_DIALLERS`, or a test below is red.
  */
 const BUN_DIALLERS: readonly string[] = [
 	'connect',
@@ -411,7 +497,39 @@ const BUN_DIALLERS: readonly string[] = [
 	'redis',
 	'SQL',
 	'sql',
+	'postgres',
+	'FetchSession',
+	'WebView',
 ];
+
+/**
+ * Every OTHER name the pinned Bun exports, read and judged to open no connection of its own
+ * to an address the caller names. Four need their reason: `serve` / `listen` are INBOUND;
+ * `spawn` / `spawnSync` / `$` / `Terminal` / `openInEditor` run a program (the curl/wget child
+ * census reads those); `file` / `write` reach the object store only through an `s3://` PATH
+ * (stated blind); `dns` asks the resolver for a name and connects to nothing it answers.
+ */
+const BUN_NOT_DIALLERS: ReadonlySet<string> = new Set(
+	`$ Archive ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FFI FileSystemRouter Glob Image
+	JSON5 JSONC JSONL MD4 MD5 ModuleGraph SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 TOML Terminal
+	Transpiler XML YAML allocUnsafe argv build color concatArrayBuffers cron cwd deepEquals deepMatch
+	deflateSync dns embeddedFiles enableANSIColors env escapeHTML file fileURLToPath gc
+	generateHeapSnapshot gunzipSync gzipSync hash indexOfLine inflateSync inspect isMainThread
+	isStandaloneExecutable jest listen main markdown mmap nanoseconds openInEditor origin password
+	pathToFileURL peek plugin randomUUIDv5 randomUUIDv7 readableStreamToArray
+	readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData
+	readableStreamToJSON readableStreamToText registerMacro resolve resolveSync revision secrets
+	semver serve sha shrink sleep sleepSync sliceAnsi spawn spawnSync stderr stdin stdout stringWidth
+	stripANSI unsafe version version_with_sha which wrapAnsi write zstdCompress zstdCompressSync
+	zstdDecompress zstdDecompressSync`.split(/\s+/),
+);
+
+/** The names of `exported` that no list judges — a client a Bun bump added, unseen by the census. */
+function unjudgedBunExports(exported: readonly string[]): string[] {
+	return exported.filter(
+		(name) => name !== 'default' && !BUN_DIALLERS.includes(name) && !BUN_NOT_DIALLERS.has(name),
+	);
+}
 
 /** Client packages: ANY runtime import is a site (none is a dependency today). */
 const CLIENT_PACKAGES: ReadonlySet<string> = new Set([
@@ -1259,6 +1377,28 @@ const PLANTED_TRANSPORTS: readonly { name: string; source: string; kind: string 
 		kind: 'Bun.sql',
 	},
 	{ name: 'Bun.sql', source: 'await Bun.sql`SELECT 1`;', kind: 'Bun.sql' },
+	// Three clients the hand-written list missed (RDA-1761).
+	{
+		name: "postgres from 'bun' (sql's second name)",
+		source: "import { postgres } from 'bun';\nawait postgres`SELECT 1`;",
+		kind: 'Bun.postgres',
+	},
+	{ name: 'Bun.postgres', source: 'await Bun.postgres`SELECT 1`;', kind: 'Bun.postgres' },
+	{
+		name: 'new Bun.FetchSession',
+		source: 'const s = new Bun.FetchSession();\nawait s.fetch(u);',
+		kind: 'Bun.FetchSession',
+	},
+	{
+		name: "FetchSession from 'bun'",
+		source: "import { FetchSession } from 'bun';\nawait new FetchSession().fetch(u);",
+		kind: 'Bun.FetchSession',
+	},
+	{
+		name: 'new Bun.WebView',
+		source: 'const v = new Bun.WebView();\nawait v.navigate(u);',
+		kind: 'Bun.WebView',
+	},
 	{
 		name: "S3Client from 'bun'",
 		source: "import { S3Client } from 'bun';\nnew S3Client({ endpoint: options.url });",
@@ -1371,7 +1511,7 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 	test('a counted row counts exactly; every Bun.SQL row is counted and they are T1’s pool owners (review-diff 2 #8/#11)', () => {
 		const miscounted: string[] = [];
 		for (const row of TRANSPORT_EXEMPT) {
-			if (row.kind.startsWith('Bun.SQL') || row.kind.startsWith('Bun.sql')) {
+			if (/^Bun\.(SQL|sql|postgres)$/.test(row.kind)) {
 				expect(row.sites, `${row.file}: a Bun.SQL row carries its site count`).toBeGreaterThan(0);
 			}
 			if (row.sites === undefined) continue;
@@ -1469,6 +1609,23 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		expect(found.has(transportKey(GUARD, 'node:net'))).toBe(false);
 	});
 
+	test('every name the running Bun exports is judged: a dialler, or not one (RDA-1761)', () => {
+		const exported = [
+			...new Set([...Object.keys(require('bun')), ...Object.getOwnPropertyNames(Bun)]),
+		];
+		expect(exported.length).toBeGreaterThan(80);
+		expect(
+			unjudgedBunExports(exported),
+			'This Bun exports a name no list knows. If it can open a connection to an address its ' +
+				'caller names, add it to BUN_DIALLERS with a planted control; else to BUN_NOT_DIALLERS.',
+		).toEqual([]);
+		expect(BUN_DIALLERS.length).toBeGreaterThan(10);
+		expect(BUN_DIALLERS.filter((name) => BUN_NOT_DIALLERS.has(name))).toEqual([]);
+		expect(BUN_DIALLERS.filter((name) => !exported.includes(name))).toEqual([]);
+		// control: a client added by a later Bun is named
+		expect(unjudgedBunExports(['fetch', 'serve', 'QuicClient'])).toEqual(['QuicClient']);
+	});
+
 	for (const planted of PLANTED_TRANSPORTS) {
 		test(`planted: ${planted.name} → ${planted.kind}`, () => {
 			const result = transportCensus(new Map([['src/core/planted.ts', planted.source]]));
@@ -1485,12 +1642,10 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 
 	test('the fetch census alone is blind to every planted transport (why this census exists)', () => {
 		for (const planted of PLANTED_TRANSPORTS) {
-			const code = stripComments(planted.source);
-			const blanked = stripComments(planted.source, { blankStrings: true, blankRegexBodies: true });
 			expect(
-				OUTBOUND_CALL.test(code) || OUTBOUND_VALUE.test(blanked),
-				`${planted.name}: the fetch patterns see it — the control no longer proves anything`,
-			).toBe(false);
+				bareFetchUses('src/core/planted.ts', stripComments(planted.source)),
+				`${planted.name}: the fetch census sees it — the control no longer proves anything`,
+			).toBe(0);
 		}
 	});
 });
