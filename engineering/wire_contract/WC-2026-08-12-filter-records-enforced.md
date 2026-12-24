@@ -232,3 +232,13 @@ passes a target unasked only for an UNRESTRICTED principal. A global admin bound
 record list is judged on the record key like everyone; the section key stays open to an admin.
 Before, every global admin passed, list or not. Gate: `admin_allow_list_doors_native`
 (`textLinkVerdictOf`).
+
+## Addendum 2026-12-24 — root's datalist does not depend on a profile
+
+PHP read `get_datalist()` from the grant table for every user, root included. Root is
+governed by no profile, and since its hierarchy set-ups no longer grant one
+(WC-2026-11-10-hierarchy-rebuild-ownership) its table is empty on a new installation:
+the field came with `datalist: []` and no row. **Shape after:** for root, the sections of
+the area walk without the denied areas (`src/core/ontology/area_walk.ts`), at the level the
+permission rule gives root; a consultation-only section stays out. Every other user:
+unchanged. Gate: `test/unit/filter_records_native.test.ts`.

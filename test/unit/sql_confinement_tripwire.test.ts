@@ -1222,7 +1222,6 @@ const DD_ONTOLOGY_DIRECT_READ_RATCHET = new Set<string>([
 	// environment.ts: its model='label' dd_ontology rebuild died with the
 	// labels-to-repo-catalog migration (WC-033) — entry retired 2026-07-16.
 	'src/core/api/handlers/login_context.ts',
-	'src/core/api/handlers/menu.ts',
 	// ontology_delete.ts re-homed into src/core/ontology/ (WS-C S2-22) — that
 	// directory IS the exempt canonical home, so its ratchet entry is retired.
 	// relation_index.ts: its private relation_list lookup now goes through

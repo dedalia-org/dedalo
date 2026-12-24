@@ -16,7 +16,7 @@ export function startDataCachePrewarm(): void {
 		try {
 			const startedAt = performance.now();
 			// lazy:cold boot-only pre-warm loads menu area walk once
-			const { collectAreaRows } = await import('../../api/handlers/menu.ts');
+			const { collectAreaRows } = await import('../../ontology/area_walk.ts');
 			// lazy:cold boot-only pre-warm loads active TLDs once
 			const { getActiveTlds } = await import('../../db/dd_ontology.ts');
 			await Promise.all([collectAreaRows(), getActiveTlds()]);

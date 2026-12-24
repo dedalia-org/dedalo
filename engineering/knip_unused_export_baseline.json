@@ -76,7 +76,7 @@
 		"src/core/api/handlers/dd_mcp_api.ts": 7,
 		"src/core/api/handlers/dd_rag_api.ts": 3,
 		"src/core/api/handlers/dd_utils_api.ts": 4,
-		"src/core/api/handlers/menu.ts": 3,
+		"src/core/api/handlers/menu.ts": 2,
 		"src/core/api/handlers/relation_targets.ts": 1,
 		"src/core/api/handlers/section_terms.ts": 1,
 		"src/core/api/handlers/section_terms_access.ts": 1,
@@ -453,6 +453,7 @@
 		"src/core/model_store/model_manifest.ts": 3,
 		"src/core/model_store/model_store.ts": 10,
 		"src/core/ontology/alias.ts": 1,
+		"src/core/ontology/area_walk.ts": 1,
 		"src/core/ontology/cache_invalidation.ts": 4,
 		"src/core/ontology/cache_origins.ts": 7,
 		"src/core/ontology/data_io.ts": 8,
@@ -906,7 +907,7 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 902,
+		"files": 903,
 		"total": 3865
 	},
 	"fingerprints": {
@@ -1343,11 +1344,7 @@
 			"exports:repairSessionDataLang",
 			"exports:resolveSqlForDisplay"
 		],
-		"src/core/api/handlers/menu.ts": [
-			"exports:clearAreaWalkCache",
-			"exports:reattachOrphans",
-			"types:MenuTreeItem"
-		],
+		"src/core/api/handlers/menu.ts": ["exports:reattachOrphans", "types:MenuTreeItem"],
 		"src/core/api/handlers/relation_targets.ts": ["types:RelationTargetEntry"],
 		"src/core/api/handlers/section_terms.ts": ["exports:MAX_TERM_LOCATORS"],
 		"src/core/api/handlers/section_terms_access.ts": ["exports:SECTION_TERMS_DOOR"],
@@ -3502,6 +3499,7 @@
 			"types:ResolvedStorePath"
 		],
 		"src/core/ontology/alias.ts": ["exports:clearAliasCaches"],
+		"src/core/ontology/area_walk.ts": ["exports:clearAreaWalkCache"],
 		"src/core/ontology/cache_invalidation.ts": [
 			"exports:MAX_MEMO_KEY_CHARS",
 			"exports:isOntologyCacheClearerRegistered",
@@ -5881,6 +5879,10 @@
 		{
 			"files": ["(freeze: 916 files)"],
 			"reason": "bootstrap at the Q6.3 freeze: knip 6.57.0 production mode over the engine server corpus (src/, tools/*/server/): unused exports + production-unreached modules + escape-tagged exports"
+		},
+		{
+			"files": ["src/core/ontology/area_walk.ts"],
+			"reason": "relocation: the ontology area walk collectAreaRows with its cache moved whole from api/handlers/menu.ts to the new leaf module ontology/area_walk.ts"
 		}
 	]
 }

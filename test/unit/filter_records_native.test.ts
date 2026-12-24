@@ -22,6 +22,7 @@
 // `seed()` so the census can tell a reference from a binding.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { getFilterRecordsDatalist } from '../../src/core/api/handlers/filter_records_datalist.ts';
 import { filterRecordsEmitHook } from '../../src/core/components/component_filter_records/emit.ts';
 import type { EmitHookContext } from '../../src/core/components/emit_hooks.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -33,7 +34,7 @@ import {
 	clearUserFilterRecordsCache,
 	getUserFilterRecords,
 } from '../../src/core/security/filter_records.ts';
-import type { Principal } from '../../src/core/security/permissions.ts';
+import { type Principal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
@@ -220,6 +221,16 @@ describe('component_filter_records — the edit datalist', () => {
 		const item = { tipo: FILTER_RECORDS } as unknown as DataItem;
 		await filterRecordsEmitHook.decorateItem?.(item, contextFor('list'));
 		expect('datalist' in item).toBe(false);
+	});
+
+	test('root is offered the sections of the menu, whatever its profile holds', async () => {
+		const offered = await getFilterRecordsDatalist(SUPERUSER_ID, 'lg-eng');
+		const tipos = offered.map((item) => item.tipo);
+		expect(tipos).toContain(USERS_SECTION);
+		expect(tipos).toContain(seed('dd', 234));
+		// a section nobody writes (Time Machine) is no row to fill in
+		expect(tipos).not.toContain(seed('dd', 15));
+		expect(offered.every((item) => item.permissions >= 2)).toBe(true);
 	});
 
 	test('edit / search ALWAYS carry the key — the client render is unguarded', async () => {

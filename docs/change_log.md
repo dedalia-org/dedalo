@@ -3392,6 +3392,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-13-external-outage-keeps-previous-row`.
 
+- **Root can again limit the records of a user on a new installation.**
+
+    In **Users**, the field that names which records of a section a person may see offered root only the sections root's own profile held, and on a new installation that is none. Root is not limited by a profile, so the field now offers root every section of the menu that can be edited.
+
+    Wire contract: `WC-2026-08-12-filter-records-enforced`.
+
 - **Comparing records with thousands of values no longer stalls the server.**
 
     Object identification compared every value of one record with every value of the other. A few records with thousands of dates or numbers could hold the server for many seconds. The work now grows with the number of values, it counts towards the limit of a request, and a run you cancel stops during its last step too, keeping the groups it found.

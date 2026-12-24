@@ -37,7 +37,7 @@
 		"src/core/api/handlers/dd_ts_api.ts": 5,
 		"src/core/api/handlers/dd_utils_api.ts": 35,
 		"src/core/api/handlers/media_action_context.ts": 8,
-		"src/core/api/handlers/menu.ts": 5,
+		"src/core/api/handlers/menu.ts": 4,
 		"src/core/api/handlers/section_terms_access.ts": 1,
 		"src/core/area/read.ts": 10,
 		"src/core/area_maintenance/user_stats.ts": 7,
@@ -258,7 +258,7 @@
 	},
 	"summary": {
 		"files": 253,
-		"total": 1321
+		"total": 1320
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -476,7 +476,6 @@
 		"src/core/api/handlers/menu.ts": [
 			"31252292ebff",
 			"3cc0603ed5ef",
-			"705e1bd0cc78",
 			"deaf6c0b7d4b",
 			"e9c7eefadb60"
 		],

@@ -5,10 +5,10 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1546,
-		"functions": 30464,
+		"files": 1547,
+		"functions": 30467,
 		"functionsOverCap": 1225,
-		"filesOverCap": 403,
+		"filesOverCap": 404,
 		"functionsOverLength": 192,
 		"filesOverLength": 106,
 		"complexityExcess": 6990,
@@ -620,6 +620,15 @@
 			"complexityExcess": 6990,
 			"lengthExcess": 13009,
 			"reason": "wave 1 of the G4/G5 fixes splits long functions into named steps (commitLots, session boot, update plan): more functions, none over its frozen size"
+		},
+		{
+			"generated": "2026-12-24",
+			"functionsOverCap": 1225,
+			"filesOverCap": 404,
+			"functionsOverLength": 192,
+			"complexityExcess": 6990,
+			"lengthExcess": 13009,
+			"reason": "the ontology area walk collectAreaRows with its cache moved whole from api/handlers/menu.ts to the new leaf module ontology/area_walk.ts"
 		}
 	],
 	"files": {
@@ -795,6 +804,7 @@
 		"src/core/media/tools/timecode.ts": 9,
 		"src/core/media/tools/versions.ts": 12,
 		"src/core/model_store/model_store.ts": 10,
+		"src/core/ontology/area_walk.ts": 8,
 		"src/core/ontology/data_io.ts": 11,
 		"src/core/ontology/data_io_import.ts": 13,
 		"src/core/ontology/hierarchy_provision.ts": 18,
