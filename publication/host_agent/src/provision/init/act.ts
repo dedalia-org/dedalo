@@ -250,6 +250,12 @@ export const BACKUP_DIR_NAME = 'backup';
  */
 export const RERUN_PATH_PATTERN = /^\/[A-Za-z0-9._/-]+$/;
 
+/**
+ * Records the command that takes a change back, AT the change (printed newest first when the run does
+ * not finish): a step that then fails has already said what it left behind (RDA-1698).
+ */
+type RecordUndo = (line: string) => void;
+
 /** A refusal (exit 3) or a failure (exit 4), with its one line and the journal detail. */
 class StepError extends Error {
   readonly refused: boolean;
@@ -406,7 +412,7 @@ function restartForGroup(ctx: ActContext, action: Extract<InitAction, { kind: 'e
  * member is never removed, and no other account or group is touched (the exec doors admit only
  * `<account>_pubagent` and only that account into it).
  */
-function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>): StepDone {
+function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>, undo: RecordUndo): StepDone {
   const { group, user } = action;
   if (action.installAccounts.includes(user)) {
     throw new StepError(`${user} is one of the accounts of this install (${action.installAccounts.join(', ')}): init never puts it in the group that may reach the agent, and nothing was changed`, {
@@ -440,9 +446,15 @@ function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'e
       detail: { group, user },
     });
   }
-  if (created) mustSucceed(ctx.exec.engineGroupCreate(group), `groupadd ${group}`, { group });
+  if (created) {
+    mustSucceed(ctx.exec.engineGroupCreate(group), `groupadd ${group}`, { group });
+    undo(`groupdel ${group}`);
+  }
   const joined = joins;
-  if (joined) mustSucceed(ctx.exec.engineGroupJoin(group, user, action.installAccounts), `usermod -aG ${group} ${user}`, { group, user });
+  if (joined) {
+    mustSucceed(ctx.exec.engineGroupJoin(group, user, action.installAccounts), `usermod -aG ${group} ${user}`, { group, user });
+    undo(`gpasswd -d ${user} ${group}`);
+  }
   const after = created || joined ? holdersNow(ctx, group) : before;
   if (after === null || after.holders.length !== 1 || after.holders[0] !== user) {
     throw new StepError(`'${group}' does not hold ${user} alone after the change (getent group ${group})`, { detail: { group, user } });
@@ -462,7 +474,7 @@ function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'e
 /** The one item that gives a directory init did not create to root (decision B): its target metadata is fixed. */
 export const HOME_ROOT_ITEM = 'home.root';
 
-function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kind: 'path_meta' }>): StepDone {
+function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kind: 'path_meta' }>, undo: RecordUndo): StepDone {
   if (item.id === HOME_ROOT_ITEM) {
     const { uid, gid } = rootIds(ctx);
     if (action.uid !== uid || action.gid !== gid || action.mode !== HOME_ROOT_MODE || ctx.layout.site?.home !== action.path) {
@@ -492,6 +504,7 @@ function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kin
     return { outcome: 'noop', detail: { path: action.path, previous } };
   }
   ctx.io.chown(action.path, action.uid, action.gid, pin);
+  undo(`chown ${previous.uid}:${previous.gid} '${action.path}' && chmod ${octal(previous.mode)} '${action.path}'`);
   ctx.io.chmod(action.path, action.mode, pin);
   return { outcome: 'done', detail: { path: action.path, uid: action.uid, gid: action.gid, mode: action.mode, previous } };
 }
@@ -546,7 +559,7 @@ export function readSebool(exec: ProvisionExec, name: string): boolean | null {
   return match[2] === 'on';
 }
 
-function seboolStep(ctx: ActContext, action: Extract<InitAction, { kind: 'sebool' }>): StepDone {
+function seboolStep(ctx: ActContext, action: Extract<InitAction, { kind: 'sebool' }>, undo: RecordUndo): StepDone {
   if ((SELINUX_READ_ONLY_BOOLEANS as readonly string[]).includes(action.name)) {
     throw new StepError(`'${action.name}' is read, never written`, { refused: true });
   }
@@ -559,6 +572,7 @@ function seboolStep(ctx: ActContext, action: Extract<InitAction, { kind: 'sebool
       detail: { name: action.name, exit: result.code, previous: current },
     });
   }
+  undo(`setsebool -P ${action.name} ${current ? 'on' : 'off'}`);
   if (readSebool(ctx.exec, action.name) !== action.value) throw new StepError(`${action.name} does not read back as set`);
   return { outcome: 'done', detail: { name: action.name, value: action.value, previous: current } };
 }
@@ -838,7 +852,7 @@ function provisionRefusal(result: { readonly code: number; readonly stderr: stri
  *   - a refusal by MariaDB is reported by its error number alone (the client's own text may
  *     repeat the statement it was running).
  */
-function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'mariadb_account' }>): StepDone {
+function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'mariadb_account' }>, undo: RecordUndo): StepDone {
   const { plan, password } = settledAccount(ctx, action);
   const detail = accountNames(plan);
   const kept = plan.account === 'keep';
@@ -852,14 +866,27 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   const before = databasesNow(ctx, plan.socket);
   const result = ctx.exec.mariadbAdminProvision(plan);
   if (result.code !== 0 && mariadbNotReached(result.stderr)) throw notRunning(ctx, plan, result.stderr, detail);
+  const answers = accountAnswers(ctx, plan, password);
+  if (result.code !== 0 || !answers) for (const line of partialAccountUndo(ctx, plan, before, answers)) undo(line);
   if (result.code !== 0) {
     // The sentence is journaled: the next run reads what MariaDB answered from it (run.ts lastAccountRefusal) and offers the by-hand way first.
     throw new StepError(`init could not create the databases and the account ${plan.user} in MariaDB: ${provisionRefusal(result)}. The API configuration was not written. Run init again: it offers to go on by hand`, { detail: { ...detail, exit: result.code } });
   }
-  if (!accountAnswers(ctx, plan, password)) {
+  if (!answers) {
     throw new StepError(`MariaDB took the statements but does not let ${plan.user} in with the password init ${kept ? 'was given' : 'gave it'}; the API configuration was not written. Run init again`, { detail });
   }
-  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before), undo: accountUndo(plan, before) };
+  for (const line of accountUndo(plan, before)) undo(line);
+  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before) };
+}
+
+/**
+ * accountUndo of a step that STOPPED part-way (MariaDB ran some of the statements): only a database
+ * absent before and there now, and the account only when it lets the generated password in — CREATE
+ * USER IF NOT EXISTS leaves an account somebody else created in between, with ITS password.
+ */
+function partialAccountUndo(ctx: ActContext, plan: AdminProvisionRequest, before: readonly string[] | null, answers: boolean): string[] {
+  const now = databasesNow(ctx, plan.socket) ?? [];
+  return accountUndo({ ...plan, databases: plan.databases.filter(name => now.includes(name)), account: answers ? plan.account : 'keep' }, before);
 }
 
 /**
@@ -1211,6 +1238,7 @@ function undoneBy(state: RunState, done: StepDone, undo: string): StepDone {
 }
 
 function step(ctx: ActContext, item: Item, action: InitAction, state: RunState): StepDone {
+  const undo: RecordUndo = line => state.undo.push(line);
   switch (action.kind) {
     case 'group_add':
       return undoneBy(state, createAccount(ctx, 'group', action.name, () => ctx.exec.groupAdd(action.name)), `groupdel ${action.name}`);
@@ -1219,21 +1247,12 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       return undoneBy(state, createAccount(ctx, 'user', action.name, () => ctx.exec.userAddOwnGroup(action.name, nologinShell(ctx))), `userdel ${action.name}`);
     case 'user_add_in':
       return undoneBy(state, createAccount(ctx, 'user', action.name, () => ctx.exec.userAddInGroup(action.name, action.group, nologinShell(ctx))), `userdel ${action.name}`);
-    case 'path_meta': {
-      const done = pathMeta(ctx, item, action);
-      if (done.outcome === 'done') {
-        const previous = done.detail?.previous as { uid: number; gid: number; mode: number };
-        state.undo.push(`chown ${previous.uid}:${previous.gid} '${action.path}' && chmod ${octal(previous.mode)} '${action.path}'`);
-      }
-      return done;
-    }
+    case 'path_meta':
+      return pathMeta(ctx, item, action, undo);
     case 'mkdir':
       return mkdirStep(ctx, action);
-    case 'sebool': {
-      const done = seboolStep(ctx, action);
-      if (done.outcome === 'done') state.undo.push(`setsebool -P ${action.name} ${(done.detail?.previous as boolean) ? 'on' : 'off'}`);
-      return done;
-    }
+    case 'sebool':
+      return seboolStep(ctx, action, undo);
     case 'fcontext_relocate':
       return fcontextRelocate(ctx, action);
     case 'bun_install':
@@ -1267,15 +1286,10 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       if (action.settles !== undefined) commitTree(action.settles, ctx.tree.reader, ctx.io);
       return done;
     }
-    case 'engine_group': {
-      const done = engineGroupStep(ctx, action);
-      // Pushed oldest first (printed reversed): the member leaves before the group goes.
-      if (done.detail?.created === true) state.undo.push(`groupdel ${action.group}`);
-      if (done.detail?.joined === true) state.undo.push(`gpasswd -d ${action.user} ${action.group}`);
-      return done;
-    }
+    case 'engine_group':
+      return engineGroupStep(ctx, action, undo);
     case 'mariadb_account':
-      return withUndo(state, mariadbAccount(ctx, action));
+      return mariadbAccount(ctx, action, undo);
     case 'v2_env':
     case 'v1_config':
       return withUndo(state, apiConfig(ctx, action));

@@ -371,10 +371,15 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     expect(failed.outcomes.map(o => o.status)).toEqual(['failed', 'not_reached']);
     expect(failed.outcomes[0]?.detail).toContain(`usermod -aG ${GROUP} ded_museo exited 1`);
     expect(socketCalls(usermod)).not.toContain('restart dedalo-ts');
+    // RDA-1698: what each stopped run left behind, newest first — the member leaves before the group goes
+    expect(failed.undoIfAbandoned).toEqual([`groupdel ${GROUP}`]);
+    const both = [`gpasswd -d ded_museo ${GROUP}`, `groupdel ${GROUP}`];
 
     const restart = museum();
     restart.host.failOn = 'restart dedalo-ts';
-    expect(executeItems([groupItem()], restart.ctx).outcomes[0]?.detail).toContain('systemctl restart dedalo-ts exited 1');
+    const unrestarted = executeItems([groupItem()], restart.ctx);
+    expect(unrestarted.outcomes[0]?.detail).toContain('systemctl restart dedalo-ts exited 1');
+    expect(unrestarted.undoIfAbandoned).toEqual(both);
 
     const dead = museum();
     dead.host.restartFails.add('dedalo-ts');
@@ -386,6 +391,7 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     const report = executeItems([groupItem()], deaf.ctx);
     expect(report.exit).toBe(4);
     expect(report.outcomes[0]?.detail).toContain(`dedalo-ts was restarted and still runs without the group '${GROUP}'`);
+    expect(report.undoIfAbandoned).toEqual(both);
   });
 
   test('the restart is judged once the new process has taken its account: the first instants (forked, still root, no groups) are not a failure', () => {
@@ -518,6 +524,19 @@ describe('home.root and directories (§5.2)', () => {
     const w = homeWorld();
     w.behave.apply = 4;
     const report = executeItems([homeRoot(), item({ kind: 'provision_apply', instance: 'test' })], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(w.host.lstat(HOME)?.uid).toBe(0);
+    expect(report.undoIfAbandoned).toEqual([`chown 1001:1001 '${HOME}' && chmod 0700 '${HOME}'`]);
+  });
+
+  test('RDA-1698: the owner changed and then the mode refused: the restoring command is listed', () => {
+    const w = homeWorld();
+    const chmod = w.host.chmod.bind(w.host);
+    w.host.chmod = (path, ...rest) => {
+      if (path === HOME) throw new Error('EROFS: read-only file system, chmod');
+      chmod(path, ...rest);
+    };
+    const report = executeItems([homeRoot()], w.ctx);
     expect(report.exit).toBe(4);
     expect(w.host.lstat(HOME)?.uid).toBe(0);
     expect(report.undoIfAbandoned).toEqual([`chown 1001:1001 '${HOME}' && chmod 0700 '${HOME}'`]);
@@ -1026,6 +1045,40 @@ describe('the MariaDB account step (api_config.database_account): only what the 
       expect(w.host.adminProvisionCalls).toEqual([]);
       expect(w.host.mariadbModel?.databases.size).toBe(0);
     }
+  });
+
+  test('RDA-1698: a step that stops part-way lists the DROP of what it created, and never of what somebody else did', () => {
+    const drop = (statement: string) => `mariadb --socket=${SOCKET} -e ${statement}`;
+    const dropped = [drop("'DROP DATABASE `web_db`'"), drop(`"DROP USER 'test_ro'@'localhost'"`)];
+    const cases: [string, (w: World) => void, string[]][] = [
+      ['refused before anything', () => {}, []],
+      ['the database created, then refused', w => w.host.mariadbModel?.databases.add('web_db'), dropped.slice(0, 1)],
+      ['the database and the account created, the GRANT refused', w => {
+        w.host.mariadbModel?.databases.add('web_db');
+        w.host.mariadbModel?.accounts.set('test_ro', { password: GENERATED, grants: new Set() });
+      }, [...dropped].reverse()],
+      ['the account is somebody else\'s, with another password', w => {
+        w.host.mariadbModel?.databases.add('web_db');
+        w.host.mariadbModel?.accounts.set('test_ro', { password: 'somebody-elses-password', grants: new Set() });
+      }, dropped.slice(0, 1)],
+    ];
+    for (const [how, ran, undo] of cases) {
+      const w = world(SETTLED);
+      (w.settled as { exec: typeof w.host.exec }).exec = {
+        ...w.settled.exec,
+        mariadbAdminProvision: () => {
+          ran(w);
+          return { code: 1, stdout: '', stderr: 'ERROR 1044 at line 3' };
+        },
+      };
+      const report = executeItems([step()], w.settled);
+      expect([how, report.exit, report.undoIfAbandoned]).toEqual([how, 4, undo]);
+    }
+    // a database there before the run is never listed
+    const found = world(SETTLED);
+    found.host.mariadbModel?.databases.add('web_db');
+    found.host.adminProvisionRefusal = { code: 1, stdout: '', stderr: 'ERROR 1044 at line 3' };
+    expect(executeItems([step()], found.settled).undoIfAbandoned).toEqual([]);
   });
 
   test('why the door did not do it, by what it may say: no client, no answer in time, MariaDB\'s number — and the next run is told it can go on by hand', () => {
