@@ -816,7 +816,7 @@
                     {
                         "lang": "lg-eng",
                         "name": "action_verify_model",
-                        "value": "Verify model"
+                        "value": "Check the model files"
                     },
                     {
                         "lang": "lg-eus",
@@ -7117,6 +7117,281 @@
                         "lang": "lg-spa",
                         "name": "verify_failed",
                         "value": "No se ha podido verificar el modelo"
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "no_model_for_engine",
+                        "value": "لا توجد نماذج لهذا المحرك في إعدادات الأداة. يضيفها المدير."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "no_model_for_engine",
+                        "value": "Aquest motor no té models a la configuració de l'eina. Els afegeix un administrador."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "no_model_for_engine",
+                        "value": "Für diese Engine sind in der Werkzeugkonfiguration keine Modelle eingetragen. Ein Administrator trägt sie ein."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "no_model_for_engine",
+                        "value": "Αυτή η μηχανή δεν έχει μοντέλα στη ρύθμιση του εργαλείου. Τα προσθέτει ένας διαχειριστής."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "no_model_for_engine",
+                        "value": "This engine has no models in the tool configuration. An administrator adds them."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "no_model_for_engine",
+                        "value": "Motor honek ez du modelorik tresnaren konfigurazioan. Administratzaile batek gehitzen ditu."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "no_model_for_engine",
+                        "value": "Ce moteur n'a aucun modèle dans la configuration de l'outil. Un administrateur les ajoute."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "no_model_for_engine",
+                        "value": "Questo motore non ha modelli nella configurazione dello strumento. Li aggiunge un amministratore."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "no_model_for_engine",
+                        "value": "यो इन्जिनका लागि उपकरणको कन्फिगरेसनमा कुनै मोडेल छैन। प्रशासकले थप्छन्।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "no_model_for_engine",
+                        "value": "Este motor não tem modelos na configuração da ferramenta. Um administrador adiciona-os."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "no_model_for_engine",
+                        "value": "Este motor no tiene modelos en la configuración de la herramienta. Los añade un administrador."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "verify_ok",
+                        "value": "ملفات النموذج صحيحة."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "verify_ok",
+                        "value": "Els fitxers del model són correctes."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "verify_ok",
+                        "value": "Die Modelldateien sind korrekt."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "verify_ok",
+                        "value": "Τα αρχεία του μοντέλου είναι σωστά."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "verify_ok",
+                        "value": "The model files are correct."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "verify_ok",
+                        "value": "Modeloaren fitxategiak zuzenak dira."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "verify_ok",
+                        "value": "Les fichiers du modèle sont corrects."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "verify_ok",
+                        "value": "I file del modello sono corretti."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "verify_ok",
+                        "value": "मोडेलका फाइलहरू सही छन्।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "verify_ok",
+                        "value": "Os ficheiros do modelo estão corretos."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "verify_ok",
+                        "value": "Los archivos del modelo son correctos."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "verify_set_aside",
+                        "value": "بعض ملفات النموذج ليست الملفات الصحيحة وتم عزلها. أصلح النموذج."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "verify_set_aside",
+                        "value": "Alguns fitxers del model no són els correctes i s'han apartat. Repareu el model."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "verify_set_aside",
+                        "value": "Einige Modelldateien sind nicht die richtigen und wurden beiseitegelegt. Reparieren Sie das Modell."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "verify_set_aside",
+                        "value": "Ορισμένα αρχεία του μοντέλου δεν είναι τα σωστά και τέθηκαν στην άκρη. Επιδιορθώστε το μοντέλο."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "verify_set_aside",
+                        "value": "Some model files are not the right ones and were set aside. Repair the model."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "verify_set_aside",
+                        "value": "Modeloaren fitxategi batzuk ez dira zuzenak eta alde batera utzi dira. Konpondu modeloa."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "verify_set_aside",
+                        "value": "Certains fichiers du modèle ne sont pas les bons et ont été mis de côté. Réparez le modèle."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "verify_set_aside",
+                        "value": "Alcuni file del modello non sono quelli giusti e sono stati messi da parte. Riparare il modello."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "verify_set_aside",
+                        "value": "मोडेलका केही फाइलहरू सही होइनन् र अलग राखिएका छन्। मोडेल मर्मत गर्नुहोस्।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "verify_set_aside",
+                        "value": "Alguns ficheiros do modelo não são os corretos e foram postos de parte. Repare o modelo."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "verify_set_aside",
+                        "value": "Algunos archivos del modelo no son los correctos y se han apartado. Repare el modelo."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "verify_unreadable",
+                        "value": "تعذرت قراءة بعض ملفات النموذج وتُركت في مكانها."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "verify_unreadable",
+                        "value": "Alguns fitxers del model no s'han pogut llegir i s'han deixat al seu lloc."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "verify_unreadable",
+                        "value": "Einige Modelldateien konnten nicht gelesen werden und wurden an ihrem Platz belassen."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "verify_unreadable",
+                        "value": "Ορισμένα αρχεία του μοντέλου δεν ήταν δυνατό να διαβαστούν και έμειναν στη θέση τους."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "verify_unreadable",
+                        "value": "Some model files could not be read and were left in place."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "verify_unreadable",
+                        "value": "Modeloaren fitxategi batzuk ezin izan dira irakurri eta beren lekuan utzi dira."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "verify_unreadable",
+                        "value": "Certains fichiers du modèle n'ont pas pu être lus et ont été laissés en place."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "verify_unreadable",
+                        "value": "Alcuni file del modello non sono stati letti e sono rimasti al loro posto."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "verify_unreadable",
+                        "value": "मोडेलका केही फाइलहरू पढ्न सकिएन र तिनै ठाउँमा छोडिएका छन्।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "verify_unreadable",
+                        "value": "Alguns ficheiros do modelo não puderam ser lidos e ficaram no seu lugar."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "verify_unreadable",
+                        "value": "Algunos archivos del modelo no se han podido leer y se han dejado en su sitio."
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "verify_unpinned",
+                        "value": "لا يمكن التحقق من بعض ملفات النموذج: البرنامج لا يعرف بصمتها."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "verify_unpinned",
+                        "value": "Alguns fitxers del model no es poden comprovar: el programa no en coneix l'empremta digital."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "verify_unpinned",
+                        "value": "Einige Modelldateien können nicht geprüft werden: Die Software kennt ihre Prüfsumme nicht."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "verify_unpinned",
+                        "value": "Ορισμένα αρχεία του μοντέλου δεν μπορούν να ελεγχθούν: το πρόγραμμα δεν γνωρίζει το αποτύπωμά τους."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "verify_unpinned",
+                        "value": "Some model files cannot be checked: the software does not know their digest."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "verify_unpinned",
+                        "value": "Modeloaren fitxategi batzuk ezin dira egiaztatu: programak ez du haien laburpena ezagutzen."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "verify_unpinned",
+                        "value": "Certains fichiers du modèle ne peuvent pas être vérifiés : le logiciel ne connaît pas leur empreinte."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "verify_unpinned",
+                        "value": "Alcuni file del modello non si possono verificare: il programma non ne conosce l'impronta."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "verify_unpinned",
+                        "value": "मोडेलका केही फाइलहरू जाँच्न सकिँदैन: सफ्टवेयरलाई तिनको डाइजेस्ट थाहा छैन।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "verify_unpinned",
+                        "value": "Alguns ficheiros do modelo não podem ser verificados: o programa não conhece a sua impressão digital."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "verify_unpinned",
+                        "value": "Algunos archivos del modelo no se pueden comprobar: el programa no conoce su huella digital."
                     },
                     {
                         "lang": "lg-ara",

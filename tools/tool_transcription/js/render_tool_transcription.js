@@ -50,7 +50,7 @@
 	} from './tool_transcription.js'
 	import { seconds_to_tc } from '../transcribers/lib/paragraphs.js'
 	import { action_label, create_status_panel } from './render_transcription_status.js'
-	import { installed_answer, MODEL_STATES, model_state_of, server_answered } from './transcription_report.js'
+	import { installed_answer, MODEL_STATES, model_state_of, models_of_engine, server_answered, verify_outcome } from './transcription_report.js'
 	import Split from '../../../lib/split/dist/split.es.js'
 
 // localStorage key holding the user's last pane ratio. @see activate_split
@@ -1528,6 +1528,12 @@ export const render_automatic_transcription = function (options) {
 	// storage of the nodes to be used for check and change status.
 		const nodes = {}
 
+	// the engine chosen in the settings
+		const selected_engine	= () => transcriber_engine
+			.find(el => el.name===nodes.transcriber_engine_select.value)
+		// only a browser engine uses this server's models, the device and the drafts
+		const is_browser_engine	= () => (selected_engine()?.type || 'browser')==='browser'
+
 	// container
 		const automatic_transcription_container = ui.create_dom_element({
 			element_type	: 'div',
@@ -1857,6 +1863,7 @@ export const render_automatic_transcription = function (options) {
 							id		: engine_id,
 							value	: transcriber_engine_select.value
 						}, 'status')
+						nodes.apply_engine_models?.()
 					})
 
 					data_manager.get_local_db_data(
@@ -1865,6 +1872,8 @@ export const render_automatic_transcription = function (options) {
 					).then(function( quality_saved ){
 						if(quality_saved){
 							transcriber_engine_select.value = quality_saved.value
+							nodes.apply_engine_models?.()
+							refresh_readiness()
 						}
 					})
 
@@ -2107,6 +2116,41 @@ export const render_automatic_transcription = function (options) {
 				let last_sources = null
 				let model_entries = []
 
+				// The model asked for (saved, or picked), kept while the chosen engine
+				// does not list it: going back to that engine finds it again.
+				let wanted_model = null
+
+				/**
+				* APPLY_ENGINE_MODELS
+				* List the models the chosen engine can be given, and no others.
+				*/
+				const apply_engine_models = function() {
+
+					const listed	= models_of_engine( transcriber_quality.value, selected_engine() )
+					const chosen	= listed.find(el => el.name===wanted_model)
+						|| listed.find(el => el.label===transcriber_quality.default)
+						|| listed[0]
+
+					transcriber_engine_quality.replaceChildren()
+					for (const quality of listed) {
+						const option = ui.create_dom_element({
+							element_type	: 'option',
+							value			: quality.name,
+							text_content	: self.get_tool_label(quality.label) || quality.label,
+							parent			: transcriber_engine_quality
+						})
+						// The option's OWN words, kept apart from the state suffix: a
+						// suffix appended to a suffix is how "medium — damaged" became
+						// "medium — damaged — not installed" on the second refresh.
+						option.dataset.base_text = option.text
+					}
+					transcriber_engine_quality.value = chosen ? chosen.name : ''
+
+					nodes.apply_device_limits()
+					apply_installed_models()
+				}
+				nodes.apply_engine_models = apply_engine_models
+
 				/** The suffix a state adds to an option's own label; '' when it runs. */
 				const state_suffix = function( state ) {
 					const info = state ? MODEL_STATES[state] : null
@@ -2130,7 +2174,9 @@ export const render_automatic_transcription = function (options) {
 						model_entries = models
 					}
 
-					for (let i = 0; i < transcriber_engine_quality.options.length; i++) {
+					// The store answers for the models of a browser engine alone.
+					const in_store = is_browser_engine()
+					for (let i = 0; in_store && i < transcriber_engine_quality.options.length; i++) {
 						const option	= transcriber_engine_quality.options[i]
 						const base		= option.dataset.base_text || option.text
 						// The state the SERVER reports; `installed` is the fallback for a
@@ -2157,15 +2203,16 @@ export const render_automatic_transcription = function (options) {
 				/**
 				* UPDATE_MODEL_ACTION_BUTTON
 				* Offer the SELECTED model's own remedy: Download when it is missing,
-				* Repair when it is on disk and broken, nothing when it runs.
+				* Repair when it is on disk and broken, nothing when it runs — and, for a
+				* global administrator, the check of files nobody has checked yet.
 				*
 				* One button, whose key comes from MODEL_STATES — because the state is
 				* what decides which remedy exists, and a Download offered for a damaged
 				* model is a dead end the server refuses.
 				*
-				* The server gates both actions (global admin only), so showing the
-				* button to everyone leaks nothing — a non-admin who clicks it gets the
-				* refusal that tells them who to ask.
+				* The server gates every action (global admin only). Download and Repair are
+				* shown to everyone: a non-admin who clicks gets the refusal that tells them
+				* who to ask. The check is not: that model runs, so there is nothing to ask.
 				*/
 				const update_model_action_button = function() {
 
@@ -2175,13 +2222,16 @@ export const render_automatic_transcription = function (options) {
 
 					// No state yet (or a state we cannot read): fall back to the coarse
 					// `installed` answer, which can still tell missing from usable.
-					const action_key = info
+					const remedy = info
 						? info.action_key
 						: (installed_answer( last_sources, selected )==='no'
 							? 'action_download_model'
 							: null)
+					const action_key = is_browser_engine() ? remedy : null
 
-					const offered = action_key==='action_download_model' || action_key==='action_repair_model'
+					const offered = action_key==='action_verify_model'
+						? page_globals.is_global_admin===true
+						: action_key!==null
 					button_model_action.classList.toggle('hide', !offered)
 					button_model_action.classList.remove('disable')
 					if (offered) {
@@ -2202,31 +2252,11 @@ export const render_automatic_transcription = function (options) {
 					}
 				})
 
-				const quality_value = transcriber_quality.value
-				for (let i = 0; i < quality_value.length; i++) {
-
-					const quality	= quality_value[i]
-					const label		= self.get_tool_label(quality.label) || quality.label
-
-					const option = ui.create_dom_element({
-						element_type	: 'option',
-						value			: quality.name,
-						text_content	: label,
-						parent			: transcriber_engine_quality
-					})
-					// The option's OWN words, kept apart from the state suffix: a
-					// suffix appended to a suffix is how "medium — damaged" became
-					// "medium — damaged — not installed" on the second refresh.
-					option.dataset.base_text = option.text
-
-					if (transcriber_quality.default===quality.label) {
-						option.selected = true
-					}
-				}
 				// local_db
 					const quality_id = 'transcriber_engine_quality'
 
 					transcriber_engine_quality.addEventListener('change', function(){
+						wanted_model = transcriber_engine_quality.value
 						data_manager.set_local_db_data({
 							id		: quality_id,
 							value	: transcriber_engine_quality.value
@@ -2255,17 +2285,18 @@ export const render_automatic_transcription = function (options) {
 					button_model_action.classList.add('disable')
 					run_model_remedy( action_key, transcriber_engine_quality.value )
 				})
+				apply_engine_models()
 
 					data_manager.get_local_db_data(
 						quality_id,
 						'status'
 					).then(async function( quality_saved ){
+						// A SAVED choice may be a model of another engine, one the current
+						// device cannot run, or one that is no longer installed.
 						if(quality_saved && quality_saved.value){
-							transcriber_engine_quality.value = quality_saved.value
+							wanted_model = quality_saved.value
 						}
-						// Re-apply both restrictions: a SAVED choice may be a model the
-						// current device cannot run, or one that is no longer installed.
-						apply_device_limits()
+						apply_engine_models()
 						const sources		= await self.get_model_sources()
 						const sources_data	= response_data(sources)
 						if (sources_data) {
@@ -2309,6 +2340,23 @@ export const render_automatic_transcription = function (options) {
 				class_name		: 'light button_download_speaker_model hide',
 				inner_html		: self.get_tool_label('download_speaker_model') || 'Download speaker model',
 				parent			: speakers_label
+			})
+			// the halves nobody has checked yet, for a global administrator (the server's rule)
+			const button_verify_speaker_model = ui.create_dom_element({
+				element_type	: 'button',
+				class_name		: 'light button_verify_speaker_model hide',
+				text_content	: action_label( self, 'action_verify_model' ),
+				parent			: speakers_label
+			})
+			const unverified_speaker_models = () => speaker_parts( nodes.diarization_info )
+				.filter(part => part.state==='unverified' && part.name)
+				.map(part => part.name)
+			button_verify_speaker_model.addEventListener('click', function(e){
+				e.stopPropagation()
+				button_verify_speaker_model.classList.add('disable')
+				for (const model of unverified_speaker_models()) {
+					run_model_remedy( 'action_verify_model', model )
+				}
 			})
 
 			// The server's answer (get_model_sources → result.diarization) drives
@@ -2373,6 +2421,11 @@ export const render_automatic_transcription = function (options) {
 				// the half that is actually broken.
 				const any_missing = parts.some(part => part.state==='missing')
 				button_download_speaker_model.classList.toggle('hide', !any_missing)
+				button_verify_speaker_model.classList.remove('disable')
+				button_verify_speaker_model.classList.toggle(
+					'hide',
+					page_globals.is_global_admin!==true || unverified_speaker_models().length===0
+				)
 
 				if (!runnable) {
 					detect_speakers_checkbox.checked = false
@@ -2525,10 +2578,6 @@ export const render_automatic_transcription = function (options) {
 				if (!target) break;
 				self.verify_model( target ).then(function(response){
 					if (!response || request_failed(response)) {
-						// The server allows only a global administrator to verify. The
-						// button is offered to everyone on purpose — the refusal is the
-						// only thing that tells a cataloguer who to ask, and hiding it
-						// would leave the one person who CAN verify never told they can.
 						status_panel.report({
 							phase		: 'model',
 							severity	: 'error',
@@ -2537,8 +2586,21 @@ export const render_automatic_transcription = function (options) {
 								|| 'The model could not be verified',
 							detail		: `model: ${target}`
 						})
+					}else{
+						const found		= response_data(response)
+						const outcome	= verify_outcome( found )
+						status_panel.report({
+							phase		: 'model',
+							severity	: outcome.severity,
+							message		: self.get_tool_label(outcome.message_key) || outcome.message,
+							action_key	: outcome.action_key,
+							action		: outcome.action_key ? action_label( self, outcome.action_key ) : '',
+							action_model: target,
+							detail		: [`model: ${target}`, ...outcome.files, found?.note].filter(Boolean).join('\n')
+						})
 					}
-					refresh_readiness()
+					// every place that shows a state, buttons included
+					self.get_model_sources().then(answer => settle_model_state( response_data(answer) ))
 				})
 				break;
 
@@ -2653,7 +2715,7 @@ export const render_automatic_transcription = function (options) {
 	* renders.
 	*
 	* It costs one get_model_sources request, so it is wired ONLY to the events that
-	* can change its answer: the model picker, the device picker, the language
+	* can change its answer: the engine, model and device pickers, the language
 	* picker (the language line, and the interrupted run is per language —
 	* RCY-303), and the completion of a download/repair/verification.
 	*
@@ -2666,6 +2728,27 @@ export const render_automatic_transcription = function (options) {
 			const lines		= []
 			const sources	= await self.get_model_sources()
 			const result	= response_data(sources) || null
+			const language_line = () => ({
+				severity	: 'info',
+				text		: `${self.get_tool_label('readiness_language') || 'Language'}: ${get_lang_label(self.transcription_component.lang)}`,
+				title		: get_current_lang_info(self.transcription_component.lang)
+			})
+
+			// A server engine has its own models: this server's store, the device and
+			// the drafts of a browser run say nothing about it.
+			if (!is_browser_engine()) {
+				if (nodes.transcriber_engine_quality?.options.length===0) {
+					lines.push({
+						severity	: 'error',
+						text		: self.get_tool_label('no_model_for_engine')
+							|| 'This engine has no models in the tool configuration. An administrator adds them.'
+					})
+				}
+				lines.push( language_line() )
+				status_panel.readiness( lines )
+				return
+			}
+
 			// ABSENT IS NOT EMPTY. A server that could not read its catalog omits
 			// `models` entirely; an empty array would be the real answer "nothing is
 			// installed". Absent means only that this server cannot tell — and a
@@ -2738,8 +2821,8 @@ export const render_automatic_transcription = function (options) {
 					// seeded before the manifest existed, so a button on it would
 					// badger every archivist, on every open, about nothing — and
 					// `verify_model` is global-admin-only, so for almost all of them
-					// it could not work anyway. Verification belongs to the
-					// administrator: the ai_models maintenance widget offers it there.
+					// it could not work anyway. An administrator has it in the settings,
+					// beside the model (update_model_action_button).
 					action_key		: state_info.usable ? null : state_info.action_key,
 					// The remedy is for THIS model, not for whatever is selected when
 					// the button is finally pressed.
@@ -2834,11 +2917,7 @@ export const render_automatic_transcription = function (options) {
 			// pressing the button. The codes are the administrator's (and they
 			// could render `| undefined` for any lang with no ISO 639-1 code), so
 			// they moved to the row's title.
-			lines.push({
-				severity	: 'info',
-				text		: `${self.get_tool_label('readiness_language') || 'Language'}: ${get_lang_label(self.transcription_component.lang)}`,
-				title		: get_current_lang_info(self.transcription_component.lang)
-			})
+			lines.push( language_line() )
 
 			/**
 			* THE INTERRUPTED RUN.
@@ -3072,6 +3151,7 @@ export const render_automatic_transcription = function (options) {
 		if (nodes.transcriber_device_select) {
 			nodes.transcriber_device_select.addEventListener('change', refresh_readiness)
 		}
+		nodes.transcriber_engine_select.addEventListener('change', refresh_readiness)
 
 	// get and check the server status
 	// it change the button and display the status into the nodes.

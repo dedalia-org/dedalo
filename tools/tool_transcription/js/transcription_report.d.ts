@@ -79,6 +79,21 @@ export function model_state_of(
 	name: string | null | undefined,
 ): ModelState | (string & {}) | null;
 
+/** The configured models of one engine: same `tier` / `type`, absent = 'browser'. */
+export function models_of_engine<T extends { tier?: string }>(
+	entries: T[] | undefined | null,
+	engine: { type?: string } | undefined | null,
+): T[];
+
+/** What verify_model answered, as the one thing to say and the one thing to do. */
+export function verify_outcome(data: Record<string, unknown> | null | undefined): {
+	severity: ReportSeverity;
+	message_key: string;
+	message: string;
+	action_key: string | null;
+	files: string[];
+};
+
 export const REPORT_PHASES: readonly ReportPhase[];
 export const REPORT_SEVERITIES: readonly ReportSeverity[];
 export function build_report(input: TranscriptionReportInput): TranscriptionReport;

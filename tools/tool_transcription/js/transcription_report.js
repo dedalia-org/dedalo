@@ -137,7 +137,7 @@ export const MODEL_STATES = {
 	unverified : {
 		state_key	: 'state_unverified',
 		usable		: true,
-		// Offered, never demanded: this is the only way to reach the check.
+		// Offered, never demanded: the settings panel gives it to an administrator.
 		action_key	: 'action_verify_model'
 	},
 	incomplete : {
@@ -196,6 +196,66 @@ export const model_state_of = function( models, name ) {
 		? entry.state
 		: null
 }//end model_state_of
+
+
+/**
+* MODELS_OF_ENGINE
+* The configured models one engine can be given. A browser engine runs the models of
+* this server's store; a server engine is sent its own names, which are not in it. An
+* entry or an engine that states no kind is a browser one.
+*
+* @param {Array|undefined} entries - context.config.transcriber_quality.value
+* @param {Object|undefined} engine - an entry of context.config.transcriber_engine.value
+* @returns {Array}
+*/
+export const models_of_engine = function( entries, engine ) {
+
+	const kind = engine?.type || 'browser'
+
+	return (Array.isArray(entries) ? entries : []).filter(el => (el.tier || 'browser')===kind)
+}//end models_of_engine
+
+
+/**
+* VERIFY_OUTCOME
+* What `verify_model` found, as the one thing to say and the one thing to do. The worst
+* wins; `files` names what it is about.
+*
+* @param {Object} data - the action's payload: {state, checked, quarantined, unreadable, unverifiable, note?}
+* @returns {{severity:string, message_key:string, message:string, action_key:string|null, files:Array<string>}}
+*/
+export const verify_outcome = function( data ) {
+
+	const outcome = ( severity, message_key, message, files=[], action_key=null ) =>
+		({ severity, message_key, message, files, action_key })
+	const listed = ( name ) => Array.isArray(data?.[name]) ? data[name] : []
+
+	const quarantined = listed('quarantined')
+	if (quarantined.length>0) {
+		return outcome('error', 'verify_set_aside',
+			'Some model files are not the right ones and were set aside. Repair the model.',
+			quarantined, 'action_repair_model')
+	}
+	const unreadable = listed('unreadable')
+	if (unreadable.length>0) {
+		return outcome('warning', 'verify_unreadable',
+			'Some model files could not be read and were left in place.', unreadable)
+	}
+	const info = MODEL_STATES[data?.state]
+	if (!info) {
+		return outcome('error', 'verify_failed', 'The model could not be verified')
+	}
+	if (info.usable===false) {
+		return outcome('error', info.state_key, data.state, [], info.action_key)
+	}
+	const unverifiable = listed('unverifiable')
+	if (unverifiable.length>0) {
+		return outcome('warning', 'verify_unpinned',
+			'Some model files cannot be checked: the software does not know their digest.', unverifiable)
+	}
+
+	return outcome('success', 'verify_ok', 'The model files are correct.')
+}//end verify_outcome
 
 
 /**

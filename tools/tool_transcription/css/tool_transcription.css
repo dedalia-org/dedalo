@@ -454,7 +454,8 @@
   justify-self: start;
 }
 .wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .quality_label > .button_download_model,
-.wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .speakers_label > .button_download_speaker_model {
+.wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .speakers_label > .button_download_speaker_model,
+.wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .speakers_label > .button_verify_speaker_model {
   margin-top: 0.25rem;
   align-self: start;
 }
@@ -473,7 +474,8 @@
   order: -1;
   cursor: pointer;
 }
-.wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .speakers_label > .button_download_speaker_model {
+.wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .speakers_label > .button_download_speaker_model,
+.wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .speakers_label > .button_verify_speaker_model {
   flex-basis: 100%;
 }
 .wrapper_tool.tool_transcription > .content_data .right_container .block_separator.automatic_transcription_container .configuration_container > .lang_info {
