@@ -61,7 +61,7 @@ import type { InstanceLayout, SiteLayout, Surface } from '../layout';
 import { DESCRIPTION_PATTERN, DOMAIN_PATTERN, EMAIL_PATTERN, REALM_PATTERN, servedSurfaces } from '../layout';
 import { CSP_HEADER_NAME, contentSecurityPolicy } from './csp';
 import type { Artifact, Renderer } from './types';
-import { artifact } from './types';
+import { artifact, HAND_EDIT_LINES } from './types';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The grammars this renderer refuses on its own account
@@ -222,8 +222,7 @@ const SERVE_STATIC = [
 /**
  * The generated header. It names the DECLARATION rather than describing the file, because
  * the only useful thing to tell an operator holding a generated vhost is where the truth
- * lives — and that the stamp on the line above turns an edit here into a refusal rather
- * than a silent overwrite.
+ * lives — and that an edit here is reverted by the next run, by name.
  */
 function header(layout: InstanceLayout, site: SiteLayout, surface: Surface): string[] {
   const lines = [
@@ -232,9 +231,8 @@ function header(layout: InstanceLayout, site: SiteLayout, surface: Surface): str
     `# instance '${layout.instance}', site '${site.slug}', ${surface} surface.`,
     `# Rendered from ${commentValue('the manifest path', layout.manifestPath)}`,
     `# by publication/site_builder/src/provision/render/nginx.ts. Every value below is`,
-    `# derived from that declaration: change the declaration and re-run the provisioner.`,
-    `# An edit here disagrees with the stamp above and is refused as a hand edit, not`,
-    `# silently overwritten — which also means it is never applied.`,
+    `# derived from that declaration.`,
+    ...HAND_EDIT_LINES.map(line => `# ${line}`),
   ];
   if (layout.description) {
     lines.push(`#`, `# ${commentValue('description', layout.description)}`);

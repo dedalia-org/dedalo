@@ -25,6 +25,30 @@ export interface LegacyVhost {
 	readonly hosts: readonly string[];
 	/** The other names it answers for: those are not this instance's to move. */
 	readonly others: readonly string[];
+	/** Of `others`, the Apache wildcards that take a declared name: those must change too. */
+	readonly wildcards: readonly string[];
+}
+
+/**
+ * Does an Apache name with `*` or `?` in it take this host? Apache looks for the first virtual host whose
+ * ServerName or ServerAlias matches, wildcards included. (An exact name beats a wildcard in nginx.)
+ * Walked, not turned into a pattern: the text is a file's.
+ */
+export function apacheWildcardTakes(pattern: string, host: string): boolean {
+	const [first = '', ...rest] = pattern.toLowerCase().split('*');
+	const fits = (piece: string, at: number): boolean =>
+		at + piece.length <= host.length &&
+		[...piece].every((char, index) => char === '?' || char === host[at + index]);
+	const last = rest.pop();
+	if (last === undefined) return first.length === host.length && fits(first, 0);
+	if (!fits(first, 0)) return false;
+	let at = first.length;
+	for (const piece of rest) {
+		while (at <= host.length && !fits(piece, at)) at++;
+		if (at > host.length) return false;
+		at += piece.length;
+	}
+	return host.length - last.length >= at && fits(last, host.length - last.length);
 }
 
 /** Every name a vhost file answers for, lower case, without port. Comments are not configuration. */
@@ -70,11 +94,27 @@ export function legacyVhosts(
 			const text = io.readFile(path);
 			if (text === null || parseStamp(text) !== null) return [];
 			const names = vhostNamesIn(text);
-			const hosts = names.filter((host) => declared.has(host));
-			return hosts.length === 0
-				? []
-				: [{ path, hosts, others: names.filter((host) => !declared.has(host)) }];
+			const taken = (pattern: string): string[] =>
+				layout.webServer === 'apache' && /[*?]/.test(pattern)
+					? [...declared].filter((host) => apacheWildcardTakes(pattern, host))
+					: [];
+			const hosts = [
+				...new Set([...names.filter((host) => declared.has(host)), ...names.flatMap(taken)]),
+			].sort();
+			const others = names.filter((host) => !declared.has(host));
+			const wildcards = others.filter((name) => taken(name).length > 0);
+			return hosts.length === 0 ? [] : [{ path, hosts, others, wildcards }];
 		});
+}
+
+function sharedLine(vhost: LegacyVhost): string {
+	if (vhost.wildcards.length === 0) {
+		return `  ${vhost.path} also serves ${vhost.others.join(', ')}: edit it and remove only ${vhost.hosts.join(', ')}.`;
+	}
+	return (
+		`  ${vhost.path} takes ${vhost.hosts.join(', ')} through ${vhost.wildcards.join(', ')}: edit it, put the exact names ` +
+		`it still serves in place of ${vhost.wildcards.join(', ')}, and keep ${vhost.hosts.join(', ')} out of it.`
+	);
 }
 
 /**
@@ -91,10 +131,7 @@ export function legacyVhostLines(found: readonly LegacyVhost[]): string[] {
 		...found
 			.filter((vhost) => vhost.others.length === 0)
 			.map((vhost) => `  mv ${vhost.path} /root/`),
-		...shared.map(
-			(vhost) =>
-				`  ${vhost.path} also serves ${vhost.others.join(', ')}: edit it and remove only ${vhost.hosts.join(', ')}.`,
-		),
+		...shared.map(sharedLine),
 		'Then run adopt again.',
 	];
 }

@@ -64,6 +64,7 @@ import {
 import type { ModeKey } from '../src/provision/render';
 import { artifact, renderAll } from '../src/provision/render';
 import { SERVICE_TOKEN_KEY } from '../src/provision/render/engine_fragment';
+import { HAND_EDIT_LINES } from '../src/provision/render/types';
 import type { RestoredTree, SiteTree, TreeOwners } from '../src/provision/restored_trees';
 import { foreignInodeProofArgv, restoredOwnershipArgvs, restoredTree } from '../src/provision/restored_trees';
 import { parseManifest } from '../src/provision/schema';
@@ -851,6 +852,21 @@ describe('rendered artifacts', () => {
     expect(action?.reason).toMatch(/REVERTED/);
   });
 
+  test('RDA-1500: an edited virtual host is planned as a revert, and its own header says that, not a refusal', () => {
+    for (const server of ['nginx', 'apache']) {
+      const decl = declare(docWith({ web: { server, group: 'www-data' } }));
+      const { host } = settle(decl);
+      const vhosts = Object.entries(host.entries).filter(([path]) => /\/(nginx|apache2)\/.*dedalo-site-.*\.conf$/.test(path) && host.entries[path]?.type === 'file');
+      expect(vhosts.length).toBeGreaterThan(1);
+      for (const [path, entry] of vhosts) {
+        const edited = withEntries(host, { [path]: { ...entry, content: `${entry.content}\n# somebody's local fix\n` } });
+        expect(fileAt(planFor(decl, edited), path)).toMatchObject({ disposition: 'rewrite', drift: 'hand_edited' });
+        for (const line of HAND_EDIT_LINES) expect(entry.content).toContain(line);
+        expect(entry.content).not.toMatch(/refuse[ds]? (to touch|as a hand edit)/);
+      }
+    }
+  });
+
   test('an artifact stamped for ANOTHER instance is reported as foreign, not as stale', () => {
     const decl = declare();
     const { host } = settle(decl);
@@ -1015,6 +1031,35 @@ describe('the preprod password file', () => {
     expect(fileAt(planFor(decl, back), decl.layout.htpasswd)?.disposition).toBe('rewrite');
   });
 
+  /** RDA-1759: the login that must stop working does, whoever else's password is still awaited. */
+  test('a removed reviewer and a rotated password leave the file while a NEW reviewer has no password yet', () => {
+    const reviewers = (...names: string[]) => {
+      const base = baseDoc();
+      const users = names.map(name => ({ name, password_file: `/etc/creds/${name}` }));
+      return declare(docWith({ serving: { ...base.serving, preprod: { ...base.serving.preprod, enabled: true, auth: { mode: 'htpasswd', users } } } }));
+    };
+    const { host } = settle(reviewers('external_a', 'curator'));
+    expect([...(host.htpasswdUsers ?? [])].sort()).toEqual(['curator', 'external_a']);
+    const names = (action: FileAction | undefined) => (action?.content.source === 'htpasswd' ? action.content.users.map(user => user.name) : null);
+
+    const replaced = reviewers('curator', 'curator_b');
+    const actions = planFor(replaced, host);
+    expect(names(fileAt(actions, replaced.layout.htpasswd))).toEqual(['curator']);
+    expect(fileAt(actions, '/etc/creds/curator_b')?.reason).toContain('that reviewer cannot open the drafts');
+    // Applied, only the awaited file is left to say; and the new reviewer gets in once it is there.
+    const applied = simulate(host, actions, replaced.layout);
+    expect(files(planFor(replaced, applied)).map(action => action.disposition)).toEqual(['awaiting']);
+    const placed = placeOperatorFiles(applied, planFor(replaced, applied));
+    expect(names(fileAt(planFor(replaced, placed), replaced.layout.htpasswd))).toEqual(['curator', 'curator_b']);
+
+    const grown = reviewers('external_a', 'curator', 'curator_b');
+    const rotated = withEntries(host, { '/etc/creds/curator': { ...host.entries['/etc/creds/curator']!, ino: 4242 } });
+    expect(names(fileAt(planFor(grown, rotated), grown.layout.htpasswd))).toEqual(['external_a', 'curator']);
+
+    const nobody = reviewers('curator_b');
+    expect(names(fileAt(planFor(nobody, host), nobody.layout.htpasswd))).toEqual([]);
+  });
+
   test('a rotated daemon credential restarts the daemon, once, and says which', () => {
     const decl = declare();
     const { host } = settle(decl);
@@ -1029,6 +1074,19 @@ describe('the preprod password file', () => {
       expect(fileAt(actions, path)).toBeUndefined();
       expect(planFor(decl, simulate(moved, actions, decl.layout))).toEqual([]);
     }
+  });
+
+  /** RDA-1499: the web server reads a certificate at a reload only, and its path does not change at a renewal. */
+  test('a certificate replaced at the same path reloads the web server, once', () => {
+    const base = baseDoc();
+    const pair = { certificate: '/etc/ssl/zz.crt', key: '/etc/ssl/zz.key' };
+    const decl = declare(docWith({ serving: { ...base.serving, prod: { tls: { mode: 'files', ...pair } } } }));
+    const seen = (print: string) => ({ certificates: { [pair.certificate]: true, [pair.key]: true }, certificateFiles: { [pair.certificate]: print, [pair.key]: 'file:2' } });
+    const first = settle(decl, { ...bareHost(), ...seen('file:1') }).host;
+    const renewed = { ...first, ...seen('file:9') };
+    const actions = planFor(decl, renewed);
+    expect(execSteps(actions)).toEqual(['web_configtest', 'web_reload']);
+    expect(planFor(decl, { ...simulate(renewed, actions, decl.layout), ...seen('file:9') })).toEqual([]);
   });
 
   /** RDA-624: an engine update replaces the daemon's code and changes no file the provisioner writes. */

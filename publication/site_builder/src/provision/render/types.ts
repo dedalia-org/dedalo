@@ -323,3 +323,13 @@ export interface RenderFacts {
    */
   readonly awaitedCertificates?: ReadonlySet<string>;
 }
+
+/**
+ * WHAT HAPPENS TO A HAND EDIT, as every generated virtual host says it: plan.ts plans a rewrite of an edited
+ * artifact (`hand_edited`), so a header that promised a refusal cost an operator the emergency rule they
+ * trusted to it (RDA-1500).
+ */
+export const HAND_EDIT_LINES: readonly string[] = [
+  'An edit here does not last: `provision check` reports it, and the next `provision apply`',
+  'reverts it. Change the declaration and run the provisioner again instead.',
+];

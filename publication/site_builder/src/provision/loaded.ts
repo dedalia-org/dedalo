@@ -80,6 +80,9 @@ export interface CredentialPrints {
 /** The names a credential has among the daemon's holdings. */
 export const CREDENTIAL_HOLDING = 'credential:';
 
+/** The name an operator's certificate or key file has among the web server's holdings. */
+export const CERTIFICATE_HOLDING = 'certificate:';
+
 /** The name the daemon's own code has among its holdings: a file on disk is not a running program, its source included. */
 export const CODE_HOLDING = 'code';
 
@@ -92,6 +95,8 @@ export function desiredReceipt(
   credentials: CredentialPrints,
   /** The daemon's code on the disk (`daemon_code.ts`); undefined = not observed, and nothing is owed for it. */
   daemonCode: string | undefined,
+  /** The operator's own certificate files (`tls.mode: files`): read by the web server at a reload, like its vhosts. */
+  certificates: Holdings = {},
 ): Record<Consumer, Holdings> {
   const unitDir = layout.unitDir;
   const units = artifacts.filter(artifact => dirname(artifact.path) === unitDir);
@@ -105,7 +110,10 @@ export function desiredReceipt(
       ...credentials.daemon,
       ...(daemonCode === undefined ? {} : { [CODE_HOLDING]: daemonCode }),
     },
-    web: holdings(artifacts.filter(artifact => artifact.kind === 'nginx_vhost' || artifact.kind === 'apache_vhost'), artifact => artifact.path),
+    web: {
+      ...holdings(artifacts.filter(artifact => artifact.kind === 'nginx_vhost' || artifact.kind === 'apache_vhost'), artifact => artifact.path),
+      ...certificates,
+    },
     reviewers: credentials.reviewers,
   };
 }

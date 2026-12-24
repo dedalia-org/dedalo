@@ -1748,6 +1748,7 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     // The web server's unit and the orphan census — ONE observer, shared with `remove`.
     ...web,
     certificates: observeCertificates(certificatePaths(layout)),
+    certificateFiles: certificatePrints(certificatePaths(layout)),
     publishedWebspaces: publishedWebspaces(layout, entries[layout.siteTablePath]?.content),
     // EACH TURN HOME, LISTED (S3-HOME): the closed world the daemon holds it to — a stray entry
     // at HOME level or in `.config` is what the plan rebuilds the HOME for. Root reads it; the
@@ -1780,6 +1781,19 @@ export function observeCertificates(paths: readonly string[]): Record<string, bo
     }
   }
   return seen;
+}
+
+/** Which file each of those paths is now (RDA-1499), links followed: a pair replaced in place owes a reload. */
+export function certificatePrints(paths: readonly string[]): Record<string, string> {
+  return Object.fromEntries(
+    paths.flatMap(path => {
+      try {
+        return [[path, fileFingerprint(statSync(path))] as const];
+      } catch {
+        return []; // swallow:probe absent, or not this process's to see: nothing is claimed about it
+      }
+    }),
+  );
 }
 
 function isAbsence(error: unknown): boolean {

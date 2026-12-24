@@ -79,6 +79,7 @@ import {
   type Surface,
   surfacePaths,
 } from '../src/provision/layout';
+import { apacheWildcardTakes } from '../src/provision/legacy_vhosts';
 import { type EntryType, type HostState, observedPaths, type PathObservation, plan } from '../src/provision/plan';
 import { renderAll } from '../src/provision/render';
 import {
@@ -1236,6 +1237,33 @@ describe('an adoption that would leave the museum dark says so before it changes
     expect(run.lines).toContain('does not stay up');
     expect(run.lines).toContain('journalctl -u dedalo-site-builder@example');
     expect(run.lines).not.toContain('example: adopted.');
+  });
+
+  for (const server of ['apache', 'nginx'] as const) {
+    test(`RDA-1617: ${server}: a wildcard name ${server === 'apache' ? 'takes the site from its new vhost, so it refuses the adoption' : 'loses to an exact one, so it refuses nothing'}`, () => {
+      const install = behind(makeInstall(), server);
+      const site = SITES[0]!;
+      const wildcard = `*.${site.domain.split('.').slice(1).join('.')}`;
+      const file = join(vhostDir(install), '000-museum.conf');
+      write(file, server === 'nginx'
+        ? `server {\n  listen 80;\n  server_name zz.invalid ${wildcard};\n}\n`
+        : `<VirtualHost *:80>\n  ServerName zz.invalid\n  ServerAlias ${wildcard}\n</VirtualHost>\n`);
+      const io = makeIo(install);
+      const run = adoptByCli(install, io);
+      if (server === 'nginx') expect(run.lines).toContain('example: adopted.');
+      else {
+        expect({ code: run.code, changes: run.changes }).toEqual({ code: EXIT.REFUSED, changes: 0 });
+        expect(run.lines).toContain(`through ${wildcard}: edit it`);
+        expect(run.lines).toContain(site.domain);
+        expect(run.lines).not.toContain(`mv ${file}`);
+      }
+    });
+  }
+
+  test('RDA-1617: the Apache wildcard rule: * and ?, the whole name, no case', () => {
+    const takes = (pattern: string) => apacheWildcardTakes(pattern, 'coins.museum.org');
+    expect(['*', '*.museum.org', 'coins.*', '*.MUSEUM.org', 'c?ins.museum.org', '*coins*org', 'c*m*g'].map(takes)).toEqual(Array(7).fill(true));
+    expect(['museum.org', '*.museum.or', '?.museum.org', 'coins.museum.org?', '*x*', 'coins.museum.org.*', '*org*org'].map(takes)).toEqual(Array(7).fill(false));
   });
 
   for (const server of ['nginx', 'apache'] as const) {

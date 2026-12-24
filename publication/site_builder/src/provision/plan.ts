@@ -100,6 +100,7 @@ import {
   USER_PREFIX,
 } from './layout';
 import {
+  CERTIFICATE_HOLDING,
   CODE_HOLDING,
   CONSUMERS,
   type Consumer,
@@ -297,6 +298,8 @@ export interface HostState {
    * absent from the map (or no map) was not observed, and nothing is decided on it.
    */
   readonly certificates?: ObservedCertificates;
+  /** Of those that are there, which file each one is now (`loaded.ts` `fileFingerprint`, links followed). */
+  readonly certificateFiles?: Readonly<Record<string, string>>;
   /**
    * Of the webspaces a declared site has now and had in the recorded site table, the ones whose
    * release store holds something (`site_moves.ts`). Absent = not observed.
@@ -775,8 +778,17 @@ function loadState(layout: InstanceLayout, host: HostState, rendered: readonly A
   const groups = [...agents.allocation.identities.values()].map(k => identityNameOf(layout, k));
   return {
     recorded: parseReceipt(host.entries[layout.loadReceiptPath]?.content, layout.instance),
-    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host), host.daemonCode),
+    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host), host.daemonCode, certificateHoldings(layout, host)),
   };
+}
+
+/**
+ * The certificate and key files an operator replaces in place (`tls.mode: files`, RDA-1499). A letsencrypt
+ * pair is not among them: certbot's own deploy hook reloads the web server at each renewal.
+ */
+function certificateHoldings(layout: InstanceLayout, host: HostState): Record<string, string> {
+  if (layout.serving.prod.tls.mode !== 'files') return {};
+  return Object.fromEntries(Object.entries(host.certificateFiles ?? {}).map(([path, print]) => [`${CERTIFICATE_HOLDING}${path}`, print]));
 }
 
 /** The credential files as they are now: the unit's (`LoadCredential=`) and the reviewers'. */
@@ -792,12 +804,9 @@ function credentialPrints(layout: InstanceLayout, host: HostState): CredentialPr
     return print === undefined ? [] : [[`${CREDENTIAL_HOLDING}${key}`, print] as const];
   });
   // CLAIMED ONLY WHEN THIS PLAN MAKES THE FILE (RDA-616): a receipt that named a rotated password
-  // file no hash was made from would keep the old password valid for good. Every password must be
-  // there for the file to be made, so while one is missing nothing is claimed either.
-  const users = managesHtpasswd(layout, host) ? preprodUsers(layout) : [];
-  const reviewers = users.every(user => host.entries[user.password_file])
-    ? users.map(user => [user.name, printOf(user.password_file) as string] as const)
-    : [];
+  // file no hash was made from would keep the old password valid for good.
+  const users = managesHtpasswd(layout, host) ? admittedReviewers(layout, host) : [];
+  const reviewers = users.map(user => [user.name, printOf(user.password_file) as string] as const);
   return { daemon: Object.fromEntries(daemon), reviewers: Object.fromEntries(reviewers) };
 }
 
@@ -1892,7 +1901,12 @@ interface CredentialFile {
   readonly what: string;
   /** Can the provisioner produce this file, or must a human place it? */
   readonly mintable: boolean;
+  /** What does not work until a human places it. */
+  readonly without: string;
 }
+
+const UNIT_WAITS = 'the unit will not start until this file exists';
+const REVIEWER_WAITS = 'that reviewer cannot open the drafts until this file exists';
 
 /**
  * EVERY CREDENTIAL FILE THIS DECLARATION NAMES — from all three places it can name one.
@@ -1911,10 +1925,10 @@ interface CredentialFile {
 function credentialFiles(layout: InstanceLayout): CredentialFile[] {
   const files: CredentialFile[] = [];
   const seen = new Set<string>();
-  const add = (path: string, what: string, mintable: boolean) => {
+  const add = (path: string, what: string, mintable: boolean, without = UNIT_WAITS) => {
     if (seen.has(path)) return;
     seen.add(path);
-    files.push({ path, what, mintable });
+    files.push({ path, what, mintable, without });
   };
 
   // THE SHARED BEARER. Its path is the same expression `render/engine_fragment.ts` uses —
@@ -1939,7 +1953,7 @@ function credentialFiles(layout: InstanceLayout): CredentialFile[] {
   if (apiKeyFile) add(apiKeyFile, "the Publication API key", false);
 
   for (const user of preprodUsers(layout)) {
-    add(user.password_file, `preprod reviewer '${user.name}'s password`, false);
+    add(user.password_file, `preprod reviewer '${user.name}'s password`, false, REVIEWER_WAITS);
   }
 
   return files;
@@ -1983,7 +1997,7 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
           ...secretMode,
           reason:
             `${file.what} must be placed by an operator — the provisioner cannot invent a ` +
-            `credential, and the unit will not start until this file exists`,
+            `credential, and ${file.without}`,
         });
       }
       continue;
@@ -2480,6 +2494,13 @@ function managesHtpasswd(layout: InstanceLayout, host: HostState): boolean {
   return preprod.enabled || (preprodUsers(layout).length > 0 && host.entries[layout.htpasswd] !== undefined);
 }
 
+/** The declared reviewers a hash can be made for; none while the file does not exist and one is missing. */
+function admittedReviewers(layout: InstanceLayout, host: HostState): readonly ManifestPreprodUser[] {
+  const users = preprodUsers(layout);
+  const placed = users.filter(user => host.entries[user.password_file]);
+  return placed.length < users.length && host.entries[layout.htpasswd] === undefined ? [] : placed;
+}
+
 /**
  * THE PREPROD PASSWORD FILE — the one generated artifact that is not a rendered one.
  *
@@ -2539,15 +2560,16 @@ function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadStat
       : [];
   }
 
-  // Every password must be on disk before a hash can be made of it. When one is missing the
-  // `awaiting` action from the credential phase is the plan's statement about it, and no
-  // htpasswd action is emitted: a recipe apply cannot follow is not a plan.
-  const missing = users.filter(user => !host.entries[user.password_file]);
-  if (missing.length > 0) return [];
+  // Every password must be on disk before a hash can be made of it: a missing one is stated by the
+  // `awaiting` action of the credential phase. No password file is CREATED until all are there;
+  // one that exists is brought to the reviewers whose password is, so a login that was removed or
+  // whose password was rotated stops working now, whoever else is still awaited (RDA-1759).
+  const admitted = admittedReviewers(layout, host);
+  if (!observed && admitted.length < users.length) return [];
 
   const recipe: FileContent = {
     source: 'htpasswd',
-    users: users.map(user => ({ name: user.name, passwordFile: user.password_file })),
+    users: admitted.map(user => ({ name: user.name, passwordFile: user.password_file })),
   };
 
   if (!observed) {
@@ -2564,7 +2586,7 @@ function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadStat
     ];
   }
 
-  const declared = users.map(user => user.name).sort();
+  const declared = admitted.map(user => user.name).sort();
   const present = [...(host.htpasswdUsers ?? [])].sort();
   const namesDiffer =
     declared.length !== present.length || declared.some((name, index) => name !== present[index]);
@@ -2580,7 +2602,7 @@ function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadStat
         content: recipe,
         ...expected,
         reason: namesDiffer
-          ? `the declared reviewers (${declared.join(', ')}) are not the ones on the file`
+          ? `the declared reviewers with a password (${declared.join(', ') || 'none'}) are not the ones on the file`
           : `a reviewer's password file is not the one the hash on disk was made from — it was rotated, or never recorded`,
       },
     ];

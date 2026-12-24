@@ -283,6 +283,9 @@ never log in. An empty password file is refused: that login would ask for nothin
 
 To **replace a credential**, write the new value into the same file and run `provision apply`: it
 restarts the daemon, or writes the preview password file again. `check` reports the pending step.
+A reviewer you removed, or whose password you replaced, loses the old access with that run, also while
+the password file of another reviewer is missing: the one that is missing cannot log in until its
+file is there.
 
 **The one credential you do not create is `SERVICE_TOKEN`** — the bearer the engine
 authenticates with. `apply` mints 32 random bytes into
@@ -509,6 +512,9 @@ TLS module: `sudo a2enmod ssl && sudo systemctl restart apache2` on Debian and U
 package on the RHEL family. Without the hook the web server goes on serving the old certificate after a
 renewal.
 
+With `tls.mode: files` nothing renews the certificate for you. After you replace its two files,
+`check` reports that the web server still serves the old pair, and `provision apply` reloads it.
+
 **An Apache site set up with certbot's Apache installer** (`--installer apache`) has a second virtual host,
 `<the generated vhost>-le-ssl.conf`. certbot copied it from the generated one on the day it ran, and Apache
 reads it first, so the public HTTPS address keeps that day's directory, access rules and security headers
@@ -649,7 +655,8 @@ What the run does, in order:
    hostnames. Two of one name are no error to the web server, which answers with the one it reads
    first, so an old one could go on pointing at a directory this run moves away. The run names each
    file and refuses. Move them out of that directory, keep a copy, and **do not reload** the web
-   server: it serves what it has already read until the adoption reloads it. A virtual host included
+   server: it serves what it has already read until the adoption reloads it. Under Apache a wildcard name
+   that takes one of these hostnames (`*.museum-d.example`) is found too. A virtual host included
    from another place is not seen; check for one yourself.
 4. **Infers the declaration** and writes it to
    `/etc/dedalo_sites/instances/<instance>/instance.json`. The identity comes out of the
