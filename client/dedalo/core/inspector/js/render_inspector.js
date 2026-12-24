@@ -566,9 +566,9 @@ render_inspector.prototype.edit = async function(options) {
 	// persisted rail / width state (global keys). Read before first paint so the
 	// container can be sized correctly in view_default_edit_section (no flicker)
 		const [rail_rec, width_rec, data_height_rec] = await Promise.all([
-			data_manager.get_local_db_data(RAIL_STATE_KEY, 'status', true),
-			data_manager.get_local_db_data(WIDTH_KEY, 'status', true),
-			data_manager.get_local_db_data(DATA_HEIGHT_KEY, 'status', true)
+			data_manager.peek_local_db_data(RAIL_STATE_KEY, 'status'),
+			data_manager.peek_local_db_data(WIDTH_KEY, 'status'),
+			data_manager.peek_local_db_data(DATA_HEIGHT_KEY, 'status')
 		])
 		self._rail_collapsed	= rail_rec?.value===true
 		self._saved_width		= width_rec?.value || DEFAULT_WIDTH

@@ -704,10 +704,10 @@ section.prototype.init = async function(options) {
 							// The key schema is: 'open_search_panel_<tipo>_<mode>'
 							const status_id		= `open_search_panel_${self.tipo}_${self.mode}`
 							const status_table	= 'status'
-							data_manager.get_local_db_data(status_id, status_table, true)
+							data_manager.peek_local_db_data(status_id, status_table)
 							.then(async function(ui_status){
 								// (!) Note that ui_status only exists when element is open
-								const is_open = !(typeof ui_status==='undefined' || ui_status.value===false)
+								const is_open = !!ui_status && ui_status.value!==false
 								if (is_open===true && self.search_container && self.search_container.children.length===0) {
 									// add_to_container(self.search_container, self.filter)
 									await ui.load_item_with_spinner({
@@ -969,7 +969,7 @@ section.prototype.build = async function(autoload=false) {
 				if (self.session_save && !is_pinned_record_view(self)) {
 					// Get pagination value from local database
 					const pagination_mode = self.mode==='edit' ? self.mode : 'list';
-					const saved_pagination = await data_manager.get_local_db_data(
+					const saved_pagination = await data_manager.peek_local_db_data(
 						`${self.tipo}_${pagination_mode}`,
 						'pagination'
 					);
@@ -2802,7 +2802,7 @@ section.prototype.goto_list = async function() {
 	// set pagination from saved local_db_data if exists
 	// Updates the rqo.sqo pagination properties with local DB values
 		if (self.session_save===true) {
-			const saved_pagination = await data_manager.get_local_db_data(
+			const saved_pagination = await data_manager.peek_local_db_data(
 				`${self.tipo}_list`,
 				'pagination'
 			);

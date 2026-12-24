@@ -32,6 +32,8 @@
  *  G. Clone-on-SUCCESS only. A joined caller's FAILURE envelope is returned
  *     SHARED: structuredClone would strip the ApiError class prototype and
  *     break `request_failed(api_response)` — THE documented failure test.
+ *  H. A local cache read that rejects (a stalled or aborted IndexedDB read) is a miss:
+ *     the network is asked and an envelope resolves.
  *
  * HARNESS. Same pattern as client_local_db_singleton_tripwire.test.ts: minimal
  * browser globals, ui.js masked (not importable from disk at all), everything
@@ -302,6 +304,22 @@ else {
 
 			// no indexedDB here, so a second network trip proves the entry was cleared
 			expect(fetch_calls.length).toBe(2);
+		});
+	});
+
+	describe('the local cache never costs the request (H)', () => {
+		test('a cache read that stalls is a miss: the request is sent and answers its envelope', async () => {
+			const unavailable = data_manager.get_local_db_data;
+			data_manager.get_local_db_data = async () => {
+				throw new Error("local db read stalled on 'data'");
+			};
+			try {
+				const answer = await data_manager.request(read_options('coalesce_h'));
+				expect(answer.ok).toBe(true);
+				expect(fetch_calls.length).toBe(1);
+			} finally {
+				data_manager.get_local_db_data = unavailable;
+			}
 		});
 	});
 

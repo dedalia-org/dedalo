@@ -299,6 +299,10 @@ successful call. The `*_local_db*` helpers
 `delete_whole_local_db`) manage reads, writes, prefix-bulk deletes and resets.
 If IndexedDB is unavailable (blocked / private browsing) the helpers resolve
 `false` and Dédalo runs without cache — callers must guard for a falsy result.
+A read that fails or stalls makes `get_local_db_data` reject;
+`peek_local_db_data(id, table)` answers `false` instead. Use `peek_local_db_data`
+for a value you only look at, and `get_local_db_data` when you change the value
+and write it back.
 
 !!! note "One connection per page, not one per operation"
     The connection is memoized (`local_db_promise`) and shared by every store

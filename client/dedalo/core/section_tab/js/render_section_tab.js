@@ -278,7 +278,7 @@ render_section_tab.prototype.edit = async function(options) {
 				// get active tab stored by previous user selection and active the tab
 				// Read the stored tipo from IndexedDB.  Falls back to children[0].tipo
 				// if nothing was stored yet (first visit) or the value is falsy.
-					const ui_status		= await data_manager.get_local_db_data(status_id, status_table)
+					const ui_status		= await data_manager.peek_local_db_data(status_id, status_table)
 					const selected_tipo	= ui_status && ui_status.value
 						? ui_status.value
 						: children[0].tipo // first tab tipo fallback

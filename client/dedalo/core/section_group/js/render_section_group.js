@@ -129,7 +129,7 @@ render_section_group.prototype.edit = async function(options) {
 		// A missing record (undefined/null/false) means "open" (the default state).
 		const ui_status = is_div
 			? null
-			: await data_manager.get_local_db_data(
+			: await data_manager.peek_local_db_data(
 				collapsed_id,
 				collapsed_table
 			  )

@@ -800,7 +800,7 @@ const execute_request = async function(options) {
 	// cache_handler
 	const cache_handler = options.cache_handler || null
 	if (cache_handler?.handler==='localdb') {
-		const cached_data = await self.get_local_db_data(
+		const cached_data = await self.peek_local_db_data(
 			cache_handler.id,
 			'data' // string table
 		);
@@ -2315,6 +2315,28 @@ data_manager.get_local_db_data = async function(id, table, use_cache=false) {
 		throw error; // Re-throw to let caller handle
 	}
 }//end get_local_db_data
+
+
+
+/**
+* PEEK_LOCAL_DB_DATA
+* The same read for a caller that only LOOKS: a cached answer, a remembered panel
+* state. A read that failed or stalled is "nothing stored" (`false`, as when IndexedDB
+* is unavailable), so no build, render or request dies on a cache it can do without
+* (RDA-1071). NOT for a read whose value is changed and written back: there a failure
+* taken as "nothing stored" would overwrite what is stored — use get_local_db_data.
+* @param {string} id
+* @param {string} table
+* @returns {Promise<*|false>}
+*/
+data_manager.peek_local_db_data = async function(id, table) {
+
+	try {
+		return await this.get_local_db_data(id, table)
+	} catch (_error) { // swallow:probe a UI-state cache; get_local_db_data already logged why
+		return false
+	}
+}//end peek_local_db_data
 
 
 

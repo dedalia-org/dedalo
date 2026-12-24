@@ -69,7 +69,7 @@ function storeArgs(src: string): string[] {
 		stores.push(match[1] as string);
 	}
 	// get_local_db_data(id, 'store'[, use_cache])
-	for (const match of src.matchAll(/get_local_db_data\(\s*[^,]+,\s*'([a-z_]+)'/g)) {
+	for (const match of src.matchAll(/(?:get|peek)_local_db_data\(\s*[^,]+,\s*'([a-z_]+)'/g)) {
 		stores.push(match[1] as string);
 	}
 	return stores;
