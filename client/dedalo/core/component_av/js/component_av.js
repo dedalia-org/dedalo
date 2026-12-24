@@ -375,84 +375,35 @@ component_av.prototype.tc_to_seconds = function(tc) {
 
 /**
 * TIME_TO_TC
-* Convert a floating-point media position (in seconds) to a human-readable
-* timecode string in 'HH:MM:SS.mmm' format.
-*
-* Strategy: multiply the position by 1000 to get milliseconds and store it
-* in a zeroed-out Date object; then extract hours/minutes/seconds/ms via the
-* standard Date accessors. This lets the JS engine do the modular arithmetic
-* rather than duplicating it in hand-rolled integer division.
-*
-* Zero-padding helpers (local to the function):
-*   wrap(n)    → zero-pads single-digit integers (e.g. 9 → '09')
-*   wrap_ms(n) → zero-pads milliseconds to exactly 3 digits
-*
-* (!) The hours extraction applies a 12-hour modulo correction:
-*     `date.getHours() < 13 ? ... : date.getHours() - 12`. This means
-*     positions ≥ 12 h 0 m 0 s are silently clamped/offset. Media longer
-*     than 12 hours would produce incorrect TC output.
+* Convert a media position (in seconds) to a timecode string 'HH:MM:SS.mmm'.
+* (!) Plain arithmetic, never a Date: a Date carries the clock changes of the day the
+* editor works on, and the timecode is stored in the transcription (RDA-1316).
 *
 * @param {number} time - media position in seconds (floating-point)
 * @returns {string} tc - timecode string, e.g. '00:12:19.878'
 */
 component_av.prototype.time_to_tc = function(time) {
 
-	// date
-		const date = (new Date())
-		date.setHours(0); // reset the hours to 0
-		date.setMinutes(0); // reset the minutes to 0
-		date.setSeconds(0); // reset the seconds to 0
-		date.setMilliseconds(time * 1000); // set the date with the time of the video in ms
+	const total_ms	= Math.round((Number(time) || 0) * 1000)
+	const pad		= (number, size=2) => String(number).padStart(size, '0')
 
-	// format the tc with 09
-	// current_date can be; hour, min or second
-	function wrap(current_date) {
-		return ((current_date < 10)
-			? '0' + current_date
-			: current_date);
-	}
-	//format the ms with 001 or 010 or 100
-	function wrap_ms(ms) {
-		return ((ms < 1)
-			? '000'
-			: (ms < 10)
-				? '00' + ms
-				:  (ms < 100)
-					? '0' + ms
-					: ms);
-	}
+	const hours		= Math.floor(total_ms / 3600000)
+	const minutes	= Math.floor(total_ms / 60000) % 60
+	const seconds	= Math.floor(total_ms / 1000) % 60
 
-	// (!) 12-hour correction: Date.getHours() returns 0–23; values ≥ 13 are
-	//     reduced by 12. Media longer than 12 hours will produce unexpected TC.
-	const hours		= wrap(date.getHours() < 13
-		? date.getHours()
-		: (date.getHours() - 12));
-	const minutes	= wrap(date.getMinutes());
-	const seconds	= wrap(date.getSeconds());
-	const mseconds	= wrap_ms(date.getMilliseconds()) //fps: wrap(Math.floor(((time % 1) * frame_rate)));
-
-	// tc
-		const tc = `${hours}:${minutes}:${seconds}.${mseconds}`
-
-
-	return tc
+	return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}.${pad(total_ms % 1000, 3)}`
 }//end time_to_tc
 
 
 
 /**
 * SET_PLAYBACK_RATE
-* Set the HTMLMediaElement's playback speed. The rate is normalised to a
-* one-significant-digit float (e.g. 1.5 → '2', 0.75 → '0.8') before being
-* assigned because toPrecision(1) is used. Typical values from the UI are
-* 0.5, 1.0, 1.5, 2.0.
+* Set the HTMLMediaElement's playback speed, with one decimal: the step of the
+* speed sliders (tool_transcription, tool_subtitles), whose label shows the same value.
 * Returns false immediately when self.video is not yet set.
 *
-* (!) toPrecision(1) on values ≥ 10 produces scientific notation ('1e+1'),
-*     which browsers will reject; pass only values in the range 0.1–9.9.
-*
-* @param {number} rate - desired playback rate (e.g. 1.0 for normal speed)
-* @returns {string|boolean} the normalised rate string assigned to playbackRate,
+* @param {number|string} rate - desired playback rate (e.g. 1.0 for normal speed)
+* @returns {number|boolean} the rate assigned to playbackRate,
 *                           or false when no video element is set
 */
 component_av.prototype.set_playback_rate = function(rate) {
@@ -465,14 +416,10 @@ component_av.prototype.set_playback_rate = function(rate) {
 			return false
 		}
 
-	// Format number as float, precision 1
-		rate = parseFloat(rate)
-		rate = rate.toPrecision(1)
-
 	// fix value
-		self.video.playbackRate = rate;
+		self.video.playbackRate = Number(parseFloat(rate).toFixed(1))
 
-	return rate
+	return self.video.playbackRate
 }//end set_playback_rate
 
 
@@ -484,8 +431,8 @@ component_av.prototype.set_playback_rate = function(rate) {
 * all parameters needed for the page layer to instantiate a component_av in
 * 'viewer' mode, then delegates to open_window.
 *
-* The opened window's page layer reads tc_in / tc_out from the URL and seeks
-* the media element to those positions after load.
+* The viewer (view_viewer_edit_av) reads tc_in / tc_out from the URL and asks the web
+* server for that part of the file (get_media_url fragment: vbegin / vend).
 *
 * @param {Object} options - viewer options
 * @param {string} options.component_tipo - ontology tipo of the AV component

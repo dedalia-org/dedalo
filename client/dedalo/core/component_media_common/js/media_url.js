@@ -15,16 +15,25 @@
 * Without a file_time the render time is used — never cached, never stale.
 * Key `dv`, never `v`: Apache mod_h264_streaming reads `?v=<seconds>` as a trim
 * parameter and serves a seconds-long clip (WC-2026-11-19-media-url-version-key).
+* `fragment` asks a web server with a trim module (Apache mod_h264_streaming) for one part
+* of the file: `&vbegin=<tc_in>&vend=<tc_out>`; without tc_out, to the end.
 * @param {Object} file_info - files_info item ({file_path, file_time})
+* @param {Object|null} [fragment] - {tc_in, tc_out} in seconds
 * @returns {string} url
 */
-export const get_media_url = (file_info) => {
+export const get_media_url = (file_info, fragment=null) => {
 
 	const version = file_info.file_time?.time
 		? file_info.file_time.time + '-' + file_info.file_size
 		: Date.now()
 
-	return DEDALO_MEDIA_URL + file_info.file_path + '?dv=' + version
+	const url = DEDALO_MEDIA_URL + file_info.file_path + '?dv=' + version
+	if (!fragment) {
+		return url
+	}
+
+	return url + '&vbegin=' + encodeURIComponent(fragment.tc_in || 0)
+		+ (fragment.tc_out ? '&vend=' + encodeURIComponent(fragment.tc_out) : '')
 }//end get_media_url
 
 

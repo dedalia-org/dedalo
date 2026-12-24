@@ -76,7 +76,7 @@ export const view_viewer_edit_av = function() {
 *     button only after the posterframe is confirmed available.
 *  4. Reads `tc_in` / `tc_out` from the current page URL and, if present, sets
 *     `self.fragment` so that get_content_data_player will append a media fragment
-*     URI to the video src (e.g. `?vbegin=10&vend=30`).
+*     URI to the video src (e.g. `&vbegin=10&vend=30`).
 *  5. Delegates actual video/audio DOM construction to get_content_data_player
 *     (imported from view_player_edit_av) with `with_control_buttons: false` —
 *     the viewer intentionally omits the frame-stepping and timecode controls.

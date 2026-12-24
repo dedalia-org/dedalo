@@ -153,11 +153,9 @@ view_player_edit_av.render = async function(self, options) {
 *   entry is found, video_url is null and the video element is omitted entirely.
 *
 * Fragment URL syntax:
-*   When self.fragment is set, Media Fragment URI parameters are appended to the
-*   video src: `?vbegin=<tc_in_seconds>&vend=<tc_out_seconds>`.  tc_in defaults
-*   to 0 when self.fragment.tc_in is falsy.  tc_out falls back to self.video.duration
-*   — which at this point may be undefined because the video has not yet loaded;
-*   callers relying on tc_out should ensure the video metadata is available first.
+*   When self.fragment is set, get_media_url adds the trim parameters to the video src:
+*   `&vbegin=<tc_in_seconds>&vend=<tc_out_seconds>`. tc_in defaults to 0; without
+*   tc_out the video plays to the end.
 *
 * Lazy loading:
 *   The <video> element's src attribute is NOT set immediately. Instead, the node
@@ -212,32 +210,11 @@ export const get_content_data_player = function(options) {
 		// media
 			const file_info	= files_info.find(el => el.quality===quality && el.file_exist===true && el.extension===extension)
 			const video_url	= file_info && file_info.file_path
-				? get_media_url(file_info) // file-versioned: a rebuilt rendition gets a new URL
+				? get_media_url(file_info, self.fragment) // file-versioned: a rebuilt rendition gets a new URL
 				: null
 
 	// player
 		if (video_url) {
-
-			// fragment
-			// Build Media Fragment URI parameters when self.fragment is set.
-			// vbegin/vend are expected to carry TC strings (HH:MM:SS.mmm) as produced
-			// by component_av.prototype.time_to_tc — the browser interprets them as seconds.
-				const tc_in = (!self.fragment)
-					? null
-					: (self.fragment.tc_in)
-						? 'vbegin='+ self.fragment.tc_in
-						: 'vbegin=0';
-
-				const tc_out = (!self.fragment)
-					? null
-					:(self.fragment.tc_out)
-						? 'vend='+ self.fragment.tc_out
-						: null; // duration is unknown before metadata loads (self.video does
-						         // not exist yet here); omit vend and let it play to the end
-
-				const fragment_url = (tc_in)
-					? (tc_out ? tc_in + '&' + tc_out : tc_in)
-					: null
 
 			// video node
 				const video		= document.createElement('video')
@@ -252,9 +229,7 @@ export const get_content_data_player = function(options) {
 					video, // node to observe
 					() => { // callback
 						video.preload = 'metadata' // load only metadata (duration, dimensions) not full video
-						video.src = (self.fragment)
-							? video_url + '?' + fragment_url
-							: video_url
+						video.src = video_url
 					}
 				)
 
@@ -269,9 +244,9 @@ export const get_content_data_player = function(options) {
 				}
 
 			// subtitles track.
-				if (tc_in) {
+				if (self.fragment) {
 					// Add only if its not a fragment
-					console.warn('Skip create subtitles track to fragment. tc_in: ', tc_in);
+					console.warn('Skip create subtitles track to fragment. tc_in: ', self.fragment.tc_in);
 				}else{
 					const subtitles	= self.data.subtitles
 					if(subtitles && subtitles.subtitles_url) {

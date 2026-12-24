@@ -36,14 +36,13 @@
 *   self.viewer           {Object}   — set after viewer initialises; used by upload_handler
 *   self.events_tokens    {Array}    — collects event subscriptions for cleanup
 *
-* Exports: view_default_edit_3d (namespace), get_content_value, get_content_value_read,
+* Exports: view_default_edit_3d (namespace), get_content_value,
 *          get_buttons
 */
 
 // imports
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {ui} from '../../common/js/ui.js'
-	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {when_in_viewport,dd_request_idle_callback} from '../../common/js/events.js'
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 	import {get_quality_selector} from './render_edit_component_3d.js'
@@ -135,8 +134,9 @@ view_default_edit_3d.render = async function(self, options) {
 * CSS hook used across all media components for consistent layout.
 *
 * Permissions routing:
-*   self.permissions === 1  → read-only thumbnail view (get_content_value_read)
-*   self.permissions  >  1  → full interactive viewer  (get_content_value)
+*   view 'print'            → still image (get_content_value_print)
+*   any other view          → interactive viewer (get_content_value); the toolbar and the
+*                             upload door are for write access (self.permissions > 1)
 *
 * @param {Object} self - component_3d instance
 * @returns {HTMLElement} content_data - container node with one `content_value` child
@@ -166,8 +166,8 @@ const get_content_data_edit = function(self) {
 		}
 		for (let i = 0; i < entries_length; i++) {
 
-			const content_value = (self.permissions===1)
-				? get_content_value_read(i, inputs_value[i], self)
+			const content_value = (self.view==='print')
+				? get_content_value_print(i, inputs_value[i], self)
 				: get_content_value(i, inputs_value[i], self)
 			content_data.appendChild(content_value)
 			// set pointer
@@ -183,7 +183,7 @@ const get_content_data_edit = function(self) {
 
 /**
 * GET_CONTENT_VALUE
-* Build the interactive 3-D viewer cell for one entry in write-access mode.
+* Build the interactive 3-D viewer cell for one entry.
 *
 * Two rendering paths depending on available file data:
 *
@@ -198,8 +198,8 @@ const get_content_data_edit = function(self) {
 *      selects a different quality tier in `get_quality_selector`.
 *
 * PATH B — no file (`file_url` is null, i.e. no upload yet):
-*   A fallback image is shown and a `mousedown` listener opens `tool_upload` directly,
-*   giving the operator a fast path to upload the first 3-D asset.
+*   A fallback image is shown. With write access a `mousedown` listener opens `tool_upload`
+*   directly, giving the operator a fast path to upload the first 3-D asset.
 *
 * Lazy loading is gated by `when_in_viewport` — the viewer is not initialised until the
 * element scrolls into view, avoiding unnecessary Three.js bootstrapping for off-screen
@@ -397,6 +397,9 @@ export const get_content_value = (i, current_value, self) => {
 				content_value.posterframe.addEventListener('load', load_handler, false)
 				content_value.posterframe.src = posterframe_url
 
+			// a reader has nothing to upload
+				if (self.permissions<2) return;
+
 			// content_value
 				// The 'link' class adds a pointer cursor, signalling to the operator that
 				// clicking will open the upload tool rather than a viewer.
@@ -466,20 +469,9 @@ export const get_content_value = (i, current_value, self) => {
 
 
 /**
-* GET_CONTENT_VALUE_READ
-* Build a read-only (non-interactive) view of a 3-D entry.
-*
-* Used when `self.permissions === 1` (view-only access) or when the component is
-* rendered in 'print' mode (forced by `render_edit_component_3d.prototype.edit`).
-*
-* No Three.js viewer is initialised here — the read-only path shows only the
-* pre-generated posterframe image so the component is lightweight.  The 'print'
-* view especially must not trigger WebGL since print previews run in a restricted
-* context.
-*
-* Note: the `inner_html` of the container currently outputs a placeholder string
-* like "Working in this view default", which indicates this path is still under
-* development.
+* GET_CONTENT_VALUE_PRINT
+* Build the print cell of a 3-D entry: the posterframe image, or nothing when the
+* record has no model. No Three.js viewer: a printed page cannot hold a WebGL scene.
 *
 * @param {number} i - zero-based entry index (currently always 0)
 * @param {Object|undefined} current_value - raw entry object from `self.data.entries[i]`;
@@ -488,13 +480,12 @@ export const get_content_value = (i, current_value, self) => {
 * @returns {HTMLElement} content_value - read-only container; a `content_value.posterframe`
 *   pointer is set if a posterframe image is created
 */
-export const get_content_value_read = (i, current_value, self) => {
+const get_content_value_print = (i, current_value, self) => {
 
 	// content_value
 		const content_value = ui.create_dom_element({
 			element_type	: 'div',
-			class_name		: 'content_value media_content_value read_only',
-			inner_html		: 'Working in this view ' + render_value(self.view, 'text')
+			class_name		: 'content_value media_content_value read_only'
 		})
 
 	// posterframe
@@ -532,7 +523,7 @@ export const get_content_value_read = (i, current_value, self) => {
 
 
 	return content_value
-}//end get_content_value_read
+}//end get_content_value_print
 
 
 
