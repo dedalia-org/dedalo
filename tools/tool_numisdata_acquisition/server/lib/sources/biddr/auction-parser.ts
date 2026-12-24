@@ -1,6 +1,11 @@
 import { type HtmlQuery, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
-import { cleanText, getQueryParam, parseBiddrDateText } from '../../extraction/parser-utils.ts';
+import {
+	cleanText,
+	getQueryParam,
+	parseBiddrDateText,
+	textWithLineBreaks,
+} from '../../extraction/parser-utils.ts';
 import { biddrSearchIdentifier } from './identifiers.ts';
 
 export interface AuctionParseInput {
@@ -24,7 +29,7 @@ export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedA
 		cleanText($('.catalog-title h1').first().text()) ??
 		cleanText($('meta[property="og:title"]').attr('content'));
 	const auctionHouse = cleanText($('.catalog-title a').first().text());
-	const description = cleanText($('.catalog-description').first().text());
+	const description = cleanText(textWithLineBreaks($('.catalog-description').first()));
 
 	const lotCountText = $('.all-lots small').first().text();
 	const lotCount = lotCountText ? Number.parseInt(lotCountText.trim(), 10) : null;

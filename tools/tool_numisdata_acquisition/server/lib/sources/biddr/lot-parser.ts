@@ -10,6 +10,7 @@ import {
 	extractWeight,
 	parsePrice,
 	parsePriceRange,
+	textWithLineBreaks,
 } from '../../extraction/parser-utils.ts';
 
 /**
@@ -66,9 +67,9 @@ function parseLotNumberAndTitle(rawTitle: string | null): {
 	if (!rawTitle) return { lotNumber: null, title: null };
 	const match = rawTitle.match(/\blot\s+(\d+)\.\s*/i);
 	const lotNumber = match?.[1];
-	if (!match || lotNumber === undefined) return { lotNumber: null, title: rawTitle.trim() || null };
+	if (!match || lotNumber === undefined) return { lotNumber: null, title: cleanText(rawTitle) };
 	const title = rawTitle.slice((match.index ?? 0) + match[0].length).trim();
-	return { lotNumber, title: title.length > 0 ? title : null };
+	return { lotNumber, title: cleanText(title) };
 }
 
 /**
@@ -114,7 +115,7 @@ function parseLotCard(
 		$card.find('.lot-image a').first().attr('href');
 	const lotUrl = absoluteUrl(linkHref, sourceUrl);
 
-	const rawTitle = cleanMultilineText($card.find('.lot-description a').first().text());
+	const rawTitle = cleanMultilineText(textWithLineBreaks($card.find('.lot-description a').first()));
 	const { lotNumber, title } = parseLotNumberAndTitle(rawTitle);
 
 	const image = extractCardImage($card, sourceUrl);
@@ -241,7 +242,7 @@ export function parseLotDetail(html: string, sourceUrl: string): ExtractedLot | 
 	const $description = $('.lot-details .lot-description').first().clone();
 	$description.find('.truncatable-expand').remove();
 	const descriptionHtml = $description.html();
-	const description = cleanMultilineText($description.text());
+	const description = cleanMultilineText(textWithLineBreaks($description));
 
 	const images: ExtractedImage[] = [];
 	$('.single-lot .carousel-item a[data-pswp-width]').each((i, el) => {

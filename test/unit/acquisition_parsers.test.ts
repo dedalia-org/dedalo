@@ -22,6 +22,7 @@ import {
 	parseDcSourceCitation,
 } from '../../tools/tool_bibliography_acquisition/server/lib/extraction/parser-utils.ts';
 import * as ojs from '../../tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts';
+import { findCatalogueCode } from '../../tools/tool_numisdata_acquisition/server/lib/extraction/parser-utils.ts';
 import * as aureo from '../../tools/tool_numisdata_acquisition/server/lib/sources/aureo/parser.ts';
 import * as biddrAuction from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/auction-parser.ts';
 import * as biddrLot from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/lot-parser.ts';
@@ -368,7 +369,7 @@ describe('biddr', () => {
 			lotIdentifier: '5',
 			lotNumber: '5',
 			title: 'Augustus denarius',
-			description: 'Augustus, 27 BC-AD 14.Denarius & rare.cell',
+			description: 'Augustus, 27 BC-AD 14.\nDenarius & rare.\n\ncell',
 			descriptionHtml:
 				'<p>Augustus, 27 BC-AD 14.<br>Denarius &amp; <i>rare</i>.</p><table><tbody><tr><td>cell</td></tr></tbody></table>',
 			estimateLow: 1000,
@@ -379,6 +380,69 @@ describe('biddr', () => {
 			images: [{ sourceUrl: 'https://www.biddr.com/f/1.jpg', order: 0, width: 900, height: 450 }],
 		});
 	});
+});
+
+describe('a lot text keeps its line breaks and blocks apart (RDA-1671)', () => {
+	const text = 'Denarius. RIC 207<br>18 mm<div>Rome</div>MBC';
+	const readers: Record<string, () => string | null | undefined> = {
+		'biddr detail': () =>
+			biddrLot.parseLotDetail(
+				`<div class="lot-details"><div class="lot-description">${text}</div></div>`,
+				'https://www.biddr.com/auctions/leu/browse?a=77&l=5',
+			)?.description,
+		'biddr card': () =>
+			biddrLot.parseLotListing(
+				`<div class="catalog-grid"><div id="lot7"><div class="catalog-lot"><div class="lot-description"><a href="/l">${text}</a></div></div></div></div>`,
+				'https://www.biddr.com/auctions/leu/browse?a=77',
+			)[0]?.description,
+		aureo: () =>
+			aureo.parseAureoLots(
+				`<div class="card lot-item"><div class="row my-0 small"><div class="col-4">Lot 9</div></div><div class="item-text">${text}</div></div>`,
+				'https://www.aureo.com/en/subasta/0042',
+			)[0]?.description,
+		jesusvico: () =>
+			jesusvico.parseJesusvicoLotDetail(
+				`<div class="long-description">${text}</div>`,
+				'https://www.jesusvico.com/en/lot/I60/215',
+			)?.description,
+		'jesusvico card': () =>
+			jesusvico.parseJesusvicoLots(
+				`<div class="lot-card"><a class="stretched-link" href="/en/lot/I60/215"></a><div class="card-lot-title">Lot 215</div><div class="card-title">${text}</div></div>`,
+				'https://www.jesusvico.com/en/auction/I60',
+			)[0]?.description,
+		'numisbids card': () => numisbidsCard()?.description,
+		'numisbids detail': () => numisbidsDetailLot()?.description,
+	};
+	const numisbidsCard = () =>
+		numisbids.parseNumisbidsLots(
+			`<div class="browse"><button class="watchlot" data-lotid="777"></button><div class="browsetext"><div class="summary"><a>${text}</a></div></div></div>`,
+			'https://www.numisbids.com/sale/9000',
+		)[0];
+	const numisbidsDetailLot = () =>
+		numisbids.parseNumisbidsLotDetail(
+			`<div class="viewlot"><button class="watchlot" data-lotid="777"></button></div><div class="description">${text}</div>`,
+			'https://www.numisbids.com/sale/9000/lot/12',
+		);
+	test('a numisbids title is one line', () => {
+		for (const lot of [numisbidsCard(), numisbidsDetailLot()]) {
+			expect(lot?.title).toBe('Denarius. RIC 207 18 mm Rome MBC');
+		}
+	});
+	for (const [source, read] of Object.entries(readers)) {
+		test(`${source}: the cited number ends at the break`, () => {
+			const description = read() ?? '';
+			expect(description.split(/\s+/)).toEqual([
+				'Denarius.',
+				'RIC',
+				'207',
+				'18',
+				'mm',
+				'Rome',
+				'MBC',
+			]);
+			expect(findCatalogueCode(description, 'RIC')).toBe('207');
+		});
+	}
 });
 
 describe('ojs_oai', () => {

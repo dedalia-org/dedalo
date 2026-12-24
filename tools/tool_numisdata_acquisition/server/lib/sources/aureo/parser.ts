@@ -10,6 +10,7 @@ import {
 	findGramWeight,
 	parseEuropeanDateText,
 	parseEuropeanPrice,
+	textWithLineBreaks,
 } from '../../extraction/parser-utils.ts';
 import { parseAureoAuctionId } from './acquisition.ts';
 
@@ -111,7 +112,7 @@ function parseAureoLotCard(card: HtmlSelection, pageUrl: string): ExtractedLot |
 		? [{ sourceUrl: imageUrl, order: 0, width: null, height: null }]
 		: [];
 
-	const description = cleanMultilineText(card.find('.item-text').text());
+	const description = cleanMultilineText(textWithLineBreaks(card.find('.item-text')));
 	const priceText = card.find('.row .col-12.small').first().text();
 	const priceInfo = extractAureoPriceInfo(priceText);
 
@@ -128,7 +129,7 @@ function parseAureoLotCard(card: HtmlSelection, pageUrl: string): ExtractedLot |
 		sourceUrl: lotSourceUrl,
 		lotIdentifier: `aureo:${lotIdentifierAuction}:${numcatalog}`,
 		lotNumber,
-		title: description,
+		title: cleanText(description),
 		description,
 		descriptionHtml: null,
 		category: null,

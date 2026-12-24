@@ -41,6 +41,7 @@ import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
@@ -202,6 +203,15 @@ const PDF_BYTES = new Uint8Array(
 );
 const HAVE_GS = ghostscriptAvailable();
 
+/** Four of these fit the batch's 200 MB, a fifth does not. */
+const LARGE_PDF = new Uint8Array(45 * 1024 * 1024);
+/** What the one capped reader throws past a hop's ceiling (ssrf_guard.ts). */
+const bodyCap = (maxBytes: number) =>
+	new DedaloError('security.outbound_failed', {
+		message: `response exceeds ${maxBytes} bytes`,
+		coordinates: { reason: 'body_cap', max_bytes: maxBytes },
+	});
+
 /** Every PDF address asked for. */
 const pdfRequests: string[] = [];
 /** Runs while a PDF is on its way (between the ask and the answer). */
@@ -216,12 +226,20 @@ function scriptedJournal(): HarvestDeps {
 			await duringPdfDownload();
 		}
 		const filler = url.includes('/zzfiller/'); // counted, but no document
-		const found = url === PDF_URL || filler;
+		const large = url.includes('/zzlarge/'); // 45 MB, counted, but no document
+		if (large && LARGE_PDF.byteLength > request.maxBytes) throw bodyCap(request.maxBytes);
+		const found = url === PDF_URL || filler || large;
 		return {
 			status: found ? 200 : 404,
 			headers: new Headers(found ? { 'content-type': 'application/pdf' } : {}),
 			location: null,
-			bytes: filler ? new Uint8Array([1]) : found ? PDF_BYTES : new Uint8Array(0),
+			bytes: large
+				? LARGE_PDF
+				: filler
+					? new Uint8Array([1])
+					: found
+						? PDF_BYTES
+						: new Uint8Array(0),
 			truncated: false,
 			bodySkipped: false,
 		};
@@ -624,6 +642,67 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		},
 		120000,
 	);
+
+	test('a pdfUrl the server must refuse is never asked for (SEC7-145, RDA-1626)', async () => {
+		pdfRequests.length = 0;
+		const refused = [
+			{ pdfUrl: 'https://journal.zz.example/files/a.pdf', says: 'not a valid HTTPS OJS' },
+			{ pdfUrl: PDF_URL.replace('https:', 'http:'), says: 'not a valid HTTPS OJS' },
+			{
+				pdfUrl: PDF_URL,
+				landingPageUrl: 'https://other.zz.example/a',
+				says: 'origin does not match',
+			},
+			{ pdfUrl: PDF_URL, landingPageUrl: 'zz no address', says: 'malformed landingPageUrl' },
+		];
+		// the control: an address of the landing page's own site is asked for
+		const own = 'https://journal.zz.example/index.php/zzfiller/article/download/7/2';
+		const lines = refused.map(({ says: _says, ...addresses }, n) => ({
+			publicationIdentifier: `oai:zz.example:article/refused${n}`,
+			title: `Zz refused ${n}`,
+			...addresses,
+		}));
+		const { results } = await commit([
+			...lines,
+			{
+				publicationIdentifier: 'oai:zz.example:article/own',
+				title: 'Zz own site',
+				pdfUrl: own,
+				landingPageUrl: 'https://journal.zz.example/index.php/zzfiller/article/view/7',
+			},
+		]);
+		await adopt();
+		expect(results).toHaveLength(refused.length + 1);
+		for (const [n, { says }] of refused.entries()) {
+			expect(results[n]?.error).toBeNull(); // the publication itself is imported
+			expect(results[n]?.document_imported).toBe(false);
+			expect(results[n]?.document_error?.message).toContain(`Rejected pdfUrl: ${says}`);
+		}
+		expect(pdfRequests).toEqual([own]);
+	}, 60000);
+
+	test('one import stops at its 200 MB of PDFs, and says how to get the rest (SEC7-145, RDA-1626)', async () => {
+		pdfRequests.length = 0;
+		const large = (n: number) =>
+			`https://journal.zz.example/index.php/zzlarge/article/download/${n}/2`;
+		const { results } = await commit(
+			[1, 2, 3, 4, 5, 6].map((n) => ({
+				publicationIdentifier: `oai:zz.example:article/large${n}`,
+				title: `Zz large ${n}`,
+				pdfUrl: large(n),
+			})),
+		);
+		await adopt();
+		const codes = results.map((line) => line.document_error?.code);
+		// FLOOR: the first four came whole (their bytes are no PDF, so their own line says that)
+		expect(codes.slice(0, 4)).not.toContain('tool.too_many_items');
+		for (const line of results.slice(4)) {
+			expect(line.document_error?.code).toBe('tool.too_many_items');
+			expect(line.document_error?.message).toContain('Import the same publications again');
+		}
+		// the fifth did not fit in what was left; from there nothing more is asked for
+		expect(pdfRequests).toEqual([1, 2, 3, 4, 5].map(large));
+	}, 60000);
 
 	test('a re-commit of the same publication writes nothing and mints NO run (W5 review #13)', async () => {
 		const runsBefore = await bulkRunCount();

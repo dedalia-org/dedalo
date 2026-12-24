@@ -1,3 +1,4 @@
+import { type HtmlSelection, loadHtml } from '../../../../../src/core/harvest/html_selection.ts';
 import {
 	findAtRunStarts,
 	findWholeWord,
@@ -40,6 +41,26 @@ export function cleanMultilineText(input: string | null | undefined): string | n
 		.replace(/\n{3,}/g, '\n\n')
 		.trim();
 	return cleaned.length > 0 ? cleaned : null;
+}
+
+/** An opening or closing tag that ends the text before it: a line break, or a block's boundary. */
+const TEXT_BOUNDARY =
+	/<(\/?(?:br|p|div|table|tr|t[dh]|ul|ol|li|dl|d[td]|h[1-6]|blockquote|hr)\b)/gi;
+
+/**
+ * The text of a selection with its line breaks and blocks kept apart by a newline.
+ *
+ * A plain `.text()` concatenates text nodes with nothing between them, so
+ * `Lot 3001<br><a>Bid on this lot...</a>` (confirmed live on numisbids, no whitespace around the
+ * `<br>`) collapses into "Lot 3001Bid on this lot...", and `RIC 207<br>18 mm` is cited as
+ * RIC 20718 (RDA-1671). Every source reads a lot's running text through this.
+ */
+export function textWithLineBreaks(selection: HtmlSelection): string {
+	const parts: string[] = [];
+	selection.each((index) => {
+		parts.push((selection.eq(index).html() ?? '').replace(TEXT_BOUNDARY, '\n<$1'));
+	});
+	return loadHtml(parts.join('\n')).root().text();
 }
 
 export interface ParsedPrice {

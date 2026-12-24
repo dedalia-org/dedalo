@@ -8,7 +8,7 @@
 import { NO_LANG } from '../../../src/config/data_langs.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { sql, withTransaction } from '../../../src/core/db/postgres.ts';
-import { DedaloError } from '../../../src/core/errors/dedalo_error.ts';
+import { DedaloError, isDedaloError } from '../../../src/core/errors/dedalo_error.ts';
 import {
 	type ApiErrorBody,
 	ok,
@@ -1029,6 +1029,37 @@ async function ingestDocument(
 	});
 }
 
+/** Largest PDF one publication may bring. */
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Fetch one PDF, never past what the batch has left. A PDF larger than that — but not than one
+ * PDF may be — spends the budget: null, so its line says to import it again (RDA-1626); it used to
+ * say that the file is too large, and so did every later one.
+ */
+async function fetchBatchPdf(url: string, budget: CommitContext['pdfBudget']) {
+	const left = MAX_BATCH_PDF_BYTES - (budget?.bytes ?? 0);
+	const maxBytes = Math.min(MAX_PDF_BYTES, left);
+	const clamped = maxBytes < MAX_PDF_BYTES;
+	try {
+		return await harvestFetch(
+			{
+				url,
+				hosts: 'public',
+				requireHttps: true,
+				expectContentType: ['application/pdf'],
+				maxBytes,
+			},
+			bibliographyHarvestDeps(),
+		);
+	} catch (error) {
+		const tooLarge = isDedaloError(error) && error.code === 'harvest.too_large';
+		if (!clamped || !tooLarge) throw error;
+		// swallow:probe identified: the batch has no room for it, and the caller's line says so
+		return null;
+	}
+}
+
 /**
  * Downloads the publication's PDF from the already-resolved `pdfUrl` and stores it directly on the
  * Publication record's own rsc209 field - no separate resource record or crop step needed, unlike
@@ -1057,20 +1088,11 @@ async function importDocumentForPublication(
 	const exhausted = pdfBudgetError(context);
 	if (exhausted !== null) return { documentImported: false, documentError: exhausted };
 
-	const maxPdfBytes =
-		budget !== undefined
-			? Math.min(50 * 1024 * 1024, Math.max(1, MAX_BATCH_PDF_BYTES - budget.bytes))
-			: 50 * 1024 * 1024;
-	const pdfResponse = await harvestFetch(
-		{
-			url: pdfUrl,
-			hosts: 'public',
-			requireHttps: true,
-			expectContentType: ['application/pdf'],
-			maxBytes: maxPdfBytes,
-		},
-		bibliographyHarvestDeps(),
-	);
+	const pdfResponse = await fetchBatchPdf(pdfUrl, budget);
+	if (pdfResponse === null) {
+		if (budget !== undefined) budget.bytes = MAX_BATCH_PDF_BYTES;
+		return { documentImported: false, documentError: pdfBudgetError(context) };
+	}
 	if (!pdfResponse.ok) {
 		return {
 			documentImported: false,

@@ -16,3 +16,13 @@
   a sentence (was `internal.unexpected`).
 - **Gates:** `test/unit/tool_numisdata_acquisition_commit_native.test.ts`,
   `test/unit/tool_bibliography_acquisition_commit_native.test.ts`.
+
+## Addendum 2026-12-24 (RDA-1626, RDA-1671)
+
+- **`commit_publications`:** a PDF larger than what the batch has left of its 200 MB (but not than the 50 MB one PDF
+  may be) answers `tool.too_many_items` ("Import the same publications again"), as every later one; it was
+  `harvest.too_large`, and each later PDF was asked for and cut again.
+- **Lot texts (`preview_*`, `commit_lots`):** a line break or a block's boundary of the page is a newline in
+  `description` for biddr, aureo and the numisbids cards (a blank for jesusvico and in the titles), as the
+  numisbids lot page already was. Before, the words on each side were joined: `RIC 207<br>18 mm` cited RIC 20718.
+- **Gates:** `tool_bibliography_acquisition_commit_native.test.ts`, `acquisition_parsers.test.ts`.

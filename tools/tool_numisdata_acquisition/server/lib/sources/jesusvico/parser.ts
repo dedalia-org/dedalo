@@ -11,6 +11,7 @@ import {
 	parseEuropeanDateText,
 	parseEuropeanPrice,
 	splitParenthesizedHeading,
+	textWithLineBreaks,
 } from '../../extraction/parser-utils.ts';
 import { parseJesusvicoAuctionNumber, parseJesusvicoLotNumber } from './identifiers.ts';
 
@@ -193,7 +194,7 @@ export function parseJesusvicoLots(html: string, sourceUrl: string): ExtractedLo
 			const lotNumber = lotNumberMatch?.[1] ?? null;
 			if (!lotNumber) return;
 
-			const title = cleanText(card.find('.card-title').first().text());
+			const title = cleanText(textWithLineBreaks(card.find('.card-title').first()));
 
 			const startingPriceText = cleanText(card.find('.lot-salida-price-value').first().text());
 			const startingPrice = parseEuropeanPrice(startingPriceText);
@@ -254,7 +255,7 @@ export function parseJesusvicoLotDetail(html: string, sourceUrl: string): Extrac
 	const lotNumber = parseJesusvicoLotNumber(sourceUrl);
 	if (!auctionNumber || !lotNumber) return null;
 
-	const description = cleanText($('.long-description').text());
+	const description = cleanText(textWithLineBreaks($('.long-description')));
 	const { ruler, datePeriod } = extractJesusvicoRulerAndDate(description);
 
 	const images: ExtractedImage[] = [];

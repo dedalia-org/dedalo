@@ -11,6 +11,7 @@ import {
 	extractWeight,
 	parsePrice,
 	stripDigitGroupingSpaces,
+	textWithLineBreaks,
 } from '../../extraction/parser-utils.ts';
 import { parseNumisbidsSaleId } from './acquisition.ts';
 
@@ -22,17 +23,6 @@ function absoluteUrl(href: string | undefined | null, base: string): string | nu
 		// swallow:probe invalid relative or base URL yields null
 		return null;
 	}
-}
-
-/**
- * A plain `.text()` (html_selection.ts, as cheerio's before it) concatenates text nodes with nothing between them, so markup like
- * `Lot 3001<br><a>Bid on this lot...</a>` (confirmed live, no whitespace around the `<br>`)
- * collapses into "Lot 3001Bid on this lot...", corrupting both lot-number and description
- * extraction. Converting `<br>` to a real newline first avoids that.
- */
-function textWithLineBreaks(el: HtmlSelection): string {
-	const withBreaks = (el.html() ?? '').replace(/<br\s*\/?>/gi, '\n');
-	return loadHtml(withBreaks).root().text();
 }
 
 /** "Page 1 of 21" - a direct text scan rather than a selector, confirmed stable across both an
@@ -206,7 +196,9 @@ function parseNumisbidsLotCard(card: HtmlSelection, sourceUrl: string): Extracte
 	const lid = extractLid(card.find('.watchlot').first());
 	if (!lid) return null; // no stable id available - skip rather than guess one.
 
-	const rawTitle = cleanMultilineText(card.find('.browsetext .summary a').first().text());
+	const rawTitle = cleanMultilineText(
+		textWithLineBreaks(card.find('.browsetext .summary a').first()),
+	);
 
 	// Starting price and the closed/open signal (Price realized / Lot unsold) live in separate
 	// blocks - combined so extractPriceInfo can match either regardless of sale state.
@@ -227,7 +219,7 @@ function parseNumisbidsLotCard(card: HtmlSelection, sourceUrl: string): Extracte
 		sourceUrl: lotUrl,
 		lotIdentifier: `numisbids:${lid}`,
 		lotNumber,
-		title: rawTitle,
+		title: cleanText(rawTitle),
 		description: rawTitle,
 		descriptionHtml: null,
 		category: null,
@@ -314,7 +306,7 @@ export function parseNumisbidsLotDetail(html: string, sourceUrl: string): Extrac
 		sourceUrl,
 		lotIdentifier: `numisbids:${lid}`,
 		lotNumber,
-		title: description,
+		title: cleanText(description),
 		description,
 		descriptionHtml: null,
 		category: null,
