@@ -171,8 +171,9 @@ describe(`SECTION TOTAL`, function () {
 		});
 		s.request_config_object = { sqo: {} };
 		let navigated = 0;
-		s.navigate = async () => {
+		s.navigate = async ({ callback }) => {
 			navigated++;
+			await callback(); // where the search writes its query, as section.navigate runs it
 			return true;
 		};
 		const panel = Object.assign(Object.create(search.prototype), {

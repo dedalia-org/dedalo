@@ -35,6 +35,7 @@
 	import {assemble_record, read_stored_entries} from '../../common/js/record_assembly.js'
 	import {create_source} from '../../common/js/common.js'
 	import {preset_scope_tipo} from './preset_scope.js'
+	import {preset_filter_value, settle_leaf_builds} from './search_utils.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 
@@ -72,10 +73,10 @@
 *
 * Flow:
 *   1. If self.component_json_data is already populated (cache hit), return its
-*      first entry directly without hitting the API.
+*      stored filter directly without hitting the API.
 *   2. Otherwise issue a read request filtered by the current section_tipo and the
 *      authenticated user (page_globals.user_id → dd128 locator).
-*   3. If a record exists, cache it on self.component_json_data and return entries[0].
+*   3. If a record exists, cache it on self.component_json_data and return its filter.
 *   4. If no record exists yet, call create_new_search_preset() to provision one,
 *      then build a synthetic component_json_data stub (entries: [{"$and":[]}]) and
 *      return the empty filter. This ensures subsequent saves have a valid section_id.
@@ -105,10 +106,7 @@ export const get_editing_preset_json_filter = async function(self) {
 	// cache
 		if (self.component_json_data) {
 			// data already is fixed
-			const json_filter = self.component_json_data.entries && self.component_json_data.entries[0]
-				? self.component_json_data.entries[0]
-				: null
-			return json_filter
+			return preset_filter_value(self.component_json_data.entries?.[0])
 		}
 
 	// sqo
@@ -171,8 +169,7 @@ export const get_editing_preset_json_filter = async function(self) {
 
 	// API request
 		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+			body		: rqo
 		})
 		// debug
 		if(SHOW_DEBUG===true) {
@@ -205,11 +202,7 @@ export const get_editing_preset_json_filter = async function(self) {
 			self.component_json_data = component_json_data
 
 			// json_filter . component_json_data data.entries is an array, select the first entry
-			const json_filter = component_json_data.entries && component_json_data.entries[0]
-				? component_json_data.entries[0]
-				: null
-
-			return json_filter
+			return preset_filter_value(component_json_data.entries?.[0])
 		}
 
 	// default_json_filter. no section exist case. Create a new one and get new the section_id
@@ -222,7 +215,7 @@ export const get_editing_preset_json_filter = async function(self) {
 			tipo			: presets_component_json_tipo,
 			section_tipo	: temp_presets_section_tipo,
 			section_id		: false,
-			entries			: [json_filter]
+			entries			: [{ value : json_filter }]
 		}
 		await provision_temp_preset(self)
 
@@ -520,9 +513,7 @@ export const load_search_preset = async function(options) {
 		const entries = await read_stored_entries(instance_options)
 
 	// json_filter
-		const json_filter = (entries && entries[0])
-			? entries[0]
-			: {"$and":[]} // default
+		const json_filter = preset_filter_value(entries?.[0]) || {"$and":[]} // default
 
 
 	return json_filter
@@ -678,8 +669,7 @@ export const load_default_preset = async function(self) {
 			}
 		}
 		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+			body		: rqo
 		})
 		const preset_datum = response_data(api_response)
 		if (!preset_datum) {
@@ -689,12 +679,9 @@ export const load_default_preset = async function(self) {
 	// json_filter from the matched record's dd625 component data.
 		const data				= preset_datum.data || []
 		const json_component	= data.find(el => el.tipo === presets_component_json_tipo)
-		const json_filter		= (json_component && json_component.entries && json_component.entries[0])
-			? json_component.entries[0]
-			: null
 
 
-	return json_filter
+	return preset_filter_value(json_component?.entries?.[0])
 }//end load_default_preset
 
 
@@ -812,7 +799,8 @@ const save_preset_fields = async function(self, section_tipo, new_section_id) {
 	}
 
 	// parse current DOM filter for save it: the live search panel filter model
-	// is the initial preset value
+	// is the initial preset value. A row still loading is waited for (RDA-1215)
+	await settle_leaf_builds(self)
 	const json_filter = self.parse_dom_to_json_filter({
 		save_arguments : true
 	}).filter
@@ -836,7 +824,7 @@ const save_preset_fields = async function(self, section_tipo, new_section_id) {
 			...(json_filter ? [{ // current DOM filter
 				tipo			: presets_component_json_tipo, // 'dd625'
 				model			: 'component_json',
-				changed_data	: [{action:'insert', id:null, value: json_filter}]
+				changed_data	: [{action:'insert', id:null, value: {value: json_filter}}] // the entry shape save_preset stores
 			}] : [])
 		]
 	})
@@ -887,13 +875,21 @@ export const save_preset = async function(options) {
 	// dd623 saves. The temp editing preset (dd655) is the autosave that restores
 	// the live search panel and must ALWAYS carry the q values; reading its
 	// (unsettable, often pre-seeded) dd648 wrongly stored structure-only filters.
-	const save_arguments = section_tipo === presets_section_tipo
+	const is_named = section_tipo === presets_section_tipo
+	// the filter of THIS gesture: another preset may be opened during the waits, and
+	// its conditions must not land in this record (the temp preset is the live panel)
+	const filter_model = self.filter_model
+	// A row still loading has no value yet: without the wait the preset would be
+	// stored without its condition (RDA-1215)
+	await settle_leaf_builds(self)
+	const save_arguments = is_named
 		? await load_preset_save_arguments(section_id)
 		: true
 	// Note that filter_obj may contain empty values.
 	// This is normal, as we need to save empty components in the search panel of the preset.
 	const parsed = self.parse_dom_to_json_filter({
-		save_arguments : save_arguments ? 'true' : 'false'
+		save_arguments	: save_arguments ? 'true' : 'false',
+		filter_model	: is_named ? filter_model : self.filter_model
 	})
 	const filter_obj = parsed.filter || null
 
@@ -939,8 +935,7 @@ export const save_preset = async function(options) {
 
 	// API request
 	const api_response = await data_manager.request({
-		body		: rqo,
-		use_worker	: true
+		body		: rqo
 	})
 
 	// error check
@@ -1032,8 +1027,7 @@ export const delete_user_search_preset = async function(section_id) {
 
 	// API request
 		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+			body		: rqo
 		})
 
 	return api_response

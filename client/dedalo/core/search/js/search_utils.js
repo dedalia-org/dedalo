@@ -17,6 +17,8 @@
 *   is_filter_empty     — tests whether an SQO filter object has any active leaf
 *                         (a non-empty `q`, or a `referenced_by` / `references` leaf)
 *   is_own_record_pin   — tests whether filter_by_locators is ONLY this record
+*   preset_filter_value — the filter tree of a stored preset entry, whatever its shape
+*   settle_leaf_builds  — waits for the condition rows still loading
 */
 
 
@@ -174,3 +176,41 @@ export const is_own_record_pin = function(pins, caller_record) {
 	return pin?.section_tipo===caller_record.section_tipo
 		&& String(pin?.section_id)===String(caller_record.section_id)
 }//end is_own_record_pin
+
+
+
+/**
+* PRESET_FILTER_VALUE
+* The filter tree of a stored preset entry (component_json dd625). Two shapes are
+* stored: `{id, value:{$and:[…], semantic}}` and, from presets created before the
+* writers agreed, the tree itself with the entry id in it `{id, $and:[…], semantic}`.
+* Every reader takes the tree from here, never the entry: one read a level too high
+* found no filter in the one shape and no meaning query in the other (RDA-1013).
+* @param {Object|null|undefined} entry - stored entry, or a filter tree
+* @returns {Object|null} the filter tree, without the entry id
+*/
+export const preset_filter_value = function(entry) {
+
+	const value = entry?.value ?? entry
+	if (!value || typeof value!=='object') {
+		return null
+	}
+	const { id: _entry_id, ...filter } = value
+
+	return filter
+}//end preset_filter_value
+
+
+
+/**
+* SETTLE_LEAF_BUILDS
+* Waits for the condition rows the panel is still loading. Until then a row's model
+* node has no instance, and a serialization leaves its condition out (RDA-1215).
+* A row that fails settles too: it keeps its stored condition.
+* @param {Object} search - search instance (`leaf_builds` is absent on an unbuilt one)
+* @returns {Promise<void>}
+*/
+export const settle_leaf_builds = async function(search) {
+
+	await Promise.allSettled(search.leaf_builds || [])
+}//end settle_leaf_builds

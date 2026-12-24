@@ -88,7 +88,6 @@ export const get_embed_groups = function(section_tipo) {
 	}
 
 	const js_promise = data_manager.request({
-		use_worker	: false,
 		body		: {
 			dd_api			: 'dd_rag_api',
 			action			: 'embed_groups',
@@ -202,6 +201,8 @@ export const build_semantic_quick_input = function(section_self) {
 	input.addEventListener('keydown', (e) => {
 		if (e.key==='Enter') {
 			e.preventDefault()
+			// the page's own Enter would toggle the search panel and search again (RDA-1450)
+			e.stopPropagation()
 			fire()
 		}
 	})

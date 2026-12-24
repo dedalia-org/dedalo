@@ -65,6 +65,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {ui} from '../../common/js/ui.js'
+	import {a11y} from '../../common/js/a11y.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {render_preset_modal, select_preset} from '../../section/js/view_search_user_presets.js'
 	import {
@@ -79,6 +80,7 @@
 	import {get_scope} from '../../common/js/section_map.js'
 	import {same_section_id} from '../../common/js/utils/index.js'
 	import {response_data} from '../../common/js/api_error.js'
+	import {preset_filter_value} from './search_utils.js'
 	import {
 		apply_semantic_from_preset
 	} from './render_semantic.js'
@@ -170,7 +172,7 @@ render_search.prototype.list = async function() {
 	// panels status (close/open)
 		self.get_panels_status()
 		.then(function(ui_status){
-			if (ui_status) {
+			if (ui_status?.value) {
 				// search_panel cookie state track
 				// if(self.cookie_track("search_panel")===true) {
 					if(ui_status.value.search_panel && ui_status.value.search_panel.is_open) {
@@ -341,29 +343,7 @@ render_search.prototype.render_base = function() {
 				render_preset_modal({
 					caller		: section,
 					section_id	: section_id,
-					on_close	: async () => {
-
-						// force to recalculate total records
-						self.user_presets_section.invalidate_total()
-						// force refresh the section
-						await self.user_presets_section.refresh()
-
-						// activate created preset
-						dd_request_idle_callback(
-							() => {
-								const button_apply = document.getElementById('apply_preset_' + section_id)
-								if (button_apply) {
-									// button_apply.click()
-									select_preset({
-										self			: self,
-										section_id		: section_id,
-										button_apply	: button_apply,
-										load_preset		: false
-									})
-								}
-							}
-						)
-					}
+					on_close	: () => self.activate_created_preset(section_id)
 				})
 			}
 			button_add_preset.addEventListener('click', add_click_handler)
@@ -432,6 +412,49 @@ render_search.prototype.render_base = function() {
 
 
 /**
+* ACTIVATE_CREATED_PRESET
+* The preset just created from the panel becomes the current one, once the list shows
+* it. By its id, never by its row: the row may be on another page of the list, and
+* 'Save changes' would then overwrite the preset applied before (RDA-1482). The row,
+* when it is there, is highlighted.
+* @param {string|number} section_id - the new dd623 record
+* @returns {Promise<void>}
+*/
+render_search.prototype.activate_created_preset = async function(section_id) {
+
+	const self = this
+
+	// first of all: a click on 'Save changes' while the list refreshes is the new preset's
+	await select_preset({
+		self			: self,
+		section_id		: section_id,
+		load_preset		: false
+	})
+
+	// force to recalculate total records
+	self.user_presets_section.invalidate_total()
+	// force refresh the section
+	await self.user_presets_section.refresh()
+
+	dd_request_idle_callback(
+		() => {
+			// another preset may have been applied meanwhile
+			if (!same_section_id(self.user_preset_section_id, section_id)) {
+				return
+			}
+			select_preset({
+				self			: self,
+				section_id		: section_id,
+				button_apply	: document.getElementById('apply_preset_' + section_id),
+				load_preset		: false
+			})
+		}
+	)
+}//end activate_created_preset
+
+
+
+/**
 * RENDER_FILTER
 * Reconstructs the entire filter canvas (`.search_group_container`) from a
 * JSON filter preset, replacing whatever was there before.
@@ -446,9 +469,8 @@ render_search.prototype.render_base = function() {
 *  4. Calls `self.build_dom_group()` (search.js) which recursively creates
 *     `$and`/`$or` group nodes and loads each field component asynchronously.
 *
-* `editing_preset` must be the full preset object (with a `.value` property
-* holding `{"$and": [...]}` or similar). The plain `{"$and": []}` sentinel used
-* as the default in `search.init()` is safe to pass here.
+* `editing_preset` is the filter tree (`{"$and": [...]}`); a whole stored entry
+* is unwrapped too (preset_filter_value).
 *
 * This function is exported because external callers (e.g. the `toggle_presets`
 * preset load and `select_preset`) need to re-render the filter canvas after
@@ -456,7 +478,7 @@ render_search.prototype.render_base = function() {
 *
 * @param {Object} options
 * @param {Object} options.self - The search instance
-* @param {Object} options.editing_preset - Preset object; `.value` is the actual filter JSON
+* @param {Object} options.editing_preset - The filter JSON, or the stored entry holding it
 * @param {boolean} [options.clean_q=false] - If true, component input values are cleared after render
 * @param {boolean} [options.allow_duplicates=false] - If true, the same field can appear more than once
 * @returns {HTMLElement} The `.search_group_container` node (now repopulated)
@@ -465,7 +487,7 @@ export const render_filter = function(options) {
 
 	// options
 		const self				= options.self
-		const editing_preset	= options.editing_preset.value || {"$and": []}
+		const editing_preset	= preset_filter_value(options.editing_preset) || {"$and": []}
 		const clean_q			= options.clean_q || false
 		const allow_duplicates	= options.allow_duplicates || false
 
@@ -551,13 +573,14 @@ render_search.prototype.render_search_buttons = function(){
 		const max_input = ui.create_dom_element({
 			element_type	: 'input',
 			class_name		: 'max_input', // btn css_max_rows
-			value			: self.limit, // default 10
+			value			: self.page_limit(), // default 10
 			parent			: max_group
 		})
 		// input event
 		const max_input_input_handler = (e) => {
 			self.limit = parseInt(max_input.value)
 			if(self.limit<1) self.limit = 1
+			self.limit_changed = true
 			// update local DB pagination
 			self.update_local_db_pagination()
 		}
@@ -622,7 +645,9 @@ render_search.prototype.render_search_buttons = function(){
 			e.stopPropagation()
 			self.reset()
 		}
-		reset_button.addEventListener('mousedown', reset_mousedown_handler)
+		// Enter and Space too. Its callback stops the key: the page's own Enter would
+		// run the search instead of what the button says (RDA-1413)
+		a11y.make_activable(reset_button, {on_activate: reset_mousedown_handler, pointer_event: 'mousedown'})
 
 	// Show all
 		const show_all_fn = (e) => {
@@ -639,7 +664,7 @@ render_search.prototype.render_search_buttons = function(){
 			inner_html		: get_label.show_all || 'Show all',
 			parent			: reset_group
 		})
-		show_all_button.addEventListener('mousedown', show_all_fn)
+		a11y.make_activable(show_all_button, {on_activate: show_all_fn, pointer_event: 'mousedown'})
 
 	// tooltips
 	ui.activate_tooltips(reset_group, '.button')
@@ -676,7 +701,7 @@ render_search.prototype.render_search_buttons = function(){
 			inner_html		: get_label.apply || 'Apply',
 			parent			: search_buttons_container
 		})
-		submit_button.addEventListener('mousedown', submit_fn)
+		a11y.make_activable(submit_button, {on_activate: submit_fn, pointer_event: 'mousedown'})
 
 	// recursive children option, under Apply
 		if (recursive_label) {
@@ -1330,8 +1355,11 @@ const render_sections_selector = (self) => {
 		// cookie. previous cookie stored value
 			// get the model to set into the cookie / area_thesaurus || area_ontology
 			const selected_typology	= localStorage.getItem(typologies_cookie_name)
-			if (selected_typology) {
-				typology_selector.value = selected_typology
+			// the key is shared by every view of this browser: an id this view does not
+			// offer would leave the select empty and no section to search (RDA-1108)
+			const offered = typologies.find(el => same_section_id(el.section_id, selected_typology))
+			if (selected_typology && offered) {
+				typology_selector.value = offered.section_id
 			}
 
 		// checkbox list wrapper (sections of current selected thesaurus typology, like 'thematic')
@@ -1399,8 +1427,9 @@ const build_sections_check_boxes = (self, typology_id, parent) => {
 	// ul node
 		const ul = parent
 
-	// reset the sqo sections
-		self.target_section_tipo.splice(0,self.target_section_tipo.length)
+	// reset the sections to search. A new list: the first one is the caller's own
+	// sqo.section_tipo, which describes the records on screen until a search runs
+		self.target_section_tipo = []
 
 	// cookie value (selected_search_sections)
 		const cookie_name						= 'selected_search_sections'

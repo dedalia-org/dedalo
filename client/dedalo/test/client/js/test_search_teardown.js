@@ -1,14 +1,26 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, get_label, page_globals */
 /*eslint no-undef: "error"*/
 
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
 import {
 	get_all_instances,
 	get_instance,
 	get_instance_by_id,
 } from '../../../core/common/js/instances.js';
+import { render_filter } from '../../../core/search/js/render_search.js';
+import {
+	apply_semantic_from_preset,
+	build_semantic_quick_input,
+} from '../../../core/search/js/render_semantic.js';
 import { search } from '../../../core/search/js/search.js';
+import {
+	get_editing_preset_json_filter,
+	load_default_preset,
+	save_preset,
+	save_temp_preset,
+} from '../../../core/search/js/search_user_presets.js';
 import { lang, section_id, section_tipo } from './elements.js';
 
 /**
@@ -352,4 +364,367 @@ describe('SEARCH_TEARDOWN', function () {
 			assert.equal(serialized([null], '*')[0].q, 'only_operator', 'the operator alone');
 		});
 	}); //end describe blank search box
+
+	// ── what a search sends, and what a refused one leaves ───────────────────
+	// The caller is a stand-in with the state update_caller reads and writes; the
+	// search, its model and its presets are the real ones.
+	const make_caller = (sqo = {}, overrides = {}) => ({
+		model: 'section',
+		mode: 'list',
+		rqo: { source: {}, sqo: { section_tipo: [section_tipo], ...sqo } },
+		request_config_object: { sqo: {} },
+		total: 3,
+		// accepts: what section.navigate does, the callback and then the refresh
+		async navigate(options) {
+			await options.callback();
+			return true;
+		},
+		...overrides,
+	});
+	const make_bound_search = (caller) => {
+		const self = make_search();
+		Object.assign(self, {
+			caller,
+			source: caller.rqo.source,
+			section_tipo,
+			target_section_tipo: [section_tipo],
+			limit: 10, // what init sets while the caller has no page size yet
+			json_filter: { $and: [] },
+			semantic: { q: '', group: null, pinned: false },
+			filter_model: null,
+		});
+		return self;
+	};
+	const leaf_model = (instance) => ({
+		id: 'leaf',
+		node_type: 'component',
+		path: [{ section_tipo, component_tipo: 'test52' }],
+		instance,
+	});
+	const root_of = (...children) => ({ node_type: 'group', operator: '$and', children });
+	const active_filter = { $and: [{ q: [{ value: 'isis', id: 1 }], path: [] }] };
+
+	describe('a search whose panel was never opened', () => {
+		it('keeps the filter the list shows and its page size (RDA-1070, RDA-1361)', async () => {
+			const caller = make_caller({ filter: active_filter, limit: 50, children_recursive: true });
+			const self = make_bound_search(caller);
+			await self.exec_search();
+			assert.deepEqual(caller.rqo.sqo.filter, active_filter, 'composed with the active filter');
+			assert.strictEqual(caller.rqo.sqo.children_recursive, true);
+			assert.strictEqual(caller.rqo.sqo.limit, 50, 'the page size of the list');
+			assert.strictEqual(caller.request_config_object.sqo.limit, 50);
+		});
+
+		it('never puts the filter of the list into a preset; the restored one is unwrapped', () => {
+			const caller = make_caller({ filter: active_filter });
+			const self = make_bound_search(caller);
+			self.json_filter = { id: 4, value: { $and: [{ q: 'stored', path: [] }], semantic: { q: 'old' } } };
+			const { filter } = self.parse_dom_to_json_filter({ mode: 'default' });
+			assert.deepEqual(filter, { $and: [{ q: 'stored', path: [] }] });
+		});
+
+		it("Show all keeps the page size; Max, once changed, wins once", async () => {
+			const caller = make_caller({ filter: active_filter, limit: 50 });
+			const self = make_bound_search(caller);
+			const button = document.createElement('button');
+			await self.show_all(button);
+			assert.strictEqual(caller.rqo.sqo.limit, 50);
+			assert.deepEqual(caller.rqo.sqo.filter, { $and: [] });
+
+			self.limit = 25;
+			self.limit_changed = true;
+			await self.show_all(button);
+			assert.strictEqual(caller.rqo.sqo.limit, 25, 'Max');
+
+			caller.rqo.sqo.limit = 100; // the paginator, afterwards
+			await self.show_all(button);
+			assert.strictEqual(caller.rqo.sqo.limit, 100, 'the newer page size');
+		});
+
+		it('the Max stored from an area panel is applied after a reload; a section applies its own', async () => {
+			const original_read = data_manager.get_local_db_data;
+			const original_request = data_manager.request;
+			data_manager.get_local_db_data = async (_id, table) =>
+				table === 'pagination' ? { value: { limit: 100 } } : undefined;
+			data_manager.request = async () => ({ ok: true, data: { context: [], data: [] } });
+			try {
+				for (const [model, expected] of [
+					['area_thesaurus', 100],
+					['section', 30],
+				]) {
+					const caller = make_caller({ limit: 30 }, { model });
+					const self = make_bound_search(caller);
+					self.get_section_elements = async () => [];
+					self.component_json_data = { section_tipo: 'dd655', section_id: 7, entries: [] };
+					await self.build();
+					assert.strictEqual(self.page_limit(), expected, model);
+				}
+			} finally {
+				data_manager.get_local_db_data = original_read;
+				data_manager.request = original_request;
+			}
+		});
+	}); //end describe unopened panel
+
+	describe('a search that is not run changes nothing (RDA-1360, RDA-1108)', () => {
+		for (const door of ['exec_search', 'show_all']) {
+			const run = (self) => self[door](document.createElement('button'));
+
+			it(`${door}: a refused navigation leaves the caller describing the rows on screen`, async () => {
+				const caller = make_caller(
+					{ filter: active_filter, limit: 50, offset: 100, order: [{ x: 1 }] },
+					{ navigate: async () => false }, // 'Discard unsaved changes?' answered Cancel
+				);
+				caller.request_config_object.sqo = { limit: 50, offset: 100 };
+				const before = JSON.stringify(caller);
+				const self = make_bound_search(caller);
+				self.filter_model = root_of(leaf_model({ data: { entries: ['new'] } }));
+				self.semantic.pinned = true;
+				assert.strictEqual(await run(self), false);
+				assert.strictEqual(JSON.stringify(caller), before);
+				assert.strictEqual(self.semantic.pinned, true, 'the pins are still on screen');
+			});
+
+			it(`${door}: with no section selected the user is told`, async () => {
+				const caller = make_caller({ filter: active_filter });
+				const before = JSON.stringify(caller);
+				const self = make_bound_search(caller);
+				self.target_section_tipo = [];
+				const told = [];
+				const token = event_manager.subscribe('notification', (options) => told.push(options.msg));
+				try {
+					assert.strictEqual(await run(self), false);
+				} finally {
+					event_manager.unsubscribe(token);
+				}
+				assert.deepEqual(told, [get_label.select_search_section || 'Select a search section']);
+				assert.strictEqual(JSON.stringify(caller), before);
+			});
+		}
+	}); //end describe refused search
+
+	describe('a condition row still loading (RDA-1215)', () => {
+		const make_loading = () => {
+			const caller = make_caller();
+			const self = make_bound_search(caller);
+			const node = leaf_model(null);
+			let bind;
+			self.filter_model = root_of(node);
+			self.leaf_builds = [
+				new Promise((resolve) => {
+					bind = () => {
+						node.instance = { data: { entries: ['late'] } };
+						resolve(true);
+					};
+				}),
+			];
+			return { caller, self, bind };
+		};
+
+		it('is waited for by the search', async () => {
+			const { caller, self, bind } = make_loading();
+			const searched = self.exec_search();
+			setTimeout(bind, 30);
+			await searched;
+			assert.strictEqual(caller.rqo.sqo.filter.$and[0]?.q[0].value, 'late');
+		});
+
+		it('is waited for by a preset save, which stores the filter of its own gesture', async () => {
+			const original_request = data_manager.request;
+			const saved = [];
+			data_manager.request = async ({ body }) => {
+				if (body.action === 'save') {
+					saved.push(body);
+				}
+				return { ok: true, data: { data: [], context: [] } };
+			};
+			try {
+				const { self, bind } = make_loading();
+				self.component_json_data = { section_tipo: 'dd655', section_id: 7, entries: [] };
+				setTimeout(bind, 30);
+				await save_temp_preset(self);
+				const value = (body) => body.data.changed_data[0].value[0].value;
+				assert.strictEqual(value(saved[0]).$and[0]?.q[0].value, 'late');
+
+				// 'Save changes' on a named preset, and another preset opened meanwhile
+				const named = make_loading();
+				const saving = save_preset({ self: named.self, section_tipo: 'dd623', section_id: 8 });
+				named.self.filter_model = root_of(leaf_model({ data: { entries: ['other preset'] } }));
+				named.self.leaf_builds = [];
+				named.bind();
+				await saving;
+				assert.strictEqual(value(saved[1]).$and[0]?.q[0].value, 'late');
+			} finally {
+				data_manager.request = original_request;
+			}
+		});
+	}); //end describe loading row
+
+	it('Reset empties a condition whose build failed too (RDA-1267)', async () => {
+		const self = make_bound_search(make_caller());
+		const stand_in = { data: { entries: [{ value: 'hidden' }], q_operator: '=', q_lang: 'lg-spa' } };
+		self.filter_model = root_of({ node_type: 'group', operator: '$or', children: [leaf_model(stand_in)] });
+		await self.reset();
+		const { filter } = self.parse_dom_to_json_filter({ mode: 'search' });
+		assert.deepEqual(filter, { $and: [{ $or: [] }] }, 'nothing hidden is searched');
+	});
+
+	describe('stored presets: both shapes give their filter and their meaning query (RDA-1013)', () => {
+		const tree = { $and: [{ q: 'x', path: [{ section_tipo, component_tipo: 'test52' }] }] };
+		const semantic = { q: 'ships of the dead', group: null };
+		const shapes = {
+			'saved {id, value}': { id: 3, value: { ...tree, semantic } },
+			'created {id, $and}': { id: '3', ...tree, semantic },
+		};
+		const with_entry = async (entry, run) => {
+			const original_request = data_manager.request;
+			data_manager.request = async () => ({
+				ok: true,
+				data: {
+					context: [],
+					data: [{ tipo: 'dd625', section_tipo: 'dd623', section_id: 5, entries: [entry] }],
+				},
+			});
+			try {
+				return await run();
+			} finally {
+				data_manager.request = original_request;
+			}
+		};
+		for (const [name, entry] of Object.entries(shapes)) {
+			it(`${name}: temp and default doors`, async () => {
+				for (const load of [get_editing_preset_json_filter, load_default_preset]) {
+					const self = make_bound_search(make_caller());
+					const filter = await with_entry(entry, () => load(self));
+					assert.deepEqual(filter, { ...tree, semantic });
+					assert.strictEqual(apply_semantic_from_preset(self, filter), true);
+					assert.strictEqual(self.semantic.q, semantic.q);
+				}
+			});
+
+			it(`${name}: the panel renders its condition`, () => {
+				const self = make_bound_search(make_caller());
+				self.search_group_container = document.createElement('div');
+				const built = [];
+				self.build_dom_group = (filter) => built.push(filter);
+				render_filter({ self, editing_preset: entry });
+				assert.deepEqual(built, [{ ...tree, semantic }]);
+			});
+		}
+	}); //end describe stored presets
+
+	it('a created preset is the current one even when its row is on another page (RDA-1482)', async () => {
+		const self = make_bound_search(make_caller());
+		self.user_preset_section_id = 4; // applied before
+		self.user_presets_section = { invalidate_total: () => {}, refresh: async () => true };
+		await self.activate_created_preset(77);
+		assert.strictEqual(String(self.user_preset_section_id), '77', 'what Save changes writes to');
+	});
+
+	it('Enter and Space run the panel button they are pressed on (RDA-1413)', () => {
+		const self = make_bound_search(make_caller());
+		self.search_group_container = document.createElement('div');
+		self.search_global_container = document.createElement('div');
+		self.components_list = {};
+		const runs = [];
+		self.show_all = () => runs.push('show_all');
+		self.reset = () => runs.push('reset');
+		self.exec_search = () => runs.push('exec_search');
+		const buttons = self.render_search_buttons();
+		document.body.appendChild(buttons);
+		const reached_page = [];
+		const page_listener = (e) => reached_page.push(e.key);
+		document.addEventListener('keydown', page_listener);
+		try {
+			for (const key of ['Enter', ' ']) {
+				for (const name of ['.show_all', '.reset_search']) {
+					buttons
+						.querySelector(name)
+						.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+				}
+			}
+		} finally {
+			document.removeEventListener('keydown', page_listener);
+			buttons.remove();
+		}
+		assert.deepEqual(runs, ['show_all', 'reset', 'show_all', 'reset']);
+		assert.deepEqual(reached_page, [], "the page's own Enter never sees it");
+	});
+
+	it('Enter in the toolbar meaning search does not reach the page (RDA-1450)', () => {
+		const saved = page_globals.ai_capabilities;
+		page_globals.ai_capabilities = { ...saved, semantic: true };
+		const original_request = data_manager.request;
+		data_manager.request = async () => ({ ok: true, data: { groups: [] } });
+		const asked = [];
+		const reached_page = [];
+		const page_listener = (e) => reached_page.push(e.key);
+		document.addEventListener('keydown', page_listener);
+		const container = build_semantic_quick_input({
+			section_tipo,
+			filter: { target_section_tipo: [section_tipo], exec_semantic_search: async (q) => asked.push(q) },
+		});
+		document.body.appendChild(container);
+		try {
+			const input = container.querySelector('input');
+			input.value = 'ships';
+			input.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+			);
+		} finally {
+			document.removeEventListener('keydown', page_listener);
+			data_manager.request = original_request;
+			page_globals.ai_capabilities = saved;
+			container.remove();
+		}
+		assert.deepEqual(asked, ['ships']);
+		assert.deepEqual(reached_page, []);
+	});
+
+	it('a remembered typology this view does not offer selects the first one (RDA-1108)', () => {
+		const caller = make_caller({}, { model: 'area_thesaurus' });
+		const self = make_bound_search(caller);
+		self.target_section_tipo = caller.rqo.sqo.section_tipo; // as init: the same list
+		self.sections_selector_data = {
+			typologies: [{ section_id: 7, label: 'Seven', order: 1 }],
+			value: [{ typology_section_id: '7', target_section_tipo: 'test3', target_section_name: 'T' }],
+		};
+		caller.rqo.sqo.section_tipo.push('test65');
+		const key = 'selected_typology_area_thesaurus';
+		const saved = localStorage.getItem(key);
+		localStorage.setItem(key, '999');
+		try {
+			const base = self.render_base();
+			assert.strictEqual(base.querySelector('.typology_selector').value, '7');
+			assert.deepEqual(self.target_section_tipo, ['test3']);
+			assert.deepEqual(
+				caller.rqo.sqo.section_tipo,
+				[section_tipo, 'test65'],
+				'the rows on screen keep their own sections',
+			);
+		} finally {
+			if (saved === null) {
+				localStorage.removeItem(key);
+			} else {
+				localStorage.setItem(key, saved);
+			}
+		}
+	});
+
+	it('a browser without local DB opens no panel (RDA-1359)', async () => {
+		const original = data_manager.get_local_db_data;
+		try {
+			for (const answer of [
+				async () => false,
+				async () => {
+					throw new Error('local db read stalled');
+				},
+			]) {
+				data_manager.get_local_db_data = answer;
+				assert.strictEqual(await make_search().get_panels_status(), false);
+			}
+		} finally {
+			data_manager.get_local_db_data = original;
+		}
+	});
 }); //end describe SEARCH_TEARDOWN
