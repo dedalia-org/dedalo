@@ -537,6 +537,16 @@ describe('LEGACY_PASSWORDS WIDGET', function () {
 					'The batch was refused for this test',
 				);
 				assert.strictEqual(self.last_report.converted, 3, 'the first batch is not forgotten');
+				assert.match(
+					content_data.querySelector('.body_response').textContent,
+					/\b3\b/,
+					'and is SAID: three accounts are already converted (RDA-1183)',
+				);
+				assert.include(
+					content_data.querySelector('.legacy_passwords_census').textContent,
+					'2',
+					'the count on screen is the new one',
+				);
 				assert.strictEqual(self.value.legacy, 2, 'nor is its recount');
 				assert.deepEqual(self.refreshed, [], 'the error stays in view: no re-render over it');
 				// buttons are usable again

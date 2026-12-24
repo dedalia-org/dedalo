@@ -8,7 +8,7 @@
 	import {ui} from '../../../../common/js/ui.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 
 
 
@@ -299,8 +299,8 @@ export const render_export_hierarchy_node = function (options) {
 				.then(async function(response){
 
 					if (request_failed(response)) {
-						// ONE error model: policy + renderer decide the surface
-						await handle_api_error(response.error, {wrapper: body_response})
+						// the page ran the policy (relogin); the panel shows the server's sentence
+						body_response.appendChild( render_run_failure(response.error) )
 						return
 					}
 					render_export_response(response, body_response)
@@ -404,8 +404,8 @@ export const render_export_hierarchy_json_node = function (options) {
 				.then(async function(response){
 
 					if (request_failed(response)) {
-						// ONE error model: policy + renderer decide the surface
-						await handle_api_error(response.error, {wrapper: body_response})
+						// the page ran the policy (relogin); the panel shows the server's sentence
+						body_response.appendChild( render_run_failure(response.error) )
 						return
 					}
 					render_export_response(response, body_response)
@@ -619,8 +619,8 @@ export const render_sync_hierarchy_active_status_node = function (options) {
 				.then(async function(response){
 
 					if (request_failed(response)) {
-						// ONE error model: policy + renderer decide the surface
-						await handle_api_error(response.error, {wrapper: body_response})
+						// the page ran the policy (relogin); the panel shows the server's sentence
+						body_response.appendChild( render_run_failure(response.error) )
 						return
 					}
 

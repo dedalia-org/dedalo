@@ -3,9 +3,9 @@
  * WC-2026-09-28-maintenance-serve-ontology-widget).
  *
  * Split out of update_ontology (2026-09-28). The answer to "can OTHER
- * installations pull their ontology from here?" is spread over three unrelated
- * .env keys (IS_AN_ONTOLOGY_SERVER, the ONTOLOGY_SERVERS codes,
- * DEDALO_CORS_ALLOWED_ORIGINS); the client renders one checklist row per key, so
+ * installations pull their ontology from here?" is spread over two unrelated
+ * .env keys (IS_AN_ONTOLOGY_SERVER, the ONTOLOGY_SERVERS codes) and one that only older
+ * clients need (DEDALO_CORS_ALLOWED_ORIGINS); the client renders one checklist row per key, so
  * the contract gated here is:
  *
  *   1. registration + display-only surface (no apiActions);

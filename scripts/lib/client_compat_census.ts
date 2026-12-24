@@ -273,6 +273,12 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 			'`errors` inside the widget payload (src/core/area_maintenance/widgets/counters_status.ts: data {datalist, errors}).',
 	},
 	{
+		file: 'client/dedalo/core/area_maintenance/widgets/dataframe_control/js/render_dataframe_control.js',
+		pattern: /\breport\.errors\b/g,
+		reason:
+			"`errors` inside the integrity report, the action's own payload (src/core/area_maintenance/widgets/dataframe_control.ts), not an envelope key.",
+	},
+	{
 		file: 'client/dedalo/core/area_maintenance/widgets/system_info/js/render_system_info.js',
 		pattern: /\bvalue\.errors\b/g,
 		reason:

@@ -21,8 +21,18 @@
  */
 
 import { area_maintenance } from '../../../core/area_maintenance/js/area_maintenance.js';
+import { render_maintenance_prereq } from '../../../core/area_maintenance/js/maintenance_mode.js';
+import { build_form } from '../../../core/area_maintenance/js/render_area_maintenance.js';
+import { counters_status } from '../../../core/area_maintenance/widgets/counters_status/js/counters_status.js';
+import { diffusion_server_control } from '../../../core/area_maintenance/widgets/diffusion_server_control/js/diffusion_server_control.js';
+import { media_control } from '../../../core/area_maintenance/widgets/media_control/js/media_control.js';
+import { reconcile_status } from '../../../core/area_maintenance/widgets/reconcile_status/js/reconcile_status.js';
 import { serve_code } from '../../../core/area_maintenance/widgets/serve_code/js/serve_code.js';
+import { serve_ontology } from '../../../core/area_maintenance/widgets/serve_ontology/js/serve_ontology.js';
+import { system_info } from '../../../core/area_maintenance/widgets/system_info/js/system_info.js';
 import {
+	confirm_update_note,
+	delete_restore_point,
 	render_info_modal,
 	render_restore_modal,
 	track_process,
@@ -47,6 +57,7 @@ import {
 	tld_catalog_rows,
 	update_progress_share,
 } from '../../../core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js';
+import { ApiError } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
 import { ui } from '../../../core/common/js/ui.js';
@@ -2587,6 +2598,277 @@ describe('UPDATE_CODE the poll of /health after the restart', () => {
 		} finally {
 			body.remove();
 		}
+	});
+});
+
+/**
+ * WHAT A PANEL SAYS AFTER AN ACTION. The maintenance area shows no toast: a sentence that
+ * is not in the panel is not said at all. Backend-free: data_manager.request answers from
+ * a queue, the widgets run their own render and refresh.
+ */
+describe('MAINTENANCE PANELS say what an action answered', function () {
+	this.timeout(10000);
+
+	const request = data_manager.request;
+	const native_confirm = window.confirm;
+	const ui_confirm = ui.confirm;
+	let answers = {};
+	let panel = null;
+
+	const until = async (read) => {
+		for (let i = 0; i < 150; i++) {
+			const found = read();
+			if (found) return found;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		return null;
+	};
+
+	beforeEach(() => {
+		window.confirm = () => true;
+		ui.confirm = async () => true;
+		data_manager.request = async (options) => {
+			const { action, source } = options.body;
+			const key = action === 'widget_request' ? source.action : action;
+			const next = answers[key];
+			return typeof next === 'function' ? next(options.body) : next;
+		};
+	});
+	afterEach(() => {
+		window.confirm = native_confirm;
+		ui.confirm = ui_confirm;
+		data_manager.request = request;
+		answers = {};
+		panel?.host.remove();
+		panel = null;
+	});
+
+	// a widget mounted as the dashboard mounts it: in its card, with its own refresh
+	const mount = async (Widget, model, value) => {
+		const self = new Widget();
+		Object.assign(self, {
+			id: `test_${model}`,
+			model: model,
+			mode: 'list',
+			type: 'widget',
+			caller: { init_form: build_form },
+			value: value,
+			status: 'built',
+			events_tokens: [],
+			ar_instances: [],
+		});
+		const card = ui.create_dom_element({
+			element_type: 'div',
+			class_name: 'widget_container',
+			parent: container,
+		});
+		const body = ui.create_dom_element({ element_type: 'div', parent: card });
+		body.appendChild(await self.render({ render_level: 'full', render_mode: 'list' }));
+		panel = { self, host: card, first: self.node.content_data };
+		return panel;
+	};
+	const redrawn = () => until(() => panel.self.node.content_data !== panel.first);
+	const said = () => panel.self.node.content_data.querySelector('.body_response');
+
+	const refusal = (code, message) => ({
+		ok: false,
+		error: new ApiError({
+			code: code,
+			label_key: 'error_maintenance_action_refused',
+			message: message,
+			request_id: 'req-zz1',
+		}),
+	});
+
+	it('counters_status: the report stays after the redraw it causes (RDA-1477)', async () => {
+		const { self } = await mount(counters_status, 'counters_status', { datalist: [], errors: [] });
+		answers.repair_all_counters = {
+			ok: true,
+			data: true,
+			msg: 'OK. zztest3 raised to 41',
+			datalist: [],
+		};
+		await self.repair_all_counters({ body_response: said() });
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('zztest3 raised to 41')));
+	});
+
+	it('reconcile_status: the report stays after the redraw', async () => {
+		const { self } = await mount(reconcile_status, 'reconcile_status', { reconciles: [] });
+		answers.run_reconcile = {
+			ok: true,
+			data: true,
+			msg: 'OK. 2 zz drifts repaired',
+			reconciles: [],
+		};
+		await self.run_reconcile({ body_response: said(), name: 'zz', apply: true });
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('2 zz drifts repaired')));
+	});
+
+	it('media_control: what root has still to do stays after the mode is changed (RDA-1122)', async () => {
+		const value = {
+			mode: 'private',
+			mode_source: 'DEDALO_MEDIA_ACCESS_MODE',
+			markers: { base_exists: true, pub_count: 0, auth_count: 0 },
+			htaccess: { exists: true, up_to_date: true },
+			engine: { reachable: true, media_index_enabled: true, pub_markers: 0, databases: [] },
+			is_root: true,
+		};
+		await mount(media_control, 'media_control', value);
+		answers.set_media_access_mode = {
+			ok: true,
+			data: true,
+			msg: 'OK. Run as root: zz-refresh-rules',
+		};
+		answers.get_widget_value = { ok: true, data: value };
+		panel.first.querySelector('.selector_block button, .mode_selector button, button.button_apply').click();
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('zz-refresh-rules')));
+	});
+
+	it('the answer of an action done stays also when the panel cannot be read again', async () => {
+		const value = {
+			mode: 'private',
+			markers: { base_exists: true, pub_count: 0, auth_count: 0 },
+			htaccess: { exists: true, up_to_date: true },
+			engine: { reachable: true, media_index_enabled: true, pub_markers: 0, databases: [] },
+			is_root: true,
+		};
+		await mount(media_control, 'media_control', value);
+		answers.set_media_access_mode = {
+			ok: true,
+			data: true,
+			msg: 'OK. Run as root: zz-refresh-rules',
+		};
+		answers.get_widget_value = refusal('maintenance.action_failed', 'zz value not read');
+		panel.first.querySelector('button.button_apply').click();
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said()?.textContent.includes('zz-refresh-rules')));
+		assert.include(panel.self.node.content_data.textContent, 'zz value not read');
+	});
+
+	it('maintenance mode refused: the reason stands beside the button (RDA-1368)', async () => {
+		answers.set_maintenance_mode = refusal('maintenance.action_refused', 'zz key is pinned');
+		const parent = ui.create_dom_element({ element_type: 'div', parent: container });
+		try {
+			const block = render_maintenance_prereq(parent, () => {});
+			block.querySelector('button').click();
+			assert.ok(await until(() => block.textContent.includes('zz key is pinned')));
+			assert.isFalse(block.querySelector('button').disabled, 'and it can be tried again');
+		} finally {
+			parent.remove();
+		}
+	});
+
+	it('diffusion_server_control: a drain that did nothing says so, in the warning colour, after the redraw (RDA-1264)', async () => {
+		const value = {
+			is_admin: true,
+			engine: {},
+			scheduler: { running: 0, queued: 0, max_runners: 1, paused: false },
+			jobs: [],
+			pending: 3,
+			config: {},
+		};
+		await mount(diffusion_server_control, 'diffusion_server_control', value);
+		answers.get_widget_value = { ok: true, data: value };
+		answers.retry_pending_deletions = {
+			ok: true,
+			data: { busy: true, pending: 3 },
+			msg: 'Another drain holds the zz queue: nothing was done',
+		};
+		panel.first.querySelector('.button_retry').click();
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('Another drain holds the zz queue')));
+		assert.isTrue(said().classList.contains('state_warning'));
+		assert.notStrictEqual(
+			getComputedStyle(said()).borderLeftWidth,
+			'0px',
+			'and the state is seen',
+		);
+	});
+
+	it("delete restore point: the refusal stands in the panel, with the server's sentence and its request (RDA-1368)", async () => {
+		const sentence = 'The restore point zz was NOT fully deleted: /srv/zz/mount could not be removed';
+		const self = new update_code();
+		Object.assign(self, { id: 'test_delete_point', caller: null, events_tokens: [] });
+		self.delete_restore_point = async () => refusal('update.failed', sentence);
+		self.refresh_consumer = async () => {};
+		const body = ui.create_dom_element({ element_type: 'div', parent: container });
+		try {
+			await delete_restore_point(self, { name: 'zz' }, body);
+			assert.include(body.textContent, sentence);
+			assert.include(body.textContent, 'req-zz1');
+		} finally {
+			body.remove();
+		}
+	});
+
+	it('the update question names the release the row names, never the bare version of a prerelease (RDA-1416)', () => {
+		const note = confirm_update_note(
+			{ version: '7.0.1', release: '7.0.1-beta.2', channel: 'prerelease' },
+			'zz-code.example.test',
+		);
+		assert.include(note, '7.0.1-beta.2');
+		assert.include(note, get_label.update_code_channel_prerelease || 'prerelease');
+		assert.include(note, 'zz-code.example.test');
+		assert.include(
+			confirm_update_note({ version: '7.0.2', channel: 'dev' }, 'zz'),
+			get_label.update_code_channel_dev || 'developer',
+		);
+		assert.notInclude(confirm_update_note({ version: '7.0.2', channel: 'master' }, 'zz'), '(');
+	});
+
+	it('serve_code: a build that ended while the list cannot be read again is not "building" (RDA-1370)', async () => {
+		const readout = {
+			is_a_code_server: true,
+			capabilities: { build_release: true },
+			code_server: {
+				ready: true,
+				checks: [],
+				source: {
+					release_ref: 'v9.9.9',
+					release_version: '9.9.9',
+					dev_ref: 'master',
+					dev_version: '9.9.10',
+					branch: 'master',
+				},
+				releases: [
+					{ channel: 'master', version: '9.9.9', file: '9.9.9.zip', bytes: 1024, stamp: 1 },
+				],
+				advertises: { for_version: '9.9.9', files: [], rungs: [] },
+			},
+		};
+		const { self, first } = await mount(serve_code, 'serve_code', readout);
+		answers.build_version_from_git_master = refusal('maintenance.action_failed', 'zz build cut');
+		answers.get_widget_value = refusal('maintenance.action_failed', 'zz list not read');
+		first.querySelector('.build_button').click();
+		const note = await until(() => first.querySelector('.readout_stale'));
+		assert.ok(note, 'the panel says the list was not read again');
+		assert.include(note.textContent, 'zz list not read', 'and why');
+		assert.isNull(first.querySelector('.building, .build_verdict'), 'nothing is being built');
+		assert.ok(self.read_error);
+	});
+
+	it('serve_ontology: enabled with an access code IS ready; CORS is only for older clients (RDA-1038)', async () => {
+		const { first } = await mount(serve_ontology, 'serve_ontology', {
+			enabled: true,
+			has_server_code: true,
+			cors_enabled: false,
+			url: 'https://zz.example.test/',
+		});
+		assert.isTrue(first.querySelector('.serve_state .dd_badge').classList.contains('pill_ok'));
+		assert.notInclude(first.querySelector('.env_sample').textContent, 'CORS');
+	});
+
+	it('system_info: a health check that fails, or never answers, reddens the panel (RDA-1369)', async () => {
+		answers.get_environment = () => Promise.reject(new Error('zz'));
+		const { host } = await mount(system_info, 'system_info', {
+			system_list: [],
+			requeriments_list: [],
+			errors: [],
+		});
+		assert.ok(await until(() => host.classList.contains('danger')));
 	});
 });
 

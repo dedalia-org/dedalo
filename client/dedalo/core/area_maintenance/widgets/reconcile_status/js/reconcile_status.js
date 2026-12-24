@@ -3,6 +3,7 @@
 /*eslint no-undef: "error"*/
 
 import { area_maintenance } from '../../../../area_maintenance/js/area_maintenance.js';
+import { refresh_keeping_response } from '../../../../area_maintenance/js/render_area_maintenance.js';
 import {
 	request_failed,
 	response_data,
@@ -10,9 +11,7 @@ import {
 } from '../../../../common/js/api_error.js';
 // imports
 import { data_manager } from '../../../../common/js/data_manager.js';
-import { handle_api_error } from '../../../../common/js/error_dispatch.js';
-import { dd_request_idle_callback } from '../../../../common/js/events.js';
-import { error_text } from '../../../../common/js/render_api_error.js';
+import { render_run_failure } from '../../../js/move_transform.js';
 import { widget_common } from '../../../../widgets/widget_common/js/widget_common.js';
 import { render_reconcile_status } from './render_reconcile_status.js';
 
@@ -80,7 +79,7 @@ reconcile_status.prototype.list = render_reconcile_status.prototype.list;
  * On success the server message is written to body_response (textContent —
  * it names stores, tipos and file names), the fresh listing replaces
  * `this.value.reconciles`, and the panel re-renders. On error the coded error
- * goes through handle_api_error().
+ * is shown there too (render_run_failure).
  *
  * @param {Object} options
  * @param {HTMLElement} options.body_response - node that receives the status text.
@@ -125,16 +124,13 @@ reconcile_status.prototype.run_reconcile = async function (options) {
 			this.value = this.value || {};
 			this.value.reconciles = api_response.reconciles;
 		}
-		dd_request_idle_callback(() => {
-			this.refresh({ build_autoload: false, destroy: true });
-		});
+		refresh_keeping_response(this);
 	} else {
 		console.error('reconcile_status run_reconcile failed:', api_response);
-		body_response.textContent = request_failed(api_response)
-			? error_text(api_response.error)
-			: response_extension(api_response, 'msg') || 'Unknown error';
 		if (request_failed(api_response)) {
-			await handle_api_error(api_response.error, { wrapper: body_response });
+			body_response.replaceChildren(render_run_failure(api_response.error));
+		} else {
+			body_response.textContent = response_extension(api_response, 'msg') || 'Unknown error';
 		}
 	}
 

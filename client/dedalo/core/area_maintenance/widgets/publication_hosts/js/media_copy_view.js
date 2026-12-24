@@ -19,4 +19,27 @@ export const has_media_copy = (row) => {
 	);
 }; //end has_media_copy
 
+/**
+ * SERVES_NO_MEDIA
+ * Pure: is this host one that serves no media, so there are no media rules to apply?
+ * The agent's own report decides (the row's `media_mode` check); while it is not there
+ * (host not reached), the draft the host was paired from says it.
+ * @param {Object|null} value - the widget value ({hosts, drafts})
+ * @param {string} host_name
+ * @returns {boolean}
+ */
+export const serves_no_media = (value, host_name) => {
+	const reported = reported_media_mode(list(value?.hosts).find((row) => row?.name === host_name));
+	if (MEDIA_MODES.includes(reported)) {
+		return reported === 'none';
+	}
+	const paired = list(value?.drafts).find((row) => row?.paired_as === host_name);
+	return paired?.draft?.media?.mode === 'none';
+}; //end serves_no_media
+
+const MEDIA_MODES = Object.freeze(['shared', 'copy', 'none']);
+const list = (candidate) => (Array.isArray(candidate) ? candidate : []);
+const reported_media_mode = (row) =>
+	list(row?.checks).find((check) => check?.id === 'media_mode')?.detail;
+
 // @license-end

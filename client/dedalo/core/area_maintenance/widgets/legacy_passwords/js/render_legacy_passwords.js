@@ -5,7 +5,7 @@
 // imports
 import { is_api_error } from '../../../../common/js/api_error.js';
 import { format_label } from '../../../../common/js/common.js';
-import { handle_api_error } from '../../../../common/js/error_dispatch.js';
+import { render_run_failure } from '../../../js/move_transform.js';
 import { dd_request_idle_callback } from '../../../../common/js/events.js';
 import { error_text } from '../../../../common/js/render_api_error.js';
 import { ui } from '../../../../common/js/ui.js';
@@ -74,6 +74,55 @@ export const report_text = (report) => {
 }; //end report_text
 
 /**
+ * LEGACY_COUNT
+ * @param {Object} value - server panel value
+ * @returns {number|null} null: not counted
+ */
+const legacy_count = (value) => (Number.isFinite(value.legacy) ? value.legacy : null);
+
+/**
+ * RENDER_CENSUS
+ * The three counts of the panel.
+ * @param {Object} value - server panel value
+ * @returns {HTMLElement}
+ */
+const render_census = (value) => {
+	const legacy = legacy_count(value);
+	const readout = ui.create_dom_element({
+		element_type: 'div',
+		class_name: 'dd_readout legacy_passwords_census',
+	});
+	const add_row = (label, row_value, class_name = '') => {
+		const row = ui.create_dom_element({
+			element_type: 'div',
+			class_name: 'dd_row',
+			parent: readout,
+		});
+		ui.create_dom_element({
+			element_type: 'div',
+			class_name: 'dd_k',
+			text_content: label,
+			parent: row,
+		});
+		return ui.create_dom_element({
+			element_type: 'div',
+			class_name: `dd_v ${class_name}`.trim(),
+			text_content: row_value === null || row_value === undefined ? '—' : String(row_value),
+			parent: row,
+		});
+	};
+	add_row(get_label.legacy_passwords_accounts || 'Accounts with a password', value.accounts);
+	add_row(get_label.legacy_passwords_current || 'Already in the current format', value.argon2);
+	add_row(
+		get_label.legacy_passwords_legacy || 'Still on a v6 password (cannot log in)',
+		legacy,
+		`legacy_count ${legacy === 0 ? 'state_ok' : 'state_danger'}`,
+	);
+
+	return readout;
+}; //end render_census
+
+/**
  * GET_CONTENT_DATA_EDIT
  * @param {Object} self - widget instance
  * @returns {Promise<HTMLElement>} content_data
@@ -103,40 +152,10 @@ const get_content_data_edit = async (self) => {
 
 	// short vars
 	const value = self.value;
-	const legacy = Number.isFinite(value.legacy) ? value.legacy : null;
+	const legacy = legacy_count(value);
 
 	// census
-	const readout = ui.create_dom_element({
-		element_type: 'div',
-		class_name: 'dd_readout legacy_passwords_census',
-		parent: content_data,
-	});
-	const add_row = (label, row_value, class_name = '') => {
-		const row = ui.create_dom_element({
-			element_type: 'div',
-			class_name: 'dd_row',
-			parent: readout,
-		});
-		ui.create_dom_element({
-			element_type: 'div',
-			class_name: 'dd_k',
-			text_content: label,
-			parent: row,
-		});
-		return ui.create_dom_element({
-			element_type: 'div',
-			class_name: `dd_v ${class_name}`.trim(),
-			text_content: row_value === null || row_value === undefined ? '—' : String(row_value),
-			parent: row,
-		});
-	};
-	add_row(get_label.legacy_passwords_accounts || 'Accounts with a password', value.accounts);
-	add_row(get_label.legacy_passwords_current || 'Already in the current format', value.argon2);
-	add_row(
-		get_label.legacy_passwords_legacy || 'Still on a v6 password (cannot log in)',
-		legacy,
-		`legacy_count ${legacy === 0 ? 'state_ok' : 'state_danger'}`,
-	);
+	content_data.appendChild(render_census(value));
 
 	// body_response (created early: the buttons write into it)
 	const body_response = ui.create_dom_element({
@@ -315,10 +334,20 @@ const render_form = (self, value, content_data, body_response) => {
 				};
 			}
 			if (error) {
-				body_response.textContent = error_text(error);
+				// what the batches before the failure did is written: say it with the error,
+				// and count again. No refresh — the typed keys stay, so the run can go on
 				if (is_api_error(error)) {
-					await handle_api_error(error, { wrapper: body_response });
+					body_response.replaceChildren(render_run_failure(error));
+				} else {
+					body_response.textContent = error_text(error);
 				}
+				if (self.last_report) {
+					body_response.appendChild(document.createElement('br'));
+					body_response.appendChild(document.createTextNode(report_text(self.last_report)));
+				}
+				content_data
+					.querySelector('.legacy_passwords_census')
+					?.replaceWith(render_census(self.value));
 				return;
 			}
 			body_response.textContent = report_text(report);

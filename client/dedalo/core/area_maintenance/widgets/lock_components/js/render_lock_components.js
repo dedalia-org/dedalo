@@ -8,7 +8,7 @@
 	import {ui} from '../../../../common/js/ui.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 
 
@@ -348,10 +348,9 @@ const get_content_data_edit = async function(self) {
 							: (response_extension(api_response, 'msg') || null)
 					}, null, 2)
 
-					// ONE error model: policy + renderer decide the surface
 					if (request_failed(api_response)) {
 						console.error('lock_components force_unlock_all_components failed:', api_response)
-						await handle_api_error(api_response.error, {wrapper: info_node.parentNode || info_node})
+						info_node.replaceChildren(render_run_failure(api_response.error))
 					}
 			} finally {
 					button_force_unlock_all_components.classList.remove('button_spinner')

@@ -56,6 +56,7 @@
 
 // imports
 	import {ui} from '../../../../common/js/ui.js'
+	import {a11y} from '../../../../common/js/a11y.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {createJSONEditor} from '../../../../../lib/jsoneditor/standalone.js'
 	import {render_tree_data} from '../../../../common/js/common.js'
@@ -92,10 +93,13 @@ const print_sqo_response = function(container, api_response) {
 			class_name		: 'button reset eraser',
 			parent			: container
 		})
-		button_eraser.addEventListener('mouseup', function(e){
-			e.stopPropagation()
-			while (container.firstChild) {
-				container.removeChild(container.firstChild)
+		a11y.make_activable(button_eraser, {
+			label		: get_label.clean || 'Clean',
+			on_activate	: (e) => {
+				e.stopPropagation()
+				while (container.firstChild) {
+					container.removeChild(container.firstChild)
+				}
 			}
 		})
 

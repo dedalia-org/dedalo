@@ -7,11 +7,10 @@
 // imports
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
-	import {error_text} from '../../../../common/js/render_api_error.js'
-	import {dd_request_idle_callback} from '../../../../common/js/events.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {widget_common} from '../../../../widgets/widget_common/js/widget_common.js'
 	import {area_maintenance} from '../../../../area_maintenance/js/area_maintenance.js'
+	import {refresh_keeping_response} from '../../../../area_maintenance/js/render_area_maintenance.js'
 	import {render_counters_status} from './render_counters_status.js'
 
 
@@ -189,14 +188,14 @@ counters_status.prototype.build = async function(autoload=false) {
 *   1. Writes `api_response.msg` to `body_response` via `textContent` (XSS-safe).
 *   2. Updates `this.value.datalist` with the fresh datalist from the response
 *      so the in-memory state reflects the DB state.
-*   3. Schedules a DOM-only `refresh` via `dd_request_idle_callback` so the
+*   3. Schedules a DOM-only refresh (refresh_keeping_response) so the
 *      table re-renders with updated sync status without a full network reload.
 *   4. Writes `api_response.msg` into `body_response` as text (no blocking dialog).
 *      (!) historical: an `alert()` blocked the main thread here to force the
 *      administrator to acknowledge the result before proceeding.
 *
 * On error:
-*   Writes the error message to `body_response` and routes the ApiError through handle_api_error().
+*   Shows the label and the server's sentence in `body_response` (render_run_failure).
 *
 * Timeout: 1 hour — a 'fix' on a very large section can take many minutes.
 * Retries: 1 (one attempt only; counter ops must not be retried automatically).
@@ -209,7 +208,7 @@ counters_status.prototype.build = async function(autoload=false) {
 *   (e.g. 'oh1').
 * @param {string} options.counter_action - Operation to perform: 'fix'.
 * @returns {Promise<boolean>} Always resolves to true after handling the
-*   server response; errors are surfaced via handle_api_error() and body_response text.
+*   server response; a failure is shown in body_response (render_run_failure).
 */
 /**
 * REPAIR_ALL_COUNTERS
@@ -224,8 +223,8 @@ counters_status.prototype.build = async function(autoload=false) {
 * @param {Object} options
 * @param {HTMLElement} options.body_response - DOM node that receives the
 *   status/error message text (written via textContent, XSS-safe).
-* @returns {Promise<boolean>} Always resolves true; errors surface via
-*   handle_api_error() and body_response text.
+* @returns {Promise<boolean>} Always resolves true; a failure is
+*   shown in body_response (render_run_failure).
 */
 /**
 * RECONCILE_MEDIA_COUNTERS
@@ -276,19 +275,15 @@ counters_status.prototype.reconcile_media_counters = async function(options) {
 		if (api_response.datalist) {
 			self.value.datalist = api_response.datalist
 		}
-		dd_request_idle_callback(
-			() => {
-				self.refresh({ build_autoload : false, destroy : true })
-			}
-		)
+		// the message is the report the operator reads: it survives the repaint (RDA-1477)
+		refresh_keeping_response(self)
 
 	}else{
 		console.error('counters_status reconcile_media_counters failed:', api_response)
-		body_response.textContent = request_failed(api_response)
-			? error_text(api_response.error)
-			: (response_extension(api_response, 'msg') || 'Unknown error')
 		if (request_failed(api_response)) {
-			await handle_api_error(api_response.error, {wrapper: body_response})
+			body_response.replaceChildren(render_run_failure(api_response.error))
+		} else {
+			body_response.textContent = response_extension(api_response, 'msg') || 'Unknown error'
 		}
 	}
 
@@ -332,15 +327,8 @@ counters_status.prototype.repair_all_counters = async function(options) {
 		// update datalist value
 		self.value.datalist = api_response.datalist
 
-		dd_request_idle_callback(
-			() => {
-				// refresh DOM only
-				self.refresh({
-					build_autoload	: false, // default is true
-					destroy			: true // default is true
-				})
-			}
-		)
+		// refresh DOM only, the message stays
+		refresh_keeping_response(self)
 
 	}else{
 		// error
@@ -348,13 +336,10 @@ counters_status.prototype.repair_all_counters = async function(options) {
 
 		// SEC-XSS-011. A refused action is an ok:true body carrying data:false +
 		// the widget's own sentence; a real failure has the coded error instead.
-		body_response.textContent = request_failed(api_response)
-			? error_text(api_response.error)
-			: (response_extension(api_response, 'msg') || 'Unknown error')
-
-		// ONE error model: policy + renderer decide the surface
 		if (request_failed(api_response)) {
-			await handle_api_error(api_response.error, {wrapper: body_response})
+			body_response.replaceChildren(render_run_failure(api_response.error))
+		} else {
+			body_response.textContent = response_extension(api_response, 'msg') || 'Unknown error'
 		}
 	}
 
@@ -411,15 +396,8 @@ counters_status.prototype.modify_counter = async function(options) {
 			// update datalist value
 			self.value.datalist = api_response.datalist
 
-			dd_request_idle_callback(
-				() => {
-					// refresh DOM only
-					self.refresh({
-						build_autoload	: false, // default is true
-						destroy			: true // default is true
-					})
-				}
-			)
+			// refresh DOM only, the message stays
+			refresh_keeping_response(self)
 
 			// no blocking alert(): the server message is already shown as text in body_response
 
@@ -429,13 +407,10 @@ counters_status.prototype.modify_counter = async function(options) {
 
 			// SEC-XSS-011. A refused counter is an ok:true body carrying data:false +
 			// the widget's own sentence; a real failure has the coded error instead.
-			body_response.textContent = request_failed(api_response)
-				? error_text(api_response.error)
-				: (response_extension(api_response, 'msg') || 'Unknown error')
-
-			// ONE error model: policy + renderer decide the surface (never alert() with server text)
 			if (request_failed(api_response)) {
-				await handle_api_error(api_response.error, {wrapper: body_response})
+				body_response.replaceChildren(render_run_failure(api_response.error))
+			} else {
+				body_response.textContent = response_extension(api_response, 'msg') || 'Unknown error'
 			}
 		}
 

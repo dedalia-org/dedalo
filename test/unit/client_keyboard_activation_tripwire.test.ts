@@ -18,7 +18,9 @@
  *     either natively activable and listening for `click`, or goes through the
  *     ONE shared helper `a11y.make_activable` — which attaches the pointer
  *     listener AND the Enter/Space listener to the same callback;
- *   - `mousedown`-only activation is an offender even on a real `<button>`;
+ *   - `mousedown`-only and `mouseup`-only activation are offenders even on a real
+ *     `<button>` (RDA-1272: the scan did not see `mouseup`, and a dozen buttons
+ *     answered it alone);
  *   - every file that still has unconverted sites is ENUMERATED in
  *     `engineering/client_a11y_backlog.json` with a per-file count and a reason,
  *     and those counts may only FALL (a file that improves and is not re-banked
@@ -48,11 +50,14 @@ const VENDOR_SEGMENTS = ['/lib/', '/vendor/'];
 /** Elements the browser already makes keyboard-activable. */
 const NATIVE_ACTIVABLE = new Set(['button', 'input', 'select', 'textarea', 'a', 'summary']);
 
+/** What a pointer activation listens to. Only `click` is also dispatched by the keyboard. */
+type PointerEventName = 'click' | 'mousedown' | 'mouseup';
+
 interface PointerSite {
 	file: string;
 	line: number;
 	variable: string;
-	event: 'click' | 'mousedown';
+	event: PointerEventName;
 	/** The element type the file gives this variable, when it creates it here. */
 	elementType: string | null;
 	offender: boolean;
@@ -114,13 +119,15 @@ function scanSource(file: string, source: string): PointerSite[] {
 	const types = elementTypes(source);
 	const activable = activableVariables(source);
 	const clickListeners = new Set<string>();
-	const listener = /([A-Za-z_$][\w$]*)\s*\.addEventListener\(\s*['"](click|mousedown)['"]/g;
+	const pressListeners = new Set<string>();
+	const listener = /([A-Za-z_$][\w$]*)\s*\.addEventListener\(\s*['"](click|mousedown|mouseup)['"]/g;
 	let m: RegExpExecArray | null = listener.exec(source);
-	const raw: Array<{ variable: string; event: 'click' | 'mousedown'; index: number }> = [];
+	const raw: Array<{ variable: string; event: PointerEventName; index: number }> = [];
 	while (m !== null) {
 		const variable = m[1] ?? '';
-		const event = (m[2] ?? 'click') as 'click' | 'mousedown';
+		const event = (m[2] ?? 'click') as PointerEventName;
 		if (event === 'click') clickListeners.add(variable);
+		if (event === 'mousedown') pressListeners.add(variable);
 		raw.push({ variable, event, index: m.index });
 		m = listener.exec(source);
 	}
@@ -134,11 +141,13 @@ function scanSource(file: string, source: string): PointerSite[] {
 		let why = '';
 		if (activable.has(entry.variable)) {
 			why = 'wired through a11y.make_activable';
+		} else if (entry.event === 'mouseup' && pressListeners.has(entry.variable)) {
+			why = 'the release of a press judged at its own mousedown (one control, one site)';
 		} else if (elementType === null) {
 			why = 'element type not resolvable in this file (not judged)';
-		} else if (entry.event === 'mousedown' && !clickListeners.has(entry.variable)) {
+		} else if (entry.event !== 'click' && !clickListeners.has(entry.variable)) {
 			offender = true;
-			why = `mousedown-only activation on <${elementType}>: keyboard activation dispatches click, never mousedown`;
+			why = `${entry.event}-only activation on <${elementType}>: keyboard activation dispatches click, never ${entry.event}`;
 		} else if (!NATIVE_ACTIVABLE.has(elementType)) {
 			offender = true;
 			why = `pointer activation on a non-native <${elementType}> with no role, tab stop or activation key`;
@@ -266,6 +275,27 @@ describe('client_keyboard_activation_tripwire', () => {
 		const site = scanSource('planted.js', planted)[0] as PointerSite;
 		expect(site.offender).toBe(true);
 		expect(site.why).toContain('mousedown-only');
+	});
+
+	test('a mouseup-only button or span is an offender, in the same words (RDA-1272)', () => {
+		const planted = `
+			const apply_button = ui.create_dom_element({ element_type : 'button' })
+			apply_button.addEventListener('mouseup', handler)
+			const eraser = ui.create_dom_element({ element_type : 'span' })
+			eraser.addEventListener('mouseup', handler)
+			const both = ui.create_dom_element({ element_type : 'button' })
+			both.addEventListener('mouseup', handler)
+			both.addEventListener('click', handler)
+			const dragger = ui.create_dom_element({ element_type : 'button' })
+			dragger.addEventListener('mousedown', handler)
+			dragger.addEventListener('mouseup', handler)
+		`;
+		const sites = scanSource('planted.js', planted);
+		expect(sites.filter((s) => s.offender).map((s) => [s.variable, s.why.split(' ')[0]])).toEqual([
+			['apply_button', 'mouseup-only'],
+			['eraser', 'mouseup-only'],
+			['dragger', 'mousedown-only'],
+		]);
 	});
 
 	test('the shared helper RUNS: the same callback is reached by the pointer AND by the key', async () => {

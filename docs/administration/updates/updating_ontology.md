@@ -40,12 +40,11 @@ value — the access code itself is never sent to the browser.
 
 If your installation is the one **serving** the ontology (`IS_AN_ONTOLOGY_SERVER=true`), each client's **server** asks it for the update manifest. Clients of 7.0.0-beta.10 and earlier ask **from the browser** instead: while you serve them, the master must accept their origin in [`DEDALO_CORS_ALLOWED_ORIGINS`](../configuration/config.md#cross-origin-api-callers-cors), or their update panel fails with a network error.
 
-The minimum configuration for an installation that serves its ontology is three keys:
+The minimum configuration for an installation that serves its ontology is two keys:
 
 ```bash
 IS_AN_ONTOLOGY_SERVER=true
 ONTOLOGY_SERVERS=[{"name":"Museum client","url":"https://museum.example.org/dedalo/core/api/v1/json/","code":"xx-myspecialcode-xxx"}]
-DEDALO_CORS_ALLOWED_ORIGINS=["*"]
 ```
 
 [`IS_AN_ONTOLOGY_SERVER`](../configuration/config.md#is-an-ontology-master-server) opens the ontology JSON
@@ -55,9 +54,10 @@ server accepts: the `code` of each entry. Pick one per installation you authoriz
 entry without `tlds` is **code-only** — it supplies an accepted code and nothing is pulled from it. The
 retired `ONTOLOGY_SERVER_CODE` key is no longer read and authorises nothing. The
 endpoint clients register is `<your origin>/dedalo/core/api/v1/json/`, printed in the
-**Serve Ontology** panel, which also shows the three keys as a live checklist.
+**Serve Ontology** panel, which also shows both keys as a live checklist. The panel reads *Enabled* when
+the two are set; its third row, `DEDALO_CORS_ALLOWED_ORIGINS`, is optional.
 
-Which value of `DEDALO_CORS_ALLOWED_ORIGINS` depends on who you serve:
+While you serve clients of 7.0.0-beta.10 or earlier, set `DEDALO_CORS_ALLOWED_ORIGINS` too. Its value depends on who they are:
 
 * **A known set of installations** — list every client origin, as exact `scheme://host[:port]` strings (no partial wildcards, no trailing slash): `DEDALO_CORS_ALLOWED_ORIGINS=["https://archive.example.org","https://museum.example.org"]`.
 * **A public master**, serving installations you do not know in advance — their origins cannot be enumerated, so set the single entry `*`: `DEDALO_CORS_ALLOWED_ORIGINS=["*"]`. This opens only the **anonymous** API, the same surface any `curl` on the internet already reaches; clients still present an access code listed in your `ONTOLOGY_SERVERS`, and no cross-origin caller ever carries a session.

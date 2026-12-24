@@ -82,7 +82,7 @@
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {report_issue_text} from '../../../../common/js/render_api_error.js'
 	import {root_only_note} from '../../../js/door_capability.js'
 
@@ -787,8 +787,8 @@ const render_notification = (self) => {
 						}
 					)
 				}else if (request_failed(api_response)) {
-					// ONE error model: policy + renderer decide the surface
-					await handle_api_error(api_response.error, {wrapper: notification_body_response})
+					// the page ran the policy (relogin); the panel shows the server's sentence
+					notification_body_response.appendChild( render_run_failure(api_response.error) )
 				}else{
 					// server text as TEXT, never an HTML sink
 					const error_txt = response_extension(api_response, 'msg') || 'Error setting notification_value (unknown)'

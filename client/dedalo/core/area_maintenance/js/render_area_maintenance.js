@@ -55,16 +55,17 @@
 */
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {request_failed, response_data, response_extension} from '../../common/js/api_error.js'
 	import {add_palette_provider, open_command_palette} from '../../common/js/command_palette.js'
 	import {format_label, render_tree_data } from '../../common/js/common.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {dd_request_idle_callback, when_in_dom } from '../../common/js/events.js'
-	import {error_lines, error_text } from '../../common/js/render_api_error.js'
+	import {error_lines, report_issue_text } from '../../common/js/render_api_error.js'
 	import {ui} from '../../common/js/ui.js'
 	import {append_text_lines} from '../../common/js/utils/index.js'
 	import {widget_common} from '../../widgets/widget_common/js/widget_common.js'
-	import {OPEN_WIDGET_EVENT} from './maintenance_events.js'
+	import {OPEN_WIDGET_EVENT, WIDGET_ACTION_DONE_EVENT, publish_action_done} from './maintenance_events.js'
 
 
 
@@ -694,7 +695,7 @@ const build_list_view = async function(self, widgets) {
 		media_control               : get_label.maintenance_desc_media_control || 'Sets the media access-protection mode and rebuilds the gate rules.',
 		ai_models                   : get_label.maintenance_desc_ai_models || 'Local AI model store: which speech models are installed and usable.',
 		update_ontology             : get_label.update_ontology_lead || 'Replaces the ontologies of the selected TLDs with a snapshot from the selected server and re-processes them. localontology overrides are kept. Irreversible.',
-		serve_ontology              : get_label.maintenance_desc_serve_ontology || 'Whether other installations can pull their ontology from this one: the three .env keys that decide it and the endpoint they register.',
+		serve_ontology              : get_label.maintenance_desc_serve_ontology || 'Whether other installations can pull their ontology from this one: the two .env keys that decide it and the endpoint they register.',
 		move_tld                    : get_label.maintenance_desc_move_tld || 'Rewrites the ontology tipo across every matrix table. Irreversible.',
 		move_locator                : get_label.maintenance_desc_move_locator || 'Bulk-moves locators from a source section to a target. Irreversible.',
 		move_to_portal              : get_label.maintenance_desc_move_to_portal || 'Portalizes component data into a portal-linked sub-section.',
@@ -707,6 +708,163 @@ const build_list_view = async function(self, widgets) {
 
 
 /**
+* MAP_PROBE_REQUEST
+* One read-only maintenance request of the map. A probe never invents a value: any
+* failure answers null and the node keeps what it shows.
+* @param {string} action - API action
+* @param {Object} source - widget source ({model, action?})
+* @param {Object} [options]
+* @returns {Promise<Object|null>} the payload
+*/
+const map_probe_request = async (action, source, options) => {
+
+	try {
+		const api_response = await data_manager.request({
+			use_worker	: true,
+			body		: {
+				dd_api			: 'dd_area_maintenance_api',
+				action			: action,
+				prevent_lock	: true,
+				source			: { type:'widget', ...source },
+				...(options ? { options } : {})
+			},
+			retries	: 1,
+			timeout	: 60 * 1000
+		})
+		return request_failed(api_response) ? null : (response_data(api_response) ?? null)
+	} catch (err) {
+		console.warn('[area_maintenance] map health probe failed:', source.model, err)
+		return null
+	}
+}//end map_probe_request
+
+const probe_value = (id) => map_probe_request('get_widget_value', { model:id })
+
+// PostgreSQL — read-only catalog snapshot + statistics health (WC-074). 'warn' not
+// 'bad': the database is serving fine, it just needs an ANALYZE.
+const probe_pg = async () => {
+	const r = await probe_value('database_info')
+	if (!r || !Array.isArray(r.tables)) { return null }
+	const tables = format_label(get_label.maintenance_map_tables_count || '${count} tables', { count: r.tables.length })
+	if (r.statistics?.status!=='degraded') {
+		return ['ok', get_label.maintenance_map_online || 'Online', tables]
+	}
+	const stale	= Number(r.statistics.never_analyzed || 0) + Number(r.statistics.counters_reset || 0)
+	const sub	= tables + ' · ' + (get_label.maintenance_map_statistics_degraded_sub || 'statistics degraded')
+	return ['warn', get_label.maintenance_map_statistics_degraded || 'Statistics degraded',
+		stale>0 ? sub + ' (' + stale + ')' : sub]
+}
+
+// Publication — native diffusion engine status
+const probe_pub = async () => {
+	const r = await probe_value('diffusion_server_control')
+	if (!r || !r.scheduler) { return null }
+	const paused	= r.scheduler.paused===true
+	const pending	= Number(r.pending || 0)
+	const counts	= format_label(get_label.maintenance_map_queue_counts || '${running} running · ${queued} queued', {
+		running	: Number(r.scheduler.running || 0),
+		queued	: Number(r.scheduler.queued || 0)
+	})
+	return [
+		paused || pending>0 ? 'warn' : 'ok',
+		paused ? (get_label.maintenance_map_paused || 'Paused') : (get_label.maintenance_map_running || 'Running'),
+		counts + (pending ? ' · ' + format_label(get_label.maintenance_map_pending_count || '${count} pending', { count: pending }) : '')
+	]
+}
+
+// Media store — access-protection mode
+const probe_media = async () => {
+	const r = await probe_value('media_control')
+	const mode = r?.mode===false ? 'off' : String(r?.mode || '')
+	if (!mode) { return null }
+	return ['ok',
+		mode==='private' ? (get_label.maintenance_map_protected || 'Protected') : mode.charAt(0).toUpperCase() + mode.slice(1),
+		format_label(get_label.maintenance_map_mode || 'mode: ${mode}', { mode })]
+}
+
+// Ontology — installed snapshot version
+const probe_onto = async () => {
+	const r = await probe_value('update_ontology')
+	const version = r?.current_ontology?.version
+	return version
+		? ['ok', 'v' + version, get_label.maintenance_map_installed_model || 'installed model']
+		: null
+}
+
+// Tools — registered tool packages (one read-only SELECT on matrix_tools).
+//
+// The node reports the REGISTRY STATE, not just the row count: it reads
+// `registry_state`, the verdict the widget itself computes (outdated /
+// unregistered / missing names). It is deliberately NOT re-derived from
+// the rows here — this node once counted rows only and stayed green over
+// a red panel, and a second copy of the predicates in this file would be
+// free to drift from the panel's again.
+//
+// `errors` is the widget's own pre-flight verdict (an outdated ontology
+// missing the dd1644 Developer term) and outranks the drifts: it says the
+// registry cannot be trusted at all.
+const probe_tools = async () => {
+	const r = await probe_value('register_tools')
+	if (!r || !Array.isArray(r.datalist)) { return null }
+	const n		= r.datalist.length
+	const state	= format_label(n===1
+		? (get_label.maintenance_map_tool_count_one || '${count} tool')
+		: (get_label.maintenance_map_tool_count || '${count} tools'), { count: n })
+	if (Array.isArray(r.errors) && r.errors.length) {
+		return ['warn', state, get_label.maintenance_map_registry_outdated || 'registry outdated']
+	}
+	const drifts = registry_drifts(r.registry_state || {})
+	return drifts.length
+		? ['warn', state, drifts.join(' · ')]
+		: ['ok', state, get_label.maintenance_map_registered || 'registered']
+}
+const registry_drifts = (registry) => [
+	{ names: registry.outdated,		label: get_label.tools_outdated_count || '${count} outdated' },
+	{ names: registry.unregistered,	label: get_label.tools_not_registered_count || '${count} not registered' },
+	{ names: registry.missing,		label: get_label.tools_missing_count || '${count} missing on disk' }
+]
+	.filter(item => item.names?.length > 0)
+	.map(item => format_label(item.label, { count: item.names.length }))
+
+// Backups — age of the most recent dump (warn when stale)
+const probe_bak = async () => {
+	const r = await map_probe_request('widget_request', { model:'make_backup', action:'get_dedalo_backup_files' }, { max_files: 1 })
+	const files = r && Array.isArray(r.psql_backup_files) ? r.psql_backup_files : null
+	if (!files) { return null }
+	if (!files.length) {
+		return ['warn', get_label.maintenance_map_no_backups || 'No backups', get_label.maintenance_map_none_yet || 'none yet']
+	}
+	const m = String(files[0].name || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+	if (!m) {
+		return ['ok', format_label(get_label.maintenance_map_backups_count || '${count} backups', { count: files.length }), '']
+	}
+	const days = Math.floor((Date.now() - new Date(+m[1], +m[2]-1, +m[3]).getTime()) / 86400000)
+	return [days>14 ? 'warn' : 'ok', backup_age_label(days), m[0]]
+}
+const backup_age_label = (days) => {
+	if (days<=0) { return get_label.today || 'Today' }
+	return days===1
+		? (get_label.maintenance_map_day_old || '1 day old')
+		: format_label(get_label.maintenance_map_days_old || '${count} days old', { count: days })
+}
+
+/**
+* MAP_PROBES
+* What the map asks for each node that can be read: the widget that must be served, and
+* the read, answering [status, state, sub] or null (nothing learned).
+*/
+const MAP_PROBES = {
+	pg		: { widget:'database_info',				read:probe_pg },
+	pub		: { widget:'diffusion_server_control',	read:probe_pub },
+	media	: { widget:'media_control',				read:probe_media },
+	onto	: { widget:'update_ontology',			read:probe_onto },
+	tools	: { widget:'register_tools',			read:probe_tools },
+	bak		: { widget:'make_backup',				read:probe_bak }
+}
+
+
+
+/**
 * BUILD_MAP_VIEW
 * Builds the System Map view: a health-coloured topology of the running system.
 * Clicking a subsystem node reveals its status and the tools scoped to it; the
@@ -714,10 +872,11 @@ const build_list_view = async function(self, widgets) {
 * in the context panel. A ⌘K palette launches any served tool by name.
 *
 * Node health is honest, never faked:
-*   - PostgreSQL and Publication are probed once at idle via the existing
-*     get_widget_value API (cheap, read-only) and light up on load.
+*   - The nodes of MAP_PROBES are probed at idle through read-only actions, and
+*     again when their panel is opened or has finished an action.
 *   - Any node lights up when opened, mirroring the mounted widget's own health
-*     verdict (the `danger`/`success` class it sets on its card).
+*     verdict (the `danger`/`success` class it sets on its card), and goes back when
+*     the widget takes it off.
 *   - Every other node stays neutral until touched.
 *
 * Exported for the browser suite (test_publication_hosts: the OPEN_WIDGET_EVENT
@@ -808,10 +967,16 @@ export const build_map_view = function(self, widgets, opts={}) {
 
 	// live status per node id: 'idle' (neutral) | 'ok' | 'warn' | 'bad'
 		const status_by_id = {}
+		// alarms: the tools of a node whose panel stands in 'danger'. While there is one
+		// the node reads 'bad', whatever its probe says (shown_status)
+		const alarms = {}
+		const shown_status = (id) => alarms[id].size>0 ? 'bad' : status_by_id[id]
+		const dot_class = (id) => shown_status(id)==='idle' ? '' : shown_status(id)
 		const state_by_id = {}
 		const sub_by_id = {}
 		MAP_NODES.forEach(n => {
 			const b = MAP_BASE[n.id] || { status:'idle', state:title_of(n), sub:'' }
+			alarms[n.id]		= new Set()
 			status_by_id[n.id]	= b.status
 			state_by_id[n.id]	= b.state
 			sub_by_id[n.id]		= b.sub
@@ -894,12 +1059,12 @@ export const build_map_view = function(self, widgets, opts={}) {
 		// paint node visuals from current status maps
 		const paint_node = (id) => {
 			const el	= node_els[id]
-			const st	= status_by_id[id]
+			const st	= shown_status(id)
 			if (!el) { return }
 			el.classList.remove('warn', 'bad')
 			if (st==='warn') { el.classList.add('warn') }
 			if (st==='bad')  { el.classList.add('bad') }
-			el.querySelector('.map_dot').className = 'map_dot ' + (st==='idle' ? '' : st)
+			el.querySelector('.map_dot').className = 'map_dot ' + dot_class(id)
 			el.querySelector('.n_state').textContent	= state_by_id[id] || ''
 			el.querySelector('.n_sub').textContent		= sub_by_id[id] || ''
 			// warn/bad badge
@@ -919,8 +1084,8 @@ export const build_map_view = function(self, widgets, opts={}) {
 
 	// ---- summary line ----
 		const paint_summary = () => {
-			const warn_nodes = MAP_NODES.filter(n => status_by_id[n.id]==='warn' || status_by_id[n.id]==='bad')
-			const known = MAP_NODES.filter(n => status_by_id[n.id]!=='idle')
+			const warn_nodes = MAP_NODES.filter(n => ['warn', 'bad'].includes(shown_status(n.id)))
+			const known = MAP_NODES.filter(n => shown_status(n.id)!=='idle')
 			const healthy = known.length - warn_nodes.length
 			// built as nodes: counts and titles are text, never spliced into markup
 			const segment = (class_name, dot_class, count, text) => {
@@ -964,8 +1129,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 				let cls = 'flow'
 				if (mod==='dim') { cls = 'dim' }
 				if (selected && (a===selected || b===selected)) {
-					const warn = status_by_id[a]!=='ok' && status_by_id[a]!=='idle'
-						|| status_by_id[b]!=='ok' && status_by_id[b]!=='idle'
+					const warn = [a, b].some(id => !['ok', 'idle'].includes(shown_status(id)))
 					cls = 'act' + (warn ? ' warn' : '')
 				}
 				p.setAttribute('class', cls)
@@ -993,6 +1157,10 @@ export const build_map_view = function(self, widgets, opts={}) {
 			status_by_id[id]	= status
 			if (state!==undefined) { state_by_id[id] = state }
 			if (sub!==undefined)   { sub_by_id[id] = sub }
+			refresh_node(id)
+		}
+	// repaint a node, its panel header and the lines that depend on it
+		const refresh_node = (id) => {
 			paint_node(id)
 			paint_summary()
 			draw_edges()
@@ -1002,7 +1170,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 				const head = context.querySelector('.ctx_head')
 				if (head) {
 					const dot = head.querySelector('.map_dot')
-					if (dot) { dot.className = 'map_dot ' + (status_by_id[id]==='idle' ? '' : status_by_id[id]) }
+					if (dot) { dot.className = 'map_dot ' + dot_class(id) }
 					const st = head.querySelector('.ctx_state')
 					if (st) { st.textContent = state_by_id[id] || '' }
 					const sb = head.querySelector('.ctx_sub')
@@ -1013,6 +1181,13 @@ export const build_map_view = function(self, widgets, opts={}) {
 
 	// ---- context panel ----
 		let mount_token = 0
+		// the tool whose panel is mounted, and the observer of that panel's card
+		let mounted_tool = null
+		let card_observer = null
+		const stop_card_observer = () => {
+			card_observer?.disconnect()
+			card_observer = null
+		}
 		// last tool picked per node, so returning to a group restores its selection
 		const last_tool_by_node = {}
 		const select_node = (id, preferred_tool=last_tool_by_node[id]) => {
@@ -1027,7 +1202,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 			const ctx_head = ui.create_dom_element({ element_type : 'div', class_name : 'ctx_head' })
 			ui.create_dom_element({
 				element_type	: 'span',
-				class_name		: 'map_dot ' + (status_by_id[id]==='idle' ? '' : status_by_id[id]),
+				class_name		: 'map_dot ' + dot_class(id),
 				parent			: ctx_head
 			})
 			for (const class_name of ['ctx_title', 'ctx_widget_id', 'ctx_state', 'ctx_sub']) {
@@ -1082,6 +1257,8 @@ export const build_map_view = function(self, widgets, opts={}) {
 
 		const select_tool = async (node_id, tid) => {
 			const token = ++mount_token
+			stop_card_observer()
+			mounted_tool = tid
 			const body = context.querySelector('.ctx_body')
 			if (!body) { return }
 			context.querySelectorAll('.tool_chip').forEach(c => { c.classList.toggle('sel', c.dataset.id===tid) })
@@ -1150,201 +1327,56 @@ export const build_map_view = function(self, widgets, opts={}) {
 			}
 			container.appendChild(fragment)
 			container.classList.add('loaded')
+			// opening a panel asks again (on_show runs the first round)
+			if (probed) { run_probe(node_id) }
 
 			// mirror the widget's own health verdict onto the node (progressive truth):
 			// widgets that self-report add 'danger'/'success' to their .widget_container.
+			// The alarm is the panel's: it goes with the panel's 'danger'.
 			const reflect = () => {
-				if (container.classList.contains('danger')) {
-					set_node_status(node_id, 'bad')
-				} else if (container.classList.contains('success') && status_by_id[node_id]==='idle') {
+				const alarmed = container.classList.contains('danger')
+				if (alarmed!==alarms[node_id].has(tid)) {
+					alarms[node_id][alarmed ? 'add' : 'delete'](tid)
+					refresh_node(node_id)
+					run_probe(node_id)
+				}
+				if (!alarmed && container.classList.contains('success') && status_by_id[node_id]==='idle') {
 					set_node_status(node_id, 'ok')
 				}
 			}
 			if (window.MutationObserver) {
-				const obs = new MutationObserver(reflect)
-				obs.observe(container, { attributes:true, attributeFilter:['class'] })
-				// stop watching after a short settle window to avoid a lingering observer
-				setTimeout(() => obs.disconnect(), 20000)
+				// watched for as long as the panel is mounted (stop_card_observer)
+				card_observer = new MutationObserver(reflect)
+				card_observer.observe(container, { attributes:true, attributeFilter:['class'] })
 			}
+			reflect()
 		}
 
-	// ---- idle health probes ----
-	// Read-only, cheap, and each defensive: any missing/oddly-shaped payload leaves
-	// the node on its page_globals base — a probe never invents a value.
-		const probe_value = async (id) => {
-			try {
-				const api_response = await data_manager.request({
-					use_worker	: true,
-					body		: {
-						dd_api			: 'dd_area_maintenance_api',
-						action			: 'get_widget_value',
-						prevent_lock	: true,
-						source			: { type:'widget', model:id }
-					},
-					retries	: 1,
-					timeout	: 60 * 1000
-				})
-				return request_failed(api_response) ? null : (response_data(api_response) ?? null)
-			} catch (err) {
-				console.warn('[area_maintenance] map health probe failed:', id, err)
-				return null
-			}
-		}
-		const probe_action = async (model, action, options={}) => {
-			try {
-				const api_response = await data_manager.request({
-					use_worker	: true,
-					body		: {
-						dd_api			: 'dd_area_maintenance_api',
-						action			: 'widget_request',
-						prevent_lock	: true,
-						source			: { type:'widget', model, action },
-						options
-					},
-					retries	: 1,
-					timeout	: 60 * 1000
-				})
-				return request_failed(api_response) ? null : (response_data(api_response) ?? null)
-			} catch (err) {
-				console.warn('[area_maintenance] map action probe failed:', model, action, err)
-				return null
-			}
-		}
-		const cap = (s) => s ? (s.charAt(0).toUpperCase() + s.slice(1)) : s
+	// ---- health probes ----
+	// A node is probed when the map is shown, and again when its panel finishes an
+	// action, clears its alarm or is opened: a cause the administrator has just fixed
+	// must not stay on the map (RDA-1221). Only the latest answer of a node counts.
 		let probed = false
-		const run_probes = () => {
-			if (probed) { return }
-			probed = true
-
-			// PostgreSQL — read-only catalog snapshot + statistics health (WC-074).
-			// The probe already returned `statistics`; before WC-074 it was fetched
-			// and thrown away, so a degraded planner-statistics state was invisible
-			// on the map. 'warn' not 'bad': the database is serving fine, it just
-			// needs an ANALYZE.
+		const probe_round = {}
+		const run_probe = (id) => {
+			const probe = MAP_PROBES[id]
+			if (!probe || !by_id[probe.widget]) { return }
+			const round = probe_round[id] = (probe_round[id] || 0) + 1
 			dd_request_idle_callback(async () => {
-				if (!by_id['database_info']) { return }
-				const r = await probe_value('database_info')
-				if (r && Array.isArray(r.tables)) {
-					const degraded	= r.statistics?.status==='degraded'
-					const stale		= Number(r.statistics?.never_analyzed || 0) + Number(r.statistics?.counters_reset || 0)
-					const sub		= format_label(get_label.maintenance_map_tables_count || '${count} tables', { count: r.tables.length })
-						+ (degraded ? ' · ' + (get_label.maintenance_map_statistics_degraded_sub || 'statistics degraded') : '')
-					set_node_status(
-						'pg',
-						degraded ? 'warn' : 'ok',
-						degraded
-							? (get_label.maintenance_map_statistics_degraded || 'Statistics degraded')
-							: (get_label.maintenance_map_online || 'Online'),
-						degraded && stale>0 ? sub + ' (' + stale + ')' : sub
-					)
+				const verdict = await probe.read()
+				if (verdict && probe_round[id]===round) {
+					set_node_status(id, ...verdict)
 				}
-			})
-
-			// Publication — native diffusion engine status
-			dd_request_idle_callback(async () => {
-				if (!by_id['diffusion_server_control']) { return }
-				const r = await probe_value('diffusion_server_control')
-				if (r && r.scheduler) {
-					const paused	= r.scheduler.paused===true
-					const pending	= Number(r.pending || 0)
-					const running	= Number(r.scheduler.running || 0)
-					const queued	= Number(r.scheduler.queued || 0)
-					const warn		= paused || pending>0
-					const sub		= format_label(get_label.maintenance_map_queue_counts || '${running} running · ${queued} queued', { running, queued })
-						+ (pending ? ' · ' + format_label(get_label.maintenance_map_pending_count || '${count} pending', { count: pending }) : '')
-					set_node_status('pub', warn ? 'warn' : 'ok',
-						paused ? (get_label.maintenance_map_paused || 'Paused') : (get_label.maintenance_map_running || 'Running'),
-						sub)
-				}
-			})
-
-			// Media store — access-protection mode
-			dd_request_idle_callback(async () => {
-				if (!by_id['media_control']) { return }
-				const r = await probe_value('media_control')
-				if (r && ('mode' in r)) {
-					const mode = r.mode===false ? 'off' : String(r.mode || '')
-					if (mode) {
-						set_node_status('media', 'ok',
-							mode==='private' ? (get_label.maintenance_map_protected || 'Protected') : cap(mode),
-							format_label(get_label.maintenance_map_mode || 'mode: ${mode}', { mode }))
-					}
-				}
-			})
-
-			// Ontology — installed snapshot version
-			dd_request_idle_callback(async () => {
-				if (!by_id['update_ontology']) { return }
-				const r = await probe_value('update_ontology')
-				const ver = r && r.current_ontology ? r.current_ontology.version : null
-				if (ver) {
-					set_node_status('onto', 'ok', 'v' + ver, get_label.maintenance_map_installed_model || 'installed model')
-				}
-			})
-
-			// Tools — registered tool packages (one read-only SELECT on matrix_tools).
-			//
-			// The node reports the REGISTRY STATE, not just the row count: it reads
-			// `registry_state`, the verdict the widget itself computes (outdated /
-			// unregistered / missing names). It is deliberately NOT re-derived from
-			// the rows here — this node once counted rows only and stayed green over
-			// a red panel, and a second copy of the predicates in this file would be
-			// free to drift from the panel's again.
-			//
-			// `errors` is the widget's own pre-flight verdict (an outdated ontology
-			// missing the dd1644 Developer term) and outranks the drifts: it says the
-			// registry cannot be trusted at all.
-			dd_request_idle_callback(async () => {
-				if (!by_id['register_tools']) { return }
-				const r = await probe_value('register_tools')
-				if (!r || !Array.isArray(r.datalist)) { return }
-				const errors	= Array.isArray(r.errors) ? r.errors.length : 0
-				const n			= r.datalist.length
-				const state		= format_label(n===1
-					? (get_label.maintenance_map_tool_count_one || '${count} tool')
-					: (get_label.maintenance_map_tool_count || '${count} tools'), { count: n })
-
-				if (errors) {
-					set_node_status('tools', 'warn', state, get_label.maintenance_map_registry_outdated || 'registry outdated')
-					return
-				}
-
-				const registry	= r.registry_state || {}
-				const counts	= [
-					{ n: (registry.outdated || []).length,		label: get_label.tools_outdated_count || '${count} outdated' },
-					{ n: (registry.unregistered || []).length,	label: get_label.tools_not_registered_count || '${count} not registered' },
-					{ n: (registry.missing || []).length,		label: get_label.tools_missing_count || '${count} missing on disk' }
-				]
-				const parts = counts
-					.filter(item => item.n > 0)
-					.map(item => format_label(item.label, {count: item.n}))
-
-				set_node_status('tools', parts.length ? 'warn' : 'ok', state,
-					parts.length ? parts.join(' · ') : (get_label.maintenance_map_registered || 'registered'))
-			})
-
-			// Backups — age of the most recent dump (warn when stale)
-			dd_request_idle_callback(async () => {
-				if (!by_id['make_backup']) { return }
-				const r = await probe_action('make_backup', 'get_dedalo_backup_files', { max_files: 1 })
-				const files = r && Array.isArray(r.psql_backup_files) ? r.psql_backup_files : null
-				if (!files) { return }
-				if (!files.length) {
-					set_node_status('bak', 'warn', get_label.maintenance_map_no_backups || 'No backups', get_label.maintenance_map_none_yet || 'none yet')
-					return
-				}
-				const m = String(files[0].name || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
-				if (!m) {
-					set_node_status('bak', 'ok', format_label(get_label.maintenance_map_backups_count || '${count} backups', { count: files.length }), '')
-					return
-				}
-				const days = Math.floor((Date.now() - new Date(+m[1], +m[2]-1, +m[3]).getTime()) / 86400000)
-				const label = days<=0 ? (get_label.today || 'Today')
-					: days===1 ? (get_label.maintenance_map_day_old || '1 day old')
-					: format_label(get_label.maintenance_map_days_old || '${count} days old', { count: days })
-				set_node_status('bak', days>14 ? 'warn' : 'ok', label, m[0])
 			})
 		}
+		const run_probes = () => {
+			probed = true
+			Object.keys(MAP_PROBES).forEach(run_probe)
+		}
+		// bubbles from the panel mounted in the context (maintenance_events.js)
+		context.addEventListener(WIDGET_ACTION_DONE_EVENT, () => {
+			MAP_NODES.filter(n => n.tools.includes(mounted_tool)).forEach(n => run_probe(n.id))
+		})
 
 	// ---- command palette (⌘K) ----
 	// The widgets ride the application-wide palette (common/js/command_palette.js)
@@ -1389,7 +1421,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 		document.addEventListener(OPEN_WIDGET_EVENT, on_open_widget)
 
 	// on_show — called when the map view becomes visible; draw edges (which need
-	// layout) and kick off the idle health probes the first time.
+	// layout) and probe the nodes (what was done in the list view may have changed them).
 		const on_show = () => {
 			requestAnimationFrame(() => {
 				draw_edges()
@@ -1411,6 +1443,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 				stage_resize_observer.disconnect()
 				stage_resize_observer = null
 			}
+			stop_card_observer()
 			window.removeEventListener('resize', draw_edges)
 			remove_palette_provider()
 			document.removeEventListener(OPEN_WIDGET_EVENT, on_open_widget)
@@ -1672,6 +1705,60 @@ export const render_widget = async (item, self, options = {}) => {
 
 
 /**
+* REFRESH_KEEPING_RESPONSE
+* Repaints a panel after an action, once the browser is idle, and carries the content of
+* its response area (`.body_response`) into the new one. A refresh rebuilds content_data
+* from scratch, so an answer written there and then followed by a plain refresh was gone
+* before it could be read. The panel's value must be updated BEFORE the call.
+* A 'Refresh' button uses the plain refresh: it starts a clean panel.
+* @param {Object} self - the widget instance
+* @returns {Promise<boolean>} the refresh's own result
+*/
+export const refresh_keeping_response = async function(self) {
+
+	await new Promise((resolve) => { dd_request_idle_callback(resolve) })
+
+	const response_of	= () => self.node?.content_data?.querySelector('.body_response') || null
+	const before		= response_of()
+	const refreshed		= await self.refresh({
+		build_autoload	: false, // the value is already updated
+		destroy			: true
+	})
+
+	if (before) {
+		carry_response(self, before, response_of())
+	}
+	publish_action_done(self.node)
+
+
+	return refreshed
+}//end refresh_keeping_response
+
+/**
+* CARRY_RESPONSE
+* The panel drawn after an action may have no response area: its value could not be read
+* again, and the read failure stands in its place (widget_common render_read_state). The
+* action was done all the same, so its answer goes under that failure.
+* @param {Object} self - the widget instance, already redrawn
+* @param {HTMLElement} before - the response area of the panel replaced
+* @param {HTMLElement|null} after - the one of the panel on screen
+* @returns {void}
+*/
+const carry_response = function(self, before, after) {
+
+	if (!after) {
+		self.node?.content_data?.appendChild(before)
+		return
+	}
+	if (after!==before) {
+		after.className = before.className
+		after.replaceChildren(...before.childNodes)
+	}
+}//end carry_response
+
+
+
+/**
 * PRINT_RESPONSE
 * Clears a result container and injects a formatted view of an API response.
 *
@@ -1680,7 +1767,7 @@ export const render_widget = async (item, self, options = {}) => {
 *
 * The container is first emptied; then three optional sections are inserted in order:
 *   1. An "eraser" button (class `button reset eraser`) that clears the container again
-*      on mouseup, allowing the admin to dismiss the result without re-running the action.
+*      when activated, allowing the admin to dismiss the result without re-running the action.
 *   2. FAILURE block — on `ok:false` the coded `error` is resolved by the ONE
 *      text resolver (`error_text`: label in the admin's language → the
 *      registry's English message → the code), followed by the server's own
@@ -1725,11 +1812,14 @@ export const print_response = (container, api_response) => {
 			class_name		: 'button reset eraser',
 			parent			: container
 		})
-		button_eraser.addEventListener('mouseup', function(e){
-			e.stopPropagation();
+		a11y.make_activable(button_eraser, {
+			label		: get_label.clean || 'Clean',
+			on_activate	: (e) => {
+				e.stopPropagation();
 
-			while (container.firstChild) {
-				container.removeChild(container.firstChild);
+				while (container.firstChild) {
+					container.removeChild(container.firstChild);
+				}
 			}
 		})
 
@@ -1763,7 +1853,7 @@ export const print_response = (container, api_response) => {
 					})
 					append_text_lines(
 						errors_node,
-						action_errors.map((item) => typeof item==='string' ? item : error_text(item))
+						action_errors.map(report_issue_text)
 					)
 				}
 
@@ -1934,6 +2024,8 @@ export const build_form = function(widget_object) {
 				// spinner it can never escape the widget card. The finally clause guarantees
 				// it is cleared on every exit path (success, error, or custom on_submit).
 					button_submit.classList.add('button_spinner')
+				// the card, taken now: on_done may redraw the panel and detach this form
+					const panel = form_container.closest('.widget_container')
 
 				try {
 					// on_submit. Overwrites default submit action
@@ -1976,6 +2068,7 @@ export const build_form = function(widget_object) {
 							}
 				} finally {
 					button_submit.classList.remove('button_spinner')
+					publish_action_done(panel)
 				}
 			}
 		})

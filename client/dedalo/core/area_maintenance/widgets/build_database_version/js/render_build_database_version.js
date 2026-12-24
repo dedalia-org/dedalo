@@ -10,6 +10,7 @@
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {build_failure} from '../../update_ontology/js/render_update_ontology.js'
+	import {render_may_be_running} from '../../../../common/js/render_common.js'
 	import {root_only_note} from '../../../js/door_capability.js'
 
 
@@ -508,11 +509,12 @@ const render_result = function (result) {
 * TRACK_BUILD_JOB
 * Follows the build job (the ONE shared tracker, update_process_status): the
 * finished steps (`frame.data.steps`) are written live into a console block; the
-* tracker's own status nodes stay out of sight. Resolves the LAST frame.
+* tracker's own status nodes stay out of sight. Resolves the LAST frame, and whether
+* the FOLLOWING was lost (update_process_status): the build may then still be running.
 * @param {string|number} pid
 * @param {string} pfile
 * @param {HTMLElement} parent
-* @returns {Promise<Object|null>}
+* @returns {Promise<{frame:Object|null, lost:boolean}>}
 */
 const track_build_job = function (pid, pfile, parent) {
 
@@ -535,9 +537,9 @@ const track_build_job = function (pid, pfile, parent) {
 			pfile,
 			stream_node,
 			1000,
-			(last) => {
+			(last, {lost}) => {
 				stream_node.remove()
-				resolve(last)
+				resolve({ frame: last, lost })
 			},
 			(frame) => {
 				const steps = frame?.data?.steps
@@ -548,6 +550,37 @@ const track_build_job = function (pid, pfile, parent) {
 		)
 	})
 }//end track_build_job
+
+
+
+/**
+* RENDER_BUILD_LOST
+* The following of a build ended without its end: why, when it is known, that it may
+* still be running, and a button that follows it again.
+* @param {HTMLElement} parent
+* @param {Object|null} api_error - the ApiError that ended the following, or null (cut)
+* @param {Function} on_follow
+* @returns {HTMLButtonElement}
+*/
+const render_build_lost = function (parent, api_error, on_follow) {
+
+	if (api_error) {
+		parent.appendChild(build_failure(api_error))
+	}
+	render_may_be_running(parent, 'dd_note state_warning seed_build_lost')
+	const button_follow = ui.create_dom_element({
+		element_type	: 'button',
+		class_name		: 'light button_follow',
+		text_content	: get_label.seed_follow || 'Follow the build again',
+		parent			: parent
+	})
+	button_follow.addEventListener('click', (e) => {
+		e.stopPropagation()
+		on_follow()
+	})
+
+	return button_follow
+}//end render_build_lost
 
 
 
@@ -731,7 +764,16 @@ const render_seed_panel = function (self, value) {
 			button_build.classList.add('button_spinner')
 			panel.classList.add('running')
 			try {
-				const final_frame = await track_build_job(pid, pfile, response)
+				const {frame: final_frame, lost} = await track_build_job(pid, pfile, response)
+				if (lost) {
+					// the build's end was not seen: its handle stays, so this button and the
+					// next opening of the panel follow it again (RDA-1067)
+					render_build_lost(response, normalize_stream_error(final_frame), () => {
+						response.replaceChildren()
+						follow(pid, pfile)
+					})
+					return
+				}
 				data_manager.delete_local_db_data(JOB_KEY, 'status')
 				const job_error = normalize_stream_error(final_frame)
 				const result = final_frame?.data

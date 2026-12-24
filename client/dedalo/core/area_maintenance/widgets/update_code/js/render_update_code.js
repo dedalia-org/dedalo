@@ -10,13 +10,14 @@
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
 	import {drain_body, normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {login} from '../../../../login/js/login.js'
 	import {render_servers_list} from '../../update_ontology/js/render_update_ontology.js'
 	import {render_maintenance_prereq} from '../../../js/maintenance_mode.js'
 	import {may_run, root_only_note} from '../../../js/door_capability.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 	import {
+		channel_label,
 		render_consumer_status,
 		refresh_readiness,
 		panel_blocked,
@@ -635,8 +636,8 @@ const get_content_data_edit = async function(self) {
 						e.target.classList.remove('lock')
 						spinner.remove()
 						if (request_failed(server_code_api_response)) {
-							// ONE error model: policy + renderer decide the surface
-							await handle_api_error(server_code_api_response.error, {wrapper: body_response})
+							// the page ran the policy (relogin); the panel shows the server's sentence
+							body_response.appendChild( render_run_failure(server_code_api_response.error) )
 						} else {
 							// error message node add (server text as TEXT, never an HTML sink)
 							ui.create_dom_element({
@@ -1725,9 +1726,7 @@ export const render_info_modal = function( self, versions_info, body_response, a
 					// checkbox is one click, the consequence is not.
 					const accepted = await ui.confirm({
 						header			: get_label.update || 'Update',
-						note			: (get_label.update_code_confirm_note || 'install version %s from %s')
-							.replace('%s', String(file_active.version ?? ''))
-							.replace('%s', String(info.host ?? ''))
+						note			: confirm_update_note(file_active, info.host)
 							+ (waive_backup
 								? ' ' + (get_label.update_code_waive_backup_confirm || 'without a recent database backup')
 								: ''),
@@ -1775,9 +1774,9 @@ export const render_info_modal = function( self, versions_info, body_response, a
 								response.appendChild(document.createTextNode(String(err)))
 							})
 						} else {
-							response.textContent = request_failed(api_response)
-								? error_text(api_response.error)
-								: (response_extension(api_response, 'msg') || 'Unknown error on API update_code')
+							response.appendChild(request_failed(api_response)
+								? render_run_failure(api_response.error)
+								: document.createTextNode(response_extension(api_response, 'msg') || 'Unknown error on API update_code'))
 						}
 						button_update.classList.remove('hide')
 						return
@@ -2243,6 +2242,28 @@ const follow_image_request = function(self, request, body_response) {
 
 
 /**
+* CONFIRM_UPDATE_NOTE
+* The line that names what is about to be installed: the release as its row in the list
+* names it (item_release: a prerelease by its own identity, never the bare version), and
+* the channel word for anything that is not a published release.
+* @param {Object} item - the chosen manifest item
+* @param {string} host - the code server
+* @returns {string}
+*/
+export const confirm_update_note = function(item, host) {
+
+	const channel	= item.channel==='prerelease' || item.channel==='dev' ? ` (${channel_label(item.channel)})` : ''
+	const release	= (item_release(item) || String(item.version ?? '')) + channel
+
+	// functions, not strings: a '$' in remote data is not a replacement pattern
+	return (get_label.update_code_confirm_note || 'install version %s from %s')
+		.replace('%s', () => release)
+		.replace('%s', () => String(host ?? ''))
+}//end confirm_update_note
+
+
+
+/**
 * DELETE_RESTORE_POINT
 * Removes one restore point, after a confirmation that NAMES it.
 *
@@ -2261,7 +2282,7 @@ const follow_image_request = function(self, request, body_response) {
 * @param {HTMLElement} body_response - where the outcome is rendered
 * @returns {Promise<void>}
 */
-const delete_restore_point = async function(self, point, body_response) {
+export const delete_restore_point = async function(self, point, body_response) {
 
 	const accepted = await ui.confirm({
 		header			: get_label.update_code_delete_point || 'Delete restore point',
@@ -2284,10 +2305,10 @@ const delete_restore_point = async function(self, point, body_response) {
 	try {
 		const api_response = await self.delete_restore_point({ name : point.name })
 		if (request_failed(api_response)) {
-			// ONE error model: policy + renderer decide the surface. A PARTIAL
+			// in the panel: this area shows no toast (RDA-1368). A PARTIAL
 			// delete arrives here — the server refuses rather than claiming a
 			// removal it could not verify — and its sentence names what survived.
-			await handle_api_error(api_response.error, {wrapper: body_response})
+			body_response.appendChild( render_run_failure(api_response.error) )
 			return
 		}
 		ui.create_dom_element({
@@ -2634,9 +2655,9 @@ export const render_restore_modal = function( self, point, body_response, engine
 						response.appendChild(document.createTextNode(String(err)))
 					})
 				} else {
-					response.textContent = request_failed(api_response)
-						? error_text(api_response.error)
-						: (response_extension(api_response, 'msg') || 'Unknown error on API restore_code')
+					response.appendChild(request_failed(api_response)
+						? render_run_failure(api_response.error)
+						: document.createTextNode(response_extension(api_response, 'msg') || 'Unknown error on API restore_code'))
 				}
 				response.classList.add('error')
 				button_restore.disabled = false

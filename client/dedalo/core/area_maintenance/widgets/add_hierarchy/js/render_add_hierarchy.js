@@ -170,8 +170,20 @@ const get_content_data_edit = async function(self) {
 				inner_html		: get_label.reload || 'Reload',
 				parent			: body_response
 			})
-			button_refresh.addEventListener('click', function(e) {
+			button_refresh.addEventListener('click', async function(e) {
 				e.stopPropagation()
+
+				// the value on hand is older than the import: read it again, or the rows
+				// just imported still show as not installed. A failed read is said by the
+				// refresh (render_read_state) — never the old rows
+				button_refresh.classList.add('button_spinner')
+				try {
+					self.value = await self.get_value()
+				} catch (error) {
+					console.error(error)
+				} finally {
+					button_refresh.classList.remove('button_spinner')
+				}
 
 				// render_level:'content' swaps only content_data, avoiding a full DOM rebuild.
 				// destroy:true ensures old event listeners are cleaned up before re-render.

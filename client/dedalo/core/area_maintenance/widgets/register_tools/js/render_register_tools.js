@@ -98,11 +98,12 @@
 
 // imports
 	import {ui} from '../../../../common/js/ui.js'
+	import {a11y} from '../../../../common/js/a11y.js'
 	import {render_tree_data, format_label} from '../../../../common/js/common.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {append_text_lines} from '../../../../common/js/utils/index.js'
 	import {response_data, response_extension, request_failed} from '../../../../common/js/api_error.js'
-	import {error_lines, error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
+	import {error_lines, report_issue_text} from '../../../../common/js/render_api_error.js'
 
 
 
@@ -929,10 +930,13 @@ const render_report = (container, api_response) => {
 			class_name		: 'button reset eraser',
 			parent			: container
 		})
-		button_eraser.addEventListener('mouseup', function(e){
-			e.stopPropagation()
-			while (container.firstChild) {
-				container.removeChild(container.firstChild)
+		a11y.make_activable(button_eraser, {
+			label		: get_label.clean || 'Clean',
+			on_activate	: (e) => {
+				e.stopPropagation()
+				while (container.firstChild) {
+					container.removeChild(container.firstChild)
+				}
 			}
 		})
 
@@ -960,9 +964,9 @@ const render_report = (container, api_response) => {
 				message_node,
 				api_errors.length
 					? api_errors.map(report_issue_text)
-					: [request_failed(api_response)
-						? error_text(api_response.error)
-						: (response_extension(api_response, 'msg') || 'Unknown API response error')]
+					: request_failed(api_response)
+						? error_lines(api_response.error)
+						: [response_extension(api_response, 'msg') || 'Unknown API response error']
 			)
 			render_raw(report_node, api_response)
 			return container

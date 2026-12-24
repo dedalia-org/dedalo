@@ -44,7 +44,10 @@
  * headless renderer) and no get_value round-trip.
  */
 
-import { OPEN_WIDGET_EVENT } from '../../../core/area_maintenance/js/maintenance_events.js';
+import {
+	OPEN_WIDGET_EVENT,
+	WIDGET_ACTION_DONE_EVENT,
+} from '../../../core/area_maintenance/js/maintenance_events.js';
 import { build_map_view } from '../../../core/area_maintenance/js/render_area_maintenance.js';
 import { media_control } from '../../../core/area_maintenance/widgets/media_control/js/media_control.js';
 import { publication_hosts } from '../../../core/area_maintenance/widgets/publication_hosts/js/publication_hosts.js';
@@ -1432,6 +1435,47 @@ describe('SYSTEM MAP panel opens its widget whatever the accordion state (C5 F6)
 		} finally {
 			data_manager.get_local_db_data = original_get;
 			data_manager.set_local_db_data = original_set;
+			map.destroy();
+			map.node.remove();
+		}
+	});
+});
+
+describe('SYSTEM MAP health follows what the panel does (RDA-1221)', function () {
+	this.timeout(10000);
+
+	it('a node is read again when its panel finishes an action, and an alarm goes when the panel takes it off', async function () {
+		const original = data_manager.request;
+		let pending = 2;
+		data_manager.request = async () => ({
+			ok: true,
+			data: { scheduler: { paused: false, running: 0, queued: 0 }, pending: pending },
+		});
+		const map = build_map_view(
+			{ id: 'area_maintenance_test' },
+			[{ id: 'diffusion_server_control', label: 'Diffusion', category: 'publication' }],
+			{ saved_sel: { node: 'pub', tool: 'diffusion_server_control' } },
+		);
+		container.appendChild(map.node);
+		const state = () => map.node.querySelector('.ctx_head .map_dot').classList;
+		try {
+			map.on_show();
+			assert.ok(await until(() => state().contains('warn')), 'pending deletions: a warning');
+
+			// the panel publishes the pending deletions, and says its action has ended
+			pending = 0;
+			const card = await until(() => map.node.querySelector('.widget_container.loaded'));
+			card.firstElementChild.dispatchEvent(
+				new CustomEvent(WIDGET_ACTION_DONE_EVENT, { bubbles: true }),
+			);
+			assert.ok(await until(() => state().contains('ok')), 'nothing pending: the warning goes');
+
+			card.classList.add('danger');
+			assert.ok(await until(() => state().contains('bad')), "the panel's alarm is the node's");
+			card.classList.remove('danger');
+			assert.ok(await until(() => state().contains('ok')), 'and goes with it');
+		} finally {
+			data_manager.request = original;
 			map.destroy();
 			map.node.remove();
 		}

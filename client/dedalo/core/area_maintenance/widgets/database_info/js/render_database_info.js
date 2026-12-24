@@ -6,6 +6,7 @@
 
 // imports
 	import {ui} from '../../../../common/js/ui.js'
+	import {a11y} from '../../../../common/js/a11y.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 
@@ -293,9 +294,9 @@ const render_indexes_table = (indexes) => {
 		parent			: indexes_container
 	})
 
-	// mouse up event - toggle visibility
+	// toggle visibility
 	// The 'up' CSS class flips the arrow icon direction to indicate the open state.
-	const toggle_handler = (e) => {
+	const toggle_handler = () => {
 		indexes_content.classList.toggle('hide')
 		if (indexes_content.classList.contains('hide')) {
 			indexes_label.classList.remove('up')
@@ -303,7 +304,7 @@ const render_indexes_table = (indexes) => {
 			indexes_label.classList.add('up')
 		}
 	}
-	indexes_label.addEventListener('mouseup', toggle_handler)
+	a11y.make_activable(indexes_label, {on_activate : toggle_handler})
 
 	// iterate each table group
 	for (const table_name in indexes) {
@@ -678,9 +679,8 @@ const render_recreate_db_assets = (self) => {
 		inner_html		: get_label.options || 'Options',
 		parent			: recreate_db_assets_container
 	})
-	// mouse up event
 	// Mirrors the indexes toggle pattern: 'up' class flips the arrow icon.
-	const options_mouse_up = (e) => {
+	const options_toggle = () => {
 		recreate_db_options_container.classList.toggle('hide');
 		if( recreate_db_options_container.classList.contains('hide') ){
 			recreate_db_options_label.classList.remove('up')
@@ -688,7 +688,7 @@ const render_recreate_db_assets = (self) => {
 			recreate_db_options_label.classList.add('up')
 		}
 	}
-	recreate_db_options_label.addEventListener('mouseup', options_mouse_up)
+	a11y.make_activable(recreate_db_options_label, {on_activate : options_toggle})
 
 	// db options container
 	const recreate_db_options_container = ui.create_dom_element({

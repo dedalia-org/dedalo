@@ -12,6 +12,7 @@
 	import {event_manager} from '../../../../common/js/event_manager.js'
 	import {render_scope_of} from '../../../../common/js/lifecycle.js'
 	import {may_run, root_only_note} from '../../../js/door_capability.js'
+	import {publish_action_done} from '../../../js/maintenance_events.js'
 	import {render_run_failure} from '../../../js/move_transform.js'
 
 
@@ -307,7 +308,9 @@ const get_content_data = async function(self) {
 						'process_make_backup',
 						local_data.value.pid,
 						local_data.value.pfile,
-						body_response
+						body_response,
+						1000,
+						() => publish_action_done(body_response)
 					)
 				}
 			})
@@ -366,7 +369,9 @@ const get_content_data = async function(self) {
 				'process_make_backup',
 				api_response.pid,
 				api_response.pfile,
-				body_response
+				body_response,
+				1000,
+				() => publish_action_done(body_response)
 			)
 		}//end fn_submit
 

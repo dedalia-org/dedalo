@@ -60,6 +60,7 @@
 	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
 	import {build_waive_backup_row} from '../../update_code/js/render_update_status.js'
 	import {may_run, root_only_note} from '../../../js/door_capability.js'
+	import {publish_action_done} from '../../../js/maintenance_events.js'
 
 
 
@@ -1474,6 +1475,7 @@ const get_content_data_edit = async function(self) {
 							return
 						}
 						const final_frame = await track_update_job(pid, pfile, body_response)
+						publish_action_done(body_response)
 
 					// fail case. SUCCESS IS ONLY a finished job carrying the run's answer
 					// (ontologyAnswer always sets run_id): while running, the job's data

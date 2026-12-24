@@ -786,7 +786,7 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 						code: 'maintenance.action_refused',
 						status: 400,
 						label_key: 'error_maintenance_action_refused',
-						message: "Error. Host 'museum_www' reports media mode 'none'.",
+						message: "Error. Host 'museum_www' refused the rules.",
 						details: {},
 						category: 'caller',
 						retryable: false,
@@ -823,9 +823,107 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.strictEqual(self.confirms.length, 1, 'one confirm for the chain');
 		assert.strictEqual(self.reloads, 1, 'one reload at the end');
 		const text = content.querySelector('.body_response').textContent;
-		assert.include(text, "reports media mode 'none'", 'the failed step: its sentence');
+		assert.include(text, "Host 'museum_www' refused the rules", 'the failed step: its sentence');
 		assert.include(text, 'Release 7.0.1_abcdef0', 'a failed step does not stop the next');
 		assert.include(text, 'the public URL is not set', 'the probe verdict');
+	});
+
+	it('FIRST USE on a host without media: the rules step is not applicable, never an Error, and is not asked for (RDA-1453)', async () => {
+		const no_media = Object.assign({}, DRAFT, { media: { mode: 'none' } });
+		const paired = draft_row({ draft: no_media, state: 'paired', paired_as: 'museum_www' });
+		const host = (media_mode) => ({
+			name: 'museum_www',
+			pairing_proved: true,
+			checks: media_mode ? [{ id: 'media_mode', state: 'ok', detail: media_mode }] : [],
+		});
+		const run = async (hosts) => {
+			const self = build_widget(value([paired], { hosts: hosts }));
+			const content = await mount(self);
+			content.querySelector('.button_first_use').click();
+			await settle();
+			await settle();
+			return { self, content, actions: self.calls.map((call) => call.action) };
+		};
+		// the agent has not answered: the draft says it
+		for (const hosts of [[], [host(null)], [host('none')]]) {
+			const { content, actions } = await run(hosts);
+			assert.deepEqual(actions, ['push_apis', 'probe_public'], 'no request the server must refuse');
+			const text = content.querySelector('.body_response').textContent;
+			const step_label = (window.get_label || {}).publication_hosts_apply_rules || 'Apply media rules';
+			assert.include(text, `Not applicable · ${step_label}`);
+			assert.notInclude(text.split('\n\n')[0], 'Error');
+		}
+		const { content } = await run([host('none')]);
+		assert.isTrue(content.querySelector('.button_apply_rules').disabled, "the card's own button");
+		// the host itself reports media: the report wins over the draft it was made from
+		const serving = await run([host('copy')]);
+		assert.include(serving.actions, 'apply_rules');
+		assert.isFalse(serving.content.querySelector('.button_apply_rules').disabled);
+	});
+
+	it('what is typed in a form survives the reload another action causes; what was saved does not (RDA-1182)', async () => {
+		const host = { name: 'museum_www', pairing_proved: true, public_url: null, checks: [] };
+		const self = build_widget(value([draft_row()], { hosts: [host] }));
+		const first = await mount(self);
+		first.querySelector('.new_host_form').open = true;
+		inputs_of(first)['site.domain'].value = 'second.example.org';
+		inputs_of(first)['listen.kind'].value = 'tls';
+		first.querySelector('.publication_host input[name="qualities"]').value = 'image/1.5MB';
+		first.querySelector('input[name="pairing_passphrase"]').value = 'one-time words';
+
+		// a drawing without the forms (the registry is busy) loses nothing either
+		self.read_error = new ApiError({ code: 'publication_host.busy' });
+		await mount(self);
+		self.read_error = null;
+
+		const second = await mount(self);
+		assert.isTrue(second.querySelector('.new_host_form').open, 'the form stays open');
+		assert.strictEqual(inputs_of(second)['site.domain'].value, 'second.example.org');
+		assert.strictEqual(inputs_of(second)['listen.kind'].value, 'tls');
+		assert.isFalse(
+			inputs_of(second)['listen.host'].closest('label').hidden,
+			'and shows the fields of what it holds',
+		);
+		assert.strictEqual(
+			second.querySelector('.publication_host input[name="qualities"]').value,
+			'image/1.5MB',
+		);
+		assert.strictEqual(
+			second.querySelector('input[name="pairing_passphrase"]').value,
+			'one-time words',
+		);
+
+		second.querySelector('.button_save_draft').click();
+		await settle();
+		const third = await mount(self);
+		assert.strictEqual(inputs_of(third)['site.domain'].value, '', 'a saved draft leaves the form');
+		assert.strictEqual(
+			third.querySelector('.publication_host input[name="qualities"]').value,
+			'image/1.5MB',
+			"the host's own form was not saved: it stays",
+		);
+	});
+
+	it('a removed host or draft takes what was typed about it along (RDA-1182)', async () => {
+		const host = { name: 'museum_www', pairing_proved: true, public_url: null, checks: [] };
+		const self = build_widget(value([draft_row()], { hosts: [host] }));
+		const qualities = (content) =>
+			content.querySelector('.publication_host input[name="qualities"]').value;
+		const passphrase = (content) =>
+			content.querySelector('input[name="pairing_passphrase"]').value;
+		const first = await mount(self);
+		const fresh = qualities(first);
+		first.querySelector('.publication_host input[name="qualities"]').value = 'image/zz';
+		first.querySelector('input[name="pairing_passphrase"]').value = 'one-time words';
+		first.querySelector('.button_remove_host').click();
+		first.querySelector('.button_remove_draft').click();
+		await settle();
+
+		// the same names again: another host and another draft
+		const second = await mount(self);
+		assert.strictEqual(qualities(second), fresh);
+		assert.strictEqual(passphrase(second), '');
+		assert.isFalse(second.querySelector('.pair_package').open);
 	});
 
 	it('RELEASE KIND: the setup block says, before Propose and First use, which kind of release this work system pushes; the First use confirm repeats it', async () => {
