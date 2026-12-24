@@ -583,6 +583,24 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		assert.include(self.chat_log.textContent, 'zz-a', 'the notice names the site built');
 		assert.equal(self.building.size, 0);
 	});
+
+	it('a failed build shows the end of its log, as text, after the step that failed (RDA-1440)', async () => {
+		const log = '[9 earlier bytes are not shown]\nsrc/zz.astro:3 <b>zz is not defined</b>';
+		const { self } = workspace((action) => {
+			if (action === 'build') return ok({ build_id: 'zz-1' });
+			return action === 'get_build'
+				? ok({ outcome: 'failed', error: 'build failed', log })
+				: quiet(action);
+		});
+		await self.select_site('zz-a');
+		await self.run_build();
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+		const [error, output] = [...self.chat_log.children].slice(-2);
+		assert.include(error.textContent, 'build failed');
+		assert.isTrue(error.classList.contains('sb_error'));
+		assert.equal(output.textContent, log);
+		assert.equal(output.children.length, 0);
+	});
 });
 
 /**

@@ -763,6 +763,8 @@ sitebuilder_controller.prototype.poll_build = async function(slug, build_id) {
 		await self.load_preview()
 	} else {
 		self.append_line('sb_error', '✖ ' + self.label('sitebuilder_build_failed', 'The build failed. {0}', record.error))
+		// the record names the step only: what went wrong in it is in the log's end (RDA-1440)
+		if (record.log) self.append_line('sb_agent_output', record.log)
 	}
 }//end poll_build
 

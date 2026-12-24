@@ -420,6 +420,21 @@ describe('a build whose log cannot take what it prints', () => {
     expect(numbers('err')).toEqual(expected);
   }, 30_000);
 
+  test('the answer for a build still running carries no log; the ended one does', async () => {
+    await makeSite('polled', 'Polled');
+    await useBuildScript('polled', 'echo "A LINE"; sleep 1\n');
+    const { build_id } = await startBuild('polled');
+    const ask = async () =>
+      (await (
+        await handleGetBuild(new Request('http://daemon.invalid/'), { slug: 'polled', id: build_id })
+      ).json()) as { outcome: string; log: string };
+    const logFile = workspacePath('polled', '.builder', 'builds', `${build_id}.log`);
+    while (!(await readFile(logFile, 'utf8')).includes('A LINE')) await Bun.sleep(20);
+    expect(await ask()).toMatchObject({ outcome: 'running', log: '' });
+    await waitForBuild('polled', build_id);
+    expect((await ask()).log).toContain('A LINE');
+  }, 30_000);
+
   test('the polled answer carries the END of a long log, never the whole of it', async () => {
     await makeSite('long-log', 'Long Log');
     await useBuildScript('long-log', 'yes "filler line" | head -n 40000; echo "THE LAST LINE"\n');
