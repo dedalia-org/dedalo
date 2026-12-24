@@ -39,7 +39,6 @@ import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
-import { envSnapshot } from '../../config/env.ts';
 import {
 	createRecoverySlice,
 	dropRecoverySlice,
@@ -51,7 +50,13 @@ import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { fsyncDirectory, fsyncFile } from '../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../files/temp_path.ts';
 import { resolvePgBinary } from '../install/pg_bin.ts';
-import { connArgs, connFromConfig, type DbConnDescriptor, runPsql } from '../install/pg_exec.ts';
+import {
+	connArgs,
+	connFromConfig,
+	type DbConnDescriptor,
+	pgClientEnv,
+	runPsql,
+} from '../install/pg_exec.ts';
 import { recoveryFileWritePath, resolveRecoveryFilePath } from '../install/runtime_paths.ts';
 import { gunzipWithCaps } from './data_io_import.ts';
 import {
@@ -332,10 +337,7 @@ async function buildUnderLock(
 		const child = Bun.spawn([resolvePgBinary('pg_dump'), ...args], {
 			stdout: 'pipe',
 			stderr: 'pipe',
-			env: {
-				...(envSnapshot() as Record<string, string>),
-				...(conn.password !== '' ? { PGPASSWORD: conn.password } : {}),
-			},
+			env: pgClientEnv(conn),
 		});
 		const expired = killAfter(child, deadlineMs);
 		// A compressor failure rejects (and cancels the child's stdout: pg_dump

@@ -214,6 +214,13 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		// source), so a claim performed there is gated exactly like a src/ one.
 		definedIn: 'client/dedalo/core/services/service_upload/js/upload_transport.js',
 	},
+	{
+		key: 'DB_SSLMODE',
+		claim:
+			'psql, pg_dump and pg_restore, the nightly backup included, run with the TLS mode of the engine',
+		performedBy: 'pgClientEnv',
+		definedIn: 'src/core/install/pg_exec.ts',
+	},
 ];
 
 /**
@@ -222,9 +229,10 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
  * claiming a behaviour — which means lowering this number in the same change,
  * with the reason in the diff. Measured 2026-08-30: 14 rows; 15 with the
  * reconcile scheduler (S-10); 16 with the export artifacts sweeper (2026-09-23);
- * 17 with the user-stats nightly catch-up (RCZ-143, 2026-12-18).
+ * 17 with the user-stats nightly catch-up (RCZ-143, 2026-12-18); 18 with the
+ * TLS mode of the PostgreSQL programs (RDA-872 class, 2026-12-24).
  */
-const COVERAGE_FLOOR = 17;
+const COVERAGE_FLOOR = 18;
 
 /**
  * LEG B trigger: prose that promises an action the engine takes BY ITSELF —

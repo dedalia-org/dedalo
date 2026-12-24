@@ -87,6 +87,7 @@ for arg in "$@"; do
 done
 mode=$(cat "${scratch}/mode")
 echo "PGPASSWORD_SEEN=\${PGPASSWORD:-none}" >> "${scratch}/env_seen"
+echo "PGSSLMODE_SEEN=\${PGSSLMODE:-none}" >> "${scratch}/env_seen"
 if [ "$mode" = "fail" ]; then
   : > "$out"                       # the empty artifact a failed dump leaves
   echo "pg_dump: error: connection to server failed: fe_sendauth: no password supplied" >&2
@@ -254,6 +255,9 @@ describe('initBackupSequence verification (S2-35)', () => {
 			// Trust/peer-auth dev box: the child must NOT receive a bogus value.
 			expect(seen).toContain('PGPASSWORD_SEEN=none');
 		}
+		// …and DB_SSLMODE in every run, or a verify-full install dumps unverified (RDA-872)
+		const modes = [...seen.matchAll(/PGSSLMODE_SEEN=(\S+)/g)].map((m) => m[1]);
+		expect(new Set(modes)).toEqual(new Set([config.db.sslMode]));
 	});
 
 	test('getBackupFiles lists newest-first with human sizes (the widget surface)', () => {

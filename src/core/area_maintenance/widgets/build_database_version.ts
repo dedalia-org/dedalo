@@ -28,9 +28,8 @@ import { engineDenied, fromOutcome, gated } from './support.ts';
  * core/install/seed_build.ts, gated THERE (including the truncated-recovery-file
  * case; the seed build through its source/outFile seam). `buildInstallOwned`
  * OVERWRITES this checkout's vendored install seed and its manifest (compiled from
- * the repository's sources — no database is read). `restoreDdOntologyRecoveryFromFile` REPLACES the
- * shared `dd_ontology` wholesale — the single most destructive action in the
- * maintenance area — and has no scratch equivalent.
+ * the repository's sources — no database is read). `restoreDdOntologyRecoveryFromFile` drops and
+ * recreates the side table `dd_ontology_recovery`; it never touches `dd_ontology`.
  */
 async function buildRecoveryOwned(
 	options: Record<string, unknown>,

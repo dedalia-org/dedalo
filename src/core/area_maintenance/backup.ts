@@ -55,6 +55,7 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { DirectoryBarrier, fsyncDirectory, writeFileDurably } from '../files/durable.ts';
+import { connFromConfig, pgClientEnv } from '../install/pg_exec.ts';
 import { type JobRecord, jobAbortInfo, mediaJobs } from '../media/jobs.ts';
 
 /** Minimum hours between throttled backups (PHP DEDALO_BACKUP_TIME_RANGE). */
@@ -957,12 +958,9 @@ function startDumpJob(dump: DumpJob, userId: number): StartedDump {
 					child = Bun.spawn(dump.command, {
 						stdout: 'ignore',
 						stderr: Bun.file(dump.logPath),
-						env: {
-							...inheritedEnvironment(),
-							// Password auth (S2-35): pg_dump has no config file here; without
-							// this it fails fe_sendauth on every password-auth install.
-							...(config.db.password !== '' ? { PGPASSWORD: config.db.password } : {}),
-						},
+						// Password auth (S2-35: without it pg_dump fails fe_sendauth) and the
+						// engine's TLS mode (RDA-872), as every pg client this engine starts.
+						env: pgClientEnv(connFromConfig()),
 					});
 				} catch (error) {
 					spawned.resolve(null);
