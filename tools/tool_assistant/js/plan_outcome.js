@@ -24,11 +24,9 @@
 
 /**
  * A plan runs up to 64 operations one after another inside one request, so it is not given
- * up after the few seconds of an ordinary call. Two attempts: the second one carries the
- * same key, so the server answers it from the first (never a second run).
+ * up after the few seconds of an ordinary call.
  */
 const APPLY_TIMEOUT_MS	= 120000
-const APPLY_ATTEMPTS	= 2
 /** When the outcome is unknown: how long to wait before each new question about it. */
 const RECOVER_DELAYS_MS	= Object.freeze([2000, 5000, 15000, 30000, 60000])
 /** How much of an operation's own summary the model is reminded of. */
@@ -104,7 +102,7 @@ export const apply_plan = async (plan, delays=RECOVER_DELAYS_MS) => {
 			options	: { plan: plan, plan_hash: plan.plan_hash }
 		},
 		timeout	: APPLY_TIMEOUT_MS,
-		retries	: APPLY_ATTEMPTS
+		retries	: 2 // the second carries the same key: answered from the first, never a second run
 	}))
 	if (!request_failed(answer) || !outcome_unknown(answer.error)) {
 		return { answer, unknown : false }
