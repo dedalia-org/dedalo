@@ -25,10 +25,10 @@ Use it when: you are ordering and grouping numismatic objects and marking origin
 - **Drag-and-drop.** The mosaic is a tool row source: its rows are placed by the record window (see [The row box](../../../core/sections/section_list.md#the-row-box)), the window stamps every built tile `draggable`, and `bind_tool_row_drag` (`drag_and_drop.js`) puts ONE delegated `dragstart` (plus the touch tap-to-pick) on the mosaic's `content_data`. The payload is the row's entry, as JSON in `text/plain` only — never the portal row type, so every portal treats it as foreign. Dropping (or tap-placing) onto an `ordered_coins` cell calls `assign_element`, which issues an `insert` `change_value` on that cell's component instance; the right panel is then rebuilt and the dragged tile is marked `used`. A tile's hover detail panel is built on demand by `delegate_row_hover`, one at a time.
 - **Original / Copy** (`set_original_copy`) reads the checked radio inputs (`input.input_original` / `input.input_copy`) from the mosaic and, per selected coin, writes:
   - `numisdata157` (discard/status component) — an `update` to `{ section_id: 1, section_tipo: 'numisdata341' }` for an original, or `{ section_id: 2, section_tipo: 'numisdata341' }` for a copy (section_id `1`/`2` of `numisdata341` are the original/copy code values).
-  - `numisdata55` (equivalents, `component_relation_related`) — a `set_data` on each **original** with the locators of every selected copy.
+  - `numisdata55` (equivalents, `component_relation_related`) — one `insert` per selected copy on each **original**. The stored links are never replaced (the mosaic does not show them; the save door leaves out a copy already linked), and with no copy selected nothing is written here.
 
 !!! note "Developer caveats in the current client"
-    Two known issues are flagged in the source and left as-is: a persistent `window_bur_` vs `window_blur_` event-name typo means one portal-refresh subscription never fires, and the equivalents write passes `lang: 'lg_nolan'` (underscore) rather than the canonical `lg-nolan`. Neither breaks the primary drop/order/original-copy flow.
+    One known issue is flagged in the source and left as-is: a persistent `window_bur_` vs `window_blur_` event-name typo means one portal-refresh subscription never fires. It does not break the primary drop/order/original-copy flow.
 
 ## Actions & options
 

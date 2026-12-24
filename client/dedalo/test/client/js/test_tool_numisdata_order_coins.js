@@ -177,7 +177,7 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 				assert.deepEqual(discards.map(c => [c.section_id, c.changed_data[0].id, c.changed_data[0].value.section_id]),
 					[['91001', 7, '1'], ['91002', 7, '2']])
 				const equivalents = calls.filter(c => c.model==='component_relation_related')
-				assert.deepEqual(equivalents.map(c => c.changed_data[0].value), [[{section_id: '91002', section_tipo: 'zzcoins_w12'}]])
+				assert.deepEqual(equivalents.map(c => c.changed_data), [[{action: 'insert', value: {section_id: '91002', section_tipo: 'zzcoins_w12'}}]], 'the copy is added, the stored links are not replaced (RDA-875)')
 				assert.isTrue(original.label.classList.contains('label_original'))
 				assert.isTrue(copy.label.classList.contains('label_copy'))
 			})

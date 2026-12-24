@@ -28,7 +28,7 @@ Order coins is configured on the coin section it applies to and opens in **its o
 1. **Open the tool** on the configured coin section. The left panel fills with the lot's coins as a mosaic; the right panel starts empty.
 2. **Sort the mosaic (optional).** Use **Order by: Weight** or **Diameter** in the header to re-sort the tiles ascending (coins with no value sort to the end). Toggle the button off to return to the original order. Sorting only rearranges the mosaic to help you work — it does not change the coins.
 3. **Build the order.** Drag a coin tile from the left mosaic and drop it into a cell in the right panel. Each drop inserts that coin into the ordered sequence; the panel rebuilds and the dragged tile is marked as used. Repeat until the sequence is complete.
-4. **Mark originals and copies.** On the mosaic tiles, use the **Original** / **Copy** radio buttons to select the coins in each group, then press **Set Original / Copy** in the header. The tool records each selected coin's status and links the chosen copies to their originals as equivalences.
+4. **Mark originals and copies.** On the mosaic tiles, use the **Original** / **Copy** radio buttons to select the coins in each group, then press **Set Original / Copy** in the header. The tool records each selected coin's status and adds the chosen copies to their originals as equivalences. Copies linked before stay linked, and if you select only originals, only their status is recorded. To remove a link, open the coin and remove it from its equivalents field.
 5. Saves happen as you go; the activity strip under the header confirms each one.
 
 ## Options
@@ -39,7 +39,7 @@ Order coins is configured on the coin section it applies to and opens in **its o
 | **Order by: Diameter** | Re-sorts the left mosaic by coin diameter, ascending. Toggle off to restore the original order. |
 | Drag a tile → right panel | Inserts the coin into the ordered sequence. |
 | Original / Copy radios | Select which coins are originals and which are copies before applying. |
-| **Set Original / Copy** | Writes the original/copy status of the selected coins and links the copies to their originals. |
+| **Set Original / Copy** | Writes the original/copy status of the selected coins and adds the copies to the equivalences of their originals; earlier links are kept. |
 
 ## On a phone
 

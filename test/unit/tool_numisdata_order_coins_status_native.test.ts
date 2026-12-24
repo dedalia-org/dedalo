@@ -10,6 +10,9 @@
  *     end showing ONE status — the new one;
  *  2. a refused write leaves the coin as it was (the status was not stored)
  *     and is reported in `failed`.
+ *  3. the ticked copies are ADDED to an original's equivalents, one insert each
+ *     (RDA-875: a set_data erased the links the screen does not show);
+ *  4. an Original ticked alone writes nothing to its equivalents.
  * The tile's real two-label DOM: test_tool_numisdata_order_coins.js.
  *
  * HERMETIC + ISOLATED GATE (ui.js / css.js substituted, instances.js spread
@@ -18,7 +21,7 @@
  * client/dedalo/core). No database, no network.
  */
 
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { plugin } from 'bun';
@@ -123,7 +126,11 @@ else {
 
 	/** The coins whose writes the fake server refuses, and every write it saw. */
 	const refused = new Set<string>();
-	const writes: Array<{ tipo: string; section_id: string }> = [];
+	const writes: Array<{
+		tipo: string;
+		section_id: string;
+		changed_data: { action: string; value?: unknown }[];
+	}> = [];
 	const api_error = await import(join(CLIENT_CORE, 'common', 'js', 'api_error.js'));
 	const INSTANCES_PATH = join(CLIENT_CORE, 'common', 'js', 'instances.js');
 	const real_instances = await import(INSTANCES_PATH);
@@ -132,8 +139,8 @@ else {
 		get_instance: async (options: { tipo: string; section_id: string }) => ({
 			data: { entries: [{ id: 1 }] },
 			build: async () => true,
-			change_value: async () => {
-				writes.push({ tipo: options.tipo, section_id: options.section_id });
+			change_value: async ({ changed_data }: { changed_data: { action: string }[] }) => {
+				writes.push({ tipo: options.tipo, section_id: options.section_id, changed_data });
 				// the save door's own envelope (Q8.1): a refusal carries its ApiError
 				return refused.has(options.section_id)
 					? api_error.client_refusal('refused_item', 'refused by the fake server')
@@ -224,6 +231,39 @@ else {
 			expect(result.ok).toBe(false);
 			expect(result.failed).toEqual(['101']);
 			expect(shown(was_copy)).toEqual(['label_copy']);
+		});
+	});
+
+	describe('RDA-875: the links an original already holds are never replaced', () => {
+		const equivalents = () =>
+			writes
+				.filter((w) => w.tipo === module.ORDER_COINS_TIPOS.equivalents)
+				.map((w) => [w.section_id, w.changed_data]);
+		beforeEach(() => {
+			refused.clear();
+			writes.length = 0;
+		});
+
+		test('3. each ticked copy is one insert on the original', async () => {
+			const result = await tool().set_original_copy({
+				ar_original: [coin('101', 'original').original],
+				ar_copies: [coin('104', 'copy').copy, coin('105', 'copy').copy],
+			});
+			expect(result).toEqual({ ok: true, failed: [] });
+			const insert = (section_id: string) => ({
+				action: 'insert',
+				value: { section_id, section_tipo: 'test3' },
+			});
+			expect(equivalents()).toEqual([['101', [insert('104'), insert('105')]]]);
+		});
+
+		test('4. an Original ticked alone stores its status and leaves its links alone', async () => {
+			const result = await tool().set_original_copy({
+				ar_original: [coin('101', 'copy').original],
+				ar_copies: [],
+			});
+			expect(result.ok).toBe(true);
+			expect(writes.map((w) => w.tipo)).toEqual([module.ORDER_COINS_TIPOS.discard]);
 		});
 	});
 }
