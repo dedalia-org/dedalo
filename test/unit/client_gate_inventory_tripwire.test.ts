@@ -109,6 +109,10 @@ import {
 	reset_run_count,
 } from '../../client/dedalo/test/client/js/card_state.js';
 import {
+	check_suite_database,
+	suite_database_refusal,
+} from '../../client/dedalo/test/client/js/suite_database_guard.js';
+import {
 	bankInventory,
 	type ClientGateInventory,
 	computeVerdict,
@@ -838,6 +842,69 @@ describe('client gate inventory — the page wiring the verdict reads', () => {
 		expect(button, 'the readiness wait needs a button that starts disabled').toContain('disabled');
 		const index = script('index.js');
 		expect(index).toMatch(/run_all_btn\.disabled = false/);
+	});
+
+	test('no suite loads off the suite database: the page AND the frame ask first (TODO-116)', async () => {
+		// The decision: only a real fingerprint passes; null (an application
+		// database), an absent key and an unread /health all refuse.
+		expect(suite_database_refusal({ test_database: 'a1b2' })).toBeNull();
+		for (const health of [null, {}, { test_database: null }, { test_database: '' }]) {
+			expect(suite_database_refusal(health)).toBeString();
+		}
+		// The check itself, over a stubbed /health: only a fingerprint passes.
+		const real_fetch = globalThis.fetch;
+		const real_error = console.error;
+		const ask = async (answer: () => Response) => {
+			const asked: string[] = [];
+			globalThis.fetch = (async (url: string) => {
+				asked.push(url);
+				return answer();
+			}) as unknown as typeof fetch;
+			const refusal = await check_suite_database();
+			expect(asked).toEqual(['/health']);
+			return refusal;
+		};
+		try {
+			console.error = () => {}; // the unreadable cases log by design
+			expect(await ask(() => Response.json({ test_database: 'a1b2' }))).toBeNull();
+			expect(await ask(() => Response.json({ test_database: null }))).toBeString();
+			expect(await ask(() => new Response('<html>', { status: 502 }))).toBeString();
+			expect(
+				await ask(() => {
+					throw new TypeError('network');
+				}),
+			).toBeString();
+		} finally {
+			globalThis.fetch = real_fetch;
+			console.error = real_error;
+		}
+		// The wiring: the refusal THROWS before anything is listed, or imported.
+		const guard =
+			/const suite_refusal = await check_suite_database\(\)\s*if \(suite_refusal\) \{[^}]*throw new Error\(suite_refusal\)\s*\}/;
+		for (const [file, door] of [
+			['index.js', "await import('./list.js')"],
+			['frame_runner.js', 'await import(`./${area}.js`)'],
+		] as const) {
+			const source = script(file);
+			const asked = source.search(guard);
+			expect(asked, `${file}: the guard is gone`).toBeGreaterThan(0);
+			expect(source.indexOf(door), `${file}: a door opens before the guard`).toBeGreaterThan(asked);
+			expect(source.indexOf('data_manager.request('), file).toBeGreaterThan(asked);
+			// …whatever the spelling: no dynamic import before the guard, and no
+			// static one (they all run first) outside core and the two pure modules.
+			expect(source.slice(0, asked), file).not.toMatch(/\bimport\s*\(/);
+			const statics = [...source.matchAll(/^\s*import\s[^(]*?['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+			expect(statics.length, file).toBeGreaterThan(0);
+			expect(
+				statics.filter(
+					(path) =>
+						!/^\.\.\/\.\.\/\.\.\/core\/|^\.\/(card_state|suite_database_guard)\.js$/.test(
+							path ?? '',
+						),
+				),
+				file,
+			).toEqual([]);
+		}
 	});
 
 	test('the frame posts both counts; index.js hands the message AS POSTED to card_state.js and derives nothing (GATE-12)', () => {

@@ -12,9 +12,18 @@
 	import {url_vars_to_object} from '../../../core/common/js/utils/index.js'
 	import {response_data} from '../../../core/common/js/api_error.js'
 	import {card_state_from_message, apply_card_state, count_run, reset_run_count} from './card_state.js'
+	import {check_suite_database, render_suite_refusal} from './suite_database_guard.js'
 
 // check url vars
 	const url_vars = url_vars_to_object(window.location.search);
+
+// suite database check: first, before the login and the list. On any other
+// database nothing is listed or loadable and `run all` stays disabled.
+	const suite_refusal = await check_suite_database()
+	if (suite_refusal) {
+		render_suite_refusal(document.getElementById('main_placeholder'), suite_refusal)
+		throw new Error(suite_refusal)
+	}
 
 // page start
 	await ( async () => {

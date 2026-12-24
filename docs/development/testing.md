@@ -397,6 +397,12 @@ scratch unix socket, a scratch session store and a scratch state file, and stops
 end. Build the database once with `bun run test:db:setup`; nothing else is needed to run
 the suite, and no client test can reach the application's records.
 
+**The page refuses on its own, too.** Opened by hand on any other server (a `bun run dev`
+on the application database), it asks `/health` first and, without the test-database
+fingerprint, shows *Suite database required* with the commands to use: no suite is listed
+or loaded and **run all** stays disabled. To browse the page, use
+`bun run test:client:server`.
+
 **The target is verified, never assumed.** Before Chrome is launched the runner asks the
 server it is about to drive, over `/health`, for the fingerprint of its test-database
 marker — an opaque hash, served only in development mode, never the database name. A server

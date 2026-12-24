@@ -12,6 +12,7 @@ import {set_environment} from '../../../core/common/js/common.js'
 import {load_labels} from '../../../core/common/js/labels.js'
 import {url_vars_to_object} from '../../../core/common/js/utils/index.js'
 import {response_data} from '../../../core/common/js/api_error.js'
+import {check_suite_database, render_suite_refusal} from './suite_database_guard.js'
 
 const url_vars = url_vars_to_object(window.location.search)
 const area = url_vars.area
@@ -38,6 +39,16 @@ else document.documentElement.removeAttribute('data-theme')
 
 let ready = false
 try {
+	// the one door every suite is loaded through, also when this frame is opened directly
+	const suite_refusal = await check_suite_database()
+	if (suite_refusal) {
+		const container = document.createElement('div')
+		container.className = 'terminal_placeholder'
+		document.body.appendChild(container)
+		render_suite_refusal(container, suite_refusal)
+		throw new Error(suite_refusal)
+	}
+
 	await (async () => {
 		window.page_globals = {
 			page_error: null,
