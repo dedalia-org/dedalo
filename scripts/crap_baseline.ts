@@ -1483,7 +1483,7 @@ function main(): number {
 	const ledgerRed = ledgerProblems(committed);
 	if (referenceRev !== null) {
 		// Where history exists, prove append-only against it (verify.ts: the
-		// merge-base; hermetic.sh: the fetched base tip / first parent). An
+		// merge-base; hermetic.sh: the PR's base tip / the push's `before`). An
 		// unresolvable or EMPTY reference throws: loud, never skipped.
 		ledgerRed.push(...ledgerPrefixProblems(loadReferenceBaseline(referenceRev), committed));
 	}

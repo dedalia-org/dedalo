@@ -45,9 +45,8 @@
  * WHAT --docker RUNS. By default the WORKING TREE: HEAD plus every tracked change and
  * every untracked, not-ignored file, made into ONE commit on top of HEAD inside the
  * container — the tree as it would be if you committed everything now. That shape is
- * load-bearing: the crap ledger compares against HEAD^ on a push, so the uncommitted
- * work must BE the tip, or the ledger would compare your edits against the commit before
- * the one you are standing on. `--ref <rev>` runs that commit EXACTLY instead (no
+ * load-bearing: the crap ledger judges what HEAD holds against the push's base (`--audit-base`,
+ * or HEAD^ when nothing is ahead of it), so the uncommitted work must BE the tip. `--ref <rev>` runs that commit EXACTLY instead (no
  * overlay) — the pre-push hook passes the sha being pushed, because a push sends
  * commits, not a working tree. The host repo is mounted read-only and never written.
  *
@@ -936,7 +935,7 @@ function fixHint(stage: Stage): string {
 	if (name.includes('typecheck') || name.includes('lint'))
 		return 'bunx tsc --noEmit; bun run lint; bun run lint:browser (a browser-lint budget that FELL: bun run baselines:bank)';
 	if (name.includes('crap ledger'))
-		return `bun run scripts/crap_baseline.ts --check --reference HEAD^ ; counts that fell: ${bank}`;
+		return `bun run scripts/crap_baseline.ts --check --reference "$(git merge-base HEAD @{upstream})" ; counts that fell: ${bank}`;
 	if (name.includes('audit'))
 		return 'bun run scripts/ci/audit.ts --force (time-based inputs: a new upstream advisory or an expired vendor window — see .github/workflows/nightly.yml)';
 	if (name.includes('daemon'))
@@ -1254,8 +1253,7 @@ async function runOnHost(args: Args, tiers: readonly Tier[]): Promise<TierResult
  * As uid 1001: clone the host's COMMON git dir (mounted read-only at CONTAINER_GIT) SHARING
  * its object store — full history, nothing copied — check out the requested sha on the branch name a push checkout has, and, in
  * working-tree mode, lay the host's changes over it and COMMIT them, so HEAD is the tree
- * under test and HEAD^ is the commit you are standing on (see the header: the crap
- * ledger's push reference). Then exec the tier script, exactly as the workflow step does.
+ * under test and HEAD^ is the commit you are standing on. Then exec the tier script, exactly as the workflow step does.
  */
 const IN_CONTAINER_DRIVER = `#!/usr/bin/env bash
 set -euo pipefail
@@ -1472,7 +1470,8 @@ function git(args: string[], cwd: string = REPO_ROOT): string {
 
 /**
  * The push's `before` — GitHub's `event.before`, the ref's tip on the remote before this
- * push — which hermetic.sh's dependency audit diffs against (its `--changed-since`). It
+ * push — which hermetic.sh's dependency audit diffs against (its `--changed-since`) and its
+ * crap ledger is compared with. It
  * must cover EVERY commit being pushed, or a lockfile bump in any commit but the tip is
  * SKIPPED here while GitHub audits it: the container cannot know it (its clone of the
  * host repo sees the pushed sha as its own upstream), so it is resolved HERE and passed

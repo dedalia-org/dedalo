@@ -90,7 +90,7 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 	});
 
 	test('SEC7-213/217/218/219/220/221/222/223/224: updater, rollback & transform hardening', () => {
-		expect(read('scripts/ci/image_release.ts')).toContain('assembled index child digests');
+		// SEC7-213/218, the assembled index against the smoke-tested digests: image_release_native drives it.
 		expect(read('src/core/update/code_build.ts')).toContain('build.lock');
 		expect(read('src/core/update/code_build.ts')).toContain('randomUUID()');
 		expect(read('deploy/dedalo-code-rollback.sh')).toContain('mktemp "$SENTINEL.rollback.XXXXXX"');

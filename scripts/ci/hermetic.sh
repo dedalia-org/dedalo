@@ -673,9 +673,18 @@ fi
 # ratchet's artifact carries its own ledger and the static tripwires above hold
 # every line to its rule; a REWRITTEN line, or a per-file entry raised with the
 # counters flat, shows only against the artifact as it stood at a reference
-# commit. This checkout is shallow, so the reference is FETCHED, never assumed:
-# on a pull request the base branch's tip (the checkout IS the merge of the PR
-# onto that tip, so the tip is the merge-base); on a push, the first parent.
+# commit:
+#   pull/merge request  the base branch's tip, FETCHED (the checkout IS the merge
+#                       of the PR onto that tip, so the tip is the merge-base).
+#   push                what the remote held before it (push_before, below: the
+#                       audit's own rule), so EVERY commit of the push is judged.
+#                       Never the first parent alone: a line rewritten in an
+#                       earlier commit is already in HEAD^ (RDA-1006).
+#   no such commit      (a new branch, a tag, a dispatch) the merge-base with the
+#                       landing branch.
+#   that base is HEAD   (a re-run, a tag on the landing branch): nothing is ahead
+#                       of it, so the tip commit is judged against its parent.
+# A `before` that is named and cannot be fetched is unresolved: red.
 # A reference that cannot be resolved yields an EMPTY argument, which
 # crap_baseline.ts refuses (proved in ratchet_integrity_tripwire) — red, never
 # a comparison against the index. scripts/verify.ts's `crap:ledger` stage is
@@ -685,16 +694,54 @@ fi
 # EXITS under `set -e`, which would abort the tier here instead of handing the
 # stage the empty value it already treats safely (crap_baseline refuses it).
 crap_ledger_reference() {
-	local target="${GITHUB_BASE_REF:-${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}}"
+	local target="${GITHUB_BASE_REF:-${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}}" base=""
 	if [ -n "$target" ]; then
 		git fetch --quiet --depth=1 origin "$target" >&2 || return 1
 		git rev-parse --verify --quiet FETCH_HEAD || return 1
-	else
-		if ! git rev-parse --verify --quiet 'HEAD^' >/dev/null 2>&1; then
-			git fetch --quiet --deepen=1 >&2 || return 1
-		fi
-		git rev-parse --verify --quiet 'HEAD^' || return 1
+		return 0
 	fi
+	base="$(push_before)" || return 1
+	case "$base" in
+		*[!0]*) base="$(push_commit "$base")" || return 1 ;;
+		*) base="$(landing_merge_base)" || return 1 ;;
+	esac
+	if [ "$base" = "$(git rev-parse HEAD)" ]; then
+		git rev-parse --verify --quiet 'HEAD^' || return 1
+		return 0
+	fi
+	printf '%s\n' "$base"
+}
+# Where this checkout left the branch work lands on.
+landing_merge_base() {
+	local tip=""
+	tip="$(git rev-parse --verify --quiet refs/remotes/origin/master)" || {
+		git fetch --quiet origin master >&2 || return 1
+		tip="$(git rev-parse --verify --quiet FETCH_HEAD)" || return 1
+	}
+	git merge-base HEAD "$tip" || return 1
+}
+# The ref's tip on the remote before this push, as the run was told it (empty: not told).
+push_before() {
+	local upstream="" told=""
+	if [ -n "${DEDALO_CI_AUDIT_BASE:-}" ]; then
+		printf '%s\n' "$DEDALO_CI_AUDIT_BASE"
+	elif [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -r "${GITHUB_EVENT_PATH:-}" ]; then
+		told="$(bun -e 'const e = await Bun.file(Bun.argv[1]).json(); console.log(typeof e?.before === "string" ? e.before : "")' "$GITHUB_EVENT_PATH")" || return 1
+		printf '%s\n' "$told"
+	elif [ -n "${CI_COMMIT_BEFORE_SHA:-}" ]; then
+		printf '%s\n' "$CI_COMMIT_BEFORE_SHA"
+	elif upstream="$(git rev-parse --verify --quiet '@{upstream}' 2>/dev/null)"; then
+		git merge-base HEAD "$upstream" || return 1
+	fi
+}
+# A push's `before` as a commit this checkout holds: a full hex sha, fetched when absent.
+push_commit() {
+	case "$1" in '' | *[!0-9a-f]*) return 1 ;; esac
+	case "$1" in *[!0]*) ;; *) return 1 ;; esac
+	if ! git cat-file -e "$1^{commit}" 2>/dev/null; then
+		git fetch --quiet --depth=1 origin "$1" >&2 || return 1
+	fi
+	git rev-parse --verify --quiet "$1^{commit}" || return 1
 }
 CI_REFERENCE="$(crap_ledger_reference)" || CI_REFERENCE=""
 echo "== hermetic: crap ledger (append-only vs the reference${CI_REFERENCE:+ ${CI_REFERENCE:0:12}})"
@@ -704,11 +751,11 @@ bun run scripts/crap_baseline.ts --check --reference "$CI_REFERENCE" || cl_rc=$?
 
 # THE AUDIT'S BASE IS THE WHOLE PUSH, NOT ITS TIP (2026-09-26). The dependency
 # audit below skips when the change set carries none of its inputs, so its base
-# must cover EVERY commit this run is the gate for. The crap ledger's push
-# reference (HEAD^) does not: in a three-commit push whose lockfile bump sits in
+# must cover EVERY commit this run is the gate for. The first parent (HEAD^)
+# does not: in a three-commit push whose lockfile bump sits in
 # the first commit, HEAD^ already contains it, the diff HEAD^..HEAD is lockfile-
 # free, and the stage SKIPPED — the bump reached master with its advisories
-# unaudited until the next nightly. So the audit resolves its own base:
+# unaudited until the next nightly. So the base of a push is push_before (above):
 #   pull/merge request  CI_REFERENCE — the target tip, which the PR checkout is
 #                       merged onto, so the diff is the whole PR.
 #   explicit            DEDALO_CI_AUDIT_BASE — a caller that KNOWS the remote's
@@ -729,22 +776,8 @@ audit_reference() {
 		return 0
 	fi
 	local before=""
-	if [ -n "${DEDALO_CI_AUDIT_BASE:-}" ]; then
-		before="$DEDALO_CI_AUDIT_BASE"
-	elif [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -r "${GITHUB_EVENT_PATH:-}" ]; then
-		before="$(bun -e 'const e = await Bun.file(Bun.argv[1]).json(); console.log(typeof e?.before === "string" ? e.before : "")' "$GITHUB_EVENT_PATH")" || return 1
-	elif [ -n "${CI_COMMIT_BEFORE_SHA:-}" ]; then
-		before="$CI_COMMIT_BEFORE_SHA"
-	else
-		before="$(git rev-parse --verify --quiet '@{upstream}' 2>/dev/null)" || return 1
-		before="$(git merge-base HEAD "$before")" || return 1
-	fi
-	case "$before" in '' | *[!0-9a-f]*) return 1 ;; esac
-	case "$before" in *[!0]*) ;; *) return 1 ;; esac
-	if ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
-		git fetch --quiet --depth=1 origin "$before" >&2 || return 1
-	fi
-	git rev-parse --verify --quiet "${before}^{commit}" || return 1
+	before="$(push_before)" || return 1
+	push_commit "$before" || return 1
 }
 AUDIT_REFERENCE="$(audit_reference)" || AUDIT_REFERENCE=""
 

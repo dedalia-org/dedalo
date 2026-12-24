@@ -433,7 +433,7 @@ remote's level from its URL.
   every locked package but the root that has its own `bunfig.toml` — and
   `ci_workflow_tripwire` rules 11/11b/15 hold hermetic.sh, the coverage split and
   `.github/dependabot.yml` to it. Each also has a path-triggered stage in
-  `scripts/verify.ts` (`site_builder`, `host_agent`). **Runner requirement** of the
+  `scripts/verify.ts`, from the same derivation (`daemonPackages`). **Runner requirement** of the
   `host_agent` suite: the `openssl` CLI (`tests/boot_mtls.test.ts` issues a scratch CA)
   and sudo's own sudoers parser (`tests/provision_render_grants.test.ts` checks the
   rendered rule with `cvtsudoers` from the `sudo` package when present — it parses
@@ -1005,11 +1005,15 @@ as unavailable. Gate: `image_registries_tripwire`.
   `digest_amd64` / `digest_arm64`), and `publish` assembles the multi-arch index ONCE
   there from `<staging>@<digest>` — never from the run tags, which could be moved while
   `publish` waits for its reviewer → digest D. A missing digest refuses before anything
-  is downloaded or pushed. D is then read back and must list exactly the manifests the
-  two smoked digests hold (each image and its attestations: buildx flattens an index
-  source), with one linux/amd64 and one linux/arm64 image.
+  is downloaded or pushed. D is the digest `imagetools create` says it PUSHED (a progress
+  line, on stderr), never what the staging tag names afterwards: a create that does not say
+  it refuses. D is then read back and must list exactly the manifests the two smoked digests
+  hold (each image and its attestations: buildx flattens an index source), each image under
+  the platform of the leg that smoke-tested it.
 - **The same-digest rule.** For a release, every registry that already holds `:X.Y.Z`
-  must hold the same digest X (a disagreement refuses before anything is signed), and X
+  must hold the same digest X (a disagreement refuses before anything is signed). A
+  provisioned registry this run skips because its secret is missing is READ too: the release
+  it holds is the release, and when it cannot be read nothing fresh is published. X
   must carry a signature of THIS release SOMEWHERE OFFICIAL — at a holder, or at the
   staging repository the workflow built it in (`<staging>@X`) — verified with the EXACT
   identity `…/image-release.yml@refs/tags/v<tag>` (`releaseSignerIdentity`, which must
@@ -1170,8 +1174,9 @@ as unavailable. Gate: `image_registries_tripwire`.
   `ledger`, born at `LEDGER_BIRTH`, last line = `summary`, every non-shrink line
   reasoned. `crap_baseline.ts --check --reference <rev>` proves append-only line for
   line against a reference: `verify.ts`'s `crap:ledger` (merge-base with the base) and
-  `hermetic.sh` (FETCHED: the base tip on a PR, the first parent on a push), paired by
-  leg C. An unresolvable reference is red, never a comparison against the index.
+  `hermetic.sh` (the base tip on a PR; on a push what the remote held before it, the
+  dependency audit's own rule, so every commit of the push is judged; the merge-base with
+  the landing branch when there is no such commit), paired by leg C. An unresolvable reference is red, never a comparison against the index.
 
 ## CI seam environment (why CI never collides with interactive dev)
 
