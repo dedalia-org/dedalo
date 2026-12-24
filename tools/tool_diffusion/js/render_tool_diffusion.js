@@ -755,10 +755,11 @@ export const render_publication_items = function(self) {
 *    was removed because the Bun engine now handles consolidation for RDF and
 *    XML the same way).
 *
-* On mount, check_process_data inspects self.active_processes to see whether a
-* diffusion job with this process_id is still running (e.g. after a page
-* reload).  If found, update_process_status is called immediately to reconnect
-* the SSE polling stream.
+* On mount, check_process_data inspects self.active_processes for a diffusion job
+* with this process_id. One still running (e.g. after a page reload) is followed at
+* once (update_process_status reconnects the SSE stream); one that ended (the server
+* lists those of the last 24 h) shows its last report, with no stream
+* (show_finished_run).
 *
 * The publish button is given focus as soon as it scrolls into the viewport,
 * via when_in_viewport.
@@ -838,7 +839,14 @@ export const render_container_bottom = function (self, item, lock_items, process
 			const sorted_processes = [...processes].sort((a,b) => b.started_at - a.started_at)
 			const my_process = sorted_processes.find(p => p.process_id === process_id)
 
-			if (my_process) {
+			if (my_process?.is_running===false) {
+				show_finished_run({
+					self,
+					item		: item,
+					frame		: my_process,
+					container	: response_message
+				})
+			}else if (my_process) {
 				// blur button
 				document.activeElement.blur()
 				update_process_status({
@@ -1130,6 +1138,39 @@ const update_process_status = (options) => {
 
 
 /**
+* SHOW_FINISHED_RUN
+* The last report of a run that already ended: its listed frame is the last one its
+* stream sent, so it is rendered as such. No stream is opened (a user may hold only a
+* few, and there is nothing to follow) and its failure, announced when it happened, is
+* shown in the report and not announced again.
+* @param {Object} options
+* @param {Object}      options.self
+* @param {Object}      options.item       - diffusion node descriptor
+* @param {Object}      options.frame      - the `list_processes` entry, is_running false
+* @param {HTMLElement} options.container  - response_message
+* @returns {void}
+*/
+const show_finished_run = ({self, item, frame, container}) => {
+
+	const {on_read, on_done} = build_stream_handlers({
+		self,
+		item			: item,
+		process_id		: frame.process_id,
+		container		: container,
+		render_response	: render_stream({
+			container	: container,
+			id			: frame.process_id,
+			display_json: false // no on_stop: nothing left to stop
+		}),
+		announce_error	: false
+	})
+	on_read(frame)
+	on_done()
+}//end show_finished_run
+
+
+
+/**
 * LABEL_EN
 * English fallbacks for every string this report renders. The keys are final;
 * the translated rows land in tools/tool_diffusion/register.json in a separate
@@ -1252,6 +1293,7 @@ const diag_key_of = {
 * @param {HTMLElement} options.container
 * @param {Object}      options.render_response - the render_stream panel API
 * @param {Array}       options.lock_items
+* @param {boolean}     [options.announce_error=true] - false: the failure is only shown in the report
 * @return {Object} { on_read, on_done }
 */
 const build_stream_handlers = function(options) {
@@ -1267,7 +1309,7 @@ const build_stream_handlers = function(options) {
 	// The failure that ended the run is announced ONCE: a stream can deliver
 	// several frames after it, and a diffusion run legitimately reports dozens of
 	// per-record errors that are not this.
-	let error_dispatched = false
+	let error_dispatched = options.announce_error===false
 
 	/**
 	* ROUTE_FRAME_ERROR

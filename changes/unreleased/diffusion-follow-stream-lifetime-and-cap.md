@@ -11,4 +11,4 @@ whose browser tab had gone away without saying so, and one user could open any n
 progress window's connection now ends after 15 minutes, as the live queue's already did. Its last
 message says the publication is still running and asks the window to reconnect. One user can have
 at most 4 such windows open at once. A fifth is refused with a message that says so, and a
-publication started from it is not queued. Closing a window frees its place.
+publication started from it is not queued. Closing a window frees its place. Opening the publication panel again shows the last report of the runs that have ended without taking one of the 4 places.

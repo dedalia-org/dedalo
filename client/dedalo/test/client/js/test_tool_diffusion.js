@@ -20,6 +20,7 @@
  */
 
 import {data_manager} from '../../../core/common/js/data_manager.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
 import {render_container_bottom, render_skip_publication_state_check} from '../../../tools/tool_diffusion/js/render_tool_diffusion.js'
 import {tool_diffusion} from '../../../tools/tool_diffusion/js/tool_diffusion.js'
 
@@ -235,6 +236,45 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 			assert.deepEqual(processes, [running], 'what list_processes answered')
 			const { followed } = await follow([() => stream_of(frame({ is_running: false }))], { processes })
 			assert.deepEqual(followed, [PROCESS])
+		})
+
+		it('runs that already ended show their last report: no stream, no error announced', async function() {
+			const instance = new tool_diffusion()
+			instance.get_tool_label = () => null
+			const ids = [1, 2, 3, 4, 5].map(n => 'zz_ended_' + n)
+			instance.active_processes = ids.map((process_id, i) => frame({
+				process_id,
+				is_running	: false,
+				data		: { msg: 'zz ended ' + process_id, counter: 1, total: 9 },
+				error		: i===0 ? { code: 'diffusion.too_many_streams', message: 'zz failed', category: 'limit', details: {} } : undefined
+			}))
+			const requests	= []
+			const announced	= []
+			const token		= event_manager.subscribe('notification', (msg) => announced.push(msg))
+			const original_fetch = window.fetch
+			window.fetch = async function(url, init) {
+				requests.push(JSON.parse(init?.body ?? '{}').action)
+				return refusal()
+			}
+			const panels = []
+			try {
+				for (const process_id of ids) {
+					const panel = render_container_bottom(instance, { tipo: 'test3', element_tipo: 'test3', section_tipo: 'test3', type: 'sql', label: 'zz' }, [], process_id)
+					document.body.appendChild(panel)
+					panels.push(panel)
+				}
+				await new Promise(resolve => setTimeout(resolve, 100))
+				assert.notInclude(requests, 'get_process_status', 'nothing to follow')
+				assert.deepEqual(announced, [], 'an old failure is not announced again')
+				for (const [i, panel] of panels.entries()) {
+					assert.include(panel.textContent, 'zz ended ' + ids[i], 'its own report')
+					assert.isFalse(panel.querySelector('.publication_button').classList.contains('loading'), 'free to publish')
+				}
+			} finally {
+				window.fetch = original_fetch
+				event_manager.unsubscribe(token)
+				panels.forEach(panel => panel.remove())
+			}
 		})
 
 		it('a refused stream unlocks the panel and says why', async function() {
