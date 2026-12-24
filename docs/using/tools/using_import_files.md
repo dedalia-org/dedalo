@@ -70,7 +70,7 @@ The match modes are mutually exclusive with record creation and with each other;
     The processor selector lists the processors the button's configuration declares. The engine has one, `crop_50` (*Split image 50%*): it takes a photograph of both faces of a coin on a white background, cuts it in two, and imports each half into its own field, the left one as the obverse and the right one as the reverse. A file whose two faces cannot be told apart is reported as an error and not imported. Any other processor name is refused. Leave the processor as *none* to import the file as it is.
 
 !!! warning "Large batches run in the background and can be slow"
-    Building the standard qualities for many large files takes time; the import runs detached and streams progress. Keep the window open to watch it, or reopen the tool to re-attach to a run still in progress.
+    Building the standard qualities for many large files takes time; the import runs detached and streams progress. Keep the window open to watch it, or reopen the tool to re-attach to a run still in progress. If the connection is lost, your files stay in the list but **Import** stays disabled, because the run may still be importing them: reopen the tool to follow it.
 
 ## Related
 

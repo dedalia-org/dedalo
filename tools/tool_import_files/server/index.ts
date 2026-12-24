@@ -37,7 +37,6 @@
  * the portal link reuses the add_new_element relation hook (relations/save.ts).
  */
 
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	chargeRequestBudget,
@@ -59,7 +58,11 @@ import { isInTransaction, withTransaction } from '../../../src/core/db/postgres.
 import { DedaloError, ok, toDedaloError, wireMessage } from '../../../src/core/errors/index.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_date.ts';
-import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
+import {
+	sanitizeSegment,
+	stagedFileExtension,
+	stagingDir,
+} from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
@@ -101,7 +104,6 @@ import { parseRecordIdCell } from '../../../src/core/tools/import_csv.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	basenamesMatch,
-	type FileProcessorOutput,
 	fileBasename,
 	getFileProcessor,
 	registerFileProcessor,
@@ -134,7 +136,7 @@ import {
 	importRecordKey,
 	parseImportBaseOptions,
 } from './import_files_plan.ts';
-import { runImportBatch } from './import_files_runner.ts';
+import { removeStagedProcessorOutputs, runImportBatch } from './import_files_runner.ts';
 
 // Registered at module load — the tool loader imports this module once, so
 // this runs exactly once per process. Keeps the SEC-053 allowlist model
@@ -493,30 +495,6 @@ async function getMediaSectionMatch(ctx: ToolActionContext): Promise<ToolRespons
 	// RCX-233: a READ — only records inside the reader's scope are reported.
 	const matches = await matchFreeName(fullName, filenameTipo, targetSectionTipo, ctx.principal);
 	return ok(matches, { requestId: toolRequestId(ctx) });
-}
-
-/**
- * Best-effort removal of the files a splitter processor just staged, used when
- * the standalone `file_processor` action refuses an output-producing processor
- * (see `fileProcessor`). The action cannot ingest `outputs` — the import_files
- * per-file loop is the only consumer — so without removal the refusal would
- * leave records-less files behind in the caller's staging dir. Anything we
- * cannot remove is left for the staging sweeper; the refusal is the point.
- */
-function removeStagedProcessorOutputs(
-	userId: number,
-	keyDir: string,
-	outputs: FileProcessorOutput[],
-): void {
-	if (keyDir === '') return;
-	try {
-		const dir = stagingDir(userId, keyDir);
-		for (const output of outputs) {
-			rmSync(join(dir, sanitizeSegment(output.tmpName)), { force: true });
-		}
-	} catch {
-		// swallow:cleanup unreachable staged processor outputs are left for the sweeper
-	}
 }
 
 /**
@@ -1630,6 +1608,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const ops: ImportFileOps = {
 		...createImportOpsBase(cfg, ctx, guards, runId, () => firstWriteRun?.current() ?? null),
 		ingest,
+		outputExtension: (tmpName) => stagedFileExtension(spec, tmpName, ''),
 		reportFileFailure,
 		assertHeadroom: async (sTipo, explicitId, creates) => {
 			const table = await getMatrixTableFromTipo(sTipo);

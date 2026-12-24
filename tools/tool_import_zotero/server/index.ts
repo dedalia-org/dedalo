@@ -51,7 +51,8 @@
  * Divergences from PHP, each deliberate: WC-2026-11-12-zotero-csl-json-import.
  */
 
-import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { basename, resolve, sep } from 'node:path';
 import {
 	chargeRequestBudget,
@@ -777,7 +778,7 @@ async function importCover(
 	let result: { kind: 'ok'; warnings: string[] } | { kind: 'failed'; error: unknown };
 	try {
 		const media = await prepareIngest(scope, sectionId, imageTipo);
-		copyFileSync(cover, staged);
+		await copyFile(cover, staged);
 		copied = true;
 		const { warnings } = await ingestPrepared(scope, media, tmpName, `${archive} cover`);
 		result = { kind: 'ok', warnings };

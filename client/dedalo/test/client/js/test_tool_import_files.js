@@ -20,6 +20,7 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
+import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {set_relogin_renderer_for_test, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
 import {render_configuration_options, render_matching_options, render_target_field_selector, update_process_status} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
@@ -236,32 +237,58 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 		const follow = async (frames) => {
 			const resets	= []
 			const container	= document.createElement('div')
+			const start_block = document.createElement('div')
+			start_block.className = 'buttons_bottom_container'
+			const form = document.createElement('div')
+			const self = {
+				node			: document.createElement('div'),
+				get_tool_label	: () => null,
+				service_upload	: { reset_queue : (keep) => { resets.push(keep) } }
+			}
 			await follow_scripted_job(frames, () => update_process_status({
 				pid			: 4242,
 				pfile		: 'zz_import_files_job.json',
 				local_db_id	: 'zz_import_files_follow_test',
 				container,
-				lock_items	: [document.createElement('div')],
-				self		: {
-					node			: document.createElement('div'),
-					service_upload	: { reset_queue : (keep) => { resets.push(keep) } }
-				}
+				lock_items	: [form, start_block],
+				self
 			}))
-			return {resets, container}
+			return {
+				resets,
+				container,
+				form_locked		: form.classList.contains('loading'),
+				start_locked	: start_block.classList.contains('loading') && self.import_unsettled===true
+			}
 		}
 		const may_be_running = () => get_label.process_may_be_running || 'The process may still be running on the server.'
 
 		it('a cut stream and a refused session keep the queue', async function() {
 			for (const frames of [[{is_running : true, data : {msg : 'Importing', counter : 1, total : 9}}], [session_refused_frame()], []]) {
-				const {resets, container} = await follow(frames)
+				const {resets, container, form_locked, start_locked} = await follow(frames)
 				assert.deepEqual(resets, [], 'the queue is not touched')
+				assert.isFalse(form_locked, 'the form is given back')
+				assert.isTrue(start_locked, 'IMPORT stays locked: a second click would import the files twice')
 				assert.include(container.textContent, may_be_running())
 				assert.notInclude(container.textContent, 'Process completed')
 			}
 		})
 
+		// RDA-955: a job whose stream never opened runs all the same: its handle is kept, so
+		// opening the tool again follows it.
+		it('a stream that never opens keeps the handle and locks IMPORT', async function() {
+			await data_manager.delete_local_db_data('zz_import_files_follow_test', 'status')
+			const {resets, container, start_locked} = await follow(new Error('zz no stream'))
+			assert.deepEqual(resets, [])
+			assert.isTrue(start_locked)
+			assert.include(container.textContent, may_be_running())
+			const stored = await data_manager.get_local_db_data('zz_import_files_follow_test', 'status')
+			assert.equal(stored?.value?.pid, 4242)
+			assert.equal(stored?.value?.pfile, 'zz_import_files_job.json')
+			await data_manager.delete_local_db_data('zz_import_files_follow_test', 'status')
+		})
+
 		it('the end of the job empties it, except the files not reached', async function() {
-			const {resets, container} = await follow([{
+			const {resets, container, form_locked, start_locked} = await follow([{
 				is_running	: false,
 				total_time	: 3,
 				errors		: [],
@@ -272,6 +299,7 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 				}}
 			}])
 			assert.deepEqual(resets, [['two.jpg']])
+			assert.isFalse(form_locked || start_locked, 'the run is settled: everything is given back')
 			const errors = container.querySelector('.container.error').textContent
 			assert.include(errors, 'plain line')
 			assert.include(errors, 'one.jpg: ', 'a report issue names its file')

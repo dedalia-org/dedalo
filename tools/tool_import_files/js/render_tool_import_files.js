@@ -283,7 +283,7 @@ const get_content_data_edit = async function(self) {
 		const button_process_import_click_handler = async (e) => {
 			e.stopPropagation()
 
-			if(self.files_data.length < 1){
+			if(self.files_data.length < 1 || self.import_unsettled===true){
 				return
 			}
 
@@ -573,6 +573,7 @@ export const update_process_status = (options) => {
 	lock_items.forEach(el =>{
 		el.classList.add('loading')
 	})
+	self.import_unsettled = false
 
 	// blur button
 	document.activeElement.blur()
@@ -769,8 +770,10 @@ export const update_process_status = (options) => {
 			})
 
 			// The import may still be running: nothing says which files it reached, so
-			// every row stays, with the per-file options the user chose.
+			// every row stays, with the per-file options the user chose, and IMPORT stays
+			// locked: one more click would import the same files twice (RDA-745).
 			if (lost) {
+				keep_import_locked({self, container, lock_items})
 				return
 			}
 
@@ -809,8 +812,41 @@ export const update_process_status = (options) => {
 		// request_stream REJECTS on a network failure or a non-2xx response.
 		console.error('[tool_import_files] could not open the status stream:', error)
 		render_stream_not_opened({error, container, lock_items})
+		keep_import_locked({self, container, lock_items})
 	})
 }//end update_process_status
+
+
+
+/**
+* KEEP_IMPORT_LOCKED
+* The import's end was never seen: it may still be writing the files of the queue.
+* The form is given back, the import button is not. Opening the tool again follows the
+* run (check_process_data) and settles it.
+*
+* The BLOCK that holds the button is locked, not the button: the queue unlocks the button
+* itself when a file is added.
+*
+* @param {Object} options
+* @param {Object} options.self - tool_import_files instance
+* @param {HTMLElement} options.container - node where the progress is rendered
+* @param {Array<HTMLElement>} options.lock_items - nodes locked during the run
+* @returns {void}
+*/
+const keep_import_locked = ({self, container, lock_items}) => {
+
+	self.import_unsettled = true
+	lock_items
+		.filter(el => el.classList.contains('buttons_bottom_container'))
+		.forEach(el => { el.classList.add('loading') })
+
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'import_follow_lost error',
+		text_content	: self.get_tool_label('import_follow_lost') || 'The connection to the import was lost and it may still be running. Open the tool again to see its state before importing.',
+		parent			: container
+	})
+}//end keep_import_locked
 
 
 

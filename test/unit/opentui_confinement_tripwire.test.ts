@@ -54,7 +54,11 @@ import {
 	REQUEST_PATH_ROOTS,
 	reachableModules,
 } from '../helpers/request_path_closure.ts';
-import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
+import {
+	toolServerRoots,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+} from '../helpers/write_path_corpus.ts';
 
 const UI_DIR = 'src/core/install/ui/';
 const LOADER = 'src/core/install/tui_loader.ts';
@@ -108,23 +112,15 @@ describe('@opentui is imported only by the installer UI (a)', () => {
 
 // ── (b) the server ───────────────────────────────────────────────────────────
 
-/**
- * The tool server modules: loaded at request time through a COMPUTED specifier
- * (src/core/tools/loader.ts), which the walker cannot follow — so each is a root.
- */
-const TOOL_SERVER_ROOTS: readonly string[] = writePathSourceFiles().filter((file) =>
-	/^tools\/[^/]+\/server\/.+\.ts$/.test(file),
-);
-
 describe('the server never reaches the UI (b)', () => {
-	const reachable = reachableModules(true, [...REQUEST_PATH_ROOTS, ...TOOL_SERVER_ROOTS]).map(rel);
+	const reachable = reachableModules(true, [...REQUEST_PATH_ROOTS, ...toolServerRoots()]).map(rel);
 
 	test('the closure is real (> 500 modules, into src/core/install and tools/)', () => {
 		expect(reachable.length).toBeGreaterThan(500);
 		// Into src/core/install through Maintenance › Import hierarchies (since the wizard
 		// router left, 2026-10-12, the plan module is no longer on the server's path).
 		expect(reachable).toContain('src/core/install/hierarchy_import.ts');
-		expect(TOOL_SERVER_ROOTS.length).toBeGreaterThan(20);
+		expect(toolServerRoots().length).toBeGreaterThan(20);
 		expect(reachable.filter((file) => file.startsWith('tools/')).length).toBeGreaterThan(20);
 	});
 

@@ -1107,20 +1107,23 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 	const PAIR_GONE = 'zz_rcz117_pair_gone';
 	/** The same split staging NEITHER output (every ingest fails after the commit). */
 	const PAIR_NONE = 'zz_rcz117_pair_none';
+	/** The same split, whose outputs are of a format the image component does not take. */
+	const PAIR_TXT = 'zz_rda1707_pair_txt';
 	/** A split whose outputs name NO portal (the host's own media), the first never staged. */
 	const PAIR_HOST_GONE = 'zz_rcz117_pair_host_gone';
-	for (const [name, staged, portal] of [
-		[PAIR, [true, true], true],
-		[PAIR_GONE, [false, true], true],
-		[PAIR_NONE, [false, false], true],
-		[PAIR_HOST_GONE, [false, true], false],
+	for (const [name, staged, portal, ext] of [
+		[PAIR, [true, true], true, 'jpg'],
+		[PAIR_GONE, [false, true], true, 'jpg'],
+		[PAIR_NONE, [false, false], true, 'jpg'],
+		[PAIR_TXT, [true, true], true, 'txt'],
+		[PAIR_HOST_GONE, [false, true], false, 'jpg'],
 	] as const) {
 		registerFileProcessor(name, async (input) => {
 			processorHosts.push(input.section_id);
 			const source = String(input.file_path);
 			const stem = String(input.file_name).replace(/\.jpg$/, '');
-			const outputs = ['_obverse.jpg', '_reverse.jpg'].map((suffix, index) => {
-				const tmpName = `${stem}${suffix}`;
+			const outputs = ['_obverse', '_reverse'].map((suffix, index) => {
+				const tmpName = `${stem}${suffix}.${ext}`;
 				if (staged[index]) copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
 				return portal
 					? { tmpName, fileName: tmpName, portalComponentTipo: PORTAL }
@@ -1129,6 +1132,10 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 			return { ok: true, message: '', outputs };
 		});
 	}
+
+	/** The staged files whose name starts with `stem`. */
+	const stagedOf = (stem: string): string[] =>
+		readdirSync(stagingDir(USER_ID, KEY_DIR)).filter((entry) => entry.startsWith(`${stem}`));
 
 	test('R14 a processor that splits the upload, on a host the import creates: the SECOND output refused by value rolls back the host and BOTH children (one transaction per upload)', async () => {
 		const name = `${TOKEN}-r14.jpg`;
@@ -1152,6 +1159,21 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(result.errors[0]?.startsWith(`${name}: `)).toBe(true);
 		expect(survivors).toEqual([]);
 		expect(existsSync(staged)).toBe(true);
+		// RDA-1642: the split's files are gone (a retry splits again), the photo stays
+		expect(stagedOf(`${TOKEN}-r14`)).toEqual([name]);
+	}, 60_000);
+
+	test('R14b a split whose outputs the image component does not take is refused before any record is written', async () => {
+		const name = `${TOKEN}-r14b.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(
+			createdHostRequest([name], [{ value: 7 }], { processor: PAIR_TXT }),
+		);
+		expect(result.errors).toHaveLength(1);
+		expect(result.imported).toBe(0);
+		expect(await survivorsSince(before)).toEqual([]);
+		expect(stagedOf(`${TOKEN}-r14b`)).toEqual([name]);
 	}, 60_000);
 
 	test('R15 control: the same split upload with no refusal creates ONE host holding both children', async () => {

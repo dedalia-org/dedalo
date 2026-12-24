@@ -945,6 +945,56 @@
             "lang": "lg-nep",
             "name": "same_name_same_record",
             "value": "उही नाम उही रेकर्ड। नयाँ ID सिर्जना गर्नुहोस्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "import_follow_lost",
+            "value": "The connection to the import was lost and it may still be running. Open the tool again to see its state before importing."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "import_follow_lost",
+            "value": "Se ha perdido la conexión con la importación, que puede seguir en curso. Vuelva a abrir la herramienta para ver su estado antes de importar."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "import_follow_lost",
+            "value": "S'ha perdut la connexió amb la importació, que pot continuar en curs. Torneu a obrir l'eina per veure'n l'estat abans d'importar."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "import_follow_lost",
+            "value": "Inportazioarekiko konexioa galdu da, eta baliteke oraindik martxan egotea. Ireki berriro tresna egoera ikusteko, inportatu aurretik."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "import_follow_lost",
+            "value": "La connexion avec l'importation a été perdue ; elle est peut-être encore en cours. Rouvrez l'outil pour voir son état avant d'importer."
+          },
+          {
+            "lang": "lg-por",
+            "name": "import_follow_lost",
+            "value": "Perdeu-se a ligação à importação, que pode ainda estar em curso. Abra de novo a ferramenta para ver o seu estado antes de importar."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "import_follow_lost",
+            "value": "Die Verbindung zum Import wurde unterbrochen; er läuft möglicherweise noch. Öffnen Sie das Werkzeug erneut, um seinen Stand zu sehen, bevor Sie importieren."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "import_follow_lost",
+            "value": "La connessione con l'importazione è andata persa e potrebbe essere ancora in corso. Riaprire lo strumento per vederne lo stato prima di importare."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "import_follow_lost",
+            "value": "Η σύνδεση με την εισαγωγή χάθηκε και ίσως εκτελείται ακόμη. Ανοίξτε ξανά το εργαλείο για να δείτε την κατάστασή της πριν από νέα εισαγωγή."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "import_follow_lost",
+            "value": "आयातसँगको जडान टुट्यो र यो अझै चलिरहेको हुन सक्छ। आयात गर्नु अघि यसको अवस्था हेर्न उपकरण फेरि खोल्नुहोस्।"
           }
         ]
       }

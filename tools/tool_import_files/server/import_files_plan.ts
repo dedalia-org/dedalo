@@ -159,6 +159,8 @@ export interface ImportFileOps {
 		extension: string,
 		originalFileName: string,
 	) => Promise<void>;
+	/** The extension a file processor's staged output is ingested under; throws when it is not accepted. */
+	outputExtension: (tmpName: string) => string;
 	reportFileFailure: (name: string, error: unknown) => string;
 	mediaDateOf: (
 		path: string,
