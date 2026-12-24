@@ -10,6 +10,7 @@ import {
 	restoredButIncomplete,
 } from '../../src/core/area_maintenance/restore_door.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { applyPolicyReason, getReconcile } from '../../src/core/reconcile/registry.ts';
 
 /**
  * The CLI's exit for a door that threw, keyed on the CODE: 3 once the swap happened
@@ -49,6 +50,29 @@ export async function runRestoreCli(
 /** The units the restore order stops, and the success report tells the operator to start again. */
 export const RESTART_UNITS = ['dedalo-ts@<i>.service', 'dedalo-ts-watchdog@<i>.timer'] as const;
 
+/**
+ * What the operator can do about the held checks: the apply command for those that have one,
+ * and for a check whose apply is always refused its own reason (RDA-1341) — never a command
+ * that ends in an error.
+ */
+function heldLines(held: readonly string[]): string[] {
+	const refusal = (name: string): string | null => {
+		const definition = getReconcile(name);
+		if (definition?.applyRefused === undefined) return null;
+		return applyPolicyReason(definition);
+	};
+	const appliable = held.filter((name) => refusal(name) === null);
+	const lines = held.flatMap((name) => {
+		const reason = refusal(name);
+		return reason === null ? [] : [`REPORTED ONLY: ${name} cannot be applied here — ${reason}`];
+	});
+	if (appliable.length === 0) return lines;
+	return [
+		`HELD for your decision: ${appliable.join(', ')} (bun scripts/reconcile.ts run <name> --apply)`,
+		...lines,
+	];
+}
+
 export function restoreSuccessLines(report: RestoreDoorReport): string[] {
 	const lines: string[] = [];
 	lines.push(
@@ -80,10 +104,7 @@ export function restoreSuccessLines(report: RestoreDoorReport): string[] {
 			`reconcile ${step.name.padEnd(18)} ${step.apply ? 'APPLY  ' : 'DRY-RUN'} ${verdict}`,
 		);
 	}
-	if (report.reconcile !== null && report.reconcile.held.length > 0)
-		lines.push(
-			`HELD for your decision: ${report.reconcile.held.join(', ')} (bun scripts/reconcile.ts run <name> --apply)`,
-		);
+	lines.push(...heldLines(report.reconcile?.held ?? []));
 	if (report.reconcile !== null && report.reconcile.failed.length > 0)
 		lines.push(`reconcile steps that threw: ${report.reconcile.failed.join(', ')}`);
 	lines.push(`journal: ${report.journal_path}`);

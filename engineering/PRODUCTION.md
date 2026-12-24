@@ -1559,8 +1559,15 @@ a shape, so an operator learns three doors, not one per subsystem:
 | door | what |
 | --- | --- |
 | maintenance area → **Reconcile** (`reconcile_status` widget) | lists every reconcile with its last verdict; **Check** (dry) / **Apply** per row |
-| `bun scripts/reconcile.ts list` / `run <name> [--apply] [--scope a,b] [--json]` | the same from a terminal; exit 2 = drift reported and not repaired |
+| `bun scripts/reconcile.ts list` / `run <name> [--apply] [--scope a,b] [--json]` | the same from a terminal (`list` also says who may apply each one, `apply` / `apply_reason`); exit 2 = drift reported and not repaired, or something the run could not judge or repair (`NOT JUDGED OR REPAIRED: <what> <how many>`; `unjudged` in the report) |
 | `GET /api/v1/counters` → `reconcile` | per name: `schedule`, `auto_apply`, `last_run_at`, `last_apply`, `last_drift`, `last_applied`, `last_deferred` (why the last apply could not happen, else null), `last_refused` (why the last apply was refused by its own precondition — not owed, not re-armed — else null), `last_error` (a code, never text) |
+
+**An apply that rewrites the ontology belongs in the widget.** The ontology caches live
+inside the running service, and nothing tells them of a write another process made. So
+from a terminal, apply `ontology`, `ontology_identifiers`, `ontology_machine_names`,
+`ontology_machine_names_strays` and `hierarchy` only with the service STOPPED, as §6.6
+does; if one was applied under a running service, restart it. A dry run is safe at any
+time.
 
 The registered set (grow/shrink only through `REGISTERED_NAMES` + the catalog;
 `reconcile_registry_tripwire` derives every reconcile-shaped module in the tree
@@ -1598,16 +1605,19 @@ idempotent — only the disk remembers the ids minted after the backup) and
 `media_index` (a pure derivation) and `media_copy` (the copy-mode publication
 hosts follow the restored `pub/`: a record unpublished in the restored data
 loses its public bytes). `media_copy` follows `media_index`: when that one
-failed, was deferred or refused, or left drift, `media_copy` runs DRY and is listed in
+failed, was deferred or refused, left drift, or could not judge something, `media_copy` runs DRY and is listed in
 `deferred` and `held`, because copying a `pub/` that was not re-derived would put the
 pre-restore state on the public hosts. An applied check that leaves drift (a host that
-does not answer) is `held` too. In both cases apply `media_index` first, then
+does not answer) is `held` too, and so is any check that could not judge something,
+whatever its drift. In both cases apply `media_index` first, then
 `media_copy` (`bun scripts/reconcile.ts run <name> --apply`). The rest run DRY and their drift is
 reported as `held` in the journal and the CLI's exit 2: `files_info`,
 `observer_mirrors`, `rag_index`, `ontology`, `ontology_identifiers`, `ontology_machine_names`, `ontology_machine_names_strays`, `hierarchy`,
 `public_tier`, `publication_apis`, `publication_probe`, `rich_text_images`, `web_image_exposure`, `portal_declared_order`, `ddo_self_depth`, `wiped_filter_projects`, `record_missing_defaults` — each a decision (a shrink, a budgeted recompute, a re-embed, a code push to a public host, a
 destructive re-projection or row delete, an unpublish from a museum site; the probe is an observation whose dry verdict says whether media unpublished since the backup instant is still public; the two rich-text entries copy/rename files and rewrite texts across records; the portal-order entry re-saves drifted arrays with a Time Machine row each) the operator takes with the dry
-list in view, through the three doors above. A step that throws is recorded by
+list in view, through the three doors above — except `publication_apis`, `ddo_self_depth` and
+`record_missing_defaults`, whose apply is always refused there: `list` and the restore report
+print where each one is corrected. A step that throws is recorded by
 its error code and the plan continues.
 
 Scheduling is the registry's, not each owner's (`src/core/reconcile/scheduler.ts`):
@@ -2111,8 +2121,8 @@ the live installation (a maintenance or smoke-test copy).
 |---|---|
 | `matrix` and the other record tables | kept forever — removal is a curator's delete, never a clock |
 | `matrix_time_machine` | kept forever — it is the only store an undelete restores from |
-| `matrix_activity` | `DEDALO_ACTIVITY_RETENTION_DAYS` (default `0` = keep) |
-| dd1758 publication ledger | `DEDALO_DIFFUSION_LEDGER_RETENTION_DAYS` (default `0` = keep); rows still OWING an unpublish are never pruned |
+| `matrix_activity` | `DEDALO_ACTIVITY_RETENTION_DAYS` (default `0` = keep); the prune stops at the first day not yet in the saved dd1521 statistics of a user that still exists (`retention store_held` in the log, `held_from` in the report), since a saved day can only be computed from these rows |
+| dd1758 publication ledger | `DEDALO_DIFFUSION_LEDGER_RETENTION_DAYS` (default `0` = keep); rows still OWING an unpublish are never pruned, nor is the newest `published` row (the proof that this installation has published) |
 | error reports (master only) | `DEDALO_ERROR_REPORT_RETENTION_DAYS` (default `90`) **and** `DEDALO_ERROR_REPORT_MAX_ROWS` (default `100000`) — an age window alone cannot bound a burst |
 | diffusion jobs | terminal rows at 7 days (the diffusion sweeper) |
 | session store | expired sessions, login buckets and password resets GC'd past their own windows (about a day) |

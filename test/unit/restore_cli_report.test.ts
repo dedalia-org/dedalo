@@ -35,6 +35,8 @@ import {
 } from '../../src/core/area_maintenance/restore_door.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { UNIT_TEMPLATES } from '../../src/core/install/host/systemd/render.ts';
+import { registerAllReconciles } from '../../src/core/reconcile/catalog.ts';
+import { applyPolicyOf, applyPolicyReason } from '../../src/core/reconcile/registry.ts';
 
 const DOC = join(import.meta.dir, '..', '..', 'docs/administration/backup.md');
 
@@ -84,6 +86,35 @@ describe('the restore CLI tells the operator to restart what the restore order s
 		for (const unit of RESTART_UNITS) {
 			expect(UNIT_TEMPLATES as readonly string[]).toContain(unit.replace('<i>', ''));
 		}
+	});
+});
+
+/** RDA-1341: the report names the apply command only for a held check that has one. */
+describe('the restore CLI offers an apply only where one can succeed', () => {
+	test('a held check whose apply is refused gets its reason, never the --apply command', async () => {
+		const definitions = await registerAllReconciles();
+		const policy = (wanted: string) =>
+			definitions.filter((d) => (applyPolicyOf(d) === 'refused') === (wanted === 'refused'));
+		const [refused, open] = [policy('refused'), policy('open')];
+		expect(refused.length).toBeGreaterThan(0);
+		expect(open.length).toBeGreaterThan(0);
+		const held = (names: string[]) => {
+			const report = reportFor('restore');
+			report.reconcile = { steps: [], held: names, deferred: [], failed: [] };
+			return restoreSuccessLines(report).filter((line) => /HELD|REPORTED ONLY/.test(line));
+		};
+		const lines = held(definitions.map((d) => d.name));
+		const command = lines.filter((line) => line.includes('--apply'));
+		expect(command).toHaveLength(1);
+		const offered = (command[0] as string).split(': ')[1]?.split(' (')[0]?.split(', ');
+		expect(offered).toEqual(open.map((d) => d.name));
+		for (const definition of refused)
+			expect(lines).toContain(
+				`REPORTED ONLY: ${definition.name} cannot be applied here — ${applyPolicyReason(definition)}`,
+			);
+		// nothing appliable held: no command at all
+		expect(held(refused.map((d) => d.name)).filter((l) => l.includes('--apply'))).toEqual([]);
+		expect(held([])).toEqual([]);
 	});
 });
 

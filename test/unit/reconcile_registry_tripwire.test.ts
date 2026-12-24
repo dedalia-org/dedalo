@@ -474,7 +474,8 @@ describe('reconcile registry doors (S-10)', () => {
 		const source = stripComments(readFileSync(join(ROOT, 'scripts/reconcile.ts'), 'utf8'));
 		expect(source).toContain("from '../src/core/reconcile/catalog.ts'");
 		expect(source).toMatch(/runReconcile\(name, \{\s*apply,/);
-		expect(source).toMatch(/argv\.includes\('--apply'\)/);
+		// the apply and the scope come from its closed argument list (reconcile_cli_args_native)
+		expect(source).toContain('const { apply, scope } = args;');
 	});
 
 	test('the server boot registers the catalog, starts the scheduler behind its flag, stops it on shutdown and drains its run in flight', () => {

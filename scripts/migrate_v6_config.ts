@@ -189,7 +189,7 @@ async function main(): Promise<void> {
 
 	if (skippedNull.length > 0) {
 		console.log(
-			`\x1b[2mNULL in v6, or only a stock placeholder (= unset; the v7 default stands)\x1b[0m (${skippedNull.length}): ${skippedNull.join(', ')}\n`,
+			`\x1b[2mNULL, only a stock placeholder, or a value v7 cannot start with in v6 (= unset; the v7 default stands where there is one)\x1b[0m (${skippedNull.length}): ${skippedNull.join(', ')}\n`,
 		);
 	}
 

@@ -450,19 +450,22 @@ const plannedKey = (key: string, value: string): PlannedKey => ({
 
 describe('the boot-critical verdict judges the plan AND the target (RDA-197)', () => {
 	const complete = [
-		'ENTITY',
-		'DB_NAME',
-		'DB_HOST',
-		'DB_USER',
-		'DEDALO_APPLICATION_LANGS',
-		'DEDALO_APPLICATION_LANGS_DEFAULT',
-		'DEDALO_DATA_LANG_DEFAULT',
-		'DEDALO_PROJECTS_DEFAULT_LANGS',
-	].map((key) => ({ key }));
+		{ key: 'ENTITY', value: 'test_entity' },
+		{ key: 'DB_NAME', value: 'test_db' },
+		{ key: 'DB_HOST', value: 'localhost' },
+		{ key: 'DB_USER', value: 'test_user' },
+		{ key: 'DEDALO_APPLICATION_LANGS', value: '{"lg-eng":"English"}' },
+		{ key: 'DEDALO_APPLICATION_LANGS_DEFAULT', value: 'lg-eng' },
+		{ key: 'DEDALO_DATA_LANG_DEFAULT', value: 'lg-eng' },
+		{ key: 'DEDALO_PROJECTS_DEFAULT_LANGS', value: '["lg-eng"]' },
+	];
 	const withoutHost = complete.filter(({ key }) => key !== 'DB_HOST');
 
 	/** The verdict of `planned` against a target file holding `body` (null: no file). */
-	const verdict = (planned: { key: string }[], body: string | null): string[] => {
+	const verdict = (
+		planned: readonly { key: string; value: string }[],
+		body: string | null,
+	): string[] => {
 		const dir = mkdtempSync(join(tmpdir(), 'boot-critical-'));
 		try {
 			const target = join(dir, '.env');
@@ -479,6 +482,34 @@ describe('the boot-critical verdict judges the plan AND the target (RDA-197)', (
 		expect(verdict(withoutHost, 'DB_NAME=x\n')).toEqual(['DB_HOST']);
 		// the target's line wins the merge, so an empty one leaves the key unset
 		expect(verdict(complete, 'DB_HOST=\n')).toEqual(['DB_HOST']);
+	});
+
+	test('a value the engine refuses at boot resolves nothing and is not written (RDA-1720)', () => {
+		const php = `
+define('DEDALO_HOSTNAME_CONN', '');
+define('DEDALO_DATABASE_CONN', 'v6_db');
+define('DEDALO_PROJECTS_DEFAULT_LANGS', array());
+define('DEDALO_APPLICATION_LANGS', array());`;
+		const v6 = ['DEDALO_HOSTNAME_CONN', 'DEDALO_DATABASE_CONN', 'DEDALO_PROJECTS_DEFAULT_LANGS'];
+		const names = [...v6, 'DEDALO_APPLICATION_LANGS'];
+		const { planned } = planV6Migration(
+			new Map(names.map((name) => [name, defineOf(php, name) as DefineRecord])),
+		);
+		expect(planned.map(({ key }) => key)).toEqual(['DB_NAME']);
+		const refused = ['DB_HOST', 'DEDALO_APPLICATION_LANGS', 'DEDALO_PROJECTS_DEFAULT_LANGS'];
+		const others = complete.filter(({ key }) => !refused.includes(key));
+		expect(verdict([...others, ...planned], null)).toEqual(refused);
+		// the same rule for a line already in the target
+		expect(verdict(complete, 'DEDALO_PROJECTS_DEFAULT_LANGS=[]\n')).toEqual([
+			'DEDALO_PROJECTS_DEFAULT_LANGS',
+		]);
+		// a list where the engine reads a map, and a map where it reads a list, stop the boot too
+		expect(verdict(complete, 'DEDALO_APPLICATION_LANGS=["lg-eng"]\n')).toEqual([
+			'DEDALO_APPLICATION_LANGS',
+		]);
+		expect(verdict(complete, 'DEDALO_PROJECTS_DEFAULT_LANGS={"lg-eng":"English"}\n')).toEqual([
+			'DEDALO_PROJECTS_DEFAULT_LANGS',
+		]);
 	});
 
 	test('resolved: set in the target by hand, under the key or the spelling the engine also reads', () => {
