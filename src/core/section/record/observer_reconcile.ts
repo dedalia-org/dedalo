@@ -1059,7 +1059,7 @@ export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {
 		'observer mirror slots (set_dato_external)',
 	],
 	description:
-		'Recompute every observer mirror from the records that reference it — heals mirrors left stale by writes that bypassed the save cascade (v6→v7 update, portalize, propagate).',
+		'Recompute every observer mirror from the records that reference it — heals mirrors left stale by writes that bypassed the save cascade (v6→v7 update, propagate).',
 	scopeLabel: 'host section tipo',
 	// A whole-corpus recompute; refused tuples (a law the classifier refuses) are reported, never swept.
 	schedule: 'operator',

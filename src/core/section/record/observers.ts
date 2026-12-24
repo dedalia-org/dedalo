@@ -15,8 +15,7 @@
  * is gated (write_obligations_tripwire leg B4: the ledger's drain and the
  * cascade hop are the ONLY callers). A writer that does NOT reach the
  * chokepoint is in that census with its reason and is healed by
- * scripts/observer_reconcile.ts (standing case: the v6→v7 update lane,
- * portalize included).
+ * scripts/observer_reconcile.ts (standing case: the v6→v7 update lane).
  *
  * EVERY write states BOTH halves of what changed — the saved value AND the
  * locators the change REMOVED (ObservedChange, 2026-08-06), computed by the
