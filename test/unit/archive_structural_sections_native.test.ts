@@ -44,7 +44,13 @@
  *      create while the run is stopped is born above it; a record planted at a
  *      pending id since the plan is refused on resume even with overwrite
  *      consent, untouched; moved away, the resume completes.
- * Mutants (each red): one transaction for all rows (C1), the marker ignored
+ *   C6 (RDA-945) the same, born in the window before the counter is raised with
+ *      NOTHING committed yet: the marker stays, so every later run refuses it.
+ *   M1 (RDA-900) two records under one image_id stem own the same files: the
+ *      extraction copies each file once and lists it once per owner, and the
+ *      restore counts it once.
+ * Mutants (each red): the marker deleted by a run that committed nothing (C6),
+ * the shared file copied per owner (M1), one transaction for all rows (C1), the marker ignored
  * (C1, C2), the live-owner refusal dropped (C2), the records file read whole
  * (C3), the stop-path log dropped / the resume not seeded from the marker (C4),
  * the counter raise dropped / the resume's born-since check dropped (C5).
@@ -91,7 +97,7 @@
  * section, CRAFTED per leg (digests rewritten so they verify). Swept.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -119,6 +125,7 @@ import {
 } from '../../src/core/archive/skipped_references.ts';
 import type { SectionId } from '../../src/core/concepts/section_id.ts';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
+import * as matrixWrite from '../../src/core/db/matrix_write.ts';
 import {
 	counterTableFor,
 	insertMatrixRecordWithExplicitId,
@@ -126,6 +133,7 @@ import {
 import { PROCESS_LIVENESS_LOCK_CLASS, sql } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { deriveSectionMediaPaths } from '../../src/core/media/file_ops.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
@@ -143,6 +151,7 @@ import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const SECTION = 'zzasr1';
+const IMAGE = 'zzasr3';
 const STEM_SIBLING = 'zzasr4';
 const BROUGHT = 'zzasr9';
 const GRANTS = 'zzasr10';
@@ -163,7 +172,7 @@ const SITUATION = situation({
 		{ tipo: SECTION, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
 		{ tipo: 'zzasr2', parent: SECTION, model: 'section_group', order_number: 1 },
 		{
-			tipo: 'zzasr3',
+			tipo: IMAGE,
 			parent: 'zzasr2',
 			model: 'component_image',
 			order_number: 1,
@@ -334,6 +343,24 @@ function withStem(line: ArchiveRecordLine, stem: string): ArchiveRecordLine {
 	return { ...line, columns: { ...line.columns, string: JSON.stringify(string) } };
 }
 
+/** The section counter as stored. */
+async function counterValue(): Promise<number> {
+	const rows = (await sql.unsafe(`SELECT value FROM ${counterTableFor(TABLE)} WHERE tipo = $1`, [
+		SECTION,
+	])) as { value: number }[];
+	return Number(mustGet(rows[0], 'the section counter').value);
+}
+
+/** An archive of records `ids`, each under its own stem `<RUN>_<name>_<n>`. */
+const archiveOfIds = (ids: readonly number[], name: string) =>
+	craftArchive((craft) => {
+		const template = mustGet(craft.lines[0], 'a line');
+		craft.lines = ids.map((id, index) => ({
+			...withStem(template, `${RUN}_${name}_${index}`),
+			section_id: id,
+		}));
+	});
+
 beforeAll(async () => {
 	await assertTestDatabase('archive_structural_sections_native');
 	rmSync(SCRATCH, { recursive: true, force: true });
@@ -385,6 +412,54 @@ describe('RCY-098: an archived row passes the image_id stem rules', () => {
 		const result = await refusal(() => restore(stemArchive(stemA), 'overwrite'));
 		expect(result.code).toBe('media.stem_in_use');
 		expect(await storedString(subject)).toBe(before);
+	}, 60_000);
+});
+
+describe('RDA-900: two records that own one media file (a PHP-era shared stem)', () => {
+	test('M1 the extraction completes: one copy, one entry per owner; the restore counts one file', async () => {
+		const stem = `${RUN}_shared`;
+		const base = await counterValue();
+		const owners = [base + 1, base + 2];
+		const string = { [STEM_SIBLING]: [{ id: 1, lang: 'lg-nolan', value: stem }] };
+		const media = { [IMAGE]: [{ id: 1, lang: 'lg-nolan', files_info: [] }] };
+		const outDir = join(SCRATCH, 'shared');
+		try {
+			// planted raw: no door of this engine stores a second record under a held stem
+			for (const id of owners) {
+				await insertMatrixRecordWithExplicitId(TABLE, SECTION, id, {});
+				await sql.unsafe(
+					`UPDATE "${TABLE}" SET string = $3::text::jsonb, media = $4::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+					[SECTION, id, JSON.stringify(string), JSON.stringify(media)],
+				);
+			}
+			const derived = await deriveSectionMediaPaths(SECTION, owners[0] as number, media, {
+				mediaRoot,
+				snapshot: { string, media },
+			});
+			const file = mustGet(
+				derived.files.find((path) => path.includes(stem)),
+				'a path under the shared stem',
+			);
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, 'shared bytes');
+			const { manifest } = await extractArchive({ sectionTipos: [SECTION], outDir, mediaRoot });
+			expect(manifest.media.files.map((entry) => entry.section_id)).toEqual(owners);
+			expect(new Set(manifest.media.files.map((entry) => entry.path)).size).toBe(1);
+			expect(new Set(manifest.media.files.map((entry) => entry.sha256)).size).toBe(1);
+			const verified = await verifyArchive(outDir);
+			expect(verified.media.file_count).toBe(2);
+			// both owners restored over themselves: the one file is asked for once
+			const again = await restore(outDir, 'overwrite');
+			expect(again.media).toEqual({ copied: 0, unchanged: 1, overwritten: 0 });
+			// the file gone, the same restore copies it once
+			rmSync(file);
+			const copied = await restore(outDir, 'overwrite');
+			expect(copied.media).toEqual({ copied: 1, unchanged: 0, overwritten: 0 });
+			expect(readFileSync(file, 'utf8')).toBe('shared bytes');
+		} finally {
+			for (const id of owners) await deleteRow(id);
+			for (const marker of await markers()) await deletePendingTask(marker.sectionId);
+		}
 	}, 60_000);
 });
 
@@ -919,12 +994,8 @@ describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
 	}, 120_000);
 
 	test('C5 a create during a chunked restore is born ABOVE the archived range; a record born at a pending id since the plan is refused on resume, even with overwrite (RCZ-245)', async () => {
-		const counterRows = (await sql.unsafe(
-			`SELECT value FROM ${counterTableFor(TABLE)} WHERE tipo = $1`,
-			[SECTION],
-		)) as { value: number }[];
 		// archived ids ABOVE the section's counter: the chunks are what would raise it
-		const base = Number(mustGet(counterRows[0], 'the section counter').value) + 10;
+		const base = (await counterValue()) + 10;
 		const ids = [1, 2, 3, 4, 5].map((offset) => base + offset);
 		const template = mustGet(
 			readArchiveLines(join(FULL, 'records', `${SECTION}.ndjson`))[0],
@@ -966,6 +1037,38 @@ describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
 			for (const marker of await markers()) await deletePendingTask(marker.sectionId);
 			for (const id of [...ids, userRecord]) if (id !== 0) await deleteRow(id);
 			await setStem(holder, stemA);
+		}
+	}, 120_000);
+
+	test('C6 a record born between the plan and the reservation, NOTHING committed: every later run refuses it too, and moved away the restore completes (RDA-945)', async () => {
+		const base = await counterValue();
+		const ids = [1, 2].map((offset) => base + 10 + offset);
+		const archive = archiveOfIds(ids, 'c6');
+		const born = ids[0] as number;
+		// the window: the marker is claimed after the plan and before the counter is raised
+		const raise = matrixWrite.raiseSectionCounterTo;
+		const window = spyOn(matrixWrite, 'raiseSectionCounterTo').mockImplementation(
+			async (...args) => {
+				await insertMatrixRecordWithExplicitId(TABLE, SECTION, born, {});
+				window.mockRestore();
+				return raise(...args);
+			},
+		);
+		try {
+			for (const run of ['first', 'second', 'third']) {
+				const refused = await refusal(() => restore(archive, 'overwrite'));
+				expect(refused.code, run).toBe('archive.refused');
+				expect(refused.message, run).toContain(`${SECTION}/${born}`);
+				expect(await storedString(born), run).toBe('NULL');
+			}
+			await deleteRow(born);
+			const outcome = await restore(archive, 'overwrite');
+			expect(outcome.records).toEqual({ inserted: 2, overwritten: 0 });
+			expect(await markers()).toEqual([]);
+		} finally {
+			window.mockRestore();
+			for (const marker of await markers()) await deletePendingTask(marker.sectionId);
+			for (const id of ids) await deleteRow(id);
 		}
 	}, 120_000);
 

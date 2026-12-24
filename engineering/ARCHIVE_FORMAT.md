@@ -89,6 +89,9 @@ of a stored column. It keeps `1.10` a numeric (a parse/stringify hop makes it `1
 canonical key order and spacing, and re-binds byte-identical through `$n::text::jsonb`. A reader
 without this codebase parses each string once. The gate plants a `1.10` and asserts it survives.
 
+A line ends at `\n` and nowhere else: U+2028 and U+2029 stand raw inside a value, so a reader that
+also ends lines there (node:readline does) cuts the record in two (RDA-867).
+
 Lines are sorted by `section_id`. Nothing is conformed, unwrapped, renumbered or re-shaped: the
 `id` of every item, every `files_info` manifest, every locator travels as stored.
 
@@ -100,7 +103,10 @@ quality × managed extension of each media component, the posterframe, and the S
 image, which holds the drawing layers a curator made over it — copied to
 `media/<root-relative path>`. `files_info` is NOT consulted (it is a cache;
 an archive built from a stale cache would have holes). Each file's sha256 and size are in the
-manifest.
+manifest. One file may have several owners — records migrated with one image_id file name
+(WC-2026-11-12) address the same files: it is copied once and `media.files[]` holds one entry per
+owner, all with that `path` and `sha256`, so `file_count` counts entries. A restore treats the path
+as one file (RDA-900; whether both records may be restored is the stem rule's, 8 below).
 
 The envelope travels byte for byte, with the URL of the raster it embeds: where the destination
 serves its media under another path, or the archive was written before 2026-12-23 (without
@@ -232,9 +238,10 @@ the FIRST run's plan found existing: the marker records them (`existing`, id ran
 resume REFUSES — whatever `onExistingRecord` says — a pending id it finds existing that is not among
 them (a record created at that id while the restore was stopped or running: an explicit-id door, the
 window before the raise). The refusal names it; move its content and delete it, then resume. A run that stopped
-before committing any row leaves no marker. The marker is deleted once the media copy completes. A
+before committing any row leaves no marker, unless it stopped on such a record: then the marker stays,
+so the next run judges against the FIRST plan too and refuses again (RDA-945). The marker is deleted once the media copy completes. A
 marker whose writing process is still alive refuses a second run of that archive (`archive.refused`).
-Gate: `archive_structural_sections_native` C1–C3.
+Gate: `archive_structural_sections_native` C1–C6.
 
 Every restored row DECLARES the engine's post-write obligations through `afterRecordWrite` (the
 same hook the create and duplicate doors end in): the save event that drops data-derived caches,

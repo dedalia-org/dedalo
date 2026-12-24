@@ -21,7 +21,8 @@
  * this sweep; the gate makes the sweep permanent.
  *
  * POSITIVE CONTROLS: the raw `1.10` numeric (a parse/stringify hop makes it
- * `1.1`), the `<br>`/newline text_area value (the CSV door rewrites it), the
+ * `1.1`), the U+2028 / U+2029 line separators (a reader that ends a line there
+ * cuts the record in two: RDA-867), the `<br>`/newline text_area value (the CSV door rewrites it), the
  * geolocation item `id` (the CSV door drops it), a sparse record whose NULL
  * columns must come back NULL, and a tampered records file that the restore
  * refuses by digest.
@@ -136,11 +137,11 @@ async function snapshotRows(): Promise<Map<string, MatrixRecord['rawText']>> {
  * archived record (a component tipo) is a row of ontology.json `subtree`.
  * Returns the undefined keys, `tipo/id.column:key`, so a failure names them.
  */
-function undefinedColumnKeys(archiveDir: string, m: ArchiveManifest): string[] {
+async function undefinedColumnKeys(archiveDir: string, m: ArchiveManifest): Promise<string[]> {
 	const defined = new Set(readArchiveOntology(archiveDir, m).subtree.map((row) => row.tipo));
 	const undefinedKeys: string[] = [];
 	for (const section of m.sections) {
-		for (const line of readArchiveRecords(archiveDir, section)) {
+		for (const line of await readArchiveRecords(archiveDir, section)) {
 			for (const [column, text] of Object.entries(line.columns)) {
 				if (text === null || column === 'data' || column === 'meta') continue;
 				for (const key of Object.keys(JSON.parse(text) as Record<string, unknown>)) {
@@ -268,7 +269,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(readManifest(ARCHIVE).ontology.sha256).toBe(manifest.ontology.sha256);
 		expect((await verifyArchive(ARCHIVE)).sections.length).toBe(ZZARC_ARCHIVED_SECTIONS.length);
 		// SELF-DESCRIPTION over the whole set: no record column key without a definition.
-		expect(undefinedColumnKeys(ARCHIVE, manifest)).toEqual([]);
+		expect(await undefinedColumnKeys(ARCHIVE, manifest)).toEqual([]);
 	});
 
 	test('a VIRTUAL section archived ALONE carries its real section: every column key defined, real_section_tipo named, verify refuses an artifact that is not self-describing', async () => {
@@ -290,13 +291,13 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(subtree).toContain(ZZARC_TARGET); // the REAL section …
 		expect(subtree).toContain(ZZARC_TARGET_CHILD); // … and the child that defines the record's key
 		expect(subtree).not.toContain(ZZARC_MAIN); // the walk is the real section's subtree, not the TLD
-		const lines = readArchiveRecords(
+		const lines = await readArchiveRecords(
 			VIRTUAL_ALONE,
 			alone.sections[0] as ArchiveManifest['sections'][0],
 		);
 		expect(lines.map((l) => l.section_id)).toEqual([...ZZARC_VIRTUAL_IDS]);
 		expect(lines[0]?.columns.string).toContain(`"${ZZARC_TARGET_CHILD}"`);
-		expect(undefinedColumnKeys(VIRTUAL_ALONE, alone)).toEqual([]);
+		expect(await undefinedColumnKeys(VIRTUAL_ALONE, alone)).toEqual([]);
 		// Positive control of the walk: the same artifact with the real section's
 		// subtree cut out of ontology.json is the reviewer's refuted shape — the
 		// invariant names every orphaned key, and verify refuses the artifact
@@ -317,7 +318,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 			restamped.ontology.sha256 = sha256Hex(cutText);
 			restamped.ontology.digest = ontologyDigest(cut.subtree);
 			writeFileSync(manifestPath, JSON.stringify(restamped));
-			expect(undefinedColumnKeys(VIRTUAL_ALONE, restamped)).toEqual([
+			expect(await undefinedColumnKeys(VIRTUAL_ALONE, restamped)).toEqual([
 				`${ZZARC_VIRTUAL}/1.string:${ZZARC_TARGET_CHILD}`,
 			]);
 			await expect(verifyArchive(VIRTUAL_ALONE)).rejects.toThrow(/not self-describing.*zzarc10/);
@@ -338,10 +339,28 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(full.columns.number).toContain('1.10');
 		expect(full.columns.string).toContain('<br>second\\nthird');
 		expect(full.columns.geo).toContain('"id": 7');
+		expect(full.columns.string).toContain('\u2028b\u2029c');
 		expect(Object.keys(full.columns).sort()).toEqual([...MATRIX_JSONB_COLUMNS].sort());
 		const sparse = lines[1] as { columns: Record<string, string | null> };
 		expect(sparse.columns.number).toBeNull();
 		expect(sparse.columns.media).toBeNull();
+	});
+
+	test('RDA-867 a line that is not a record is archive.invalid naming the file and the line', async () => {
+		const copy = join(SCRATCH, 'archive_bad_line');
+		cpSync(ARCHIVE, copy, { recursive: true });
+		const manifestPath = join(copy, MANIFEST_FILE);
+		const bad = JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchiveManifest;
+		const section = bad.sections[0] as ArchiveManifest['sections'][0];
+		const file = join(copy, section.file);
+		const lines = readFileSync(file, 'utf8').split('\n');
+		lines[1] = (lines[1] as string).slice(0, 20);
+		writeFileSync(file, lines.join('\n'));
+		section.sha256 = sha256File(file);
+		writeFileSync(manifestPath, JSON.stringify(bad));
+		const refused = await verifyArchive(copy).catch((error: unknown) => error);
+		expect(isDedaloError(refused) && refused.code).toBe('archive.invalid');
+		expect((refused as Error).message).toContain(`line 2 in ${section.file}`);
 	});
 
 	test('a tampered records file is refused by digest before anything is written', async () => {

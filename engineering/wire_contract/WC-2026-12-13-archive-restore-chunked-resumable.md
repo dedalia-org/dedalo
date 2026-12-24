@@ -27,7 +27,8 @@ limit) and a restore that fitted held row locks and WAL for the whole archive.
   (§3l judged on the final image). Each transaction advances a dd1604 `archive_restore` Pending task
   (payload: `manifest_sha256`, `section_index`, `lines_done` — counts only), so a stopped restore is
   resumed by restoring the same archive again: committed rows are skipped, not "existing". A run that
-  committed nothing leaves no marker; a live owner's marker refuses a second run; the marker is
+  committed nothing leaves no marker (except one stopped on a record created since its plan: its
+  marker stays and the next run refuses that record too, RDA-945); a live owner's marker refuses a second run; the marker is
   deleted after the media copy.
 - `verifyArchive` is async. The outcome carries `resumed` (`{section_index, lines_done}` or null).
 

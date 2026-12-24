@@ -963,7 +963,8 @@ function planMedia(
 ): { copies: MediaCopy[]; unchanged: number } {
 	const copies: MediaCopy[] = [];
 	let unchanged = 0;
-	for (const file of manifest.media.files) {
+	// a file two records own is listed once per owner, and is one file here
+	for (const file of new Map(manifest.media.files.map((entry) => [entry.path, entry])).values()) {
 		const source = archiveFilePath(options.archiveDir, mediaArchivePath(file.path));
 		const target = absoluteFromRelative(file.path, options.mediaRoot);
 		if (!existsSync(target)) {
@@ -1052,11 +1053,18 @@ function refuseBornSince(
 }
 
 /**
+ * This restore met a record it must not touch. Its marker outlives the run even when
+ * no row was committed: `existing` is what remembers which records the consent covered,
+ * and without it the next run would plan the new record as an existing one (RDA-945).
+ */
+class ForeignRecordRefused extends DedaloError {}
+
+/**
  * A record at an archived id that this restore did not plan as existing: it is
  * not the archived record, and no consent covers overwriting it (RCZ-245).
  */
 function refuseForeignRecord(tipo: string, id: number, when: string): never {
-	throw new DedaloError('archive.refused', {
+	throw new ForeignRecordRefused('archive.refused', {
 		message: `archive restore REFUSED: record ${tipo}/${id} was created in the destination ${when} — it is not the archived record and is never overwritten by it (whatever onExistingRecord says). Move its content to a new record and delete it, then run the SAME restore again`,
 		coordinates: { section_tipo: tipo, section_id: id },
 	});
@@ -1612,7 +1620,7 @@ interface WriteRun {
 	chunkRows: number;
 	row: Omit<RowWriteContext, 'table' | 'sectionTipo' | 'claims' | 'existing'>;
 	existingBySection: Map<string, Set<number>>;
-	/** Rows this run has COMMITTED (a stopped run with none leaves no marker). */
+	/** Rows this run has COMMITTED (a stopped run with none leaves no marker, a foreign record met aside). */
 	committed: number;
 	/**
 	 * The skipped-reference tally as of the last COMMIT (RCZ-260): what a stopped
@@ -2011,16 +2019,18 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 /**
  * A run that stopped inside the rows. Nothing committed by it, and not itself a
  * resume: its marker records nothing and is deleted — the refusal reads as
- * before (no row written). Otherwise the committed chunks stay with the marker,
- * said once, loudly, beside the refusal it rethrows.
+ * before (no row written) — unless it met a foreign record (ForeignRecordRefused).
+ * Otherwise the committed chunks stay with the marker, said once, loudly, beside
+ * the refusal it rethrows.
  */
 async function settleStoppedRun(run: WriteRun, error: unknown): Promise<never> {
-	if (run.committed === 0 && run.resume === null) {
+	const firstRowless = run.committed === 0 && run.resume === null;
+	if (firstRowless && !(error instanceof ForeignRecordRefused)) {
 		await deletePendingTask(run.marker.taskId);
 		throw error;
 	}
 	console.error(
-		`[archive restore] stopped while writing rows after committing ${run.committed} row(s): they stay, and the resume marker (dd1604 Pending task ${run.marker.taskId}, kind archive_restore) records them — fix the cause and run the SAME restore again to resume after them.`,
+		`[archive restore] stopped while writing rows after committing ${run.committed} row(s): what is committed stays, and the resume marker (dd1604 Pending task ${run.marker.taskId}, kind archive_restore) records it and the records that existed when this restore was first planned — fix the cause and run the SAME restore again to resume after them.`,
 	);
 	// RCZ-260: what the committed rows dropped is said now, and carried by the marker.
 	logDroppedReferences(run.committedDrops, 'stopped run, committed rows: ');

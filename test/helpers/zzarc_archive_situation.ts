@@ -112,7 +112,7 @@ export const VALUE_BY_MODEL: Readonly<Record<string, ModelValue>> = {
 		tipo: 'zzarc101',
 		column: 'string',
 		value: [
-			{ value: 'Hello', lang: 'lg-eng', id: 1 },
+			{ value: 'Hello a\u2028b\u2029c', lang: 'lg-eng', id: 1 },
 			{ value: 'Hola', lang: 'lg-spa', id: 2 },
 		],
 	},
