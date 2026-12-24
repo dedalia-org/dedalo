@@ -695,6 +695,41 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/install/host/stack/preflight.ts': 'docker route: systemctl / usermod of docker',
 	'src/core/install/host/stack/up.ts': 'docker route: `sudo ss -tlnp`',
 	'src/core/install/host/stack/health.ts': 'docker route: the system CA tools',
+	// the publication packages (RDA-1571)
+	'publication/host_agent/deploy/install.sh':
+		'the publication machine: runs the package’s own `sh deploy/install.sh`, from the folder root unpacked',
+	'publication/host_agent/src/exec.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/agent_runtime.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/apply.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/layout.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/plan.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/init/observe.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/init/types.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/init/parse/sudoers.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/render/sudoers.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/render/unit_agent.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/rules/txn.ts':
+		'comments on sudo or on the agent’s own grant: no command for an operator',
+	'publication/host_agent/src/provision/init/compare.ts':
+		'the work checkout’s dependencies, reinstalled as the checkout’s owner, never root',
+	'publication/host_agent/src/provision/init/pair.ts':
+		'the publication machine: `sudo cat` of the agent’s own token, piped to the pair command run as the engine’s user',
+	'publication/host_agent/src/provision/render/engine_fragment.ts':
+		'`sudo cat` of the agent’s own token; its rendered copy under deploy/examples is judged by (e)',
+	'publication/site_builder/deploy/probes/lead1b_pid1_probe.sh':
+		'a developer’s probe, copied by hand to a scratch host',
+	'publication/site_builder/src/provision/render/engine_fragment.ts':
+		'the pairing fragment: its rendered copy under deploy/examples is judged by (e) (RDA-1571)',
 	'scripts/ci/instance_tier.sh': 'a comment on the drill runner (no sudo reaches a host)',
 	'scripts/publication_host_init_drill.ts': 'a drill on a scratch publication machine',
 	'scripts/publication_host_pair.ts': 'the publication machine pairing (`sudo -u`)',
@@ -1080,6 +1115,10 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 	{
 		commands: ['sudo <your user>'],
 		reason: 'the `sudo` GROUP in `usermod -aG sudo <your user>` (Debian without sudo): no command',
+	},
+	{
+		commands: ['sudo grant and runs with NoNewPrivileges=yes'],
+		reason: 'a comment of the publication host agent’s rendered unit (it holds no sudo grant)',
 	},
 	{
 		commands: ['sudo -v'],
@@ -2415,11 +2454,9 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 		'scripts/install_main.ts › keptAnswers › sameAsCommand#1': 'wrapper',
 		'src/config/install_state.ts › notFinishedSentence › bootstrapMention#1': 'text',
 		'src/config/install_state.ts › notInstalledSentence › bootstrapMention#1': 'text',
-		'src/core/install/writable_roots.ts › movedSentence › refreshOf#1': 'text',
+		'src/core/install/writable_roots.ts › REFRESH_UNKNOWN › unitsRefreshClause#1': 'text',
 		'src/core/install/writable_roots.ts › refreshOf › unitsRefreshClause#1': 'wrapper',
-		'src/core/install/writable_roots.ts › remedySentence › refreshOf#1': 'text',
-		'src/core/install/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#1': 'text',
-		'src/core/install/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#2': 'text',
+		'src/core/install/writable_roots.ts › unitsRemedy › refreshOf#1': 'text',
 		'src/core/install/host/host_executor.ts › PRODUCTION_NOT_ROOT_SENTENCE › bootstrapMention#1':
 			'text',
 		'src/core/install/host/host_executor.ts › hostCommand › routeInstallerCommand#1': 'wrapper',
