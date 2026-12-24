@@ -50,7 +50,9 @@
     object up to 1024 characters of json, else cut text) and its `msg` at most 1024;
   - a value that yields many warnings (numbers rounded, links, language codes) or many date errors
     lists 100 and counts the rest, in both doors;
-  - `get_csv_files`: a header cell is shown to 64 characters (`HEADER_CELL_MAX_CHARS`), then `…`;
+  - `get_csv_files`: a header cell is shown to 256 characters (`REPORT_DATA_MAX_CHARS`), or in a header of
+    more than 4096 columns to its share of 1 Mi characters, never under 64 (`HEADER_CELL_MAX_CHARS`);
+    a cut cell ends in `… (N chars)`, counted in that length (corrected 2026-12-24);
     the files of one answer SHARE one `SAMPLE_MAX_CHARS` (1 Mi) for their samples, what a small file
     leaves going to the next ones. The column map is matched by the whole or the shown name;
   - `validate_import` refuses a request naming more than 64 distinct files

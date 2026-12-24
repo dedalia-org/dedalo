@@ -1504,3 +1504,13 @@ stored, TM, echo incl. the portal, activity) + `test/unit/temporal_scratch_store
 address: translatable → request data lang, portal → `lg-nolan`). Mutation-proved: the data-lang
 default applied to every lang-less main → red (K2–K5 + the scratch key); the scratch key back to
 `lg-nolan` → red.
+
+## Correction 2026-12-24 — a covered observer slot IS written back from the snapshot (RDA-1347)
+
+Two sentences above are wrong about the value: the undelete's covered slots are "never restored from
+the snapshot", and the soft-cascade restore "never puts a covered slot back". Both write the covered
+unit (the mirror and its frames) back from the snapshot, because the mirror's item ids are the
+pairing keys of the frames restored beside it: a recompute into an empty slot minted fresh ids and
+paired every frame with another referencer. The rest stands: the slot is never propagated, never
+judged a write since, and is recomputed from truth after COMMIT, which drops a referencer that left
+together with its frame. No behaviour change. Gate: `obligation_ledger_native` 17a, 17b.

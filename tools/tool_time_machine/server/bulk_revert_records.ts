@@ -15,9 +15,10 @@
  * as they were (a later upload, a republish). A SOFT cascade
  * (delete_target) kept the row and wiped its data: the wiped keys are written
  * back into it (restoreWipedRecord) while the row is still as the wipe left
- * it — every key but its COVERED OBSERVER slots, which are derived state:
- * never put back from the snapshot, never judged a write since, recomputed from
- * truth after COMMIT (record_write.ts requestCoveredSlotRecompute) — and —
+ * it — its COVERED OBSERVER slots included (their item ids pair the frames put
+ * back beside them), though as derived state they are never judged a write since,
+ * never propagated, and recomputed from truth after COMMIT (record_write.ts
+ * requestCoveredSlotRecompute) — and —
  * after COMMIT, as the missing-row undelete does — the files the
  * wipe moved into `deleted/` for its media keys are moved back; a key already
  * at the state the revert PRODUCES (snapshot + its units' restores —

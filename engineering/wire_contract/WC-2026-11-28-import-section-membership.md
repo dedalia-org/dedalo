@@ -52,3 +52,5 @@
   `request_config` show.ddo_map entries on its own record — `test2` composes `test52`; was:
   refused as foreign though the section's form edits it) and a dataframe slot its main ANCHORS on
   this section (ddo `section_tipo`). Exclusion pruning and the admin-only section info unchanged.
+- **Addendum 2026-12-24 (WC-2026-12-20-import-refusals-public):** the refusal is thrown as
+  `request.invalid`, not `request.invalid_data`. Its sentence is unchanged.

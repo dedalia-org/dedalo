@@ -31,7 +31,7 @@ All actions are `permission: null`; the **tool grant** is the base gate (dispatc
 | --- | --- | --- | --- |
 | `get_status` | `GET /health` | none (answers even when down/unconfigured) | — |
 | `list_sites` | `GET /v1/sites` | none | — |
-| `create_site` | `POST /v1/sites` | none | `slug`, `name`, optional `template`, `driver` (`claude_code`/`opencode`/`pi`) |
+| `create_site` | `POST /v1/sites` | none | `slug`, `name`, `domain` (all req.; the slug and domain are one declared pair of the instance's `sites[]`), optional `template`, `driver` (`claude_code`/`opencode`/`pi`) |
 | `delete_site` | `DELETE /v1/sites/:slug` | `purge_prod` also needs `confirm === true` | `slug`, optional `purge_prod` (only when strictly `true`; without it the public pages stay online), `confirm`. The answer's `skipped_surfaces` names what was left and why |
 | `session_start` | `POST /v1/sites/:slug/sessions` | none (records the caller as owner) | `slug`, `prompt` (req., ≤ 32 KiB), optional `driver` |
 | `session_message` | `POST /v1/sessions/:id/messages` | **session owner** or global admin | `session_id`, `message` (req., ≤ 32 KiB) |
@@ -78,7 +78,7 @@ Failure codes are registered `DedaloError` codes, one per refusal — the browse
 ```
 
 - `affected_models` is empty and `show_in_component` is false: it is **not** element-attached. Its launcher appears in **Area maintenance**, under the **Publication** subsystem, and it opens in its own `window`.
-- It must be **registered** (the *Register tools* maintenance widget) so `tool_sitebuilder` becomes active, and **granted** to the users who should build sites (administrators have it automatically). The daemon URL/token being unset keeps the tool hidden regardless.
+- It must be **registered** (the *Register tools* maintenance widget) so `tool_sitebuilder` becomes active, and **granted** to the users who should build sites, administrators included (only the superuser holds every tool). The daemon URL/token being unset keeps the tool hidden regardless.
 
 ## Examples
 

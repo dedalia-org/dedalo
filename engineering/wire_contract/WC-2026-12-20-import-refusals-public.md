@@ -6,7 +6,9 @@
   `test/unit/report_issue_native.test.ts`).
 - **Amends:** WC-2026-12-13-import-ceiling (its refusal code), WC-2026-11-30-explicit-id-ceiling
   (its refusal code and sentence — addendum there), WC-2026-12-20-report-issue-entries (what an
-  import issue says).
+  import issue says), WC-2026-11-28-import-section-membership and
+  WC-2026-11-28-import-membership-rdf-files (the refusal code of a foreign component — addendum
+  in each).
 - **Shape before (TS):** the import refusals threw `request.invalid_data`, an `operator`
   disclosure code, with `publicMessage` set to the operator's repair sentence. `operator` means a
   publicMessage never speaks: a thrown refusal answered "Invalid or incomplete request data", and

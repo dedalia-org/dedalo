@@ -30,8 +30,8 @@ function streamContentTypeOf(body: Record<string, unknown>): string {
 export const toolsApiActions: Record<string, ActionHandler> = {
 	user_tools: async (rqo, context) => {
 		// The toolbar's authorized-tools list (PHP dd_tools_api::user_tools):
-		// admins receive every active tool; non-admins the profile-granted
-		// set (dd1067) plus always_active tools.
+		// the superuser holds every active tool; everyone else, global admins
+		// included, the profile-granted set (dd1067) plus always_active tools.
 		const principal = requirePrincipal(context);
 		const options = (rqo.options ?? {}) as { ar_requested_tools?: string[] | null };
 

@@ -70,12 +70,14 @@ The key is looked for in the **whole section**, not only among the records of yo
 Zotero has no field for an identifier you can edit, so Dédalo reads the record number from Zotero's **Call Number** field (`call-number` in the export). Write there the number of the Dédalo record the reference belongs to:
 
 - **A record with that number exists** → it is updated, and from then on it holds the reference's Zotero key. If the record held no Zotero key before and the reference carries a key, the report lists it under **Taken over — the record had no Zotero key** instead of under the updated records. If the key could not be written — you may not edit the field that holds it, or the value was refused — the record holds no key: it is listed as updated, and the key's field appears under the refused fields.
-- **No record has that number** → a record is created with exactly that number. This is also what happens when the record was deleted: import the reference again and it comes back at the same number.
+- **No record has that number** → a record is created with exactly that number. This is also what happens when the record was deleted: import the reference again and it comes back at the same number. If the number is more than 10,000 above the last number of the section, the reference is refused (see below).
 - **No call number** → the Zotero key decides, as described above.
 
 The call number must be a whole number written with digits only, from 1 to 2147483647 — `42`, not `042`, `42a`, `4.2` or `B-42`. A reference whose call number is anything else is **not imported** and is listed under refused references with the value it carried; correct it in Zotero, or clear it to let the Zotero key decide.
 
-2147483647 is the highest number a record can have, and it is the only limit: any call number up to it is taken as written. A whole number **above** it is refused too, and the import warns you, naming each such value and the limit.
+A new record's number may be at most 10,000 above the last number of the section, counting the numbers the same import has already skipped. A reference further away is **not imported**, and the report says that the record counter would be raised: the counter can never be lowered again, so a mistyped call number would leave the gap for good. The import window has no button to accept such a jump. If your catalogue really is numbered that far above, ask a global administrator, who can confirm it in a request to the server.
+
+2147483647 is the highest number a record can have. A whole number **above** it is refused too, and the import warns you, naming each such value and the limit.
 
 A reference is also refused, and the record left untouched, when:
 

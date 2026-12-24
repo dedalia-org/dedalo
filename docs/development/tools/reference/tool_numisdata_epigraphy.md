@@ -47,12 +47,12 @@ The tool is configured entirely through the element's `tool_config.ddo_map` role
 
 `tools/tool_numisdata_epigraphy/register.json` is a **column-keyed dump** (a seeded matrix-row snapshot); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials:
 
-- `dd1326` name = `tool_numisdata_epigraphy`; `dd1327` version `2.0.1`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_numisdata_epigraphy`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Epigraphic descriptions* (localized); `dd612` description = "Transcription of legends, countermarks of numismatic objects." (localized).
 - `dd1354` **active** = dd64/1 (Yes).
 - `dd1335` **properties** = `{ "open_as": "window", "windowFeatures": null }` — it opens in its own window.
 - `dd1372` **labels**: `used_in`, read client-side via `get_tool_label(...)`.
-- It carries **no** `dd1350` affected_tipos and **no** `dd1330` affected_models. `dd1331` **show_in_inspector**, `dd1332` **show_in_component** and `dd1333` **always_active** all point at dd64/2 (No).
+- It carries **no** `dd1350` affected_tipos and **no** `dd1330` affected_models. `dd1331` **show_in_inspector**, `dd1332` **show_in_component** and `dd1333` **require_translatable** all point at dd64/2 (No).
 
 Because there are no affected models/tipos and the show flags resolve to No, the tool does **not** attach by model or tipo matching, nor render through the standard inspector/component flags. It surfaces only where an element's `properties->tool_config` explicitly names it and provides the facet `ddo_map` — the configuration-driven surfacing path (`getElementTools`, `src/core/tools/registry.ts`). It opens as its own window.
 

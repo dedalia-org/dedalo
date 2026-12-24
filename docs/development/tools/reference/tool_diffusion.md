@@ -80,11 +80,11 @@ An element matches when its own tipo is listed or, for a `diffusion_element_alia
 
 `tools/tool_diffusion/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_diffusion`; `dd1327` version (`2.0.5`); `dd1328` minimum Dédalo version (`6.0.0`); `dd1644` developer (`Dédalo team`); `dd612` description.
+- `dd1326` name = `tool_diffusion`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer (`Dédalo team`); `dd612` description.
 - `dd799` label = *Diffusion* (localized across all project languages).
 - `dd1372` labels supply the localized UI strings the client reads via `get_tool_label(...)`: `depth_levels`, `levels_note`, `publish_selected_records`, `skip_publication_state_check`, `combine_xml_files`, `diffusion_result`, `table_name`, `records_affected`, `total_time`, `success`, `partial_success`, `fail`, `rows_total`, `pending_deletions`, `retry`.
 
-**Where it appears.** Unlike most tools, surfacing is **not** driven by `affected_models` here — this register.json does not carry `affected_models` / `show_in_inspector` / `show_in_component` / `properties`. The button is gated entirely by the availability rule above: it renders on a **section** if and only if that section has a diffusion definition in the ontology (and never on components). The tool opens **as a modal**. Profile authorization applies as for any tool (superusers see it; otherwise it must be granted on the profile's Tools).
+**Where it appears.** The register declares `dd1330` affected_models = `section` (dd1342/2), with `dd1331` show_in_inspector and `dd1332` show_in_component = No, so the tool matches sections and never components. The availability rule above then hides it on every section that has no diffusion definition in the ontology. The tool opens **as a modal**. Profile authorization applies as for any tool (the superuser sees it; otherwise it must be granted on the profile's Tools).
 
 ## Examples
 

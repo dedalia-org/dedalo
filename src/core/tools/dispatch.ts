@@ -12,8 +12,8 @@
  *  1. options must be an object;
  *  2. the tool name must match ^tool_[a-z0-9_]+$ (reject before any lookup);
  *  3+4. the tool must be ACTIVE in dd1324 AND authorized for the calling user
- *       (admins get every active tool; non-admins the profile-granted dd1067 set
- *       plus always_active tools — PHP get_user_tools);
+ *       (only the superuser holds every active tool; everyone else, global
+ *       admins included, the profile-granted dd1067 set plus always_active tools);
  *  5. the tool must have a loaded server module (PHP: class file resolves +
  *     realpath-confined require);
  *  6. the method must be in the module's apiActions (PHP API_ACTIONS allowlist);

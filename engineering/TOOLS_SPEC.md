@@ -98,9 +98,11 @@ extractor that references the same key; `action_scope_binding_native` — the
 pair, the level and the record halves refused through the real gate and, for
 the run-time-bound records, through the real handler.
 
-A handler's returned `ToolResponse` **replaces the API envelope wholesale** — the
-tool owns its `result` / `msg` / `errors` (and any extra fields, e.g. a streaming
-body). There is **no reflection**: a method exists on the API only if it is a
+A handler's returned `ToolResponse` **is** the API envelope v2 (`ApiEnvelope`): it
+is built with `ok(data, { requestId, extend })`, where `extend` holds any extra
+top-level field (e.g. a streaming body). A failure is a THROWN `DedaloError`, never a
+body; a body that is not an envelope is refused as `internal.unexpected`. See
+`engineering/ERRORS_SPEC.md`. There is **no reflection**: a method exists on the API only if it is a
 property of `apiActions`, and the handler is a typed function, so PHP's
 "public + static + `(object $options)`" gates are structural here.
 
@@ -127,8 +129,9 @@ source (this paragraph and the code block are checked, not trusted).
 1. `options` must be an object;
 2. the tool name must match `^tool_[a-z0-9_]+$` (rejected before any lookup);
 3+4. the tool must be ACTIVE in dd1324 **and** authorized for the caller
-   (`getUserTools`: admins get every active tool; others the profile-granted
-   dd1067 set + always_active dd1601 tools);
+   (`getUserTools`: only the superuser holds every active tool; every other user,
+   global administrators included, holds the profile-granted dd1067 set + the
+   always_active dd1601 tools);
 5. the tool must have a **loaded server module** (PHP class-file resolve);
 6. the method must be in `apiActions` (PHP API_ACTIONS allowlist);
 7. the declarative permission gate must pass — **before** any background fork;
@@ -194,7 +197,7 @@ scope) with `test/unit/client_idempotency_tripwire.test.ts` block H (the dispatc
 
 **Every gate is tripwired.** `test/unit/tools_dispatch.test.ts` carries one case
 per gate, each written so that DELETING that gate makes it fail — the messages are
-asserted, not just `result:false`, because a later gate would refuse the same
+asserted, not just the refusal, because a later gate would refuse the same
 input for a different reason and a shape-only assertion would stay green. Gate 7
 additionally has an ORDER case: a background request whose permission fails must
 come back as the DENIAL with no job handle, since a denial raised after the fork

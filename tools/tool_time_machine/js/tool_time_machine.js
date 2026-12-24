@@ -649,8 +649,8 @@ tool_time_machine.prototype.get_component = async function(lang, mode, matrix_id
 *     row); the TM row that was just restored is kept.
 *
 * Dataframe context: when `self.caller_dataframe` is set (the tool was opened
-* on a dataframe-paired component), it is forwarded so the server handler can
-* correctly route the restore to the right dataframe slot.
+* on a dataframe-paired component), it is forwarded, and the server refuses
+* the restore (engine.uncovered_scope): a slot is restored with its main component.
 *
 * Timeout is intentionally generous (60 s) because section restores can
 * involve a large number of components.
@@ -703,8 +703,8 @@ tool_time_machine.prototype.apply_value = function(options) {
 		}
 
 	// dataframe caller
-		// Forward the dataframe context so the server handler routes the restore
-		// to the correct dataframe slot when the component is dataframe-paired.
+		// Forwarded so the server refuses it (engine.uncovered_scope) instead of
+		// restoring the slot's whole key: a slot is restored with its main component.
 		if (self.caller_dataframe) {
 			rqo.options.caller_dataframe = self.caller_dataframe
 		}
