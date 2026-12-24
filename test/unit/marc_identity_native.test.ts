@@ -48,6 +48,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { childEnv } from '../../scripts/lib/parity_census.ts';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -58,6 +59,7 @@ import {
 	findSectionIdByCode,
 	findSectionIdsByCodes,
 	resolveMappedCodes,
+	resolveMappedCodesInWholeSection,
 } from '../../src/core/tools/import_code_lookup.ts';
 import { importMappedRecords, type MappedRecord } from '../../src/core/tools/import_execute.ts';
 import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
@@ -836,6 +838,55 @@ describe('findSectionIdByCode (the code lookup that replaced the cast)', () => {
 	}, 60000);
 
 	/**
+	 * A FULL WINDOW IS NOT AN ANSWER (RDA-1725): with as many candidates as the
+	 * search returns, the holder may lie outside it. Null would make the importer
+	 * create a duplicate, so every door of the lookup refuses. One fewer resolves.
+	 */
+	test('a full candidate window is refused by every lookup door; one candidate fewer resolves', async () => {
+		const stem = 'Wíndow-1725';
+		const exact = 'Window-1725';
+		const cap = Math.min(50, config.features.searchClientMaxLimit);
+		const ids: number[] = [];
+		const add = async (value: string): Promise<number> => {
+			const id = await createSectionRecord(SECTION, SCRATCH_USER);
+			ids.push(id);
+			await sql.unsafe(
+				`UPDATE matrix_test SET string = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3`,
+				[JSON.stringify({ [CODE_COMPONENT]: [{ id: 1, lang: 'lg-nolan', value }] }), SECTION, id],
+			);
+			return id;
+		};
+		const who = await principal();
+		const mapped = [{ code: exact, fields: [] }];
+		const doors = [
+			() => findSectionIdByCode(target, exact, who),
+			() => findSectionIdsByCodes(target, [exact, 'Zz none-1725'], who),
+			() => resolveMappedCodes(mapped, SECTION, target, who),
+			() => resolveMappedCodesInWholeSection(mapped, SECTION, target, 'gate: the full window'),
+		];
+		try {
+			for (let i = 0; i < cap - 2; i++) await add(stem);
+			const holder = await add(exact);
+			expect(await findSectionIdByCode(target, exact, who)).toBe(holder);
+			await add(stem);
+			for (const [index, door] of doors.entries()) {
+				const refusal = await refusalOf(door());
+				expect(refusal.code, `door ${index}`).toBe('resource.conflict');
+				expect(refusal.message).toContain(`search cap of ${cap}`);
+			}
+		} finally {
+			await sql.unsafe(
+				`DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+				[SECTION, `{${ids.join(',')}}`],
+			);
+			await sql.unsafe(
+				`DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+				[SECTION, `{${ids.join(',')}}`],
+			);
+		}
+	}, 60_000);
+
+	/**
 	 * PHP took `limit 1` and wrote into whichever row the planner returned first.
 	 * An identifier held by two records names neither: the honest answer is a
 	 * refusal, and the caller writes nothing.
@@ -994,3 +1045,32 @@ describe('import_files: an identifier reaches the right record or none', () => {
 		expect(await recordsWithCode(UNMATCHED_CODE)).toEqual(created);
 	});
 });
+
+/**
+ * RDA-1725, the lowered limit: the search returns DEDALO_SEARCH_CLIENT_MAX_LIMIT rows when that
+ * is under the lookup's own 50, so a window compared with 50 is never full there. The limit is
+ * read once at boot: the case runs in a child that boots with 3. LAST in the file, because the
+ * child builds and sweeps the same scratch records.
+ */
+test('an installation with a lowered search limit is refused at ITS full window', () => {
+	const child = Bun.spawnSync(
+		[
+			process.execPath,
+			'test',
+			'./test/unit/marc_identity_native.test.ts',
+			'-t',
+			'a full candidate window is refused',
+		],
+		{
+			cwd: resolve(import.meta.dir, '../..'),
+			env: { ...childEnv(), DEDALO_SEARCH_CLIENT_MAX_LIMIT: '3' },
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 100_000,
+		},
+	);
+	const report = child.stderr.toString();
+	expect(child.exitCode, report.slice(-3000)).toBe(0);
+	expect(report).toContain('CLIENT_MAX_LIMIT=3');
+	expect(report).toMatch(/^ 1 pass$/m);
+}, 120_000);
