@@ -5,6 +5,7 @@
 
 
 // imports
+	import {a11y} from '../../../core/common/js/a11y.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {request_failed, response_data, ApiError, CLIENT_ERROR} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
@@ -100,7 +101,7 @@ render_tool_pdf_extractor.prototype.edit = async function (options) {
 *     - A radio pair ('txt' / 'html') that updates `self.config.method` on
 *       `change`. The 'txt' radio is checked by default and `self.config.method`
 *       is initialised to `'text'` here.
-*  2. `button_submit` — triggers PDF extraction on `mouseup`:
+*  2. `button_submit` — triggers PDF extraction when activated (pointer or keyboard):
 *     a. Calls `self.get_pdf_data()` (async, up to 180 s timeout).
 *     b. On failure, displays the API error message in `response_msg`.
 *     c. On success, renders `data.value` in the inline `preview` div through
@@ -246,9 +247,8 @@ const get_content_data = async function(self) {
 			inner_html		: self.get_tool_label('do_process'),
 			parent			: fragment
 		})
-		// mouseup_handler runs the full extraction pipeline when the user clicks the submit button.
-		// Uses mouseup (not click) to match the Dédalo button interaction convention.
-		const mouseup_handler = async (e) => {
+		// submit_handler runs the full extraction pipeline.
+		const submit_handler = async (e) => {
 			e.stopPropagation()
 
 			// cleanup
@@ -308,7 +308,7 @@ const get_content_data = async function(self) {
 			// show button select
 				button_select.classList.remove('hide')
 		}
-		button_submit.addEventListener('mouseup', mouseup_handler)
+		a11y.make_activable(button_submit, {on_activate: submit_handler})
 
 		// icon
 		const icon_gear = ui.create_dom_element({

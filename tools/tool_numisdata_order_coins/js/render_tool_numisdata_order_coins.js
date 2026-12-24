@@ -37,6 +37,7 @@
 * tool_numisdata_order_coins_drop_native).
 */
 // imports
+	import {a11y} from '../../../core/common/js/a11y.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import * as touch_pick from '../../../core/common/js/touch_pick.js'
 	import {ui} from '../../../core/common/js/ui.js'
@@ -244,8 +245,8 @@ const render_header_options = async function(self, content_data) {
 		text_content	: self.get_tool_label('weight') || 'Weight',
 		parent			: fragment
 	})
-	// mouseup event
-	const order_by_weight_mouseup_handler = (e) => {
+	// activation (pointer or keyboard)
+	const order_by_weight_handler = (e) => {
 		e.stopPropagation()
 
 		// deactivate the competing sort button before toggling this one
@@ -256,7 +257,7 @@ const render_header_options = async function(self, content_data) {
 
 		order_by(order_active)
 	}
-	order_by_weight.addEventListener('mouseup', order_by_weight_mouseup_handler)
+	a11y.make_activable(order_by_weight, {on_activate: order_by_weight_handler})
 
 	const order_by_diameter = ui.create_dom_element({
 		element_type	: 'button',
@@ -264,8 +265,8 @@ const render_header_options = async function(self, content_data) {
 		text_content	: self.get_tool_label('diameter') || 'Diameter',
 		parent			: fragment
 	})
-	// mouseup event
-	const order_by_diameter_mouseup_handler = (e) => {
+	// activation (pointer or keyboard)
+	const order_by_diameter_handler = (e) => {
 		e.stopPropagation()
 
 		// deactivate the competing sort button before toggling this one
@@ -276,7 +277,7 @@ const render_header_options = async function(self, content_data) {
 
 		order_by(order_active)
 	}
-	order_by_diameter.addEventListener('mouseup', order_by_diameter_mouseup_handler)
+	a11y.make_activable(order_by_diameter, {on_activate: order_by_diameter_handler})
 
 	// subscribe to window_blur of the portal coins
 	// (!) The event name 'window_bur_<id>' is a typo for 'window_blur_<id>'.
@@ -340,8 +341,8 @@ const render_header_options = async function(self, content_data) {
 		text_content	: self.get_tool_label('original_copy') || 'Set Original / Copy',
 		parent			: fragment
 	})
-	//  mouseup event
-	const set_original_button_mouseup_handler = (e) => {
+	// activation (pointer or keyboard)
+	const set_original_button_handler = (e) => {
 		e.stopPropagation()
 
 		const left_container = self.node.content_data.left_container
@@ -376,7 +377,7 @@ const render_header_options = async function(self, content_data) {
 			ui.show_message(self.node, String(error?.message || error), 'error')
 		})
 	}
-	set_original_button.addEventListener('mouseup', set_original_button_mouseup_handler)
+	a11y.make_activable(set_original_button, {on_activate: set_original_button_handler})
 
 
 	return fragment

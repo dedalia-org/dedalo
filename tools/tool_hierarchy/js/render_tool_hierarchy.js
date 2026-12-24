@@ -43,7 +43,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_api_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {pause, append_text_lines} from '../../../core/common/js/utils/index.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 
@@ -400,7 +400,7 @@ const get_content_data = async function(self) {
 									}),
 									// bare string prints as-is; a coded entry resolves through
 									// the ONE renderer
-									check_errors.map(entry => typeof entry==='string' ? entry : error_text(entry))
+									check_errors.map(report_issue_text)
 								)
 							}
 					}else{
@@ -436,7 +436,7 @@ const get_content_data = async function(self) {
 										class_name		: 'error',
 										parent			: messages_container
 									}),
-									payload_errors.map(entry => typeof entry==='string' ? entry : error_text(entry))
+									payload_errors.map(report_issue_text)
 								)
 							}
 					}

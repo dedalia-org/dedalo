@@ -152,7 +152,7 @@ describe('TOOL_PDF_EXTRACTOR PREVIEW — rendered by the server\'s render_class'
 
 			const preview	= content_data.querySelector('.preview')
 			const submit	= content_data.querySelector('.button_submit')
-			submit.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}))
+			submit.dispatchEvent(new MouseEvent('click', {bubbles:true}))
 
 			const started = Date.now()
 			while (preview.classList.contains('hide')) {

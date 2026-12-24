@@ -390,6 +390,42 @@ const rebuild_columns_map = async function(base_columns_map, self, view_mosaic) 
 
 
 /**
+* BIND_RADIO_DESELECT
+* Alt+click empties a radio, which HTML alone cannot do. On `click`: the browser checks
+* a radio after `mouseup`, so a value written there was overwritten.
+* Selecting is the browser's own, by pointer and by keyboard.
+* @param {HTMLInputElement} radio
+* @returns {void}
+*/
+const bind_radio_deselect = (radio) => {
+	radio.addEventListener('click', (event) => {
+		if (event.altKey===true) {
+			radio.checked = false
+		}
+	})
+}//end bind_radio_deselect
+
+
+
+/**
+* BIND_LABEL_DESELECT
+* A click on the label of a CHECKED radio empties it; on another one the browser selects.
+* @param {HTMLLabelElement} label
+* @param {HTMLInputElement} radio
+* @returns {void}
+*/
+const bind_label_deselect = (label, radio) => {
+	label.addEventListener('click', (event) => {
+		if (radio.checked) {
+			event.preventDefault()
+			radio.checked = false
+		}
+	})
+}//end bind_label_deselect
+
+
+
+/**
 * RENDER_COLUMN_ORIGINAL_COPY
 * Renders the "Info" control column appended to each mosaic tile.
 *
@@ -478,14 +514,7 @@ export const render_column_original_copy = function(options){
 				parent			: radio_button_contaniner
 			})
 			input_original.section_id = locator.section_id
-			// Alt+click deselects; plain click selects. Both radio inputs in the group share
-			// the same `name`, so this toggle-off behaviour requires explicit handling since
-			// HTML radio buttons normally cannot be unchecked by the user.
-			input_original.addEventListener('mouseup',(event)=>{
-				input_original.checked = (event.altKey===true)
-					? false
-					: true
-			})
+			bind_radio_deselect(input_original)
 			const original_class_name = (discard_value==='1')
 				? 'label_original'
 				: ''
@@ -496,12 +525,7 @@ export const render_column_original_copy = function(options){
 					text_content	: tool_caller.get_tool_label('original') || 'Original',
 					parent			: radio_button_contaniner
 				})
-				// Clicking the label also toggles the checked state to allow deselection.
-				original_label.addEventListener('mouseup',()=>{
-					input_original.checked = input_original.checked
-						? false
-						: true
-				})
+				bind_label_deselect(original_label, input_original)
 				input_original.label = original_label
 			// copy button
 			const input_copy  = ui.create_dom_element({
@@ -514,11 +538,7 @@ export const render_column_original_copy = function(options){
 				parent			: radio_button_contaniner
 			})
 			input_copy.section_id = locator.section_id
-			input_copy.addEventListener('mouseup',(event)=>{
-				input_copy.checked = (event.altKey===true)
-					? false
-					: true
-			})
+			bind_radio_deselect(input_copy)
 				const copy_class_name = (discard_value==='2')
 					? 'label_copy'
 					: ''
@@ -529,11 +549,7 @@ export const render_column_original_copy = function(options){
 					text_content	: tool_caller.get_tool_label('copy') || 'Copy',
 					parent			: radio_button_contaniner
 				})
-				copy_label.addEventListener('mouseup',()=>{
-					input_copy.checked = input_copy.checked
-						? false
-						: true
-				})
+				bind_label_deselect(copy_label, input_copy)
 				input_copy.label = copy_label
 			// the coin's radios know each other: a stored status is shown on one only
 				const status_inputs = {original : input_original, copy : input_copy}
