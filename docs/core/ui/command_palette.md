@@ -69,7 +69,7 @@ flowchart TB
 | group | source | notes |
 | --- | --- | --- |
 | **Page groups** | Added by the page you are on (see [Adding a group](#adding-a-group)). | Today only the Maintenance area (`dd88`) adds one: its widgets, listed first. A widget that can destroy data is shown in red, as on the maintenance map. |
-| **Tools** | The current section's `tools` — the same list its tools menu shows. | Opens the tool exactly as its button does, with the same section and the same selected records. `tool_identify` is listed only when object identification is enabled. |
+| **Tools** | The current section's `tools` — the same list its tools menu shows. | Opens the tool exactly as its button does, with the same section and the same selected records. `tool_identify` is never listed: it is withdrawn until it is redesigned. |
 | **Recent** | The sections you went to most recently, newest first, at most 8. | Kept per user, in this browser. |
 | **Sections** | The menu's own data (`tree_datalist`). | Areas are listed too, as the menu lets you open them. Untranslated names stay in *italic*, as in the menu. |
 

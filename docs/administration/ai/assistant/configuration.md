@@ -46,9 +46,16 @@ Every assistant setting lives in `../private/.env` and is read once at boot. All
 |---|---|---|
 | `DEDALO_AGENT_SYSTEM_PROMPT_APPEND` | *(unset)* | Deployment-specific text appended to the built-in system prompt (after the invariants; it can extend, never reorder them). Use it to add institution context — *"This is the archive of the Museum of X; prefer Catalan labels; the main collection is oral history."* Boot-stable, so it stays inside the cached prompt prefix. |
 
+### Load
+
+| Key | Default | Effect |
+|---|---|---|
+| `DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN` | `16` | How many of the tool calls one model turn asks for are run (1–32). The calls past it are not run: the model is told so and can ask again in its next turn. |
+| `DEDALO_AGENT_TOOL_CONCURRENCY` | `4` | How many of those calls run at the same time (1–8). Lower it to reduce the load one conversation puts on the database. |
+
 ### AI spend limits
 
-Every conversation turn is one **run** against the user's daily AI limits, checked before the model is called. Before **each** model call a run reserves that call's most possible cost — an upper bound of its input (the request's bytes, each image at a fixed ceiling) plus the model's per-turn output limit — and a call that would pass the limit is refused before it is made. After the call the reservation is replaced by every token the model reports: input, output, and the tokens it wrote to or read from its prompt cache. A model that reports no usage, or a call that fails, keeps the whole reservation charged. A user whose limit is used up gets `ai.budget_exhausted` (429) with the time it resets (midnight UTC) — as a normal error, never an opened stream. Nobody is exempt, administrators and root included. The searches the assistant makes inside a conversation belong to that run.
+Every conversation turn is one **run** against the user's daily AI limits, checked before the model is called. Before **each** model call a run reserves that call's most possible cost — an upper bound of its input (the request's bytes, each image at a fixed ceiling) plus the model's per-turn output limit — and a call that would pass the limit is refused before it is made. After the call the reservation is replaced by every token the model reports: input, output, and the tokens it wrote to or read from its prompt cache. A model that reports no usage, or a call that fails, keeps the whole reservation charged. A user whose limit is used up gets `ai.budget_exhausted` (429) with the time it resets (midnight UTC) — as a normal error, never an opened stream. Nobody is exempt, administrators and root included. Each semantic search the assistant makes inside a conversation also counts one *query embedding*; its other searches cost nothing more.
 
 The limits are **not** `.env` settings: they are data, edited in the *AI usage* group of each profile and of each user (Administration).
 
@@ -97,7 +104,7 @@ Read the privacy lines together: external conversations *may* touch public recor
 
 ## Request limits (fixed in code)
 
-These bound each request to keep one chat turn from becoming a denial-of-service or a runaway cost. They are not env-tunable:
+These bound each request to keep one chat turn from becoming a denial-of-service or a runaway cost. They are not env-tunable (how many tool calls run is: see [Load](#load)):
 
 | Limit | Value | What it bounds |
 |---|---|---|
@@ -110,6 +117,8 @@ These bound each request to keep one chat turn from becoming a denial-of-service
 | Inline images | 3,000,000 base64 chars per turn (~2.2 MB) | images sent inside the request by an integrator instead of uploaded |
 | Context summary | 2,000 chars | the current-record context blurb |
 | Loop iterations | 12 | model turns per question (a runaway-loop backstop) |
+| Tool result size | 65,536 chars | one tool result fed back to the model; a larger one is refused and the model is told to narrow the call |
+| Tool results per model turn | 262,144 chars | all the results one model turn feeds back, together |
 
 Accepted image types: JPEG, PNG, WebP, GIF.
 

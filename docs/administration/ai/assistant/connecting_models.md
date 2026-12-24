@@ -32,7 +32,7 @@ This is equivalent to a one-entry catalog classed `external`. It is the quickest
 `DEDALO_AGENT_MODELS` is a **JSON array** in `../private/.env`. Each entry is one selectable model:
 
 ```bash
-DEDALO_AGENT_MODELS=[{"id":"claude","label":"Claude Opus 4.8","provider":"anthropic","model":"claude-opus-4-8","egress":"external","vision":true},{"id":"llama-local","label":"Llama 3.1 (local)","provider":"openai_compatible","model":"llama3.1:70b","endpoint":"http://127.0.0.1:11434/v1/chat/completions","egress":"local","timeout_s":120}]`
+DEDALO_AGENT_MODELS=[{"id":"claude","label":"Claude Opus 4.8","provider":"anthropic","model":"claude-opus-4-8","egress":"external","vision":true},{"id":"llama-local","label":"Llama 3.1 (local)","provider":"openai_compatible","model":"llama3.1:70b","endpoint":"http://127.0.0.1:11434/v1/chat/completions","egress":"local","timeout_s":120}]
 ```
 
 The **first entry is the default** model (pre-selected in the picker). Read for a moment as pretty-printed JSON:

@@ -114,8 +114,14 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
 !!! danger
     An `ok` answer with **zero results** and `partial: false` means the corpus was searched and it holds no picture you may open. `identify.empty_index` means nothing has ever been indexed. Collapsing the two lets a curator read "we have nothing like this object" off an installation that simply never ran the image indexer. Only a global administrator gets that second answer: for anyone else it would say whether records they cannot see have indexed photographs, so they get `ok` with zero results in both cases.
 
-!!! warning "An external encoder needs the tool grant"
-    When the configured multimodal encoder is **external** (the photograph leaves the host), the caller's profile must authorize `tool_identify`: without it the answer is `tool.not_authorized` (403), before the image is embedded. A local encoder spends nothing and needs no grant. Global admins are not exempt.
+!!! warning "An encoder off the premises needs the tool grant and spends the daily allowance"
+    The **address** of the configured multimodal encoder decides, never its label. It is on the premises when the address is loopback (`localhost`, `127.0.0.1`, `::1`) or a private-network address written as a number (`192.168.1.20`): that needs no grant and spends nothing. Every other address is off the premises — a public address and **any DNS name**, also one that resolves inside your own network (`encoder.museum.lan`).
+
+    For an encoder off the premises:
+
+    - under the default `DEDALO_RAG_IMAGE_EGRESS_POLICY=local_only` the search is refused before the grant is asked, the image embedded or anything charged; the installation must set `allow_external`;
+    - the caller must hold `tool_identify`, or the answer is `tool.not_authorized` (403), before the image is embedded. Global admins are not exempt. **In this version nobody holds it**: the tool is withdrawn until it is redesigned, so this answer is given to every caller, root included, and a profile grant does not change it. Use an encoder on the premises;
+    - each search charges one call to the caller's daily vision allowance. When it is spent the answer is `ai.budget_exhausted`; when it cannot be read, `ai.budget_unavailable`.
 
 !!! note
     This path is read-only and leaves nothing behind: the bytes live in memory for one request and are dropped. The image is a query, not a document — indexing it would put an unaccessioned object into the corpus that answers everybody else's searches.
@@ -149,14 +155,14 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
     - `model_id`: string (optional) — the vision model to use.
 
 !!! warning
-        The **vision source is opt-in, always**. It calls a paid model and, depending on the deployment, sends the record's photograph off the host — never a side effect of opening a panel. Asking for it (`vision` / `vision_model` / `all`) also requires the caller's profile to authorize `tool_identify`: without the grant the whole request is refused as `tool.not_authorized` (403) before the profile is loaded or any model is called. The daily vision allowance is charged only when the model is asked: a vision source that declines first spends nothing. An unknown source name is **refused**, not narrowed to the default: a client that misspells `vision` and silently gets the vote would report a corpus consensus as a model's opinion.
+        The **vision source is opt-in, always**. It calls a paid model and, depending on the deployment, sends the record's photograph off the host — never a side effect of opening a panel. Asking for it (`vision` / `vision_model` / `all`) also requires the caller to hold `tool_identify`: without it the whole request is refused as `tool.not_authorized` (403) before the profile is loaded or any model is called. **In this version that is every caller**, root included: the tool is withdrawn until it is redesigned, and a profile grant does not change it. The neighbour vote needs no grant and works. The daily vision allowance is charged only when the model is asked: a vision source that declines first spends nothing. An unknown source name is **refused**, not narrowed to the default: a client that misspells `vision` and silently gets the vote would report a corpus consensus as a model's opinion.
 
 ### Returns
 
 `{ ok: true, data: { seed, profile, sources, proposals } }`.
 
 - `sources[]` — one entry per source, requested or not: `{ source, requested, ran, declined, … }`. An unrequested source rides along with `declined: { reason: "not_requested", detail }`, so "no vision proposals" can never be misread as "the model found nothing". A source that threw reports `declined: { reason: "source_failed", detail }` — the other source's proposals still travel. The vote entry adds `neighbour_source`, `neighbour_source_reason`, `neighbours_considered`, `skipped`; the vision entry adds `model`, `image`, `skipped`, `discarded` (answers the model gave that were **not** in the vocabulary it was shown — hallucination made visible).
-- `proposals[]` — in the curator's own profile order, the vote before the model when both answered the same criterion. Every proposal carries its `source`, a `provenance` object whose **shape differs per source** (citing the neighbour records, versus naming the model, its egress class, its stated reason and the photograph it read), and a `target`. For the vote, `provenance.votes` is the number of neighbour records that hold the proposed value and `provenance.voters` the number that hold any value of that criterion (for a date range both are the records it summarises); a `distribution[]` entry `{ value, share }` for a link also carries its `locator`.
+- `proposals[]` — in the curator's own profile order, the vote before the model when both answered the same criterion. Every proposal carries its `source`, a `provenance` object whose **shape differs per source** (citing the neighbour records, versus naming the model, its egress class, its stated reason and the photograph it read), and a `target`. For the vote, `provenance.votes` is the number of neighbour records that hold the proposed value (for a number, that very number: the ones that hold another within the tolerance count in `confidence`, and each `evidence[]` row quotes its own) and `provenance.voters` the number that hold any value of that criterion (for a date range both are the records it summarises); a `distribution[]` entry `{ value, share }` for a link also carries its `locator`.
 
 #### The `target` of a proposal
 
