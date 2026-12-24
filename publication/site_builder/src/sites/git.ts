@@ -64,8 +64,11 @@ async function withSite<T>(slug: string, fn: () => Promise<T>): Promise<T> {
  *   - a `.gitignore` is site source. It appears in the agent's tree, is itself committed,
  *     and an agent turn asked to "clean up the repo" may rewrite or delete it — the one file
  *     that must not be editable by the thing it is protecting against.
- *   - `.git/info/exclude` is repository-local, never committed, never shown to the agent,
- *     and honoured by `git add -A` exactly like a `.gitignore` would be.
+ *   - `.git/info/exclude` is repository-local, never committed and never shown to the agent.
+ *
+ * It is NOT what enforces the rule: git ranks a `.gitignore` of the tree ABOVE it, so a site that
+ * holds `!/.builder/` cancels it (RDA-1760). `NEVER_COMMITTED` does: it leaves the index after
+ * every `add` and before the commit, and every listing leaves it out; no ignore file can undo that. The file serves a git an operator runs by hand.
  *
  * Rewritten (idempotently) on every commit rather than only at init, so a repo created
  * before this rule existed acquires it; and anything already tracked under `.builder/` is
@@ -73,6 +76,16 @@ async function withSite<T>(slug: string, fn: () => Promise<T>): Promise<T> {
  * all.
  */
 const DAEMON_STATE_DIR = '.builder';
+
+/**
+ * What is never site source (RDA-1439): the daemon's state, the packages an install fetched (at any depth)
+ * and `dist`, the build output every template declares. A build leaves the last two in the workspace, and
+ * the next turn committed them and reported them as the agent's changes. Another output name a site declares
+ * is not assumed to be generated: a hand-written site may be published from its own source folder.
+ */
+const NEVER_COMMITTED: readonly string[] = [`${DAEMON_STATE_DIR}/**`, '**/node_modules/**', 'dist/**'];
+/** Everything but those, for a listing. (`git add` takes no such exclusion: it fails when a pathspec names an ignored path.) */
+const SITE_SOURCE: readonly string[] = ['--', '.', ...NEVER_COMMITTED.map(glob => `:(top,glob,exclude)${glob}`)];
 const EXCLUDE_BODY = [
   '# Written by the Dédalo site-builder daemon. Repository-local: never committed.',
   '#',
@@ -81,6 +94,10 @@ const EXCLUDE_BODY = [
   '# request header. None of it is site source, and the key must never enter the history of',
   '# a site the museum publishes.',
   `/${DAEMON_STATE_DIR}/`,
+  '#',
+  '# Installed packages and the build output: made again by the next build.',
+  'node_modules/',
+  '/dist/',
   '',
 ].join('\n');
 
@@ -133,8 +150,8 @@ function assertIsRepository(workspace: string, what: string): void {
 }
 
 /**
- * Plant (or refresh) the repository-local exclusion, and untrack anything under `.builder/`
- * that a previous version of this daemon committed.
+ * Plant (or refresh) the repository-local exclusion, and untrack whatever of NEVER_COMMITTED a previous
+ * version of this daemon committed.
  *
  * `git rm --cached` is a no-op on a clean repo and is `--ignore-unmatch`ed so a repo with
  * nothing tracked there does not fail; when it does match, the file leaves the index and
@@ -146,7 +163,10 @@ export async function excludeDaemonState(
   slug: string,
   policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<void> {
-  return withSite(slug, () => excludeDaemonStateHeld(slug, policy));
+  return withSite(slug, async () => {
+    await excludeDaemonStateHeld(slug, policy);
+    await untrackGenerated(slug, policy);
+  });
 }
 
 async function excludeDaemonStateHeld(slug: string, policy: ConfinementPolicy): Promise<void> {
@@ -167,15 +187,11 @@ async function excludeDaemonStateHeld(slug: string, policy: ConfinementPolicy): 
   // `exclude` replaceable at all.
   await mkdirShared(config.SITES_ROOT, join(slug, '.git', 'info'));
   await writeFileSharedAtomic(config.SITES_ROOT, join(slug, '.git', 'info', 'exclude'), EXCLUDE_BODY);
-  await runConfined({
-    door: 'git',
-    slug,
-    argv: ['git', 'rm', '-r', '--cached', '--quiet', '--ignore-unmatch', DAEMON_STATE_DIR],
-    cwd,
-    env: gitEnv(cwd),
-    timeoutMs: config.GIT_TIMEOUT_MS,
-    label: 'git command',
-  }, policy);
+}
+
+/** Whatever of NEVER_COMMITTED is in the index leaves it; the files stay. A failure stops the commit. */
+async function untrackGenerated(slug: string, policy: ConfinementPolicy): Promise<void> {
+  await git(policy, slug, 'rm', '-r', '-f', '--cached', '--quiet', '--ignore-unmatch', '--', ...NEVER_COMMITTED.map(glob => `:(top,glob)${glob}`));
 }
 
 async function git(policy: ConfinementPolicy, slug: string, ...args: string[]): Promise<void> {
@@ -255,6 +271,7 @@ async function commitAllHeld(slug: string, message: string, policy: ConfinementP
   await clearStaleLocks(slug, policy);
   await excludeDaemonStateHeld(slug, policy);
   await git(policy, slug, 'add', '-A');
+  await untrackGenerated(slug, policy);
   const cwd = confinedPath(config.SITES_ROOT, slug);
   // `git diff --cached --quiet` exits 1 when there IS something staged.
   const staged = await runConfined({
@@ -320,7 +337,7 @@ async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promis
   const result = await runConfined({
     door: 'git',
     slug,
-    argv: ['git', 'status', '--porcelain', '-z'],
+    argv: ['git', 'status', '--porcelain', '-z', ...SITE_SOURCE],
     cwd,
     env: gitEnv(cwd),
     timeoutMs: config.GIT_TIMEOUT_MS,

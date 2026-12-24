@@ -20,7 +20,8 @@ import { applySharedModes, readFileShared, writeFileShared } from '../util/share
 import { sitesPublicApiUrl } from './public_api';
 
 // Resolved relative to this source file so it works regardless of cwd.
-const TEMPLATES_DIR = new URL('../../templates/', import.meta.url).pathname;
+// A path, not a URL's: a folder with a space or an accent in its name stays itself.
+const TEMPLATES_DIR = join(import.meta.dir, '../../templates');
 
 const SUBSTITUTE_EXTENSIONS = new Set([
   '.html', '.htm', '.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs',

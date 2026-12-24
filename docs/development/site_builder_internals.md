@@ -117,11 +117,15 @@ A site is a directory under `SITES_ROOT/<slug>/`:
 SITES_ROOT/<slug>/
 ├── site.json      # daemon-owned manifest (zod-validated, atomic tmp+rename writes)
 ├── AGENTS.md, CLAUDE.md → AGENTS.md   # the agent's brief
-├── .builder/      # gitignored daemon state: sessions/*.jsonl+meta, builds/*.log+json, mcp.json
+├── .builder/      # daemon state, never committed: sessions/*.jsonl+meta, builds/*.log+json, mcp.json
 ├── .git/          # first commit = the scaffolded template; one commit per agent turn
 ├── package.json, index.html, src/…    # agent-owned site source
-└── dist/          # build output (gitignored)
+└── dist/          # build output, never committed
 ```
+
+The daemon keeps `.builder/`, `node_modules/` and `dist/` out of every commit and out of a turn's list of
+changed files, whatever the site's own `.gitignore` says; one an older version committed leaves the index
+with the next commit.
 
 - **Manifest** (`src/sites/manifest.ts`): `SiteManifest` is validated on every read (a
   corrupt manifest fails loudly) and written atomically. `owner_user_id` is informational —
@@ -383,8 +387,8 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   so does one that outgrows 16 MB (`SITE_DISK_QUOTA_MB` where that is less), keeping its last
   output. The commands run with the instance's own `bun` first in `PATH`
   (`src/drivers/run_path.ts`). What a run prints is never held whole: while
-  the log is behind, the daemon stops reading and the run waits. The status route answers the
-  last 64 KB of the log. A record that says `running` with no build behind it (the daemon was
+  the log is behind, the daemon stops reading and the run waits. Once the build ended, the
+  status route answers the last 64 KB of the log (while it runs, none). A record that says `running` with no build behind it (the daemon was
   stopped) is answered `failed`.
 - **Promote** (`src/build/promote.ts`): copies the built output into
   `<webspace>/.releases/pre/<release>/`, then flips the served symlink `<webspace>/pre` by

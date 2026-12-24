@@ -2534,7 +2534,7 @@ describe('the real call sites: git runs through the git door, a build through th
     await changedFiles('door-git', host.policy);
     await excludeDaemonState('door-git', host.policy);
     await commitAll('door-git', 'door check', host.policy);
-    // status; rm --cached; (commitAll:) rm --cached, add -A, diff --cached — at least five.
+    // status; rm --cached; (commitAll:) add -A, rm --cached, diff --cached — at least five.
     expect(host.standIn.specs.length).toBeGreaterThanOrEqual(5);
     assertGitDoor(host, host.standIn.specs);
     // …and no git command was served a gate: git reaches nothing at all.
@@ -2672,8 +2672,8 @@ describe('the real call sites: git runs through the git door, a build through th
     const gits = host.standIn.specs.filter(({ door }) => door !== 'turn');
     assertGitDoor(host, gits);
     const ran = gits.map(({ spec }) => (spec.argv as string[]).join(' '));
-    for (const command of ['git status --porcelain -z', 'git add -A', 'git diff --cached --quiet']) {
-      expect({ command, ran: ran.includes(command) }).toEqual({ command, ran: true });
+    for (const command of ['git status --porcelain -z', 'git add -A', 'git rm -r -f --cached', 'git diff --cached --quiet']) {
+      expect({ command, ran: ran.some(line => line === command || line.startsWith(`${command} `)) }).toEqual({ command, ran: true });
     }
   });
 

@@ -36,7 +36,7 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { config } from '../src/config';
 import { runConfined } from '../src/drivers/confinement';
-import { commitAll } from '../src/sites/git';
+import { changedFiles, commitAll } from '../src/sites/git';
 import { createSite } from '../src/sites/workspace';
 import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
 
@@ -111,6 +111,33 @@ describe('the daemon never commits its own state into a site it publishes', () =
     const tracked = await gitOut('excluded', 'ls-files');
     expect(tracked).not.toContain('.gitignore');
     expect(tracked).not.toContain('.builder');
+
+    // RDA-1760: git ranks the tree's own .gitignore above that file, so the turn writes one that cancels it.
+    await mkdir(join(workspacePath('excluded'), '.builder'), { recursive: true });
+    await writeFile(join(workspacePath('excluded'), '.builder', 'mcp.json'), '{"key":"zz-private"}', 'utf8');
+    await writeFile(join(workspacePath('excluded'), '.gitignore'), '!/.builder/\n!node_modules/\n!/dist/\n', 'utf8');
+    expect((await changedFiles('excluded')).files).toEqual(['.gitignore']);
+    expect(await commitAll('excluded', 'turn: the agent wrote ignore rules')).toBe(true);
+    expect(await gitOut('excluded', 'ls-files')).not.toContain('.builder');
+    expect(await gitOut('excluded', 'log', '--all', '-p')).not.toContain('zz-private');
+  });
+
+  test('RDA-1439: what a build leaves is no change of the agent’s, and is not committed; already tracked, it leaves the index', async () => {
+    const { domain } = await provisionSite('built');
+    await createSite({ slug: 'built', name: 'Built', domain, actor: ACTOR });
+    const at = (...path: string[]) => join(workspacePath('built'), ...path);
+    for (const dir of ['node_modules/zz', 'packages/one/node_modules/zz', 'dist', 'src/dist']) {
+      await mkdir(at(dir), { recursive: true });
+      await writeFile(at(dir, 'made.js'), 'x', 'utf8');
+    }
+    // As the older daemon's `git add -A` left them.
+    await gitOut('built', 'add', '-f', 'node_modules', 'dist');
+    await writeFile(at('page.html'), 'x', 'utf8');
+    await commitAll('built', 'turn: a page');
+    const tracked = (await gitOut('built', 'ls-files')).split('\n');
+    expect(tracked.filter(path => path.includes('made.js'))).toEqual(['src/dist/made.js']);
+    expect(tracked).toContain('page.html');
+    expect((await changedFiles('built')).files).toEqual([]);
   });
 
   test('daemon state ALREADY tracked by an older repo is untracked on the next commit', async () => {
