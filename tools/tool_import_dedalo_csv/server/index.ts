@@ -26,6 +26,7 @@ import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { getImportAppendPolicy, isDerivedModel } from '../../../src/core/components/registry.ts';
 import type { ImportAppendPolicy } from '../../../src/core/components/types.ts';
 import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
+import { ExplicitIdRun } from '../../../src/core/db/explicit_id_guard.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
@@ -1421,6 +1422,17 @@ function readingFrame(file: string, fileIndex: number, filesTotal: number): Impo
 	};
 }
 
+/** What one request says of the ids its files choose: the confirmation, and ONE run's gap (RDA-1727). */
+function explicitIdRulesOf(ctx: ToolActionContext) {
+	return {
+		largeRaiseConfirmed: largeRaiseConfirmed(
+			ctx.principal,
+			ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+		),
+		explicitIds: new ExplicitIdRun(),
+	};
+}
+
 /**
  * import_files: the client posts a BATCH — options.files[] = {file, section_tipo,
  * ar_columns_map, bulk_process_label}. Each file carries its
@@ -1445,6 +1457,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	const report: ImportFileReport[] = [];
 	const batch = importBatch(files);
+	const explicitIdRules = explicitIdRulesOf(ctx);
 	let unopened = 0;
 	for (const [index, distinct] of batch.entries()) {
 		const current = distinct.entry;
@@ -1513,10 +1526,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					sectionTipo,
 					principal: ctx.principal,
 					bulkProcessId: runId,
-					largeRaiseConfirmed: largeRaiseConfirmed(
-						ctx.principal,
-						ctx.options[CONFIRM_LARGE_RAISE_OPTION],
-					),
+					...explicitIdRules,
 					errors,
 					notices,
 					signal: ctx.signal,

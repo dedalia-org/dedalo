@@ -115,7 +115,12 @@ export interface ImportFileOps {
 	assertRecord: (sectionTipo: string, sectionId: number) => Promise<void>;
 	assertWritableComponent: (sectionTipo: string, sectionId: number, tipo: string) => Promise<void>;
 	assertCreatableComponent: (sectionTipo: string, tipo: string) => Promise<void>;
-	assertHeadroom: (sectionTipo: string, explicitId: number) => Promise<void>;
+	/**
+	 * The counter headroom of an id a filename names. `creates`: asked right before the
+	 * create, so the id counts against what the whole batch skipped (RDA-1727); the other
+	 * asks (before the run is filed, of a record that exists) judge the id alone.
+	 */
+	assertHeadroom: (sectionTipo: string, explicitId: number, creates: boolean) => Promise<void>;
 	createHost: (
 		sectionTipo: string,
 		explicitId: number | undefined,
@@ -500,7 +505,7 @@ async function planEnumeratedHost(
 		);
 		return null;
 	}
-	await ops.assertHeadroom(cfg.sectionTipo, explicitId);
+	await ops.assertHeadroom(cfg.sectionTipo, explicitId, false);
 	const hostTable = await getMatrixTableFromTipo(cfg.sectionTipo);
 	const exists =
 		hostTable !== null && (await readMatrixRecord(hostTable, cfg.sectionTipo, explicitId)) !== null;
@@ -517,7 +522,7 @@ function makePlannedEnumeratedHost(
 	return {
 		kind: 'planned',
 		create: async (run, born) => {
-			await ops.assertHeadroom(sectionTipo, explicitId);
+			await ops.assertHeadroom(sectionTipo, explicitId, true);
 			await ops.createHost(
 				sectionTipo,
 				explicitId,
@@ -542,7 +547,7 @@ async function confirmExistingEnumeratedHost(
 	explicitId: number,
 ): Promise<void> {
 	await withTransaction(async () => {
-		await ops.assertHeadroom(sectionTipo, explicitId);
+		await ops.assertHeadroom(sectionTipo, explicitId, false);
 		await ops.createHost(
 			sectionTipo,
 			explicitId,

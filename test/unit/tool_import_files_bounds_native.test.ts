@@ -378,6 +378,21 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
 	});
 
+	test('names chained by the gap are bounded over the batch (RDA-1727)', async () => {
+		const start = await currentCounterFloor(TABLE, SECTION);
+		const ids = [1, 2].map((step) => start + step * EXPLICIT_ID_MAX_GAP);
+		created.push(...ids);
+		const report = await enumerateFiles(
+			ids.map((id) => `${id}-chain.jpg`),
+			root,
+		);
+		expect(report.errors.filter((line) => line.includes('would raise the record counter'))).toEqual(
+			[expect.stringContaining(`${ids[1]}`)],
+		);
+		expect(await readMatrixRecord(TABLE, SECTION, ids[1] as number)).toBeNull();
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(ids[0] as number);
+	});
+
 	test('control: an id inside the headroom still reaches the ingest', async () => {
 		const id = (await currentCounterFloor(TABLE, SECTION)) + 1;
 		created.push(id);

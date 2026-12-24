@@ -1589,7 +1589,7 @@ async function commitOneLot(
 	// as-is when a lot doesn't override it (the common case). A biddr/sixbid
 	// per-lot override (below) has no picker in the loop, so it auto-resolves
 	// by exact name instead (still a real relation, never free text again).
-	batchCompanySelection: CompanySelection,
+	batchCompany: CompanySelection,
 	auctionCache: Map<string, ResolvedAuction>,
 	catalogueIndex: CatalogueIndex,
 	// The lot's canonical URL (commitLots: canonicalLotUrlKey) when its source can rebuild one
@@ -1647,7 +1647,7 @@ async function commitOneLot(
 				: await peekExistingAuction(
 						context,
 						effectiveAuctionHouse === auctionHouse
-							? batchCompanySelection
+							? batchCompany
 							: { create: true, name: effectiveAuctionHouse },
 						effectiveAuctionNumber,
 					),
@@ -1670,7 +1670,7 @@ async function commitOneLot(
 			// own fallback does, rather than leaving it as free text again.
 			const companySelection =
 				effectiveAuctionHouse === auctionHouse
-					? batchCompanySelection
+					? batchCompany
 					: await resolveCompanySelectionByName(effectiveAuctionHouse, context);
 			const resolved = await resolveAuctionCached(
 				context,

@@ -33,7 +33,11 @@ import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts
 import { isJsonObject } from '../concepts/guards.ts';
 import { AUDIT_TIPOS } from '../concepts/section.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
-import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
+import {
+	assertExplicitIdHeadroom,
+	ExplicitIdRun,
+	type LargeRaiseConfirmation,
+} from '../db/explicit_id_guard.ts';
 import { type MatrixJsonbColumn, readExistingSectionIds } from '../db/matrix.ts';
 import {
 	absorbComponentItemIds,
@@ -147,6 +151,11 @@ export interface CsvExecuteRequest {
 	 * judged against the principal by the door; false/absent = the gap refuses.
 	 */
 	largeRaiseConfirmed?: LargeRaiseConfirmation;
+	/**
+	 * The ids the whole REQUEST skipped (RDA-1727): the tool hands one to every file of
+	 * its batch, so chained keys are bounded across files too. Absent = this file's own.
+	 */
+	explicitIds?: ExplicitIdRun;
 	/** File-level errors accumulated before the plan (unmapped columns, …). */
 	errors: string[];
 	/** Read-time notices (an encoding conversion) — carried through, never merged
@@ -1646,6 +1655,8 @@ export class CsvIssues {
 interface CsvRun {
 	readonly request: CsvExecuteRequest;
 	readonly table: string;
+	/** The ids skipped so far (the request's, or this file's own). */
+	readonly explicitIds: ExplicitIdRun;
 	readonly startedAt: number;
 	readonly created: number[];
 	readonly updated: number[];
@@ -1701,6 +1712,7 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 	const run: CsvRun = {
 		request,
 		table,
+		explicitIds: request.explicitIds ?? new ExplicitIdRun(),
 		startedAt: performance.now(),
 		created: [],
 		updated: [],
@@ -1793,7 +1805,8 @@ function newRowContext(
  * counter headroom, the conflict-tolerant insert — then the row is new only if
  * it really created its record.
  */
-async function createRowRecord(ctx: RowWriteContext, request: CsvExecuteRequest): Promise<void> {
+async function createRowRecord(ctx: RowWriteContext, run: CsvRun): Promise<void> {
+	const { request } = run;
 	// THE WRITE DOOR (req 10): a create at the section level — refused,
 	// the row rolls back and is reported like any row failure.
 	await authorizeSectionTarget(
@@ -1806,6 +1819,7 @@ async function createRowRecord(ctx: RowWriteContext, request: CsvExecuteRequest)
 	await assertExplicitIdHeadroom(ctx.table, ctx.sectionTipo, ctx.sectionId, {
 		door: 'import_csv.create',
 		confirmedLargeRaise: request.largeRaiseConfirmed,
+		run: run.explicitIds,
 	});
 	// conflictTolerant: a concurrent writer may have taken the id since the
 	// existence read; the insert is then a no-op. bulkProcessId: a REAL
@@ -1838,7 +1852,7 @@ async function writeCsvRow(
 		// FIRST, before any other lock or write of the row: every iri label
 		// lock of the row, once, in sorted fold order (no crossed-order deadlock).
 		ctx.labelLocks = await lockLabelTexts(rowLabelledItems(record));
-		if (ctx.isNew) await createRowRecord(ctx, run.request);
+		if (ctx.isNew) await createRowRecord(ctx, run);
 
 		const deferredModified: PlannedColumn[] = [];
 		const secondPass = await writeRowPassOne(

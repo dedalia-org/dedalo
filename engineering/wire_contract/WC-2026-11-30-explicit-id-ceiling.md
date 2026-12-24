@@ -34,9 +34,10 @@
 section (passed by the counter with no record at them) count against the same
 `EXPLICIT_ID_MAX_GAP`. A file whose keys step by the gap is refused at its second key instead of
 raising the counter by the gap per row. A dense file of any length skips nothing and is untouched.
-A door that hands no run is judged per id, as before: on this date the CSV, address and enumerate
-doors still hand none, so for them the bound applies once each passes its run. Gate: leg R of the
-same test (the guard).
+A door that hands no run is judged per id, as before. The import doors each hand one: CSV one per
+request (every file of the batch), the call-number addresses one per run, enumerated filenames one
+per batch. Gates: leg R of the same test (the guard); `import_explicit_id_headroom_native` and
+`tool_import_files_bounds_native` (the doors).
 
 ## Addendum 2026-12-20 — the refusal is `request.invalid` (public); the counter and the gap move to the log
 

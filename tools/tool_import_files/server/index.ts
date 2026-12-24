@@ -48,7 +48,7 @@ import type { DdDate } from '../../../src/core/concepts/dd_date_time.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { INT4_MAX } from '../../../src/core/concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT } from '../../../src/core/concepts/sqo.ts';
-import { assertExplicitIdHeadroom } from '../../../src/core/db/explicit_id_guard.ts';
+import { assertExplicitIdHeadroom, ExplicitIdRun } from '../../../src/core/db/explicit_id_guard.ts';
 import {
 	isMatrixTable,
 	type MatrixJsonbColumn,
@@ -1581,12 +1581,24 @@ function createImportOpsBase(
 	};
 }
 
+/** What one request says of the ids its file names choose: the confirmation, and ONE run's gap (RDA-1727). */
+function explicitIdRulesOf(ctx: ToolActionContext) {
+	return {
+		confirmedLargeRaise: largeRaiseConfirmed(
+			ctx.principal,
+			ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+		),
+		run: new ExplicitIdRun(),
+	};
+}
+
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { cfg, spec } = await prepareImportRunConfig(ctx);
 	const { sectionTipo, nameMode, memberMemo } = cfg;
 	const door = 'tool_import_files.import_files';
 	const state = createImportRunState(cfg.filesData.length);
 	const guards = createImportAccessGuards(ctx.principal, state, memberMemo, door);
+	const explicitIdRules = explicitIdRulesOf(ctx);
 	let firstWriteRun: FirstWriteRun | null = null;
 	const runId = async (): Promise<number | null> =>
 		firstWriteRun === null ? null : await firstWriteRun.ensure();
@@ -1619,16 +1631,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		...createImportOpsBase(cfg, ctx, guards, runId, () => firstWriteRun?.current() ?? null),
 		ingest,
 		reportFileFailure,
-		assertHeadroom: async (sTipo, explicitId) => {
+		assertHeadroom: async (sTipo, explicitId, creates) => {
 			const table = await getMatrixTableFromTipo(sTipo);
 			if (table === null) return;
-			const confirmedLargeRaise = largeRaiseConfirmed(
-				ctx.principal,
-				ctx.options[CONFIRM_LARGE_RAISE_OPTION],
-			);
 			await assertExplicitIdHeadroom(table, sTipo, explicitId, {
 				door: 'tool_import_files.import_files',
-				confirmedLargeRaise,
+				confirmedLargeRaise: explicitIdRules.confirmedLargeRaise,
+				...(creates ? { run: explicitIdRules.run } : {}),
 			});
 		},
 		createHost: (_sTipo, id, opts, kind) =>

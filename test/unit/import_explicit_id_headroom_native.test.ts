@@ -17,7 +17,8 @@
  *
  * Doors: CSV (`import_csv_execute.ts`, through tool_import_dedalo_csv's real
  * handler) and the mapped executor's addressed create (`import_execute.ts`
- * `createAtAddress`, the Zotero call-number door). The enumerate door is
+ * `createAtAddress`, the Zotero call-number door). RDA-1727: each door hands one
+ * ExplicitIdRun per run, so keys chained by the gap are bounded too. The enumerate door is
  * `tool_import_files_bounds_native`. Records in test3, swept after.
  */
 
@@ -50,6 +51,7 @@ const TABLE = 'matrix_test';
 const TEXT = 'test52';
 /** This gate's own CSV import dir under the (marked) suite media root. */
 const USER = 987681;
+const FILES = ['headroom_gate.csv', 'headroom_gate_2.csv'] as const;
 const ADDRESS_DOOR = 'tool_import_zotero.import_files';
 
 const SLOW = 120_000;
@@ -67,9 +69,20 @@ async function importCsv(
 	as: { principal: Principal; userId: number } = { principal: root, userId: USER },
 	extra: Record<string, unknown> = {},
 ): Promise<ImportFileReport> {
-	const file = 'headroom_gate.csv';
+	return (await importCsvBatch([csv], as, extra))[0] as ImportFileReport;
+}
+
+/** One request naming one staged file per csv text. */
+async function importCsvBatch(
+	csvs: readonly string[],
+	as: { principal: Principal; userId: number },
+	extra: Record<string, unknown> = {},
+): Promise<ImportFileReport[]> {
 	mkdirSync(dirOf(as.userId), { recursive: true });
-	writeFileSync(resolve(dirOf(as.userId), file), csv);
+	const names = csvs.map((_, index) => FILES[index] as string);
+	for (const [index, csv] of csvs.entries()) {
+		writeFileSync(resolve(dirOf(as.userId), names[index] as string), csv);
+	}
 	const loaded = await getLoadedTool('tool_import_dedalo_csv');
 	const res = await mustGet(loaded?.module.apiActions.import_files, 'import_files').handler({
 		principal: as.principal,
@@ -77,22 +90,22 @@ async function importCsv(
 		background: false,
 		options: {
 			...extra,
-			files: [
-				{
-					file,
-					section_tipo: SECTION,
-					bulk_process_label: file,
-					ar_columns_map: [
-						{ tipo: 'section_id', model: 'section_id' },
-						{ tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT },
-					],
-				},
-			],
+			files: names.map((file) => ({
+				file,
+				section_tipo: SECTION,
+				bulk_process_label: file,
+				ar_columns_map: [
+					{ tipo: 'section_id', model: 'section_id' },
+					{ tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT },
+				],
+			})),
 		},
 	});
-	const report = (res.data as { files: ImportFileReport[] }).files[0] as ImportFileReport;
-	if (report.bulk_process_id !== null) bulkProcessIds.push(report.bulk_process_id);
-	return report;
+	const reports = (res.data as { files: ImportFileReport[] }).files;
+	for (const report of reports) {
+		if (report.bulk_process_id !== null) bulkProcessIds.push(report.bulk_process_id);
+	}
+	return reports;
 }
 
 async function importAddressed(
@@ -127,7 +140,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });
-	rmSync(resolve(dirOf(CRAWL_EDITOR_USER_ID), 'headroom_gate.csv'), { force: true });
+	for (const file of FILES) rmSync(resolve(dirOf(CRAWL_EDITOR_USER_ID), file), { force: true });
 	await removeCrawlPersonaFixture();
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
 	await sweepBulkRuns(bulkProcessIds);
@@ -238,6 +251,65 @@ describe('RCX-079: a mapped import address (the Zotero call-number door)', () =>
 		created.push(id);
 		const report = await importAddressed(id);
 		expect(report.createdIds).toEqual([id]);
+	});
+});
+
+describe('RDA-1727: the gap bounds the whole run, not each row', () => {
+	const asEditor = () => ({ principal: editor, userId: CRAWL_EDITOR_USER_ID });
+	/** `count` keys, each EXPLICIT_ID_MAX_GAP above the one before, registered for the sweep. */
+	async function chainedKeys(count: number): Promise<number[]> {
+		const start = await currentCounterFloor(TABLE, SECTION);
+		const ids = Array.from({ length: count }, (_, k) => start + (k + 1) * EXPLICIT_ID_MAX_GAP);
+		created.push(...ids);
+		return ids;
+	}
+	const csvOf = (ids: readonly number[]) =>
+		`section_id;${TEXT}\n${ids.map((id) => `${id};x\n`).join('')}`;
+
+	test('CSV, as an editor: the second chained key is refused, the counter stays at the first', async () => {
+		const ids = await chainedKeys(3);
+		const report = await importCsv(csvOf(ids), asEditor());
+		expect(report.created).toEqual(ids.slice(0, 1));
+		expect(report.failed.map((row) => row.section_id)).toEqual(ids.slice(1));
+		for (const row of report.failed) expectHeadroomRefusal(row);
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(ids[0] as number);
+	});
+
+	test('CSV: two files of one request share the bound', async () => {
+		const ids = await chainedKeys(2);
+		const reports = await importCsvBatch(
+			ids.map((id) => csvOf([id])),
+			asEditor(),
+		);
+		expect(reports.map((report) => report.created)).toEqual([ids.slice(0, 1), []]);
+		expectHeadroomRefusal(reports[1]?.failed[0]);
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(ids[0] as number);
+	});
+
+	test('addresses of one mapped run: the second chained one is refused', async () => {
+		const ids = await chainedKeys(2);
+		const records = ids.map(
+			(sectionId): MappedRecord => ({
+				sectionId: null,
+				address: { sectionId },
+				fields: [{ component_tipo: TEXT, values: ['chained'] }],
+			}),
+		);
+		const report = await importMappedRecords(records, SECTION, editor, {
+			bulkLabel: 'RDA-1727 chained addresses',
+			addressDoor: ADDRESS_DOOR,
+		});
+		if (report.bulkProcessId !== null) bulkProcessIds.push(report.bulkProcessId);
+		expect(report.createdIds).toEqual(ids.slice(0, 1));
+		expectHeadroomRefusal(report.failed[0]);
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(ids[0] as number);
+	});
+
+	test('control: a global admin confirming creates every chained key', async () => {
+		const ids = await chainedKeys(2);
+		const report = await importCsv(csvOf(ids), undefined, { confirm_large_raise: true });
+		expect(report.failed).toHaveLength(0);
+		expect(report.created).toEqual(ids);
 	});
 });
 
