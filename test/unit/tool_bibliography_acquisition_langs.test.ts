@@ -1,16 +1,17 @@
 /**
- * tool_bibliography_acquisition — abstract language planning (pure, no DB, no network).
+ * tool_bibliography_acquisition — abstract language planning (no network, no DB read).
  *
  * An OAI `xml:lang` the install does not declare used to reach saveComponentData, which refuses
  * it and rolled the whole publication back; codes outside a private 7-entry table fell back to
  * the request data lang and overwrote each other (last wins). planAbstractLangs maps through the
- * install's own {code, alpha2} list (getAlpha2FromCode ∘ installedDataLangs), skips and REPORTS
+ * install's own {code, alpha2} list (data_lang_tags.ts), skips and REPORTS
  * what it cannot write, and keeps the first variant per slot.
  *
  * Also: isOaiPmhDocument — a well-formed OAI-PMH body is never treated as a bot wall.
  */
 
 import { describe, expect, test } from 'bun:test';
+import { dataLangTags } from '../../src/core/tools/data_lang_tags.ts';
 import { looksBlocked } from '../../tools/tool_bibliography_acquisition/server/lib/acquisition/block-signals.ts';
 import {
 	type AbstractLangs,
@@ -27,6 +28,20 @@ const LANGS: AbstractLangs = {
 	],
 	current: 'lg-spa',
 };
+
+describe('dataLangTags (RDA-921)', () => {
+	const data = dataLangTags(['lg-spa', 'lg-ast', 'lg-nolan']);
+	test('a language with no two-letter code keeps its three-letter one; lg-nolan is none', () => {
+		expect(data).toEqual([
+			{ code: 'lg-spa', alpha2: 'es' },
+			{ code: 'lg-ast', alpha2: 'ast' },
+		]);
+	});
+	test('its abstract is written, not reported as not installed', () => {
+		const plan = planAbstractLangs([{ lang: 'ast', text: 'Resume' }], { data, current: 'lg-spa' });
+		expect(plan).toEqual({ writes: [{ lang: 'lg-ast', text: 'Resume' }], skipped: [] });
+	});
+});
 
 describe('resolveAbstractLang', () => {
 	test('ISO 639-1 maps through the install list', () => {

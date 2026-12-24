@@ -13,6 +13,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { installedDataLangs } from '../../src/core/section/record/save_component.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -2199,9 +2200,12 @@ describe('rdf_import_plan — production reader on the suite database', () => {
 		});
 	});
 
-	test('the production languages: installed data langs with an ISO code, the current data lang', async () => {
+	test('the production languages: every installed data lang with its tag, the current data lang', async () => {
 		const langs = await engineRdfPlanLangs();
 		expect(langs.data.length).toBeGreaterThan(0);
+		expect(langs.data.map((lang) => lang.code)).toEqual(
+			installedDataLangs().filter((code) => code !== 'lg-nolan'),
+		);
 		for (const lang of langs.data) {
 			expect(lang.code).toMatch(/^lg-/);
 			expect(lang.alpha2).toMatch(/^[a-z]{2,3}$/);

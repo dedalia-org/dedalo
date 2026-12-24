@@ -75,6 +75,7 @@ import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError } from '../../../src/core/errors/index.ts';
 import { nameOrLabelOf } from '../../../src/core/ontology/labels.ts';
 import { PHP_NUMERIC } from '../../../src/core/section/record/value_shape.ts';
+import { dataLangTags } from '../../../src/core/tools/data_lang_tags.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
 import {
 	isBlankNode,
@@ -281,7 +282,7 @@ export interface RdfSkipOp extends RdfOpBase {
 
 export type RdfImportOp = RdfFindOrCreateOp | RdfSetOp | RdfLinkOp | RdfIntermediateOp | RdfSkipOp;
 
-/** The data languages: each with its ISO 639-1 code; `current` is the one an untagged text is written in. */
+/** The data languages: each with its tag (ISO 639-1, else its three-letter code); `current` is the one an untagged text is written in. */
 export interface RdfPlanLangs {
 	readonly data: readonly { readonly code: string; readonly alpha2: string }[];
 	readonly current: string;
@@ -556,17 +557,12 @@ async function rendersHtml(model: string): Promise<boolean> {
 }
 
 /**
- * The production languages: the installed data languages that have an ISO 639-1
- * code, and the one untagged texts go to — `untagged`, else the request's.
+ * The production languages: every installed data language with the tag its texts
+ * carry, and the one untagged texts go to — `untagged`, else the request's.
  */
 export async function engineRdfPlanLangs(untagged: string | null = null): Promise<RdfPlanLangs> {
-	const { installedDataLangs } = await import('../../../src/core/section/record/save_component.ts');
-	const { getAlpha2FromCode } = await import('../../../src/core/resolve/lang_names.ts');
 	const { currentDataLang } = await import('../../../src/core/resolve/request_lang.ts');
-	const data = installedDataLangs()
-		.map((code) => ({ code, alpha2: getAlpha2FromCode(code) }))
-		.filter((lang): lang is { code: string; alpha2: string } => lang.alpha2 !== null);
-	return { data, current: untagged ?? currentDataLang() };
+	return { data: dataLangTags(), current: untagged ?? currentDataLang() };
 }
 
 // ---------------------------------------------------------------------------

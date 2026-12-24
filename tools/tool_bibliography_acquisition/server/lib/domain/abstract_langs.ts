@@ -1,9 +1,8 @@
 /**
  * Abstract language planning — which data-lang slot each `xml:lang` abstract variant lands in.
  *
- * PURE (no engine import): the caller passes the install's data languages, each paired with its
- * ISO 639-1 code through the engine's own map (lang_names.ts getAlpha2FromCode, filtered by
- * save_component.ts installedDataLangs()) — the same `{data, current}` shape tool_import_rdf's
+ * PURE (no engine import): the caller passes the install's data languages, each paired with the
+ * tag its texts carry (core/tools/data_lang_tags.ts) — the same `{data, current}` shape tool_import_rdf's
  * engineRdfPlanLangs builds. No private code table: a language the install does not declare is
  * never written (save_component would refuse it and roll the whole publication back), it is
  * SKIPPED and REPORTED, never silent.
@@ -21,7 +20,7 @@
  */
 
 export interface AbstractLangs {
-	/** The installed data languages that have an ISO 639-1 code. */
+	/** The installed data languages, each with its ISO 639-1 code, else its three-letter one. */
 	readonly data: readonly { readonly code: string; readonly alpha2: string }[];
 	/** The request's data lang (currentDataLang()) — where an untagged variant goes. */
 	readonly current: string;

@@ -23,18 +23,15 @@ import { receiveUpload } from '../../../src/core/media/ingest/upload.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { nameKeysForQuality } from '../../../src/core/media/tools/files_info_persist.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../../src/core/ontology/resolver.ts';
-import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { runSearch } from '../../../src/core/search/search_statement.ts';
 import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
-import {
-	installedDataLangs,
-	saveComponentData,
-} from '../../../src/core/section/record/save_component.ts';
+import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { readStoredComponentItems } from '../../../src/core/section_record/component_items.ts';
 import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
+import { dataLangTags } from '../../../src/core/tools/data_lang_tags.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
@@ -276,16 +273,13 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	);
 }
 
-/** The install's data languages for abstract planning: every installed data lang that has an ISO
- * 639-1 code through the engine's own map, plus the request data lang - the same `{data, current}`
+/** The install's data languages for abstract planning: every installed data lang with the tag its
+ * texts carry (data_lang_tags.ts), plus the request data lang - the same `{data, current}`
  * tool_import_rdf's engineRdfPlanLangs builds (rdf_import_plan.ts). Never a private code table: a
  * write in a language the install does not declare is refused by save_component.ts, which would
  * roll the whole publication's transaction back. */
 function abstractLangs(): AbstractLangs {
-	const data = installedDataLangs()
-		.map((code) => ({ code, alpha2: getAlpha2FromCode(code) }))
-		.filter((lang): lang is { code: string; alpha2: string } => lang.alpha2 !== null);
-	return { data, current: currentDataLang() };
+	return { data: dataLangTags(), current: currentDataLang() };
 }
 
 /** The parsed `abstractVariants` from one previewed publication (plain JSON off the wire, so every
