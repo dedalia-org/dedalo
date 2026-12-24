@@ -10,9 +10,14 @@
  * before it sends anything (src/core/site_builder/pairing.ts), and the site-builder tool
  * appears for the users who have been granted it.
  *
- *   bun run scripts/site_builder_pair.ts /etc/dedalo_sites/instances/<name>/engine.env.fragment
- *   bun run scripts/site_builder_pair.ts <fragment> --token-file /etc/…/secrets/SERVICE_TOKEN
- *   bun run scripts/site_builder_pair.ts <fragment> --dry-run
+ * Run it AS THE ENGINE USER, never as root: the engine's service account can rewrite this
+ * checkout (node_modules included), and root would run what it wrote. Root only reads the
+ * credential, and pipes it in (`<bun>` = the pinned Bun in full: sudo resets PATH):
+ *
+ *   sudo cat /etc/…/secrets/SERVICE_TOKEN | sudo -u <engine user> <bun> run --cwd <checkout> \
+ *        scripts/site_builder_pair.ts /etc/dedalo_sites/instances/<name>/engine.env.fragment --token-stdin
+ *   … <fragment> --token-file <a copy the engine user can read>
+ *   … <fragment> --token-stdin --dry-run
  *
  * WHY A SCRIPT AND NOT A `cat >>`. The fragment's own header suggests exactly that, and it
  * is right about the shape — but three of this repo's standing laws have to hold at the
@@ -35,9 +40,9 @@
  *      why: a generated, group-readable file must not be a second home for a credential).
  *      Its header then asks the operator to "replace the placeholder", which on an
  *      append-only file is not a thing one can do. This script closes that gap: it REFUSES
- *      to append a placeholder, and takes the real value from the root-owned credential
- *      file with `--token-file` — reading it, never echoing it. Nothing this script prints,
- *      on any path, contains a secret's value.
+ *      to append a placeholder, and takes the real value from stdin (`--token-stdin`) or a
+ *      file it can read (`--token-file`) — never echoing it. Nothing this script prints, on
+ *      any path, contains a secret's value.
  *
  * WHAT IT NEVER DOES. It does not edit an existing line, it does not reorder the file, it
  * does not touch anything but `../private/.env`, and it does not talk to the daemon. The
@@ -45,10 +50,11 @@
  * writes the address down.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { CONFIG_CATALOG } from '../src/config/catalog/index.ts';
 import { parseEnvFile, privateDir } from '../src/config/env.ts';
+import { shellWord } from '../src/core/publication_host/drafts.ts';
 
 /**
  * THE KEYS THIS SCRIPT IS ALLOWED TO WRITE. It pairs a site builder; it is not a general
@@ -82,6 +88,78 @@ function shown(key: string, value: string): string {
 	return isSecret(key) ? `<${value.length} characters, not shown>` : value;
 }
 
+/** sudo's name for the account that owns the private directory: `'#<uid>'`, or a placeholder. */
+function engineUser(): string {
+	const uid = statSync(privateDir, { throwIfNoEntry: false })?.uid ?? 0;
+	return uid === 0 ? '<engine user>' : `'#${uid}'`;
+}
+
+/** The credential file the fragment's own note names (`sudo cat <path>`). */
+function credentialPath(fragment: string): string {
+	const path = /^#\s*sudo cat (\/\S+)$/m.exec(fragment)?.[1];
+	return path === undefined ? '<the SERVICE_TOKEN file>' : shellWord(path);
+}
+
+/** The one command that pairs, filled in: root reads the credential, the engine user runs this. */
+function pairCommand(fragmentPath: string, fragment: string): string {
+	return (
+		`    sudo cat ${credentialPath(fragment)} \\\n` +
+		`      | sudo -u ${engineUser()} ${shellWord(process.execPath)} run --cwd ${shellWord(dirname(import.meta.dir))} \\\n` +
+		`        scripts/site_builder_pair.ts ${shellWord(resolve(fragmentPath))} --token-stdin`
+	);
+}
+
+/** The service account can rewrite this checkout: root must never run code out of it. */
+function refuseRoot(fragmentPath: string, fragment: string): void {
+	if (process.geteuid?.() !== 0) return;
+	fail(
+		'run this as the engine user, not as root: the service account can rewrite this checkout, ' +
+			'and root would run what it wrote. Root only reads the credential:\n' +
+			`${pairCommand(fragmentPath, fragment)}\n  Nothing was written.`,
+	);
+}
+
+/** The token from stdin (null) or a file; unreadable or empty = a refusal. Never echoed. */
+function readToken(file: string | null, retry: string): string {
+	const name = file === null ? 'stdin' : `the credential file '${file}'`;
+	if (file === null && process.stdin.isTTY) {
+		fail(`--token-stdin reads the token from a pipe:\n${retry}\n  Nothing was written.`);
+	}
+	let secret = '';
+	try {
+		secret = readFileSync(file ?? 0, 'utf8').trim();
+	} catch (error) {
+		fail(
+			`${name} could not be read (${(error as Error).message}).\n` +
+				"  The daemon's own credential is 0600 root:root by design. Root reads it and pipes it in:\n" +
+				`${retry}\n  Nothing was written.`,
+		);
+	}
+	if (secret.length === 0) fail(`${name} is empty. Nothing was written.`);
+	if (/\s/.test(secret))
+		fail(`${name} holds more than one word: not a token. Nothing was written.`);
+	return secret;
+}
+
+/** A value for the placeholder, or the refusal that names the command. */
+function tokenValue(key: string, token: TokenSource, retry: string): string {
+	if (token.stdin) return readToken(null, retry);
+	if (token.file !== undefined) return readToken(token.file, retry);
+	return fail(
+		`'${key}' in the fragment is the placeholder, not a token.\n` +
+			'  The fragment never carries the secret itself (the daemon keeps it in a ' +
+			'root-owned 0600 file, so it exists in exactly one place). Pipe it in:\n' +
+			`${retry}\n` +
+			'  Appending the placeholder would produce an install that fails ' +
+			'authentication with a value that looks configured. Nothing was written.',
+	);
+}
+
+interface TokenSource {
+	stdin: boolean;
+	file: string | undefined;
+}
+
 function main(): void {
 	const args = process.argv.slice(2);
 	const flags = new Set(args.filter((a) => a.startsWith('--')));
@@ -96,14 +174,15 @@ function main(): void {
 		fail(
 			'no fragment given.\n' +
 				'  Usage: bun run scripts/site_builder_pair.ts <engine.env.fragment> ' +
-				'[--token-file <path>] [--dry-run]\n' +
+				'[--token-stdin | --token-file <path>] [--dry-run]\n' +
 				'  The fragment is rendered by the site-builder provisioner at ' +
 				'<config dir>/engine.env.fragment.',
 		);
 	}
 	if (tokenFileFlag !== -1 && (tokenFile === undefined || tokenFile.startsWith('--'))) {
-		fail("--token-file needs a path (the daemon's root-owned SERVICE_TOKEN file).");
+		fail('--token-file needs a path (a copy of the SERVICE_TOKEN the engine user can read).');
 	}
+	const token: TokenSource = { stdin: flags.has('--token-stdin'), file: tokenFile };
 
 	let fragment: string;
 	try {
@@ -115,6 +194,8 @@ function main(): void {
 				'user, or a path from another instance.',
 		);
 	}
+
+	refuseRoot(fragmentPath, fragment);
 
 	// The SAME parser the engine reads its .env with (src/config/env.ts). A second grammar
 	// here is how a line that this script considered written would arrive at the engine as
@@ -149,32 +230,7 @@ function main(): void {
 	const values = new Map<string, string>(Object.entries(declared));
 	for (const [key, value] of values) {
 		if (value !== TOKEN_PLACEHOLDER) continue;
-		if (tokenFile === undefined) {
-			fail(
-				`'${key}' in the fragment is the placeholder, not a token.\n` +
-					'  The fragment never carries the secret itself (the daemon keeps it in a ' +
-					'root-owned 0600 file, so it exists in exactly one place). Re-run with the ' +
-					'credential file:\n' +
-					`    sudo bun run scripts/site_builder_pair.ts ${fragmentPath} \\\n` +
-					'         --token-file <the file the fragment names above the placeholder>\n' +
-					'  Appending the placeholder would produce an install that fails ' +
-					'authentication with a value that looks configured. Nothing was written.',
-			);
-		}
-		let secret: string;
-		try {
-			secret = readFileSync(tokenFile, 'utf8').trim();
-		} catch (error) {
-			fail(
-				`the credential file '${tokenFile}' could not be read ` +
-					`(${(error as Error).message}). It is 0600 root:root by design — run this as ` +
-					'root. Nothing was written.',
-			);
-		}
-		if (secret.length === 0) {
-			fail(`the credential file '${tokenFile}' is empty. Nothing was written.`);
-		}
-		values.set(key, secret);
+		values.set(key, tokenValue(key, token, pairCommand(fragmentPath, fragment)));
 	}
 
 	// ── Law 2: idempotent, and a contradiction is a refusal ──────────────────────────────

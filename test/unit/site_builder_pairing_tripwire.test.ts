@@ -43,7 +43,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // The DAEMON's own copy of the recipe, imported straight out of the other package. It
 // imports nothing, which is exactly what makes this comparison possible.
@@ -504,6 +505,79 @@ describe('the pairing fragment has ONE spelling on both sides', () => {
 		// It appends; it never rewrites a line. `writeFileSync` appears once, over
 		// `existingText + block`.
 		expect(script).toContain('`${existingText}${separator}${block}`');
+	});
+
+	describe('the pairing runs as the engine user, root only reads the credential (RDA-871)', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_sb_pair_'));
+		afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+		const credential = '/etc/dedalo_sites/instances/zzpair/secrets/SERVICE_TOKEN';
+		const fragment = join(scratch, 'engine.env.fragment');
+		const env = join(scratch, 'private', '.env');
+		mkdirSync(join(scratch, 'private'));
+		writeFileSync(
+			fragment,
+			[
+				`#   sudo cat ${credential}`,
+				'DEDALO_SITE_BUILDER_INSTANCE="zzpair"',
+				'DEDALO_SITE_BUILDER_SOCKET="/run/dedalo-sites/zzpair/daemon.sock"',
+				'DEDALO_SITE_BUILDER_TOKEN="PASTE_THE_SERVICE_TOKEN_VALUE_HERE"',
+				'',
+			].join('\n'),
+		);
+
+		/** The real script over the scratch private directory; `asRoot` fakes the uid it reads. */
+		const pair = (args: string[], stdin = '', asRoot = false) => {
+			writeFileSync(env, 'DEDALO_KEEP="1"\n');
+			const root = join(scratch, 'root.ts');
+			writeFileSync(root, 'process.geteuid = () => 0;\n');
+			const proc = Bun.spawnSync(
+				[
+					process.execPath,
+					...(asRoot ? ['--preload', root] : []),
+					'scripts/site_builder_pair.ts',
+					...args,
+				],
+				{
+					cwd: REPO_ROOT,
+					env: { PATH: process.env.PATH ?? '', DEDALO_PRIVATE_DIR: join(scratch, 'private') },
+					stdin: Buffer.from(stdin),
+				},
+			);
+			return {
+				code: proc.exitCode,
+				out: `${proc.stdout}${proc.stderr}`,
+				env: readFileSync(env, 'utf8'),
+			};
+		};
+
+		/** The one command the refusals print, its continuation lines joined. */
+		const command =
+			/sudo cat (\S+) \| sudo -u (?:'#\d+'|<engine user>) \/\S+ run --cwd (\S+) scripts\/site_builder_pair\.ts (\S+) --token-stdin/;
+
+		test('a token on stdin pairs, is never printed, and the old lines stay', () => {
+			const run = pair([fragment, '--token-stdin'], 'zz-secret-value\n');
+			expect(run.code, run.out).toBe(0);
+			expect(run.env.startsWith('DEDALO_KEEP="1"\n')).toBe(true);
+			expect(run.env).toContain('DEDALO_SITE_BUILDER_TOKEN="zz-secret-value"');
+			expect(run.out).not.toContain('zz-secret-value');
+		});
+
+		test('every refusal over the credential names the piped command, and nothing is written', () => {
+			const cases: [string[], boolean][] = [
+				[[fragment], false],
+				[[fragment, '--token-file', join(scratch, 'absent')], false],
+				[[fragment, '--token-stdin'], true],
+			];
+			for (const [args, asRoot] of cases) {
+				const run = pair(args, 'zz-secret-value\n', asRoot);
+				expect(run.code, run.out).toBe(1);
+				const printed = command.exec(run.out.replace(/\\\n\s*/g, ''));
+				expect(printed?.slice(1), run.out).toEqual([credential, REPO_ROOT, fragment]);
+				expect(run.out).not.toMatch(/sudo (?!cat |-u )/);
+				expect(run.env).toBe('DEDALO_KEEP="1"\n');
+			}
+			expect(pair([fragment, '--token-stdin'], '  \n').out).toContain('stdin is empty');
+		});
 	});
 });
 

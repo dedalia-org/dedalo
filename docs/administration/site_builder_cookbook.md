@@ -65,12 +65,13 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance
 `apply` mints the shared bearer into `secrets/SERVICE_TOKEN` itself. You never type it, and
 re-running the provisioner never rewrites it.
 
-**3. Pair the engine** from the rendered fragment, on the engine's host:
+**3. Pair the engine** from the rendered fragment, on the engine's host. The script runs as the
+engine's service user, never as root; root only reads the credential:
 
 ```bash
-bun run scripts/site_builder_pair.ts \
-  /etc/dedalo_sites/instances/museum-d/engine.env.fragment \
-  --token-file /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN
+sudo cat /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN \
+  | sudo -u dedalo-museum-d /srv/dedalo/museum-d/.bun/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
+    scripts/site_builder_pair.ts /etc/dedalo_sites/instances/museum-d/engine.env.fragment --token-stdin
 ```
 
 That appends `DEDALO_SITE_BUILDER_INSTANCE`, `DEDALO_SITE_BUILDER_SOCKET` and
