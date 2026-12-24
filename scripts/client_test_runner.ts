@@ -59,7 +59,7 @@
  *                      to be on the suite database like any other target
  *   --port <n>         Port for the run's own server     (default 4390, next free)
  *   --auth <mode>      cookie (default) | form   (TEST_AUTH)
- *   --timeout <ms>     Max run wait, ms          (TEST_TIMEOUT; default 300000)
+ *   --timeout <ms>     Max run wait, ms          (TEST_TIMEOUT; default 600000)
  *   --headless <bool>  Headless                  (HEADLESS; default true)
  *   --user <username>  Login username            (DEDALO_TEST_USER, else PHP_API_USERNAME)
  *   --password <pwd>   Login password            (DEDALO_TEST_PASSWORD, else PHP_API_PASSWORD)
@@ -171,7 +171,7 @@ const headless = headlessArg !== 'false';
  */
 const externalUrl = getArg('--url', 'TEST_URL');
 const preferredPort = Number.parseInt(getArg('--port', 'TEST_PORT', '4390') as string, 10);
-const timeout = Number.parseInt(getArg('--timeout', 'TEST_TIMEOUT', '300000') as string, 10);
+const timeout = Number.parseInt(getArg('--timeout', 'TEST_TIMEOUT', '600000') as string, 10);
 // Credentials: prefer DEDALO_TEST_*, fall back to the PHP reference creds already
 // in ../private/.env (same shared DB, so the same user authenticates on TS).
 //

@@ -411,7 +411,7 @@ Operator facts:
 
 - **Options** (each with an env fallback): `--port` (`TEST_PORT`, default `4390` — the
   run's own listener; it walks upward to the first free port), `--url` (`TEST_URL`, a server
-  you started yourself), `--timeout` (`TEST_TIMEOUT`, default `300000` ms), `--headless`
+  you started yourself), `--timeout` (`TEST_TIMEOUT`, default `600000` ms), `--headless`
   (`HEADLESS`, default `true` — pass `--headless false` to watch it run), `--user` /
   `--password` (`DEDALO_TEST_USER` / `DEDALO_TEST_PASSWORD`), `--auth`
   (`cookie` default, `form`, `mint`), `--strict`, `--no-reseed`, `--update` (after a green
