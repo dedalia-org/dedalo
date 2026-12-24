@@ -7,8 +7,7 @@
 // import needed modules
 	import {dd_console} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
+	import {client_skipped, response_data} from '../../../core/common/js/api_error.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {create_job_follower_group} from '../../../core/common/js/job_follow.js'
 	import {get_record_jobs} from '../../../core/common/js/job_progress.js'
@@ -146,7 +145,8 @@ export const tool_media_versions = function () {
 	*   server.  Currently the only flag is:
 	*   • delete_normalized_files {boolean} — when true, the server deletes all
 	*     derived/normalised files before regenerating them (destructive full rebuild).
-	*   The checkbox in the sync UI toggles this flag directly.
+	*   The checkbox in the sync UI shows and sets this flag; a regeneration that
+	*   ran clears it.
 	*/
 	this.regenerate_options		= {
 		delete_normalized_files : false
@@ -444,8 +444,7 @@ tool_media_versions.prototype.get_files_info = async function() {
 		return new Promise(function(resolve){
 
 			data_manager.request({
-				body		: rqo,
-				use_worker	: true
+				body : rqo
 			})
 			.then(function(response){
 				if(SHOW_DEVELOPER===true) {
@@ -482,13 +481,54 @@ tool_media_versions.prototype.get_files_info = async function() {
 
 
 /**
+* REQUEST_ACTION
+* Send one mutating action of this tool on the main element's record.
+*
+* ONE wait for all of them. Any of them can rebuild every derived tier inside the
+* request — a delete of the retouched master does — so a short wait would report as
+* failed a delete that happened. One try: a repeated action is a second action.
+*
+* @param {Object} self - the tool_media_versions instance
+* @param {string} action - the server action's name
+* @param {Object} options - the action's own options
+* @returns {Promise<Object>} the whole API envelope: the render layer reads its
+*   account (`summary`, `errors`, `retired`), its `job_id` and its error
+*/
+const request_action = async function(self, action, options) {
+
+	const response = await data_manager.request({
+		body : {
+			dd_api	: 'dd_tools_api',
+			action	: 'tool_request',
+			source	: create_source(self, action),
+			options	: {
+				tipo			: self.main_element.tipo,
+				section_tipo	: self.main_element.section_tipo,
+				section_id		: self.main_element.section_id,
+				...options
+			}
+		},
+		retries : 1, // one try only
+		timeout : 3600 * 1000 // 3600 secs waiting response
+	})
+	if(SHOW_DEVELOPER===true) {
+		dd_console(`-> ${action} API response:`,'DEBUG',response);
+	}
+
+
+	return response
+}//end request_action
+
+
+
+/**
 * DELETE_QUALITY
 * Deletes all files belonging to a given quality version of the media record,
 * permanently removing them from disk (the server also updates the component's
 * stored files_info).
 *
 * A browser confirm() dialog is shown before the request is sent.  If the user
-* cancels, the method returns false without making any API call.
+* cancels, the answer is a skipped one (client_skipped) and nothing is sent.
 *
 * Dispatches to: class.tool_media_versions.php::delete_quality()
 *
@@ -496,56 +536,16 @@ tool_media_versions.prototype.get_files_info = async function() {
 * recovered unless rebuilt from the original via build_version().
 *
 * @param {string} quality - Quality key to delete (e.g. 'normal', '404').
-* @returns {Promise<Array>|false} Resolves with the server result array,
-*   or false when the user cancelled the confirm dialog.
+* @returns {Promise<Object>} the whole API envelope, or a skipped one when the user
+*   cancelled the confirm dialog.
 */
 tool_media_versions.prototype.delete_quality = async function(quality) {
 
-	const self = this
+	if ( !confirm( (get_label.sure || 'Sure?') ) ) {
+		return client_skipped('cancelled')
+	}
 
-	// confirm dialog
-		if ( !confirm( (get_label.sure || 'Sure?') ) ) {
-			return false
-		}
-
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		const source = create_source(self, 'delete_quality')
-
-	// rqo
-		const rqo = {
-			dd_api	: 'dd_tools_api',
-			action	: 'tool_request',
-			source	: source,
-			options	: {
-				tipo			: self.main_element.tipo,
-				section_tipo	: self.main_element.section_tipo,
-				section_id		: self.main_element.section_id,
-				quality			: quality
-			}
-		}
-
-	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> delete_quality API response:",'DEBUG',response);
-				}
-
-				// THE WHOLE RESPONSE, not `result` alone. The server attaches to a
-				// SUCCESSFUL delete the account of what else left the tier — the
-				// alternate twins that went with the file, a derived-tier rebuild that
-				// failed — and resolving the boolean threw all of it away, so a click
-				// that removed files the operator never named looked identical to one
-				// that removed exactly what was asked. The render layer reports it
-				// (report_side_effects).
-				resolve(response)
-			})
-		})
+	return await request_action(this, 'delete_quality', {quality : quality})
 }//end delete_quality
 
 
@@ -563,7 +563,7 @@ tool_media_versions.prototype.delete_quality = async function(quality) {
 * render_tool_media_versions.js.
 *
 * A browser confirm() dialog is shown before the request is sent.  If the user
-* cancels, the method returns false without making any API call.
+* cancels, the answer is a skipped one (client_skipped) and nothing is sent.
 *
 * The request uses a 1-hour timeout because transcoding large video files can
 * take a very long time on underpowered servers — even in async mode the server
@@ -575,61 +575,16 @@ tool_media_versions.prototype.delete_quality = async function(quality) {
 * returns result===false with a descriptive msg.
 *
 * @param {string} quality - Target quality key (e.g. 'normal', '404', 'audio').
-* @returns {Promise<Object>|false} Resolves with the whole server response
-*   ({result, msg, job_id, files_info}), or false when the user cancelled the
-*   confirm dialog. The FULL response (not just `result`) because the caller
-*   needs `job_id` to follow the transcode and `msg` to show why it was refused.
+* @returns {Promise<Object>} the whole API envelope, or a skipped one when the user
+*   cancelled the confirm dialog.
 */
 tool_media_versions.prototype.build_version = async function(quality) {
 
-	const self = this
+	if ( !confirm( (get_label.sure || 'Sure?') ) ) {
+		return client_skipped('cancelled')
+	}
 
-	// confirm dialog
-		if ( !confirm( (get_label.sure || 'Sure?') ) ) {
-			return false
-		}
-
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		const source = create_source(self, 'build_version')
-
-	// rqo
-		const rqo = {
-			dd_api	: 'dd_tools_api',
-			action	: 'tool_request',
-			source	: source,
-			options	: {
-				tipo			: self.main_element.tipo,
-				section_tipo	: self.main_element.section_tipo,
-				section_id		: self.main_element.section_id,
-				quality			: quality,
-				async			: true
-			}
-		}
-
-	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
-			.then(async function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> build_version API response:",'DEBUG',response);
-				}
-
-				// failure. ONE error model: the dispatcher owns policy and rendering
-				// (never alert() with server text — it is untrusted and unlocalised)
-				if (request_failed(response)) {
-					console.error('build_version failed:', response.error)
-					await handle_api_error(response.error, {})
-				}
-
-				resolve(response)
-			})
-		})
+	return await request_action(this, 'build_version', {quality : quality, async : true})
 }//end build_version
 
 
@@ -725,7 +680,7 @@ tool_media_versions.prototype.get_record_jobs = function() {
 * register.json specific_actions map restricts this action to that model.
 *
 * A browser confirm() dialog is shown before the request is sent.  If the user
-* cancels, the method returns false without making any API call.
+* cancels, the answer is a skipped one (client_skipped) and nothing is sent.
 *
 * Uses a 1-hour timeout because large video files can take a long time to
 * re-mux even without re-encoding.
@@ -733,57 +688,16 @@ tool_media_versions.prototype.get_record_jobs = function() {
 * Dispatches to: tools/tool_media_versions/server/media_versions.ts conformHeaders
 *
 * @param {string} quality - Quality key whose headers should be re-written.
-* @returns {Promise<Object>|false} Resolves with the whole API envelope
-*   (payload `{summary, errors, files_info}`), or false when the user cancelled
-*   the confirm dialog.
+* @returns {Promise<Object>} the whole API envelope, or a skipped one when the user
+*   cancelled the confirm dialog.
 */
 tool_media_versions.prototype.conform_headers = async function(quality) {
 
-	const self = this
+	if ( !confirm( (get_label.sure || 'Sure?') ) ) {
+		return client_skipped('cancelled')
+	}
 
-	// confirm dialog
-		if ( !confirm( (get_label.sure || 'Sure?') ) ) {
-			return false
-		}
-
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		const source = create_source(self, 'conform_headers')
-
-	// rqo
-		const rqo = {
-			dd_api	: 'dd_tools_api',
-			action	: 'tool_request',
-			source	: source,
-			options	: {
-				tipo			: self.main_element.tipo,
-				section_tipo	: self.main_element.section_tipo,
-				section_id		: self.main_element.section_id,
-				quality			: quality
-			}
-		}
-
-	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> conform_headers API response:",'DEBUG',response);
-				}
-
-				// Envelope v2: the WHOLE envelope is resolved, as sync_files and
-				// delete_version already do. The payload is
-				// `{summary, errors, files_info}` — never the bare `true` the caller
-				// used to compare against, so the caller now asks `action_succeeded`
-				// and puts `summary` in front of the operator.
-				resolve(response)
-			})
-		})
+	return await request_action(this, 'conform_headers', {quality : quality})
 }//end conform_headers
 
 
@@ -801,63 +715,22 @@ tool_media_versions.prototype.conform_headers = async function(quality) {
 * intact before rotating derived versions.
 *
 * A browser confirm() dialog is shown before the request is sent.  If the user
-* cancels, the method returns false without making any API call.
+* cancels, the answer is a skipped one (client_skipped) and nothing is sent.
 *
 * Dispatches to: class.tool_media_versions.php::rotate()
 *
 * @param {string} quality - Quality key of the file to rotate.
 * @param {string|number} degrees - Rotation angle; typically -90 (left) or 90 (right).
-* @returns {Promise<Object>|false} Resolves with the whole API envelope
-*   (payload `{summary, errors, files_info}`), or false when the user cancelled
-*   the confirm dialog.
+* @returns {Promise<Object>} the whole API envelope, or a skipped one when the user
+*   cancelled the confirm dialog.
 */
 tool_media_versions.prototype.rotate = async function(quality, degrees) {
 
-	const self = this
+	if ( !confirm( (get_label.sure || 'Sure?') ) ) {
+		return client_skipped('cancelled')
+	}
 
-	// confirm dialog
-		if ( !confirm( (get_label.sure || 'Sure?') ) ) {
-			return false
-		}
-
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		const source = create_source(self, 'rotate')
-
-	// rqo
-		const rqo = {
-			dd_api	: 'dd_tools_api',
-			action	: 'tool_request',
-			source	: source,
-			options	: {
-				tipo			: self.main_element.tipo,
-				section_tipo	: self.main_element.section_tipo,
-				section_id		: self.main_element.section_id,
-				quality			: quality,
-				degrees			: degrees
-			}
-		}
-
-	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> rotate API response:",'DEBUG',response);
-				}
-
-				// Envelope v2: resolve the WHOLE envelope (see conform_headers). The
-				// payload is `{summary, errors, files_info}`; a rotation that changed
-				// no file is a THROWN `tool.action_failed`, so a successful envelope
-				// really means the file turned.
-				resolve(response)
-			})
-		})
+	return await request_action(this, 'rotate', {quality : quality, degrees : degrees})
 }//end rotate
 
 
@@ -883,46 +756,11 @@ tool_media_versions.prototype.rotate = async function(quality, degrees) {
 *
 * Dispatches to: class.tool_media_versions.php::sync_files()
 *
-* @returns {Promise<Object>} Resolves with the raw API response object
-*   ({result: boolean, msg: string}).
+* @returns {Promise<Object>} the whole API envelope
 */
 tool_media_versions.prototype.sync_files = async function() {
 
-	const self = this
-
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		const source = create_source(self, 'sync_files')
-
-	// rqo
-		const rqo = {
-			dd_api	: 'dd_tools_api',
-			action	: 'tool_request',
-			source	: source,
-			options	: {
-				tipo				: self.main_element.tipo,
-				section_tipo		: self.main_element.section_tipo,
-				section_id			: self.main_element.section_id,
-				regenerate_options	: self.regenerate_options
-			}
-		}
-
-	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> sync_files API response:",'DEBUG',response);
-				}
-
-				resolve(response)
-			})
-		})
+	return await request_action(this, 'sync_files', {regenerate_options : this.regenerate_options})
 }//end sync_files
 
 
@@ -945,55 +783,19 @@ tool_media_versions.prototype.sync_files = async function() {
 * the confirmation is handled in the render layer (render_file_versions) before
 * calling here.
 *
-* Uses a 20-second timeout (file deletion is near-instant compared to
-* transcoding operations).
+* Deleting the retouched master rebuilds the derived tiers inside the request, so it
+* waits like the actions that build (request_action).
 *
 * Dispatches to: class.tool_media_versions.php::delete_version()
 *
 * @param {string} quality - Quality key of the file to delete.
 * @param {string} extension - File extension to disambiguate when multiple
 *   files exist for the same quality (e.g. 'mp4', 'webm').
-* @returns {Promise<Object>} Resolves with the raw API response object
-*   ({result: boolean, msg: string, errors: Array}).
+* @returns {Promise<Object>} the whole API envelope
 */
 tool_media_versions.prototype.delete_version = async function(quality, extension) {
 
-	const self = this
-
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		const source = create_source(self, 'delete_version')
-
-	// rqo
-		const rqo = {
-			dd_api	: 'dd_tools_api',
-			action	: 'tool_request',
-			source	: source,
-			options	: {
-				tipo			: self.main_element.tipo,
-				section_tipo	: self.main_element.section_tipo,
-				section_id		: self.main_element.section_id,
-				quality			: quality,
-				extension		: extension
-			}
-		}
-
-	// call to the API, fetch data and get response
-		return new Promise(function(resolve){
-
-			data_manager.request({
-				body : rqo,
-				retries : 1, // one try only
-				timeout : 20 * 1000 // 20 secs waiting response
-			})
-			.then(function(response){
-				if(SHOW_DEVELOPER===true) {
-					dd_console("-> delete_version API response:",'DEBUG',response);
-				}
-
-				resolve(response)
-			})
-		})
+	return await request_action(this, 'delete_version', {quality : quality, extension : extension})
 }//end delete_version
 
 

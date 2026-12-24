@@ -30,16 +30,21 @@
  *    the stored value, not the scan) because that is the half a refactor would
  *    quietly drop.
  *
- * Static source assertions where the subject is vanilla JS with no DOM harness
- * in this suite — these are exactly the lines a future edit would silently
- * reintroduce.
+ * The first contracts are static source assertions — exactly the lines a future edit
+ * would silently reintroduce. The mutating actions are RUN, at the end of the file.
  */
 
-import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { getFilesInfo } from '../../tools/tool_media_versions/server/media_versions.ts';
+import {
+	FakeNode,
+	fakeElement,
+	type ServedToolClient,
+	serveToolClient,
+} from '../helpers/served_tool_client.ts';
 
 const REPO_ROOT = join(import.meta.dir, '../..');
 const RENDER_JS = join(REPO_ROOT, 'tools/tool_media_versions/js/render_tool_media_versions.js');
@@ -250,50 +255,6 @@ describe('media-versions panel ↔ engine contract', () => {
 	});
 
 	/**
-	 * THE OPERATOR HEARS WHAT THE ENGINE SAYS (2026-08-08).
-	 *
-	 * The server composes careful sentences for side effects the operator did not
-	 * ask for and cannot see — "the accompanying alternate version(s) went with it
-	 * (moved to the deleted folder, recoverable)", "the derived tiers could NOT be
-	 * rebuilt", "not every configured format could be written" — and attaches them
-	 * to a `result:true` response, because the action itself happened. The panel
-	 * read `result` alone: one click could remove files nobody named, or leave a
-	 * tier stale, and the only witness was the server log.
-	 *
-	 * Gated from BOTH ends, because either half alone is dead: the client must read
-	 * the structured fields, and `delete_quality` must hand the whole response over
-	 * instead of resolving the boolean it used to.
-	 */
-	describe('side effects of a SUCCESSFUL action reach the operator', () => {
-		test('the panel reports errors/retired on a SUCCESSFUL action', () => {
-			const source = readFileSync(RENDER_JS, 'utf8');
-			expect(source).toContain('const report_side_effects = function(self, response)');
-			// Envelope v2: the account lives in the PAYLOAD, reached through the ONE
-			// accessor (`response_data`) — the retired compat mirror is gone.
-			expect(source).toContain('const data = response_data(response)');
-			// Triggered by STRUCTURED data, never by matching a sentence's prose —
-			// a reworded sentence must not silently stop being shown.
-			expect(source).toMatch(/const reported\s*=\s*data\.errors/);
-			expect(source).toMatch(/Array\.isArray\(reported\)\s*\?\s*reported\s*:\s*\[\]/);
-			expect(source).toMatch(/Array\.isArray\(data\.retired\)\s*\?\s*data\.retired\s*:\s*\[\]/);
-			// Every mutating path calls it: build, delete_version, delete_quality, sync.
-			expect(
-				(source.match(/report_side_effects\(self, response\)/g) ?? []).length,
-			).toBeGreaterThanOrEqual(4);
-		});
-
-		test('delete_quality resolves the WHOLE response, not just the boolean', () => {
-			const source = readFileSync(TOOL_JS, 'utf8');
-			const body = source.slice(source.indexOf('delete_quality = async function'));
-			const head = body.slice(0, body.indexOf('}//end delete_quality'));
-			// The line that threw the account away: `const result = response.result`
-			// followed by `resolve(result)`.
-			expect(head).not.toMatch(/resolve\(\s*result\s*\)/);
-			expect(head).toMatch(/resolve\(\s*response\s*\)/);
-		});
-	});
-
-	/**
 	 * REGENERATE REALLY REGENERATES (2026-08-08). The control is labelled
 	 * "Regenerate files", its tooltip promises "re-create alternatives and thumb",
 	 * and it ships a "Delete normalized files" checkbox the client sends as
@@ -347,5 +308,247 @@ describe('media-versions panel ↔ engine contract', () => {
 		// accessor — it used to sit on the body's top level, where nothing lives now.
 		expect(source).toContain('const api_data = response_data(response)');
 		expect(source).toContain('api_data?.files_info_db');
+	});
+});
+
+/**
+ * THE PANEL'S MUTATING ACTIONS, RUN. The tool's real modules over a stand-in page: the
+ * panel is painted, its controls are clicked, and what is asserted is what the operator
+ * sees after the repaint and what the server is asked.
+ */
+describe('the mutating actions of the panel, from the click to the settled panel', () => {
+	type Envelope = Record<string, unknown>;
+	interface Sent {
+		body: { source: { action: string }; options: Record<string, unknown> };
+		retries?: number;
+		timeout?: number;
+	}
+	const globals = globalThis as unknown as Record<string, unknown>;
+	const page = { confirms: true, questions: [] as string[] };
+	const PAGE = {
+		get_label: { sure: 'Sure?' },
+		SHOW_DEBUG: false,
+		SHOW_DEVELOPER: false,
+		DEDALO_MEDIA_URL: '/media',
+		DocumentFragment: FakeNode,
+		confirm: (question: string) => {
+			page.questions.push(question);
+			return page.confirms;
+		},
+	};
+	const before = Object.fromEntries(Object.keys(PAGE).map((key) => [key, globals[key]]));
+	let served: ServedToolClient;
+	let requests: Sent[] = [];
+	let answer: Envelope = { ok: true, data: {} };
+
+	/** A banner, in the node it is written to: a repaint that drops the node drops it. */
+	const say = (wrapper: FakeNode, text: string) => {
+		const banner = fakeElement({ class_name: 'component_message', text_content: text });
+		wrapper.appendChild(banner);
+	};
+
+	beforeAll(() => {
+		Object.assign(globals, PAGE);
+		served = serveToolClient(
+			['tool_media_versions'],
+			{
+				ui: {
+					create_dom_element: fakeElement,
+					activate_tooltips() {},
+					show_message: say,
+					tool: { build_content_data: () => new FakeNode() },
+				},
+				data_manager: {
+					request: async (request: Sent) => {
+						requests.push(structuredClone(request)); // as sent, not as later changed
+						return answer;
+					},
+				},
+				create_source: (_self: unknown, action: string) => ({ action }),
+				create_job_follower_group: () => ({ cancel_all() {}, follow() {} }),
+				common: function common() {},
+				tool_common: function tool_common() {},
+				handle_api_error: async (error: { code: string }, at: { wrapper: FakeNode }) =>
+					say(at.wrapper, `ERROR ${error.code}`),
+			},
+			['core/common/js/api_error.js'],
+		);
+	});
+	afterAll(() => {
+		Object.assign(globals, before);
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	const file = (quality: string) => ({
+		quality,
+		extension: 'jpg',
+		file_exist: true,
+		file_name: `${quality}.jpg`,
+		file_path: `/${quality}.jpg`,
+		file_url: `/${quality}.jpg`,
+		file_size: 1,
+	});
+
+	/** The painted panel. `refresh` swaps content_data, as common.refresh does. */
+	const paint = async () => {
+		const { tool_media_versions } = await served.load(
+			'tools/tool_media_versions/js/tool_media_versions.js',
+		);
+		const files = [file('original'), file('modified')];
+		const node = Object.assign(new FakeNode(), { content_data: new FakeNode() });
+		const painted = { grids: 0, previews: 0 };
+		const context = { features: { default_quality: 'modified' }, tools: [], properties: {} };
+		const self = Object.assign(new tool_media_versions(), {
+			node,
+			ar_quality: ['original', 'modified'],
+			files_info_db: files,
+			files_info_disk: files,
+			files_info_safe: files,
+			files_info_original: [files[0]],
+			files_info_alternative: [],
+			caller: { context },
+			context: { properties: { specific_actions: { rotate: ['component_image'] } } },
+			main_element: {
+				tipo: 'test99',
+				section_tipo: 'test3',
+				section_id: '1',
+				model: 'component_image',
+				context,
+				show_interface: {},
+				render: async () => new FakeNode(),
+				refresh: async () => {
+					painted.previews++;
+				},
+			},
+			get_tool_label: () => null,
+			get_record_jobs: async () => [],
+			refresh: async () => {
+				await Bun.sleep(1);
+				painted.grids++;
+				node.content_data = await self.edit({ render_level: 'content' });
+			},
+		});
+		await self.refresh();
+		painted.grids = 0;
+		requests = [];
+		page.questions = [];
+		page.confirms = true;
+		return { self, node, painted };
+	};
+	type Panel = Awaited<ReturnType<typeof paint>>;
+
+	const control = (panel: Panel, className: string, within?: string): FakeNode => {
+		const queue: FakeNode[] = [panel.node.content_data];
+		const found: FakeNode[] = [];
+		for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+			if (within === undefined || at.classes.has(within)) {
+				found.push(...at.children.filter((child) => child.classes.has(className)));
+			}
+			queue.push(...at.children);
+		}
+		const last = found.at(-1); // the last column: 'modified'
+		if (last === undefined) throw new Error(`the panel has no .${className}`);
+		return last;
+	};
+	const shown = (panel: Panel) => panel.node.content_data.querySelector('.component_message')?.text;
+	/** Click, and let the settled panel come back. */
+	const click = async (panel: Panel, target: FakeNode) => {
+		await target.fire('click');
+		await Bun.sleep(10);
+		expect(panel.node.classes.has('loading')).toBe(false);
+	};
+
+	const ACTIONS: { action: string; className: string; within?: string; repaints: string }[] = [
+		{ action: 'sync_files', className: 'button_sync_data', repaints: 'grids' },
+		{ action: 'delete_version', className: 'delete', within: 'cell_node', repaints: 'grids' },
+		{
+			action: 'delete_quality',
+			className: 'delete',
+			within: 'render_file_delete',
+			repaints: 'grids',
+		},
+		{
+			action: 'build_version',
+			className: 'gear',
+			within: 'render_build_version',
+			repaints: 'grids',
+		},
+		{ action: 'rotate', className: 'rotate', within: 'rotate', repaints: 'previews' },
+	];
+
+	test.each(ACTIONS)(
+		'$action: the account of a success is on screen AFTER the repaint (RDA-1105)',
+		async ({ action, className, within, repaints }) => {
+			const panel = await paint();
+			answer = {
+				ok: true,
+				data: { summary: 'the twins went with it', errors: [], retired: ['a'] },
+			};
+			await click(panel, control(panel, className, within));
+			expect(requests.map((request) => request.body.source.action)).toEqual([action]);
+			expect(panel.painted).toEqual({ grids: 0, previews: 0, [repaints]: 1 });
+			expect(shown(panel)).toBe('the twins went with it');
+		},
+	);
+
+	test.each(ACTIONS)(
+		'$action: Cancel asks, says and repaints nothing (RDA-1106)',
+		async ({ className, within }) => {
+			const panel = await paint();
+			page.confirms = false;
+			await click(panel, control(panel, className, within));
+			expect(page.questions.length).toBe(1); // CONTROL: the question was put
+			expect(requests).toEqual([]);
+			expect(panel.painted).toEqual({ grids: 0, previews: 0 });
+			expect(shown(panel)).toBeUndefined();
+		},
+	);
+
+	test.each(ACTIONS)(
+		'$action: one try with the long wait; a lost answer re-reads the files (RDA-1222)',
+		async ({ className, within, repaints }) => {
+			const { ApiError } = await served.load('core/common/js/api_error.js');
+			const panel = await paint();
+			answer = { ok: false, error: new ApiError({ code: 'client.timeout', transport: true }) };
+			await click(panel, control(panel, className, within));
+			expect(requests.map(({ retries, timeout }) => ({ retries, timeout }))).toEqual([
+				{ retries: 1, timeout: 3_600_000 },
+			]);
+			expect(panel.painted).toEqual({ grids: 0, previews: 0, [repaints]: 1 });
+			expect(shown(panel)).toBe('ERROR client.timeout');
+		},
+	);
+
+	test('a refused delete says why and leaves the grid alone', async () => {
+		const { ApiError } = await served.load('core/common/js/api_error.js');
+		const panel = await paint();
+		answer = { ok: false, error: new ApiError({ code: 'media.not_found', status: 404 }) };
+		await click(panel, control(panel, 'delete', 'render_file_delete'));
+		expect(panel.painted.grids).toBe(0);
+		expect(shown(panel)).toBe('ERROR media.not_found');
+	});
+
+	test('"Delete normalized files" is sent exactly when the box shows it ticked (RDA-1372)', async () => {
+		const panel = await paint();
+		const box = () =>
+			panel.node.content_data.querySelector('.delete_normalized_files_label')
+				?.children[0] as FakeNode & { checked?: boolean };
+		const regenerate = async () => {
+			await click(panel, control(panel, 'button_sync_data'));
+			return requests.at(-1)?.body.options.regenerate_options;
+		};
+		expect(box().checked).toBe(false);
+		box().checked = true;
+		await box().fire('change');
+		// another action's repaint draws a new box: it shows what is still armed
+		answer = { ok: true, data: {} };
+		await click(panel, control(panel, 'delete', 'render_file_delete'));
+		expect(box().checked).toBe(true);
+		page.questions = [];
+		expect(await regenerate()).toEqual({ delete_normalized_files: true });
+		expect(page.questions).toEqual(['Sure?\n\nDelete normalized files']);
+		// done once: the box is off again, and so is the option
+		expect(box().checked).toBe(false);
+		expect(await regenerate()).toEqual({ delete_normalized_files: false });
 	});
 });

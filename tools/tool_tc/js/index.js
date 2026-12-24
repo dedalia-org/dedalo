@@ -26,7 +26,7 @@
 * (tool_tc::API_ACTIONS) parses each tag with a regex, converts it to total
 * seconds via OptimizeTC::TC2seg, adds the offset, clamps to 0 to prevent
 * negative timecodes, and serialises the result back with OptimizeTC::seg2tc.
-* Positive offsets process elements in reverse order to avoid double-counting.
+* One pass over the original text: every tag is shifted once, whatever the sign.
 *
 * Main exports (from tool_tc.js):
 *   - tool_tc — constructor + prototype chain (render, destroy, refresh, edit)
@@ -35,7 +35,7 @@
 *
 * Related modules in this directory:
 *   - tool_tc.js           — constructor, prototype assignments, and the async
-*                            change_all_time_codes action that calls the PHP
+*                            change_all_time_codes action that calls the
 *                            server-side API via data_manager.
 *   - render_tool_tc.js    — DOM rendering: edit(), content_data_edit(),
 *                            and the exported change_component_lang helper
