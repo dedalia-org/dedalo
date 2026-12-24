@@ -198,6 +198,11 @@
 						border-color: var(--color_primary);
 						box-shadow: 0 0 0 2px color-mix(in srgb, var(--color_primary) 22%, transparent);
 					}
+					// a text that is not a list of ids: not saved
+					&[aria-invalid] {
+						color: var(--color_danger);
+						border-color: var(--color_danger);
+					}
 				}
 			}
 		}

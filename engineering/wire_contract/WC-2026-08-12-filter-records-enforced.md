@@ -99,9 +99,11 @@ the empty case is the overwhelming default and produces a byte-identical query.
   the same account.
 - **Skipped for internal searches** (no principal) — the projects-filter posture.
 - **An empty `value: []` is NOT a lockout**: the entry is skipped. The editor
-  never writes it (emptying the input sends `action:'remove'` —
+  never writes it (emptying the input sends `action:'remove'`; since 2026-12-24 a
+  text that is not a list of ids is not sent at all — it used to be saved as
+  `value: []`, which lifted the restriction, RDA-1379 —
   `component_filter_records.js change_handler`), so it can only come from
-  hand-edited or legacy data, and reading it as "sees nothing" would blank a
+  hand-edited data or from a save before that date, and reading it as "sees nothing" would blank a
   section for that user with no UI affordance showing why. PHP would emit
   `IN ( )` there — a SQL syntax error.
 - **Ids are int-validated at the reader and interpolated as literals**, not
@@ -242,3 +244,11 @@ the field came with `datalist: []` and no row. **Shape after:** for root, the se
 the area walk without the denied areas (`src/core/ontology/area_walk.ts`), at the level the
 permission rule gives root; a consultation-only section stays out. Every other user:
 unchanged. Gate: `test/unit/filter_records_native.test.ts`.
+
+**Addendum 2026-12-24 (RDA-901).** One stored entry per section: an `update` whose `tipo`
+already has an entry REPLACES that entry and keeps its id (sent with no item id, with `''` or
+with an id no longer stored, and within one save too), instead of adding a second one the reader
+unions with the first. Duplicates already stored collapse on the next edit of that section: the
+`update` drops the other entries of its `tipo`, a `remove` takes them all. An explicit `insert`
+and a `set_data` still store what they are sent. Gate:
+`test/unit/filter_records_native.test.ts`.

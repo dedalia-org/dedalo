@@ -73,7 +73,9 @@ query.
     There is no staging step and no global switch: the moment an entry is saved on a user
     record, that user's next search of the named section is restricted. Clear the row (empty
     the input) to remove the restriction — an entry saved with an **empty** id list is read
-    as *no restriction*, never as *sees nothing*. The restriction applies to global admins
+    as *no restriction*, never as *sees nothing*. The editor never saves one: a text that is not
+    a list of record numbers (`#12`, `oh12`, a blank) is not saved, its row is marked in red and
+    the stored list stays. The restriction applies to global admins
     too, so an allow-list written onto an administrator's own account restricts that
     administrator.
 
@@ -100,6 +102,8 @@ with one row per section (a section is a kind of record: *Oral History*, *Image*
   profile and projects already allow.
 - **Row with numbers** → the user sees **only** those records of that section, and nothing
   else in it.
+- **Row marked in red** → the text is not a list of record numbers. It was not saved, and the
+  list saved before still applies. Correct it, or empty the row.
 
 *Example.* Ana is a volunteer transcribing three interviews. In Ana's user record, in the
 row **Oral History** (`oh1`), you type `12,15,40`. From her next search on, Ana finds only
@@ -196,8 +200,9 @@ that section, plus the standard counter-assigned `id`:
 - `id` — counter-assigned entry id, used to target `update`/`remove` operations on the item
   array.
 - `tipo` — the target section ontology tipo the restriction applies to.
-- `value` — array of integer `section_id`s the user may access in that section. Client-side
-  the input is validated to **positive, de-duplicated integers**; search mode keeps the raw
+- `value` — array of integer `section_id`s the user may access in that section. The
+  editor accepts only **positive integers separated by commas** and removes duplicates; any
+  other text is refused whole; search mode keeps the raw
   comma split until saved.
 
 In the JSON-API datum the array is delivered under the `data` item's **`entries`** property,
@@ -215,8 +220,9 @@ because every id it returns reaches SQL as an integer literal:
 - ids are coerced to integers and kept only when positive; anything else is dropped;
 - an entry whose id list ends up **empty** is skipped — it is *no restriction*, not a lockout;
 - two entries for the same section are **unioned**. The editor keeps one entry per section; two
-  can come from a hand-edited or imported value, or from another client that sent an `update`
-  without the `id` of the stored entry.
+  can come from a hand-edited or imported value, or from an explicit `insert`. An `update`
+  replaces the entry of its section, also when it is sent without the stored `id`, and drops
+  any other entry of that section; a `remove` takes every entry of the section.
 
 The result is cached per user and dropped whenever any Users-section record is written, so an
 edited allow-list applies to the next search.

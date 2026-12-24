@@ -34,6 +34,7 @@
 	import {common} from '../../common/js/common.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {ui} from '../../common/js/ui.js'
 	import {render_edit_component_filter_records} from '../../component_filter_records/js/render_edit_component_filter_records.js'
 	import {render_list_component_filter_records} from '../../component_filter_records/js/render_list_component_filter_records.js'
 	import {render_search_component_filter_records} from '../../component_filter_records/js/render_search_component_filter_records.js'
@@ -184,13 +185,62 @@ export const build_changed_data_item = function(tipo, value, entries, row) {
 
 
 /**
+* IS_VALID_ID_TEXT
+* Whether a typed text is a list of record ids: positive integers separated by commas
+* (spaces and a trailing comma are fine). An empty text is valid: it removes the entry.
+* A text of blanks or commas is not empty and names no record: refused.
+* @param {string} text
+* @returns {boolean}
+*/
+const is_valid_id_text = (text) => {
+
+	if (text.length===0) {
+		return true
+	}
+	const tokens = text.split(',').map(el => el.trim()).filter(el => el!=='')
+
+	return tokens.length>0 && tokens.every(el => /^\d+$/.test(el) && Number(el)>0)
+}//end is_valid_id_text
+
+
+
+/**
+* MARK_REFUSED_TEXT
+* Shows, or takes back, that a row holds a text that was not saved.
+* @param {HTMLElement|null} input_node
+* @param {boolean} valid
+* @returns {void}
+*/
+const mark_refused_text = (input_node, valid) => {
+
+	if (!input_node) {
+		return
+	}
+	if (!valid) {
+		input_node.setAttribute('aria-invalid', 'true')
+		ui.component.error(true, input_node)
+		return
+	}
+	if (input_node.hasAttribute('aria-invalid')) {
+		input_node.removeAttribute('aria-invalid')
+		// another row may still hold a refused text
+		if (!input_node.closest('.content_data')?.querySelector('[aria-invalid]')) {
+			ui.component.error(false, input_node)
+		}
+	}
+}//end mark_refused_text
+
+
+
+/**
 * CHANGE_HANDLER
 * Central handler for every user input change on this component, shared between
 * edit and search rendering modes.
 *
 * Responsibilities:
 *   1. Parse the raw comma-separated string from the DOM input into a structured value object.
-*   2. Validate numeric section-ids (edit mode only; search mode passes raw strings through).
+*   2. Refuse, in edit mode, a text that is not a list of record ids (is_valid_id_text);
+*      search mode passes raw strings through.
 *   3. Build a frozen `changed_data_item` via `build_changed_data_item`.
 *   4. In **search mode**: update the instance data and publish 'change_search_element' so
 *      every DOM subscriber re-renders the active filter state.
@@ -207,7 +257,8 @@ export const build_changed_data_item = function(tipo, value, entries, row) {
 * @param {number} [options.row] - Position of that row in the datalist (edit mode)
 * @param {HTMLElement|null} [options.input_node] - The input element; used in edit mode to
 *   write the sanitised value back after save. Not required in search mode.
-* @returns {Promise<boolean>} Resolves to true once all async side effects have completed
+* @returns {Promise<boolean>} true once all async side effects have completed; false when
+*   the text is not a list of record ids: nothing is saved
 */
 component_filter_records.prototype.change_handler = async function(options) {
 
@@ -217,6 +268,16 @@ component_filter_records.prototype.change_handler = async function(options) {
 		const raw_value		= options.value		// raw string from input
 		const tipo			= options.tipo
 		const input_node	= options.input_node || null
+
+	// (!) A TEXT THE LIST CANNOT TAKE IS NOT SAVED. Its unreadable numbers used to be
+	// dropped in silence, and with none left the stored list was replaced by an empty one,
+	// which the engine reads as "no restriction" (RDA-1379). The field keeps the text,
+	// marked as an error; the stored list stays until a valid one, or an empty field, is given.
+		const valid = self.mode==='search' || is_valid_id_text(raw_value)
+		mark_refused_text(input_node, valid)
+		if (!valid) {
+			return false
+		}
 
 	// process value based on mode
 	// In search mode the raw tokens are kept as strings because the server-side
@@ -285,6 +346,8 @@ component_filter_records.prototype.change_handler = async function(options) {
 * VALIDATE_VALUE
 * Sanitises an array of raw string tokens into a deduplicated list of positive integers
 * suitable for storing as section-id access-control entries.
+*
+* The text was already judged whole by is_valid_id_text: here it is normalised.
 *
 * Rules applied to each token:
 *   - `parseInt` coerces the token; non-numeric tokens produce NaN and are discarded.
