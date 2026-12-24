@@ -424,9 +424,10 @@ async function portalizeRow(run: PortalizeRun, row: SourceRow): Promise<void> {
 		);
 		return;
 	}
+	const relocations = planTmRelocations(run.components, plan, relation);
 	if (run.actor === null) {
 		recordDryRun(run, sourceId, plan);
-		noteMovedValues(run, sourceId, await predictedId(run), plan);
+		noteMovedValues(run, sourceId, await predictedId(run), relocations);
 		return;
 	}
 	const actor = run.actor;
@@ -442,13 +443,13 @@ async function portalizeRow(run: PortalizeRun, row: SourceRow): Promise<void> {
 			targetTable: run.targetTable,
 			sourceId,
 			plan,
-			components: run.components,
+			relocations,
 			existingPortalValue,
 			recorder,
 			actor,
 		}),
 	);
-	noteMovedValues(run, sourceId, newId, plan);
+	noteMovedValues(run, sourceId, newId, relocations);
 }
 
 /** The refusal of a row whose moved values have frames the definition does not map; null: none. */
@@ -467,12 +468,12 @@ async function predictedId({ item, file }: PortalizeRun): Promise<number> {
 
 /** Note where one source record's values went, for the carriers that follow them. */
 function noteMovedValues(
-	{ item, components, file }: PortalizeRun,
+	{ item, file }: PortalizeRun,
 	sourceId: number,
 	newId: number,
-	plan: PortalizeWritePlan,
+	relocations: PortalizeRun['components'],
 ): void {
-	for (const component of planTmRelocations(components, plan)) {
+	for (const component of relocations) {
 		const from = {
 			componentTipo: component.source_tipo,
 			sectionTipo: item.source_section,
@@ -524,7 +525,8 @@ async function applyPortalizeRow(context: {
 	targetTable: string;
 	sourceId: number;
 	plan: PortalizeWritePlan;
-	components: readonly { source_tipo: string; target_tipo: string }[];
+	/** The mapped components whose history follows them (planTmRelocations). */
+	relocations: PortalizeRun['components'];
 	existingPortalValue: unknown;
 	recorder: TransformRecorder;
 	/** The operator the job carries (transform/actor.ts). */
@@ -591,8 +593,8 @@ async function applyPortalizeRow(context: {
 	});
 
 	// 4. relocate TM history to the new coordinates (save_tm suppressed —
-	//    a direct UPDATE, no new snapshot). Per mapped component tipo.
-	for (const component of planTmRelocations(context.components, plan)) {
+	//    a direct UPDATE, no new snapshot). Per relocated component tipo.
+	for (const component of context.relocations) {
 		await sql.unsafe(
 			`UPDATE matrix_time_machine SET tipo = $1, section_id = $2, section_tipo = $3
 			 WHERE section_id = $4 AND section_tipo = $5 AND tipo = $6`,

@@ -272,18 +272,22 @@ export function planPortalizeWrites(moves: readonly PortalizeMove[]): PortalizeW
  * value was refused everywhere: its data never left the source record, so its
  * history must not leave either; and a SPLIT slot (RDA-598): a history row of the slot
  * itself holds the frames of every main, and one of them is still on the source record.
+ * A slot NONE of whose mains move is in no list of the plan: `relation`, the row's stored
+ * relations, tells it from an emptied component, whose history does move (RDA-925).
  */
 export function planTmRelocations<T extends { source_tipo: string; target_tipo: string }>(
 	components: readonly T[],
 	plan: PortalizeWritePlan,
+	relation: Readonly<Record<string, unknown>>,
 ): T[] {
 	const split = new Set(
 		plan.sourceNulls.filter((write) => write.value !== null).map((write) => write.key),
 	);
 	const moved = new Set(plan.sourceNulls.map((write) => write.key));
 	const dropped = new Set(plan.collisions.map((collision) => collision.droppedSourceTipo));
+	const stayed = (tipo: string): boolean => dropped.has(tipo) || relation[tipo] !== undefined;
 	return components.filter(
-		({ source_tipo: tipo }) => !split.has(tipo) && (!dropped.has(tipo) || moved.has(tipo)),
+		({ source_tipo: tipo }) => !split.has(tipo) && (moved.has(tipo) || !stayed(tipo)),
 	);
 }
 

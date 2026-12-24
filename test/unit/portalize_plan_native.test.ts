@@ -583,10 +583,15 @@ test('D6: TM relocation drops a collision loser whose data never moved', () => {
 	const plan = planPortalizeWrites(
 		collectPortalizeMoves(cols({ data: { a1: 'A', b1: 'B' } }), components),
 	);
-	expect(planTmRelocations(components, plan)).toEqual([{ source_tipo: 'a1', target_tipo: 'z9' }]);
+	expect(planTmRelocations(components, plan, {})).toEqual([
+		{ source_tipo: 'a1', target_tipo: 'z9' },
+	]);
 	// with no collision every mapped component still relocates (unchanged).
 	const clean = planPortalizeWrites(collectPortalizeMoves(cols({ data: { [SRC]: 'V' } }), MAP));
-	expect(planTmRelocations(MAP, clean)).toEqual(MAP);
+	expect(planTmRelocations(MAP, clean, {})).toEqual(MAP);
+	// an emptied component stores nothing on the row, and its history still follows it
+	const emptied = [...MAP, { source_tipo: 'a1', target_tipo: 'z9' }];
+	expect(planTmRelocations(emptied, clean, {})).toEqual(emptied);
 });
 
 test('decodeColumnText: {} for null/absent, parsed object otherwise, throws on garbage', () => {
@@ -1135,13 +1140,51 @@ test('RDA-598: a slot two mains share is split: each main takes its own frames, 
 	}
 }, 120_000);
 
+test('RDA-925: a slot whose frames all stay keeps its Time Machine history on the source record', async () => {
+	await cleanExec();
+	const [source] = (await seedExecRows(1)) as [number];
+	const frame = {
+		id: 1,
+		type: 'dd490',
+		section_tipo: EXEC_SECTION,
+		section_id: source,
+		from_component_tipo: 'zztportf1',
+		main_component_tipo: 'zztportx2',
+		id_key: 1,
+	};
+	const slot = { source_tipo: 'zztportf1', target_tipo: 'zztportg1' };
+	try {
+		await setExecColumn(source, 'relation', { zztportf1: [frame] });
+		await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES ($1, $2, 'zztportf1', 'lg-nolan', now(), $3, $4::text::jsonb)`,
+			[source, EXEC_SECTION, OPERATOR, JSON.stringify([frame])],
+		);
+		const mapped = { ...EXEC_ITEM, components: [...EXEC_ITEM.components, slot] };
+		expect((await executed([mapped])).errors).toEqual([]);
+		expect((await linkedTargets()).length, 'the mapped value moved').toBe(1);
+		expect((await execColumn(source, 'relation')).zztportf1).toEqual([frame]);
+		const history = await sql.unsafe(
+			`SELECT section_id::int AS id, tipo FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND tipo = ANY(ARRAY['zztportf1','zztportg1'])`,
+			[EXEC_SECTION],
+		);
+		expect([...history]).toEqual([{ id: source, tipo: 'zztportf1' }]);
+	} finally {
+		await cleanExec();
+	}
+}, 120_000);
+
 test('RDA-598: a slot none of whose mains move is not moved; a collision loser keeps its frames', () => {
 	const frame = (main: string) => ({ type: 'dd490', main_component_tipo: main });
 	const slot = { source_tipo: 'zztportf1', target_tipo: 'zztportg1' };
 	const others = cols({ string: { [SRC]: 'V' }, relation: { zztportf1: [frame('zztportx2')] } });
-	expect(collectPortalizeMoves(others, [...MAP, slot]).map((move) => move.sourceTipo)).toEqual([
-		SRC,
-	]);
+	const moves = collectPortalizeMoves(others, [...MAP, slot]);
+	expect(moves.map((move) => move.sourceTipo)).toEqual([SRC]);
+	// RDA-925: nor does its history
+	const relation = { zztportf1: [frame('zztportx2')] };
+	const kept = planTmRelocations([...MAP, slot], planPortalizeWrites(moves), relation);
+	expect(kept).toEqual([...MAP]);
 	const loser = cols({
 		string: { [SRC]: 'V', zztportx2: 'W' },
 		relation: { zztportf1: [frame(SRC), frame('zztportx2')] },
@@ -1155,7 +1198,8 @@ test('RDA-598: a slot none of whose mains move is not moved; a collision loser k
 		key: 'zztportf1',
 		value: [frame('zztportx2')],
 	});
-	expect(planTmRelocations(both, plan).map((one) => one.source_tipo)).toEqual([SRC]);
+	const stored = { zztportf1: [frame(SRC), frame('zztportx2')] };
+	expect(planTmRelocations(both, plan, stored).map((one) => one.source_tipo)).toEqual([SRC]);
 });
 
 test('RDA-375: one bad component mapping among good ones refuses the item, by name — no partial target', async () => {
