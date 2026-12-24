@@ -145,6 +145,16 @@ export function readBudget(): LintCounts & { measured: string } {
 	return JSON.parse(readFileSync(BUDGET_PATH, 'utf8')) as LintCounts & { measured: string };
 }
 
+/** Why `--update` may not record `errors`, or null: the number only falls, and a missing budget is never minted (RDA-1579). */
+export function updateRefusal(budget: number | null, errors: number): string | null {
+	if (budget === null) return `REFUSED: ${BUDGET_PATH} is missing — restore it from git.`;
+	if (errors <= budget) return null;
+	return (
+		`REFUSED: ${errors} errors is MORE than the recorded ${budget}. ` +
+		'This ratchet only shrinks — fix the new findings instead of recording them.'
+	);
+}
+
 if (import.meta.main) {
 	const update = process.argv.includes('--update');
 	const counts = await measure();
@@ -163,17 +173,12 @@ if (import.meta.main) {
 		else classifyCount(verdict, 'errors', readBudget().errors, counts.errors);
 		process.exit(emitRatchetCheck(verdict));
 	}
-	if (!existsSync(BUDGET_PATH)) {
-		console.log('no budget yet — writing the first one');
-	}
-	const budget = existsSync(BUDGET_PATH) ? readBudget() : { errors: Number.POSITIVE_INFINITY };
+	const recorded = existsSync(BUDGET_PATH) ? readBudget().errors : null;
 
 	if (update) {
-		if (counts.errors > budget.errors) {
-			console.error(
-				`REFUSED: ${counts.errors} errors is MORE than the recorded ${budget.errors}. ` +
-					'This ratchet only shrinks — fix the new findings instead of recording them.',
-			);
+		const refusal = updateRefusal(recorded, counts.errors);
+		if (refusal !== null) {
+			console.error(refusal);
 			process.exit(1);
 		}
 		writeFileSync(
@@ -184,17 +189,17 @@ if (import.meta.main) {
 		process.exit(0);
 	}
 
-	if (counts.errors > budget.errors) {
+	if (recorded === null || counts.errors > recorded) {
 		console.error(
-			`BROWSER LINT BUDGET EXCEEDED: ${counts.errors} errors > ${budget.errors} allowed.\n` +
+			`BROWSER LINT BUDGET EXCEEDED: ${counts.errors} errors > ${recorded ?? 'no recorded budget'} allowed.\n` +
 				'  Run `bunx biome check --config-path=<derived> client` to see them.\n' +
 				'  The budget only SHRINKS. Fix the finding; do not raise the number.',
 		);
 		process.exit(1);
 	}
 	console.log(
-		counts.errors < budget.errors
-			? `${counts.errors} errors < budget ${budget.errors} — run --update to bank it.`
+		counts.errors < recorded
+			? `${counts.errors} errors < budget ${recorded} — run --update to bank it.`
 			: `${counts.errors} errors, at budget.`,
 	);
 }

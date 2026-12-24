@@ -417,10 +417,11 @@ function bareLines(last: BudgetLedgerLine, line: BudgetLedgerLine): BudgetLedger
 /**
  * The line `--update` appends, or the refusal. Nothing changed (counts and rules) appends
  * nothing; a fall under the same rules appends a bare line; anything else must pass
- * lineRefusal, and its line carries the reason.
+ * lineRefusal, and its line carries the reason. No last line = no budget file: refused, for
+ * `--update` never mints one.
  */
 export function raiseLedger(
-	last: BudgetLedgerLine,
+	last: BudgetLedgerLine | undefined,
 	counts: VacuityCounts,
 	census: string,
 	argv: readonly string[],
@@ -428,6 +429,11 @@ export function raiseLedger(
 	pinned: typeof VACUITY_RECENSUS = VACUITY_RECENSUS,
 	base: BaseMeasure | null = null,
 ): { lines: BudgetLedgerLine[] } | { refused: string } {
+	if (last === undefined)
+		return {
+			refused:
+				'REFUSED: engineering/gate_vacuity_budget.json is missing — restore it from git; --update never mints a budget.',
+		};
 	const { silent_returns, unfloored_emptiness } = counts;
 	const line: BudgetLedgerLine = { measured, silent_returns, unfloored_emptiness, census };
 	const bare = bareLines(last, line);
@@ -504,18 +510,11 @@ function main(): number {
 /** `--update`: append the ledger line this measurement earns, or refuse. */
 function update(counts: VacuityCounts): number {
 	const current = readBudget();
-	if (current === null) {
-		console.error(
-			'REFUSED: engineering/gate_vacuity_budget.json is missing — restore it from git; --update never mints a budget.',
-		);
-		return 1;
-	}
 	const measured = new Date().toISOString().slice(0, 10);
-	const last = current.ledger.at(-1) as BudgetLedgerLine;
 	const base = baseArg(process.argv);
 	if (base !== null) console.log(`base ${base.commit}:`, base);
 	const ledger = raiseLedger(
-		last,
+		current?.ledger.at(-1),
 		counts,
 		censusFingerprint(),
 		process.argv,
@@ -527,6 +526,7 @@ function update(counts: VacuityCounts): number {
 		console.error(ledger.refused);
 		return 1;
 	}
+	if (current === null) return 1; // refused above: no last line
 	const written = {
 		_: NOTE,
 		...counts,

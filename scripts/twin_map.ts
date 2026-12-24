@@ -219,6 +219,26 @@ export function checkVerdict(fresh: TwinMap, frozen: TwinMap): RatchetCheck {
 	return verdict;
 }
 
+/**
+ * Why the writer may not record `fresh`, or null. Judged by IDENTITY (RDA-1579): the totals
+ * alone let a new unmapped red take the place of one that was mapped. An absent artifact has
+ * nothing to compare with, so every red would be new.
+ */
+export function writeRefusal(
+	frozen: TwinMap | null,
+	fresh: TwinMap,
+	allowRegression: boolean,
+): string | null {
+	if (allowRegression) return null;
+	if (frozen === null)
+		return 'REFUSED: engineering/twin_map.json is absent, so every unmapped red would be new — restore it from git, or pass --allow-regression and say why in the commit message.';
+	const grew = drift(fresh, frozen).filter((line) =>
+		/^NEW unmapped|^unmapped reds GREW/.test(line),
+	);
+	if (grew.length === 0) return null;
+	return `REFUSED: ${grew.join('\n  ')}\nWrite the twin, or pass --allow-regression and say why in the commit message.`;
+}
+
 if (import.meta.main) {
 	const args = new Set(process.argv.slice(2));
 	const fresh = buildMap();
@@ -241,19 +261,14 @@ if (import.meta.main) {
 		process.exit(1);
 	}
 
-	if (existsSync(ARTIFACT)) {
-		const frozen = loadMap();
-		const grew =
-			fresh.measured.unmapped_red_files > frozen.measured.unmapped_red_files ||
-			fresh.measured.unmapped_red_tests > frozen.measured.unmapped_red_tests;
-		if (grew && !args.has('--allow-regression')) {
-			console.error(
-				`REFUSED: unmapped reds grew ${frozen.measured.unmapped_red_files}/${frozen.measured.unmapped_red_tests}` +
-					` -> ${fresh.measured.unmapped_red_files}/${fresh.measured.unmapped_red_tests}.` +
-					' Pass --allow-regression and say why in the commit message.',
-			);
-			process.exit(1);
-		}
+	const refusal = writeRefusal(
+		existsSync(ARTIFACT) ? loadMap() : null,
+		fresh,
+		args.has('--allow-regression'),
+	);
+	if (refusal !== null) {
+		console.error(refusal);
+		process.exit(1);
 	}
 	writeFileSync(ARTIFACT, `${JSON.stringify(fresh, null, '\t')}\n`);
 	console.log(`twin_map: wrote ${ARTIFACT}`);

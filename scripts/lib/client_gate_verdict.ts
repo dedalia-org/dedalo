@@ -315,11 +315,10 @@ export interface Verdict {
 	unexpectedPasses: string[];
 }
 
-export function loadInventory(): ClientGateInventory {
-	const path = join(REPO_ROOT, INVENTORY_PATH);
+export function loadInventory(path = join(REPO_ROOT, INVENTORY_PATH)): ClientGateInventory {
 	if (!existsSync(path)) {
 		throw new Error(
-			`client_gate_inventory: ${INVENTORY_PATH} is missing — the client gate cannot floor its inventory without it. Bank one with: bun run scripts/client_test_runner.ts --update`,
+			`client_gate_inventory: ${INVENTORY_PATH} is missing — the client gate cannot floor its inventory without it. Restore it from git.`,
 		);
 	}
 	const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<ClientGateInventory>;

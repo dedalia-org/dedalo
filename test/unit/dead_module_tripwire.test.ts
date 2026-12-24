@@ -139,11 +139,6 @@ const CLI_TABLE: readonly CliEntry[] = [
 		"the operator's ontology recovery path when the server cannot boot on a broken ontology",
 	),
 	cli(
-		'scripts/reconcile.ts',
-		'docs/administration/backup.md',
-		'the command-line twin of the maintenance reconcile panel, for an operator after a restore',
-	),
-	cli(
 		'scripts/relation_children_orphan_sweep.ts',
 		'docs/core/components/component_relation_children.md',
 		'operator sweep of relation_children pointers left orphaned, dry run unless --apply',

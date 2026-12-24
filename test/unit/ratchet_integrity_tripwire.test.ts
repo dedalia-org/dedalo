@@ -82,6 +82,8 @@ import {
 	newlyAcceptedKeys,
 	readPreviousBaseline as readPreviousAdvisoryBaseline,
 } from '../../scripts/ci/audit.ts';
+import * as lifecycle from '../../scripts/client_lifecycle_baseline.ts';
+import { updateDecision as outcomeDecision } from '../../scripts/client_outcome_baseline.ts';
 import {
 	appendLedger,
 	buildBaseline,
@@ -96,6 +98,10 @@ import {
 	loadBaseline,
 	readPreviousBaseline as readPreviousCrapBaseline,
 } from '../../scripts/crap_baseline.ts';
+import * as throws from '../../scripts/error_throw_baseline.ts';
+import { raiseLedger } from '../../scripts/gate_vacuity_budget.ts';
+import * as tlds from '../../scripts/generic_tld_baseline.ts';
+import { loadInventory, staticInventoryVerdict } from '../../scripts/lib/client_gate_verdict.ts';
 import {
 	COMPLEXITY_CAP,
 	type FileComplexity,
@@ -103,10 +109,28 @@ import {
 	measureFunctions,
 } from '../../scripts/lib/complexity.ts';
 import {
+	loadBaseline as loadPerFileBaseline,
+	updateDecision as perFileDecision,
+} from '../../scripts/lib/per_file_ratchet.ts';
+import {
 	readFlagValue,
 	THIN_REASONS,
 	thinReasonProblem,
 } from '../../scripts/lib/reason_validator.ts';
+import {
+	absentRefusal,
+	emptyDrift,
+	type TierSpec,
+	writeRefusal,
+} from '../../scripts/lib/red_baseline.ts';
+import { perFileCensus } from '../../scripts/lib/source_census.ts';
+import { updateRefusal as lintUpdateRefusal } from '../../scripts/lint_browser_budget.ts';
+import { PARITY_TIER } from '../../scripts/parity_baseline.ts';
+import * as shellcheck from '../../scripts/shellcheck_baseline.ts';
+import * as siteBuilder from '../../scripts/site_builder_single_source_baseline.ts';
+import type { TwinMap } from '../../scripts/twin_map.ts';
+import * as twinMap from '../../scripts/twin_map.ts';
+import { UNIT_TIER } from '../../scripts/unit_baseline.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
@@ -177,7 +201,7 @@ function generators(): { file: string; source: string }[] {
 	return found.sort((a, b) => a.file.localeCompare(b.file));
 }
 
-/** The refusal a generator must be able to make, in any of its spellings. */
+/** The refusal of a writer the registry does not bank, in any of its spellings. */
 const REFUSES =
 	/--allow-regression|REFUSED|REFUSING|only shrinks|refuses to raise|ABOVE the recorded/;
 
@@ -198,32 +222,192 @@ describe('every ratchet refuses its own laundering', () => {
 		expect(files).toContain('scripts/parity_baseline.ts');
 	});
 
-	test('a generator that rewrites a baseline can REFUSE to raise it', () => {
-		// A DELEGATING generator is judged by its WRITER, not by its own prose.
-		// Measured: neutering the shared writer's guard left this green, because
-		// parity_baseline.ts and unit_baseline.ts both DESCRIBE --allow-regression
-		// in their headers. Matching prose instead of the guard is the same defect
-		// this row is about, one level up.
-		const sharedWriter = readFileSync(join(REPO_ROOT, 'scripts/lib/red_baseline.ts'), 'utf8');
-		// The writer reads the flag from its argv (whether it negates it inline or
-		// hands it to a refusal predicate) and its REFUSING message precedes its write.
-		const sharedWriterRefuses =
-			/args\.has\('--allow-regression'\)/.test(sharedWriter) &&
-			sharedWriter.indexOf('REFUSING') > -1 &&
-			sharedWriter.indexOf('REFUSING') < sharedWriter.lastIndexOf('writeFileSync(');
-		const permissive = all
-			.filter((entry) => {
-				if (/red_baseline\.ts/.test(entry.source)) return !sharedWriterRefuses;
-				return !REFUSES.test(entry.source);
-			})
-			.map((e) => e.file);
-		expect(
-			permissive,
-			'These scripts rewrite a committed baseline on --update with no way to refuse a ' +
-				'REGRESSION. A ratchet that records whatever it measured is not a ratchet, it is ' +
-				'a diary — and when the RED message names the regeneration as the remedy, the ' +
-				`reflex path is the laundering path.\n  ${permissive.join('\n  ')}`,
-		).toEqual([]);
+	/**
+	 * What each registry generator's WRITER answers (RDA-1579): over a SWAP — an old entry
+	 * gone, a new identity in its place, so no total moves (a count-only budget: one more) —
+	 * and over an ABSENT artifact, both without --allow-regression. The decision itself is
+	 * driven: a word in a header comment satisfied the spelling this replaces, and
+	 * twin_map.ts wrote both while saying it refuses.
+	 */
+	const NEW = 'zz_planted_new';
+	const OLD = 'zz_planted_old';
+	const none = { allowRegression: false, reason: null };
+	const messageOf = (decision: object): string | null =>
+		String(
+			(decision as { message?: string }).message ??
+				(decision as { why?: string }).why ??
+				(decision as { refusal?: string }).refusal ??
+				(decision as { refused?: string }).refused ??
+				'',
+		) || null;
+	const tier = (spec: TierSpec) => ({
+		swap: () => writeRefusal(spec, { ...emptyDrift(), regressions: [NEW] }, false, () => true),
+		absent: () => absentRefusal(spec, { files: { [NEW]: ['red'] } }, false),
+	});
+	const DRIVERS: Record<string, { swap: () => string | null; absent: () => string | null }> = {
+		'scripts/twin_map.ts': (() => {
+			const map = (file: string): TwinMap => ({
+				...twinMap.loadMap(),
+				twins: [],
+				unmapped_reds: { [file]: 1 },
+			});
+			return {
+				swap: () => twinMap.writeRefusal(map(OLD), map(NEW), false),
+				absent: () => twinMap.writeRefusal(null, map(NEW), false),
+			};
+		})(),
+		'scripts/error_throw_baseline.ts': (() => {
+			const next = (file: string) => throws.buildBaseline([{ file, untyped: 1, builtin: 0 }]);
+			return {
+				swap: () => throws.writeRefusal(next(OLD), next(NEW), false),
+				absent: () => throws.writeRefusal(null, next(NEW), false),
+			};
+		})(),
+		'scripts/generic_tld_baseline.ts': (() => {
+			const refs = (file: string) => [{ file, denied: { zztld: ['zztld1'] } }];
+			return {
+				swap: () => tlds.writeRefusal(tlds.buildBaseline(refs(OLD)), refs(NEW), false),
+				absent: () => tlds.writeRefusal(null, refs(NEW), false),
+			};
+		})(),
+		'scripts/site_builder_single_source_baseline.ts': {
+			swap: () => {
+				const frozen = siteBuilder.readBaseline();
+				if (frozen === null) throw new Error('the committed baseline is missing');
+				const [fact, entry] = Object.entries(frozen.facts)[0] as [string, { owners: string[] }];
+				const facts = {
+					...frozen.facts,
+					[fact]: { ...frozen.facts[fact], owners: [...entry.owners.slice(1), NEW] },
+				} as typeof frozen.facts;
+				return siteBuilder.writeRefusal(siteBuilder.drift(frozen, { ...frozen, facts }), false);
+			},
+			absent: () => siteBuilder.writeRefusal(siteBuilder.drift(null), false),
+		},
+		'scripts/lint_browser_budget.ts': {
+			swap: () => lintUpdateRefusal(5, 6),
+			absent: () => lintUpdateRefusal(null, 5),
+		},
+		'scripts/gate_vacuity_budget.ts': (() => {
+			const last = { measured: 'a', silent_returns: 5, unfloored_emptiness: 5, census: 'c' };
+			const counts = { silent_returns: 6, unfloored_emptiness: 5 };
+			return {
+				swap: () => messageOf(raiseLedger(last, counts, 'c', [], 'b')),
+				absent: () => messageOf(raiseLedger(undefined, counts, 'c', [], 'b')),
+			};
+		})(),
+		'scripts/client_outcome_baseline.ts': (() => {
+			const of = (file: string) => ({ _comment: '', rule6: { [file]: { x: 1 } }, rule7: {} });
+			return {
+				swap: () => messageOf(outcomeDecision({ kind: 'ok', baseline: of(OLD) }, of(NEW))),
+				absent: () => messageOf(outcomeDecision({ kind: 'absent' }, of(NEW))),
+			};
+		})(),
+		'scripts/client_lifecycle_baseline.ts': (() => {
+			const frozen = lifecycle.readBaseline();
+			if (frozen === null) throw new Error('the committed baseline is missing');
+			const summary = { ...frozen, unowned: { [NEW]: { 'interval setInterval': 1 } } };
+			const measured = { summary, registrations: [], probeReds: frozen.probe_reds };
+			const decide = (read: Parameters<typeof lifecycle.updateDecision>[0]) =>
+				messageOf(lifecycle.updateDecision(read, measured, none));
+			return {
+				swap: () => decide({ kind: 'ok', baseline: frozen }),
+				absent: () => decide({ kind: 'absent' }),
+			};
+		})(),
+		'scripts/source_census_baseline.ts': (() => {
+			const census = perFileCensus('catch_disposition_baseline');
+			const run = {
+				counts: new Map([[NEW, 1]]),
+				fingerprints: new Map([[NEW, ['n1']]]),
+				problems: [],
+				sites: [],
+				scanned: 5000,
+			};
+			return {
+				swap: () =>
+					messageOf(
+						perFileDecision(
+							census,
+							{ kind: 'ok', baseline: loadPerFileBaseline(census) },
+							run,
+							none,
+						),
+					),
+				absent: () => messageOf(perFileDecision(census, { kind: 'absent' }, run, none)),
+			};
+		})(),
+		'scripts/shellcheck_baseline.ts': (() => {
+			const grew = shellcheck.growthOf({ [OLD]: { SC1: 1 } }, { [NEW]: { SC1: 1 } });
+			const present = { kind: 'ok' } as Parameters<typeof shellcheck.updateDecision>[0];
+			const decide = (read: typeof present) =>
+				messageOf(shellcheck.updateDecision(read, { regressions: grew }, false, null));
+			return { swap: () => decide(present), absent: () => decide({ kind: 'absent' }) };
+		})(),
+		'scripts/crap_baseline.ts': (() => {
+			const of = (file: string) =>
+				buildBaseline([
+					measureFunctions(file, [{ name: 'god', line: 1, complexity: 20, lines: 5 }]),
+				]);
+			const flags = { ...none, today: '2026-12-24' };
+			return {
+				swap: () =>
+					messageOf(crapUpdateDecision({ kind: 'present', baseline: of(OLD) }, of(NEW), flags)),
+				absent: () => messageOf(crapUpdateDecision({ kind: 'absent' }, of(NEW), flags)),
+			};
+		})(),
+		'scripts/ci/audit.ts': (() => {
+			const of = (pkg: string) => ({ '.': [advisory(1, pkg, GOOD_ADVISORY_REASON)] });
+			const present = {
+				kind: 'present' as const,
+				baseline: { generated: '2026-01-01', note: '', accepted: of(OLD) },
+			};
+			const decide = (read: Parameters<typeof advisoryUpdateDecision>[0]) =>
+				messageOf(advisoryUpdateDecision(read, of(NEW), ['--update'], '2026-02-02'));
+			return { swap: () => decide(present), absent: () => decide({ kind: 'absent' }) };
+		})(),
+		'scripts/client_test_runner.ts': {
+			swap: () => {
+				const inventory = {
+					rule: '',
+					suite_floor: 5,
+					mocha_test_floor: 5,
+					assertion_free_it_budget: 5,
+					skipped_registration_budget: 5,
+				};
+				const moved = { assertionFreeIt: 6, skippedRegistrations: 4 };
+				return staticInventoryVerdict(inventory, moved, 5).check.regressions.join('\n') || null;
+			},
+			// both writers read their record through this door before they decide anything
+			absent: () => {
+				try {
+					loadInventory(ABSENT);
+					return null;
+				} catch (error) {
+					return (error as Error).message;
+				}
+			},
+		},
+		'scripts/unit_baseline.ts': tier(UNIT_TIER),
+		'scripts/parity_baseline.ts': tier(PARITY_TIER),
+	};
+
+	test('every registry generator REFUSES a swap and an absent artifact, by its own decision (RDA-1579)', () => {
+		const banked = REGISTRY.flatMap((entry) => entry.bank?.[0] ?? []);
+		expect(Object.keys(DRIVERS).sort()).toEqual([...new Set(banked)].sort());
+		for (const [file, driver] of Object.entries(DRIVERS)) {
+			expect(driver.swap(), `${file} records a swap`).toBeString();
+			expect(driver.absent(), `${file} records over nothing`).toBeString();
+		}
+		// by identity: the refusal of a swap names the new entry, not only a total
+		for (const file of ['scripts/twin_map.ts', 'scripts/error_throw_baseline.ts'])
+			expect(DRIVERS[file]?.swap(), file).toContain(NEW);
+	});
+
+	test('a baseline writer outside the registry says it can refuse too', () => {
+		const silent = all
+			.filter((entry) => !(entry.file in DRIVERS) && !REFUSES.test(entry.source))
+			.map((entry) => entry.file);
+		expect(silent).toEqual([]);
 	});
 
 	test('the crap ratchet guards NEW debt under a listed max, not only per-file maxima (outcome, both artifact shapes)', () => {

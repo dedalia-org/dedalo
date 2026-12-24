@@ -87,6 +87,7 @@ function extractLabel(body: unknown): string | null {
 
 beforeAll(async () => {
 	await assertTestDatabase('tm_bulk_label_read_native');
+	await lockStillHeld(); // the lock table is created on first use: a fresh database has none
 	bulkId = await createBulkProcessRecord('test2', OWNER_ID, { bulkLabel: LABEL });
 });
 

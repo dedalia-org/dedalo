@@ -110,7 +110,7 @@ export function build(): Baseline {
 }
 
 export function readBaseline(path: string = join(REPO_ROOT, BASELINE_PATH)): Baseline | null {
-	// Null ONLY when absent — the run that mints it; the gate treats a missing baseline as
+	// Null ONLY when absent, which the writer refuses (RDA-1579); the gate treats a missing baseline as
 	// RED (a ratchet whose artifact is gone is no ratchet). A file that exists but does not
 	// parse, or has no `facts`, is CORRUPT and THROWS (P3-17): read as absent, the write
 	// path's growth guard compared against nothing and absorbed every new derivation.
@@ -262,6 +262,18 @@ function formatJson(text: string): string {
 	return result.stdout.toString();
 }
 
+/** Why the writer may not absorb these {@link drift} lines, or null. A missing artifact would make every owner new. */
+export function writeRefusal(lines: readonly string[], allowRegression: boolean): string | null {
+	const growth = lines.filter((line) => /^(?:GROWTH|MISSING)/.test(line));
+	if (growth.length === 0 || allowRegression) return null;
+	return (
+		`REFUSING to absorb a new derivation:\n${growth.join('\n')}\n` +
+		'\nA second derivation of one fact is the defect this subsystem was rebuilt around, four ' +
+		'times over. Delete the derivation (or restore a missing artifact from git), or re-run ' +
+		'with --allow-regression and say why in the entry and in the commit message.'
+	);
+}
+
 if (import.meta.main) {
 	const args = new Set(Bun.argv.slice(2));
 	if (wantsCheckJson(Bun.argv)) process.exit(emitRatchetCheck(checkVerdict()));
@@ -274,14 +286,9 @@ if (import.meta.main) {
 		for (const line of lines) console.log(line);
 		process.exit(1);
 	}
-	const growth = drift().filter((line) => line.startsWith('GROWTH'));
-	if (growth.length > 0 && !args.has('--allow-regression')) {
-		console.error(`REFUSING to absorb a new derivation:\n${growth.join('\n')}`);
-		console.error(
-			'\nA second derivation of one fact is the defect this subsystem was rebuilt around, four ' +
-				'times over. Delete the derivation, or re-run with --allow-regression and say why in ' +
-				'the entry and in the commit message.',
-		);
+	const refusal = writeRefusal(drift(), args.has('--allow-regression'));
+	if (refusal !== null) {
+		console.error(refusal);
 		process.exit(1);
 	}
 	// Written through Biome's own formatter, so the artifact a generator produces is the

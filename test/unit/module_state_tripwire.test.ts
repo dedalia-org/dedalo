@@ -186,11 +186,6 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// restart (code update / restore) drains like a SIGTERM (core/update must not
 	// import the process root). Boot-stable process wiring — no request identity.
 	'core/update/restart.ts:gracefulShutdown',
-	// "Is curl on PATH" memo for the AI-model downloader: a fact about the HOST
-	// (boot-stable, request-independent), probed once per process on first
-	// download. Never cleared — the binary set does not change under a running
-	// server, and a wrong stale value only changes WHICH transport fetches.
-	'core/model_store/model_fetch.ts:curlChecked',
 	// Registry-pairing cache GENERATION counter (2026-08-14): bumped by every
 	// invalidation of the hierarchy53→hierarchy58 map so a build that began
 	// before the bump refuses to install its stale snapshot (the populate/
@@ -551,10 +546,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// verify options), deleted when the walk settles — the panel's bounded wait
 	// and the pipeline's settled ask share one walk. No request identity.
 	'core/area_maintenance/backup.ts:scanInFlight',
-	// Number-typed config keys already reported as non-numeric (RCX-053): one
-	// loud line per key per process, never the value. Process config, not
-	// request identity; bounded by the catalog's key count, never cleared.
-	'config/readers.ts:reportedNonNumeric',
+	// Lines already said about a config key's unusable value (RCX-053): one loud
+	// line per key per process, never the value. Process config, not request
+	// identity; bounded by the catalog's key count, never cleared.
+	'config/readers.ts:reportedValues',
 	// The update PANEL's code-tree size measurements (`du`): in flight or settled
 	// for 10 min, keyed on the tree path + preserved set — one walk shared by every
 	// asker, the pipeline never reads it. No request identity.

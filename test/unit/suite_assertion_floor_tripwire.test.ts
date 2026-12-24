@@ -620,20 +620,30 @@ describe('suite assertion floor — the GENERATOR ITSELF, over a planted floor d
 		}
 	});
 
-	test('a NEW red is refused by the same door (the two are one guard)', () => {
-		const tier = spec('red');
-		freeze(tier);
-		const red = run(5, {
+	const redRun = () =>
+		run(5, {
 			totals: { tests: 2, pass: 1, fail: 1, skip: 0 },
 			cases: [
 				{ file: FILE, name: 'a', status: 'pass' },
 				{ file: FILE, name: 'b', status: 'fail' },
 			],
 		});
-		const r = drive(tier, [], red);
+
+	test('a NEW red is refused by the same door (the two are one guard)', () => {
+		const tier = spec('red');
+		freeze(tier);
+		const r = drive(tier, [], redRun());
 		expect(r.exitCode).toBe(1);
 		expect(r.written).toEqual([]);
 		expect(r.said).toContain('REFUSING to write');
+	});
+
+	test('NO record and a red run: every red would be new, so it needs the flag (RDA-1579)', () => {
+		const tier = spec('absent_red');
+		const r = drive(tier, [], redRun());
+		expect({ exit: r.exitCode, written: r.written }).toEqual({ exit: 1, written: [] });
+		expect(r.said).toContain('is absent');
+		expect(drive(tier, ['--allow-regression'], redRun()).written).toEqual([tier.baselinePath]);
 	});
 
 	test('--allow-regression is the ONE escape: the lowered floor is banked, exit 0', () => {

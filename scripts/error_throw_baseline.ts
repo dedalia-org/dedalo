@@ -300,9 +300,8 @@ function serialize(baseline: ThrowBaseline): string {
 }
 
 /**
- * The baseline, or null if none yet (the FIRST run). Only the write guard may treat absent
- * as fine — and only ABSENT: a corrupt file THROWS (P3-17), or the guard would stand down
- * and the regeneration would launder whatever grew.
+ * The baseline, or null when ABSENT (the write guard refuses it as all-new). A corrupt file
+ * THROWS (P3-17), or the regeneration would launder whatever grew.
  */
 export function loadBaselineIfPresent(
 	path: string = join(REPO_ROOT, BASELINE_PATH),
@@ -323,6 +322,27 @@ export function raisedEntries(previous: ThrowBaseline, next: ThrowBaseline): str
 		else if (value > before) raised.push(`${file}: ${before} -> ${value}`);
 	}
 	return raised;
+}
+
+/** Why the writer may not record `next`, or null. No previous artifact: every entry is new (RDA-1579). */
+export function writeRefusal(
+	previous: ThrowBaseline | null,
+	next: ThrowBaseline,
+	allowRegression: boolean,
+): string | null {
+	if (allowRegression) return null;
+	if (previous === null)
+		return `REFUSING to write ${BASELINE_PATH}: it is absent, so every entry would be new — restore it from git.`;
+	const raised = raisedEntries(previous, next);
+	if (raised.length === 0) return null;
+	return [
+		`REFUSING to write ${BASELINE_PATH}: this would RAISE ${raised.length} entr${raised.length === 1 ? 'y' : 'ies'} — i.e. freeze NEW untyped throws. That is the one thing this ratchet exists to stop.`,
+		...raised.map((entry) => `  ^ ${entry}`),
+		'',
+		'Two legitimate answers, and only two:',
+		'  (a) give the failure a registered error code (the typed throw is not counted); then the regeneration writes cleanly;',
+		`  (b) if the throw is a genuine engine invariant that must stay untyped, say so out loud: ${FIX_COMMAND} --allow-regression, and state WHY in the commit message.`,
+	].join('\n');
 }
 
 function printReport(results: readonly FileThrows[]): void {
@@ -362,22 +382,10 @@ function main(): number {
 
 	if (update) {
 		const baseline = buildBaseline(results);
-		if (!allowRegression) {
-			const previous = loadBaselineIfPresent();
-			const raised = previous === null ? [] : raisedEntries(previous, baseline);
-			if (raised.length > 0) {
-				console.error(
-					[
-						`REFUSING to write ${BASELINE_PATH}: this would RAISE ${raised.length} entr${raised.length === 1 ? 'y' : 'ies'} — i.e. freeze NEW untyped throws. That is the one thing this ratchet exists to stop.`,
-						...raised.map((entry) => `  ^ ${entry}`),
-						'',
-						'Two legitimate answers, and only two:',
-						'  (a) give the failure a registered error code (the typed throw is not counted); then the regeneration writes cleanly;',
-						`  (b) if the throw is a genuine engine invariant that must stay untyped, say so out loud: ${FIX_COMMAND} --allow-regression, and state WHY in the commit message.`,
-					].join('\n'),
-				);
-				return 1;
-			}
+		const refusal = writeRefusal(loadBaselineIfPresent(), baseline, allowRegression);
+		if (refusal !== null) {
+			console.error(refusal);
+			return 1;
 		}
 		writeFileSync(join(REPO_ROOT, BASELINE_PATH), serialize(baseline), 'utf8');
 		console.log(

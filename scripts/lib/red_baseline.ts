@@ -726,6 +726,16 @@ export function writeRefusal(
 		)}\nEither fix the regression, or re-run with --allow-regression and state in the commit message WHY the new red is acceptable.`;
 }
 
+/** The refusal over a missing artifact: nothing says which reds are old, so all are new. A run with none mints one. */
+export function absentRefusal(
+	spec: TierSpec,
+	minted: Pick<RedBaseline, 'files'>,
+	allowRegression: boolean,
+): string | null {
+	if (allowRegression || Object.keys(minted.files).length === 0) return null;
+	return `${spec.id}_baseline: REFUSING to write — ${spec.baselinePath} is absent, so every red of this run would be frozen as known. Restore it from git; to start a new record, re-run with --allow-regression and say why in the commit message.`;
+}
+
 // ---------------------------------------------------------------------------
 // `--check --json` — this tier's side of the banking contract (scripts/lib/ratchet_check.ts).
 // ---------------------------------------------------------------------------
@@ -1098,11 +1108,17 @@ export function runBaselineCli(spec: TierSpec, io: BaselineCliIo = realBaselineC
 		io.exit(any ? 1 : 0);
 	}
 
-	// ABSENT is the first run, judged against ITSELF: nothing can have grown, and what is not
-	// a measurement at all (the tier did not run, a runner fault) is refused there too. A
-	// CORRUPT artifact throws: read as absent, it froze whatever was red (RDA-367).
-	const drift = computeDrift(spec, run, previousBaseline(spec) ?? buildBaseline(spec, run));
-	const refusal = writeRefusal(spec, drift, args.has('--allow-regression'));
+	// ABSENT: every red would be new, so a red run needs the flag (RDA-1579); with it, the run is
+	// judged against ITSELF, and what is not a measurement at all (the tier did not run, a
+	// runner fault) is refused there too. A CORRUPT artifact throws: read as absent, it froze
+	// whatever was red (RDA-367).
+	const previous = previousBaseline(spec);
+	const allowRegression = args.has('--allow-regression');
+	const minted = buildBaseline(spec, run);
+	const drift = computeDrift(spec, run, previous ?? minted);
+	const refusal =
+		writeRefusal(spec, drift, allowRegression) ??
+		(previous === null ? absentRefusal(spec, minted, allowRegression) : null);
 	if (refusal !== null) {
 		io.error(refusal);
 		io.exit(1);
