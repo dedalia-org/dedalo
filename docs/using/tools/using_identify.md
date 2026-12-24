@@ -122,7 +122,7 @@ The ranked list answers "what else is like **this** record?". After an import yo
 
 ### Grouping
 
-Press **Group these records**. It compares the records of your current filter (up to the number shown next to the button) and returns the groups inside them. Each group tells you:
+Press **Group these records**. It compares the records of your current filter (up to the number shown next to the button) and returns the groups inside them. When you opened the record by itself — from a link, in a new window, after a reload — there is no filter, and it compares the records of the section. Each group tells you:
 
 - **how many records** are in it, and which signals produced it — *images* (near-identical photographs) or *criteria* (agreement on the profile's fields), or both;
 - **what the members agree on**, criterion by criterion — a value **every** one of them holds, not one that some share with others — with the same four honest states as everywhere else — agreed, partial, differs, and *not recorded* (absence, never disagreement);

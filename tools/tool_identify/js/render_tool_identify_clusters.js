@@ -67,7 +67,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	// the tool's own shared render helpers: ONE decline renderer for the whole
 	// tool (the codes overlap) and ONE record-title resolver.
-	import {render_decline, record_title} from './render_tool_identify.js'
+	import {render_decline, record_title, run_alone} from './render_tool_identify.js'
 	// lock_flow_controls: a run freezes the WHOLE promote block, not two buttons
 	// (see its header — the review button detaches the node the outcomes are
 	// written into, and the promote toggle closes the form under a live run).
@@ -138,7 +138,7 @@ export const build_clusters_panel = function(self, container) {
 
 	button_cluster.addEventListener('click', function(e) {
 		e.stopPropagation()
-		run_clusters(self, nodes).catch(error => console.error(error))
+		run_alone(button_cluster, () => run_clusters(self, nodes))
 	})
 
 
@@ -375,8 +375,11 @@ const render_clusters = function(self, report, promotion) {
 		ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'identify_notice decline',
-			text_content	: self.get_tool_label('identify_no_clusters')
-				|| 'Nothing grouped: no two records in this batch were similar enough to link.',
+			text_content	: report.records_considered<2
+				? (self.get_tool_label('identify_cluster_too_few')
+					|| 'There was nothing to compare: a group needs at least two records, and your current filter holds fewer.')
+				: (self.get_tool_label('identify_no_clusters')
+					|| 'Nothing grouped: no two records in this batch were similar enough to link.'),
 			parent			: node
 		})
 	}

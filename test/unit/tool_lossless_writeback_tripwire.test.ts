@@ -608,9 +608,11 @@ else {
 				await new Promise((done) => setTimeout(done, 20));
 				const worker = created[0];
 				if (worker === undefined) throw new Error('the tool never created its worker');
+				// the worker answers under the id of the run it was given (RDA-919)
+				const { run_id } = worker.posted[0] as { run_id: number };
 				for (const message of messages) {
 					if (worker.onmessage === null) throw new Error('the tool never listened to its worker');
-					worker.onmessage({ data: message });
+					worker.onmessage({ data: { ...message, run_id } });
 				}
 				behaviour.beforeSettle?.(status);
 				let rejected = false;
@@ -974,25 +976,25 @@ else {
 				},
 			},
 		},
-		'tools/tool_identify/js/tool_identify.js :: tool_identify.prototype.accept_proposal': {
+		'tools/tool_identify/js/tool_identify.js :: write_link': {
 			doors: {
 				'.change_value(': {
 					verdict: 'operator-value',
 					reason:
-						'writes the identification proposal the curator explicitly accepted, through the changed_data atom the component itself would have built. The value is the proposal, never a transform of what the component already held.',
+						'inserts the locator the curator accepted (action:insert). A link the component already holds is not written again; no stored value is transformed or replaced.',
 				},
 			},
 		},
-		'tools/tool_identify/js/tool_identify.js :: tool_identify.prototype.name_type_record': {
+		'tools/tool_identify/js/tool_identify.js :: write_literal': {
 			doors: {
 				'.change_value(': {
 					verdict: 'operator-value',
 					reason:
-						'writes the operator-supplied name into the FIRST EMPTY entry of the component, appending when there is none — it selects an empty slot precisely so it never overwrites an existing value.',
+						'writes the text or number the curator accepted, or the name they gave the new type, into the FIRST EMPTY entry of the component, appending when there is none — it selects an empty slot precisely so it never overwrites an existing value. A value already held is not written again.',
 				},
 			},
 		},
-		'tools/tool_identify/js/tool_identify.js :: tool_identify.prototype.attach_members': {
+		'tools/tool_identify/js/tool_identify.js :: attach_one': {
 			doors: {
 				'.change_value(': {
 					verdict: 'operator-value',
@@ -1018,7 +1020,7 @@ else {
 						verdict: 'operator-value',
 						sites: 2,
 						reason:
-							'writes the original/copy classification the operator set on the screen: a fixed discard locator per record (one set_discard helper for both originals and copies, RCX-172) and the equivalents list built from the nodes they ticked. The values come from the UI state, not from the stored ones they replace; the stored entry is read only for its item id.',
+							'writes the original/copy classification the operator set on the screen: a fixed discard locator per record (one set_discard helper for both originals and copies, RCX-172) and one action:insert per copy they ticked on the equivalents of the original, never a set_data: the stored links are not shown on this screen, so they are kept (RDA-875). The values come from the UI state; the stored entry is read only for its item id.',
 					},
 				},
 			},

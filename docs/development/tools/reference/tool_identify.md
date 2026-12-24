@@ -8,7 +8,7 @@ Curator-facing front end of the object-identification engine: from an object rec
 
 The tool is deliberately thin. All the reasoning (pool query, scoring, access control, thumbnail resolution) happens in the engine's identification subsystem; this tool is a request, a render and a set of honest failure messages.
 
-It **owns no write path**. It does write — an accepted proposal, and the Type link of a promoted group — but every write is `get_instance` + `change_value` on the target record's own component, the same call the record's edit form makes, on the precedent of [tool_cataloging](tool_cataloging.md). No tool-side write endpoint exists, and `dd_identify_api` is four READ actions.
+It **owns no write path**. It does write — an accepted proposal, and the Type link of a promoted group — but every write is `get_instance` + `change_value` on the target record's own component, the same call the record's edit form makes, on the precedent of [tool_cataloging](tool_cataloging.md). Every try gets an instance of its own, read from the server now and ended with the try (`write_fresh`): a failed try leaves nothing behind that a second one could send again or mistake for stored. A save whose answer was lost is asked of the server's ledger before a text or number is written again (`write_literal`); `accept_proposal` answers `null` while nobody knows. No tool-side write endpoint exists, and `dd_identify_api` is four READ actions.
 
 Use it as the reference implementation for a tool that consumes an **existing engine API class** instead of re-wrapping it in tool-local actions — its own server module is one background-only action, not an API surface.
 
@@ -128,7 +128,7 @@ It also **surveys** the members it is given (`records`, capped at 300) and repor
 | Name it | `get_instance` + `change_value` on the Type section's label component — only when the server reported it writable and literal |
 | Attach each member | `get_instance` + `change_value` on that member's link component, with `from_component_tipo` in the locator (the server partitions a record's locators per component with it) |
 
-`attach_members` returns **one outcome per member** — `attached` / `already` (it was linked before we arrived; nothing written) / `failed` with the server's message — and one member's failure never stops the rest. The view renders every outcome, counts the three, and offers a retry that re-runs **only** the failures. Confirmation is a separate step that states the target, the component and the number of records before anything is written.
+`attach_members` returns **one outcome per member** — `attached` / `already` (it was linked before we arrived; nothing written) / `failed` with the server's message — and one member's failure never stops the rest. The view renders every outcome, counts the three, and offers a retry that re-runs **only** the failures, each read again from the server. Confirmation is a separate step that states the target, the component and the number of records before anything is written.
 
 ## The profile descriptor it depends on
 
@@ -178,7 +178,7 @@ Resolved profiles are cached per section and dropped on any ontology write, so a
 ```json
 {
     "name": "tool_identify",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "label": { "lg-eng": "Identify", "lg-spa": "Identificar" },
     "developer": "Dédalo team",
     "affected_models": ["section"],

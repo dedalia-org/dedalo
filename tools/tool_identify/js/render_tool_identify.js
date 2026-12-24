@@ -257,16 +257,14 @@ const get_content_data = async function(self) {
 	}
 
 	// run. Not awaited: the shell above is already complete, and the spinner
-	// inside `results` reports the round trip. The catch is not decoration —
-	// an unhandled rejection here would leave the spinner spinning forever
-	// with nothing said.
-		run_identification(self, nodes).catch(error => console.error(error))
+	// inside `results` reports the round trip.
+		run_alone(button_search, () => run_identification(self, nodes))
 
 	// re-run on demand
 		button_search.addEventListener('click', function(e) {
 			e.stopPropagation()
 			button_search.classList.remove('identify_stale')
-			run_identification(self, nodes).catch(error => console.error(error))
+			run_alone(button_search, () => run_identification(self, nodes))
 		})
 
 	// event 'save'. A component of the SEED record was just saved, so the
@@ -295,6 +293,33 @@ const get_content_data = async function(self) {
 
 	return content_data
 }//end get_content_data
+
+
+
+/**
+* RUN_ALONE
+* One run of a panel at a time: its button is disabled until the run ends. The parts of
+* an answer (notices, summary, list) go into nodes of their own, so two runs that overlap
+* leave the lines of both, and they can contradict each other (RDA-1185).
+* @param {HTMLElement} button - the panel's run button
+* @param {Function} run - () => Promise
+* @returns {Promise<void>}
+*/
+export const run_alone = async function(button, run) {
+
+	if (button.disabled) {
+		return
+	}
+	button.disabled = true
+	try {
+		await run()
+	} catch (error) {
+		// the shell of the panel stays: an unhandled rejection would say nothing
+		console.error(error)
+	} finally {
+		button.disabled = false
+	}
+}//end run_alone
 
 
 
@@ -1137,11 +1162,11 @@ export const build_proposals_panel = function(self, container) {
 		button_propose.addEventListener('click', function(e) {
 			e.stopPropagation()
 			button_propose.classList.remove('identify_stale')
-			run_proposals(self, nodes).catch(error => console.error(error))
+			run_alone(button_propose, () => run_proposals(self, nodes))
 		})
 
 	// first run: the vote alone (self.vision is false at init, always)
-		run_proposals(self, nodes).catch(error => console.error(error))
+		run_alone(button_propose, () => run_proposals(self, nodes))
 
 
 	return container
@@ -1790,14 +1815,18 @@ const render_proposal_actions = function(self, proposal, card) {
 
 			const response = await self.accept_proposal(proposal)
 
-			if (response===false) {
+			if (!response) {
 				button_accept.disabled	= false
 				button_reject.disabled	= false
 				ui.create_dom_element({
 					element_type	: 'div',
 					class_name		: 'identify_proposal_error',
-					text_content	: self.get_tool_label('identify_accept_failed')
-						|| 'The value could not be saved. Nothing was written.',
+					// null: the answer was lost, so nobody knows whether it was written
+					text_content	: response===null
+						? (self.get_tool_label('identify_accept_unknown')
+							|| 'The server did not answer, so it is not known whether the value was saved. Check the record, or accept again: it is never written twice.')
+						: (self.get_tool_label('identify_accept_failed')
+							|| 'The value could not be saved. Nothing was written.'),
 					parent			: actions
 				})
 				return

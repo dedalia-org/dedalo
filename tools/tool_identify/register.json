@@ -1,7 +1,7 @@
 {
 	"$schema": "../../src/core/tools/register.schema.json",
 	"name": "tool_identify",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"label": {
 		"lg-eng": "Identify",
 		"lg-spa": "Identificar",
@@ -190,6 +190,8 @@
 
 		{ "lang": "lg-eng", "name": "identify_accept_failed", "value": "The value could not be saved. Nothing was written." },
 		{ "lang": "lg-spa", "name": "identify_accept_failed", "value": "No se ha podido guardar el valor. No se ha escrito nada." },
+		{ "lang": "lg-eng", "name": "identify_accept_unknown", "value": "The server did not answer, so it is not known whether the value was saved. Check the record, or accept again: it is never written twice." },
+		{ "lang": "lg-spa", "name": "identify_accept_unknown", "value": "El servidor no ha respondido, así que no se sabe si el valor se ha guardado. Compruebe el registro o acepte de nuevo: nunca se escribe dos veces." },
 
 		{ "lang": "lg-eng", "name": "identify_reject", "value": "Dismiss" },
 		{ "lang": "lg-spa", "name": "identify_reject", "value": "Descartar" },
@@ -238,6 +240,8 @@
 
 		{ "lang": "lg-eng", "name": "identify_no_clusters", "value": "Nothing grouped: no two records in this batch were similar enough to link. That is an answer, not a failure." },
 		{ "lang": "lg-spa", "name": "identify_no_clusters", "value": "No se ha agrupado nada: ningún par de registros de este lote se parece lo suficiente. Eso es una respuesta, no un fallo." },
+		{ "lang": "lg-eng", "name": "identify_cluster_too_few", "value": "There was nothing to compare: a group needs at least two records, and your current filter holds fewer." },
+		{ "lang": "lg-spa", "name": "identify_cluster_too_few", "value": "No había nada que comparar: un grupo necesita al menos dos registros y su filtro actual tiene menos." },
 
 		{ "lang": "lg-eng", "name": "identify_cluster_members", "value": "records" },
 		{ "lang": "lg-spa", "name": "identify_cluster_members", "value": "registros" },

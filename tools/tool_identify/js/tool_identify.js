@@ -81,10 +81,15 @@
 	// accessor, and every decline this tool stores — decided by the server or by
 	// the client itself — is an ApiError, so the render reads ONE shape and
 	// dispatches on ONE field (`code`).
-	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
+	import {ApiError, CLIENT_ERROR, client_success, is_api_error, request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
 	// get_instance: the client's ONE component instance factory. Accepting a
 	// proposal writes through a real component instance, never a bespoke call.
 	import {get_instance} from '../../../core/common/js/instances.js'
+	// what a failed write of this tool's own instance leaves behind: forgotten when it
+	// did not happen, asked of the server's ledger when nobody knows (RCX-035)
+	import {drop_unsaved_edit, settle_unknown_save} from '../../../core/component_common/js/component_common.js'
+	// the record view's own pin is an identity, not the user's filter
+	import {is_own_record_pin} from '../../../core/search/js/search_utils.js'
 	// fetch_section_terms: the client's existing batched locator → title resolver
 	// (server action 'get_section_terms', per-locator read permission checked).
 	import {fetch_section_terms} from '../../../core/section/js/build_graph_data.js'
@@ -177,7 +182,187 @@ export const tool_identify = function () {
 	this.cluster_cap		= 200
 	this.type_link_decline	= null
 	this.promoted			= 0
+
+	// writes whose answer was lost, by component written (write_fresh)
+	this.unknown_writes		= new Map()
+	this.write_count		= 0
 }//end tool_identify
+
+
+
+/**
+* COMPONENT_KEY
+* @param {Object} target - {tipo, section_tipo, section_id}
+* @returns {string}
+*/
+const component_key = (target) => target.section_tipo + '_' + target.section_id + '_' + target.tipo
+
+
+
+/**
+* FORGET_WRITE
+* The end of a write's own instance: what it still holds to send must never travel with
+* a later save (the next try composes its change from what is stored).
+* @param {Object} component
+* @returns {Promise<void>}
+*/
+const forget_write = async function(component) {
+
+	drop_unsaved_edit(component)
+	await component.destroy(true, true, true)
+}//end forget_write
+
+
+
+/**
+* SETTLE_LAST_WRITE
+* What became of the last write into this component, when its answer was lost.
+* @param {Object} self
+* @param {Object} target - {tipo, section_tipo, section_id}
+* @param {boolean} repeatable - true when writing the same again cannot store it twice
+*   (a link: the server drops the duplicate), so there is nothing to ask
+* @returns {Promise<boolean|null>} true stored · false nothing pending or never stored ·
+*   null still unknown: a second literal may double it
+*/
+const settle_last_write = async function(self, target, repeatable) {
+
+	const held = self.unknown_writes.get(component_key(target))
+	if (!held) {
+		return false
+	}
+	const settled = repeatable ? false : await settle_unknown_save(held)
+	if (settled!==null) {
+		await forget_unknown_write(self, target)
+	}
+
+	return settled
+}//end settle_last_write
+
+/** Nothing is left to ask about the last write into this component. */
+const forget_unknown_write = async function(self, target) {
+
+	const held = self.unknown_writes.get(component_key(target))
+	if (held) {
+		self.unknown_writes.delete(component_key(target))
+		await forget_write(held)
+	}
+}//end forget_unknown_write
+
+
+
+/**
+* WRITE_FRESH
+* THE ONE DOOR to a component this tool writes. Every try gets an instance of its own,
+* read from the server now, and the instance ends with the try: a cached one still
+* carries what a failed try changed locally and still holds it to send, so a second try
+* stored the value twice, or found the link 'already' there when it never was (RDA-886).
+* The record's open form hears of a stored change through the component's own
+* 'sync_data_' event, as for any other instance.
+* @param {Object} self
+* @param {Object} target - {tipo, section_tipo, section_id}
+* @param {Function} write - async (component) => the try's outcome
+* @returns {Promise<*>} what `write` answered. REJECTS when the component cannot be read
+*/
+const write_fresh = async function(self, target, write) {
+
+	self.write_count++
+	const component = await get_instance({
+		tipo			: target.tipo,
+		section_tipo	: target.section_tipo,
+		section_id		: String(target.section_id),
+		mode			: 'edit',
+		type			: 'component',
+		id_variant		: 'tool_identify_write_' + self.write_count
+	})
+	if (!component) {
+		throw new Error('the component could not be resolved on this record')
+	}
+
+	try {
+		const built = await component.build(true)
+		if (built===false || component.error) {
+			throw new Error('the component could not be read on this record')
+		}
+		return await write(component)
+	} finally {
+		if (component.unknown_outcome_save) {
+			self.unknown_writes.set(component_key(target), component)
+		} else {
+			await forget_write(component)
+		}
+	}
+}//end write_fresh
+
+
+
+/**
+* WRITE_LITERAL
+* Stores one text or number, once: a value the component already holds is not written
+* again, and nothing is written while an earlier write of it is unknown.
+* @param {Object} self
+* @param {Object} target - {tipo, section_tipo, section_id}
+* @param {{kind:string, value:(string|number)}} literal
+* @returns {Promise<Object|null>} the save's envelope; null when nobody knows whether
+*   the value is stored
+*/
+const write_literal = async function(self, target, literal) {
+
+	const settled = await settle_last_write(self, target, false)
+	if (settled===true) {
+		return client_success(null)
+	}
+
+	return write_fresh(self, target, async (component) => {
+
+		const entries = stored_entries(component)
+		if (entries.some(entry => entry?.value===literal.value)) {
+			await forget_unknown_write(self, target)
+			return client_success(null)
+		}
+		if (settled===null) {
+			return null
+		}
+
+		const api_response = await component.change_value({
+			changed_data	: literal_changed_data(literal, component, entries),
+			refresh			: false
+		})
+
+		return component.unknown_outcome_save ? null : api_response
+	})
+}//end write_literal
+
+/** The entries of the component's datum, as last read. */
+const stored_entries = (component) => Array.isArray(component.data?.entries) ? component.data.entries : []
+
+
+
+/**
+* LITERAL_CHANGED_DATA
+* The changed_data the component's own input would have built. The first EMPTY slot is
+* filled rather than appended: a literal component with no value still renders one empty
+* input, and appending would leave it above the value just written.
+* @param {{kind:string, value:(string|number)}} literal
+* @param {Object} component
+* @param {Array<Object>} entries
+* @returns {Array<Object>}
+*/
+const literal_changed_data = function(literal, component, entries) {
+
+	const slot		= entries.findIndex(entry => (entry?.value ?? '')==='')
+	const found		= slot>-1
+	const current	= (found && entries[slot]) ? entries[slot] : {}
+	// a text component stores one entry per language, so the lang travels: the
+	// component's OWN (it resolved it from the element context)
+	const defaults	= literal.kind==='text' ? { lang : component.lang } : {}
+
+	return [Object.freeze({
+		action	: found ? 'update' : 'insert',
+		id		: current.id || null,
+		key		: found ? slot : entries.length,
+		value	: { ...defaults, ...current, value : literal.value }
+	})]
+}//end literal_changed_data
 
 
 
@@ -584,91 +769,58 @@ tool_identify.prototype.proposal_key = function(proposal) {
 
 
 /**
-* BUILD_CHANGED_DATA
-* The engine's `CriterionValue` as the component's own changed_data atom.
-*
-* Module-private, and deliberately driven by the VALUE KIND rather than by the
-* component model: a locator is inserted into a relation component's list, a
-* text or a number fills a literal's slot. These are the exact atoms the
-* components' own render modules build for a user edit
-* (`render_edit_component_input_text.js` change_handler,
-* `render_edit_component_number.js`, `tool_cataloging.js` for the portal), so
-* the save that follows is the save a curator's own keystroke produces.
-*
-* Returns null when the value is not one this flow can honestly compose — the
-* caller refuses rather than writing an approximation. (A date range never
-* reaches here: the server already marks it non-writable.)
-*
-* @param {Object} proposal - the wire proposal (carries `value`)
-* @param {Object} component - the live component instance (for lang + entries)
-* @returns {Array|null} changed_data, or null
+* PROPOSED_LINK / PROPOSED_LITERAL
+* The proposal's own value, or null when the component could not have produced it.
+* Nothing about the value is decided here: the server's normaliser already returned it.
+* @param {Object} proposal
+* @returns {Object|null} {section_tipo, section_id} | {kind, value}
 */
-const build_changed_data = function(proposal, component) {
+const proposed_link = function(proposal) {
 
-	const value = (proposal && proposal.value && typeof proposal.value==='object')
-		? proposal.value
-		: null
-	if (!value) {
+	const locator = proposal.value?.kind==='locators' ? proposal.value.locators?.[0] : null
+	if (!locator?.section_tipo || (locator.section_id ?? null)===null) {
 		return null
 	}
 
-	const entries = (component.data && Array.isArray(component.data.entries))
-		? component.data.entries
-		: []
+	return { section_tipo : locator.section_tipo, section_id : locator.section_id }
+}//end proposed_link
 
-	// locators → a relation component's list. ADDING a link is what the
-	// component's own picker does; it never replaces what is already there.
-		if (value.kind==='locators') {
-			const locator = Array.isArray(value.locators) ? value.locators[0] : null
-			if (!locator || !locator.section_tipo || locator.section_id===null || locator.section_id===undefined) {
-				return null
-			}
-			return [Object.freeze({
-				action	: 'insert',
-				id		: null,
-				value	: {
-					section_tipo	: locator.section_tipo,
-					section_id		: locator.section_id
-				}
-			})]
-		}
+const LITERAL_VALUE = {
+	text	: (value) => typeof value==='string' && value.length>0,
+	number	: (value) => Number.isFinite(value)
+}
 
-	// text / number → a literal component's slot
-		let literal = null
-		if (value.kind==='text') {
-			const text = Array.isArray(value.values) ? value.values[0] : null
-			literal = (typeof text==='string' && text.length>0) ? text : null
-		}else if (value.kind==='number') {
-			const number = Array.isArray(value.values) ? value.values[0] : null
-			literal = (typeof number==='number' && isFinite(number)) ? number : null
-		}
-		if (literal===null) {
-			return null
-		}
+const proposed_literal = function(proposal) {
 
-	// the first EMPTY slot is filled rather than appended: a literal component
-	// with no value still renders one empty input, and appending would leave that
-	// empty input sitting above the value the curator just accepted.
-		let key = entries.findIndex(entry =>
-			!entry || entry.value===null || entry.value===undefined || entry.value===''
-		)
-		const found	= key>-1
-		if (!found) {
-			key = entries.length
-		}
-		const current	= (found && entries[key]) ? entries[key] : {}
-		// a text component stores one entry per language, so the lang travels
-		const defaults	= (value.kind==='text') ? { lang : component.lang } : {}
-		const item		= Object.assign({}, defaults, current)
-		item.value		= literal
+	const kind	= proposal.value?.kind
+	const value	= proposal.value?.values?.[0]
 
-	return [Object.freeze({
-		action	: found ? 'update' : 'insert',
-		id		: (current && current.id) ? current.id : null,
-		key		: key,
-		value	: item
-	})]
-}//end build_changed_data
+	return LITERAL_VALUE[kind]?.(value) ? { kind : kind, value : value } : null
+}//end proposed_literal
+
+
+
+/**
+* WRITE_LINK
+* ADDING a link is what the component's own picker does; it never replaces what is
+* already there, and the server drops one that is.
+* @param {Object} self
+* @param {Object} target - {tipo, section_tipo, section_id}
+* @param {{section_tipo:string, section_id:(string|number)}} link
+* @returns {Promise<Object|null>} the save's envelope; null when its answer was lost
+*/
+const write_link = async function(self, target, link) {
+
+	await settle_last_write(self, target, true)
+
+	return write_fresh(self, target, async (component) => {
+		const api_response = await component.change_value({
+			changed_data	: [Object.freeze({ action : 'insert', id : null, value : link })],
+			refresh			: false
+		})
+		return component.unknown_outcome_save ? null : api_response
+	})
+}//end write_link
 
 
 
@@ -695,7 +847,8 @@ const build_changed_data = function(proposal, component) {
 * it says. The server decided that; this never second-guesses it.
 *
 * @param {Object} proposal - the wire proposal (carries `value` and `target`)
-* @returns {Promise<Object|boolean>} the api_response on success, false otherwise
+* @returns {Promise<Object|boolean|null>} the api_response on success, false when nothing
+*   was written, null when the answer was lost and nobody knows
 */
 tool_identify.prototype.accept_proposal = async function(proposal) {
 
@@ -716,38 +869,29 @@ tool_identify.prototype.accept_proposal = async function(proposal) {
 
 	try {
 
-		// the live component instance of the SEED record
-			const component = await get_instance({
-				tipo			: target.component_tipo,
-				section_tipo	: target.section_tipo,
-				section_id		: self.seed.section_id,
-				mode			: 'edit',
-				type			: 'component'
-			})
-			if (!component) {
-				console.error('tool_identify accept_proposal: unable to resolve component instance', target);
-				return false
-			}
-			// build() is idempotent (it short-circuits on status 'built'), so this is
-			// safe whether the instance is new or already live behind the modal
-			await component.build(true)
+		const seed_component = {
+			tipo			: target.component_tipo,
+			section_tipo	: target.section_tipo,
+			section_id		: self.seed.section_id
+		}
+		const link		= proposed_link(proposal)
+		const literal	= proposed_literal(proposal)
+		if (!link && !literal) {
+			console.error('tool_identify accept_proposal: unusable proposal value', proposal.value);
+			return false
+		}
 
-		// the changed_data atom the component itself would have built
-			const changed_data = build_changed_data(proposal, component)
-			if (changed_data===null) {
-				console.error('tool_identify accept_proposal: unusable proposal value', proposal.value);
-				return false
-			}
+		// the save publishes 'sync_data_<id_base>_<lang>' (which updates the record
+		// form's own copy of this component) and 'save' (which this tool already
+		// subscribes to, and which marks the ranking on screen as stale).
+			const api_response = link
+				? await write_link(self, seed_component, link)
+				: await write_literal(self, seed_component, literal)
 
-		// change_value (implies save too). `refresh:true` re-renders the component
-		// so the curator sees the new value; the save also publishes
-		// 'sync_data_<id_base>_<lang>' (which updates the record form's own copy of
-		// this component) and 'save' (which this tool already subscribes to, and
-		// which marks the ranking on screen as stale).
-			const api_response = await component.change_value({
-				changed_data	: changed_data,
-				refresh			: true
-			})
+			// nobody knows whether it is stored: said as such, never 'nothing was written'
+			if (api_response===null) {
+				return null
+			}
 
 			// refused, failed, or cancelled/skipped by the component (Q8.1)
 			if (request_failed(api_response) || request_skipped(api_response)) {
@@ -823,6 +967,12 @@ tool_identify.prototype.cluster = async function(options={}) {
 		const caller_sqo = (self.caller && self.caller.rqo && self.caller.rqo.sqo)
 			? clone(self.caller.rqo.sqo)
 			: null
+		// a record opened by itself (a link, a reload, a new record) pins its own
+		// locator: an identity, not a filter. The pool is then the section's records,
+		// as goto_list reads it (RDA-1064)
+		if (is_own_record_pin(caller_sqo?.filter_by_locators, self.seed)) {
+			delete caller_sqo.filter_by_locators
+		}
 
 	try {
 
@@ -1095,40 +1245,15 @@ tool_identify.prototype.name_type_record = async function(label_component, secti
 
 	try {
 
-		const component = await get_instance({
+		// a new record's literal has no entry yet: the first one is inserted
+		const api_response = await write_literal(self, {
 			tipo			: label_component.component_tipo,
 			section_tipo	: label_component.section_tipo,
-			section_id		: String(section_id),
-			mode			: 'edit',
-			type			: 'component'
-		})
-		if (!component) {
-			console.error('tool_identify name_type_record: unable to resolve component instance', label_component);
+			section_id		: section_id
+		}, { kind : 'text', value : value })
+		if (api_response===null) {
 			return false
 		}
-		await component.build(true)
-
-		// a new record's literal has no entry yet: insert the first one, in the
-		// component's OWN language (it resolved it from the element context — this
-		// never guesses which language a translatable component writes into)
-		const entries	= (component.data && Array.isArray(component.data.entries)) ? component.data.entries : []
-		const found		= entries.findIndex(entry =>
-			!entry || entry.value===null || entry.value===undefined || entry.value===''
-		)
-		const key		= found>-1 ? found : entries.length
-		const current	= (found>-1 && entries[key]) ? entries[key] : {}
-		const item		= Object.assign({ lang : component.lang }, current)
-		item.value		= value
-
-		const api_response = await component.change_value({
-			changed_data : [Object.freeze({
-				action	: found>-1 ? 'update' : 'insert',
-				id		: (current && current.id) ? current.id : null,
-				key		: key,
-				value	: item
-			})],
-			refresh	: false
-		})
 
 		return !(request_failed(api_response) || request_skipped(api_response))
 
@@ -1137,6 +1262,91 @@ tool_identify.prototype.name_type_record = async function(label_component, secti
 		return false
 	}
 }//end name_type_record
+
+
+
+/**
+* ATTACH_ONE
+* One member's link component, just read from the server: link the Type to it, or say
+* why not.
+* @param {Object} component
+* @param {{section_tipo:string, section_id:(string|number)}} type
+* @returns {Promise<{status:string, detail:string}>} @see attach_outcome
+*/
+const attach_one = async function(component, type) {
+
+	// the SERVER's count of what this component holds, before anything is
+	// written. `data.entries` is only the loaded PAGE, so it can never
+	// answer "is it already linked" or "is the portal full" — the total in
+	// the component's own pagination can, and it is what the outcome below
+	// is derived from.
+		const total_before = server_total(component.data)
+
+	// already linked ON THIS PAGE? Then nothing is written, and that is
+	// REPORTED rather than counted as a save — the curator asked for a
+	// state, and the state was already true. A HIT here is always true; a
+	// MISS proves nothing (the existing link may sit on another page), which
+	// is why the authoritative answer is the server's total after the save.
+		const entries = (component.data && Array.isArray(component.data.entries))
+			? component.data.entries
+			: []
+		const exists = entries.find(entry =>
+			entry
+			&& entry.section_tipo===type.section_tipo
+			&& String(entry.section_id)===String(type.section_id)
+		)
+		if (typeof exists!=='undefined') {
+			return { status : 'already', detail : 'already linked to this Type — nothing was written' }
+		}
+
+	// data_limit. The portal's own capacity rule. This path writes through
+	// change_value directly (the ordinary save, by design), so it never
+	// passes component_portal.link_record's guard — and a Type-link portal
+	// with data_limit:1 would silently take a second locator, which by hand
+	// is refused with an alert. Refuse here too, with the reason.
+		const limit_refusal = data_limit_refusal({
+			data_limit		: (component.context && component.context.properties)
+				? component.context.properties.data_limit
+				: null,
+			current_total	: total_before
+		})
+		if (limit_refusal!==null) {
+			return { status : 'failed', detail : limit_refusal }
+		}
+
+	// the insert atom the portal's own link_record builds, including
+	// `from_component_tipo` — the server partitions a record's locators per
+	// component with it, so without it the link lands in the relations bag
+	// without an owner
+		const changed_data = [Object.freeze({
+			action	: 'insert',
+			id		: null,
+			value	: {
+				section_tipo		: type.section_tipo,
+				section_id			: type.section_id,
+				from_component_tipo	: component.tipo
+			}
+		})]
+
+	// change_value (implies save too). No refresh: the panel is what the
+	// curator is looking at, and the record form gets the value through the
+	// component's own 'sync_data_' publication.
+		const api_response = await component.change_value({
+			changed_data	: changed_data,
+			refresh			: false
+		})
+
+		// THE OUTCOME IS THE SERVER'S, NOT OURS. A truthy `result` means the
+		// request did not fail — it does not mean a locator was written. The
+		// engine drops a duplicate insert and leaves the total unchanged, so
+		// the echoed total is what says 'attached' or 'already', over the
+		// WHOLE dataset rather than the page this client happened to load.
+			return attach_outcome({
+				api_response	: api_response,
+				component_tipo	: component.tipo,
+				total_before	: total_before
+			})
+}//end attach_one
 
 
 
@@ -1205,107 +1415,17 @@ tool_identify.prototype.attach_members = async function(options) {
 		}
 
 		try {
-
-			// the member's own link component, live
-				const component = await get_instance({
-					tipo			: link_component_tipo,
-					section_tipo	: member.section_tipo,
-					section_id		: String(member.section_id),
-					mode			: 'edit',
-					type			: 'component'
-				})
-				if (!component) {
-					outcome.detail = 'the link component could not be resolved on this record'
-					outcomes.push(outcome)
-					on_progress(i+1, members.length, outcome)
-					continue
-				}
-				await component.build(true)
-
-			// the SERVER's count of what this component holds, before anything is
-			// written. `data.entries` is only the loaded PAGE, so it can never
-			// answer "is it already linked" or "is the portal full" — the total in
-			// the component's own pagination can, and it is what the outcome below
-			// is derived from.
-				const total_before = server_total(component.data)
-
-			// already linked ON THIS PAGE? Then nothing is written, and that is
-			// REPORTED rather than counted as a save — the curator asked for a
-			// state, and the state was already true. A HIT here is always true; a
-			// MISS proves nothing (the existing link may sit on another page), which
-			// is why the authoritative answer is the server's total after the save.
-				const entries = (component.data && Array.isArray(component.data.entries))
-					? component.data.entries
-					: []
-				const exists = entries.find(entry =>
-					entry
-					&& entry.section_tipo===type.section_tipo
-					&& String(entry.section_id)===String(type.section_id)
-				)
-				if (typeof exists!=='undefined') {
-					outcome.status	= 'already'
-					outcome.detail	= 'already linked to this Type — nothing was written'
-					outcomes.push(outcome)
-					on_progress(i+1, members.length, outcome)
-					continue
-				}
-
-			// data_limit. The portal's own capacity rule. This path writes through
-			// change_value directly (the ordinary save, by design), so it never
-			// passes component_portal.link_record's guard — and a Type-link portal
-			// with data_limit:1 would silently take a second locator, which by hand
-			// is refused with an alert. Refuse here too, with the reason.
-				const limit_refusal = data_limit_refusal({
-					data_limit		: (component.context && component.context.properties)
-						? component.context.properties.data_limit
-						: null,
-					current_total	: total_before
-				})
-				if (limit_refusal!==null) {
-					outcome.detail = limit_refusal
-					outcomes.push(outcome)
-					on_progress(i+1, members.length, outcome)
-					continue
-				}
-
-			// the insert atom the portal's own link_record builds, including
-			// `from_component_tipo` — the server partitions a record's locators per
-			// component with it, so without it the link lands in the relations bag
-			// without an owner
-				const changed_data = [Object.freeze({
-					action	: 'insert',
-					id		: null,
-					value	: {
-						section_tipo		: type.section_tipo,
-						section_id			: type.section_id,
-						from_component_tipo	: component.tipo
-					}
-				})]
-
-			// change_value (implies save too). No refresh: the panel is what the
-			// curator is looking at, and the record form gets the value through the
-			// component's own 'sync_data_' publication.
-				const api_response = await component.change_value({
-					changed_data	: changed_data,
-					refresh			: false
-				})
-
-				// THE OUTCOME IS THE SERVER'S, NOT OURS. A truthy `result` means the
-				// request did not fail — it does not mean a locator was written. The
-				// engine drops a duplicate insert and leaves the total unchanged, so
-				// the echoed total is what says 'attached' or 'already', over the
-				// WHOLE dataset rather than the page this client happened to load.
-					const resolved	= attach_outcome({
-						api_response	: api_response,
-						component_tipo	: component.tipo,
-						total_before	: total_before
-					})
-					outcome.status	= resolved.status
-					outcome.detail	= resolved.detail
-					if (resolved.status==='attached') {
-						self.promoted = self.promoted + 1
-					}
-
+			// a link: the server drops a duplicate, so an unknown earlier try is repeated
+			const link_component = {
+				tipo			: link_component_tipo,
+				section_tipo	: member.section_tipo,
+				section_id		: member.section_id
+			}
+			await settle_last_write(self, link_component, true)
+			Object.assign(outcome, await write_fresh(self, link_component, (component) => attach_one(component, type)))
+			if (outcome.status==='attached') {
+				self.promoted = self.promoted + 1
+			}
 		} catch (error) {
 			console.error('Error on tool_identify attach_members:', error);
 			outcome.detail = String(error && error.message ? error.message : error)
@@ -1418,7 +1538,8 @@ tool_identify.prototype.on_close_actions = function() {
 
 	// promotion writes to OTHER records (the cluster's members) as well as to
 	// this one, so it counts here too: the seed is frequently one of the members.
-	const wrote		= (self.accepted + self.promoted) > 0
+	// so does a write whose answer was lost.
+	const wrote		= (self.accepted + self.promoted + self.unknown_writes.size) > 0
 	const caller	= self.caller
 
 	try {

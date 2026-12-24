@@ -5,12 +5,15 @@
  * curator accepted a value they could not read; and the card claimed every neighbour with
  * ANY value "already records this value". Both panels are built whole here over a fake
  * `ui`; only the tool's server calls are answered. No network, no DB.
+ *
+ * And WHAT THE TOOL WRITES AND ASKS (RDA-886, RDA-1064, RDA-1185), below.
  */
 
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { serveToolClient } from '../helpers/served_tool_client.ts';
 
 class FakeNode {
 	children: FakeNode[] = [];
@@ -167,4 +170,286 @@ test('a cluster names the term its members share', async () => {
 	const panel = clusters_panel(tool({ clusters: { clusters: [group] } }), new FakeNode());
 	panel.find('identify_cluster_run')?.click();
 	expect((await painted).textOf('identify_consensus_value')).toEqual(['Athena']);
+});
+
+/**
+ * WHAT THE TOOL ASKS AND WRITES — its own code and the REAL component save
+ * (component_common.js), over a server that is a map of what is stored.
+ */
+describe('a second try, a second run, the record opened by itself', () => {
+	type Item = { action: string; value: { value?: unknown; section_id?: unknown } };
+	type Entry = Record<string, unknown>;
+	const FIELD = 'test52';
+	const LINK = 'test80';
+	const TYPE = { section_tipo: 'test65', section_id: 9 };
+	/** Entries by `section_id/tipo`; every save received; how the next saves go. */
+	const store = new Map<string, Entry[]>();
+	const saves: Item[][] = [];
+	let fate: ('refused' | 'lost' | 'lost_but_stored')[] = [];
+	let ledger: 'stored' | 'never' | 'unknown' = 'unknown';
+	const requests: Record<string, unknown>[] = [];
+	const held: ((body: unknown) => void)[] = [];
+
+	// biome-ignore lint/suspicious/noExplicitAny: untyped browser modules
+	let served2: any, tool_identify: any, component_common: any, api_error: any;
+
+	const failure = (code: string, transport: boolean) =>
+		api_error.client_failure(
+			new api_error.ApiError({ code, message: code, source: 'client', transport }),
+		);
+	/** The save door: an insert appends, a link that is there already is dropped. */
+	const persist = (source: Entry, items: Item[]) => {
+		const key = `${source.section_id}/${source.tipo}`;
+		const entries = store.get(key) ?? [];
+		for (const { value } of items) {
+			const twin = entries.some((el) => el.section_id === value.section_id);
+			if (source.tipo !== LINK || !twin) entries.push({ ...value, id: entries.length + 1 });
+		}
+		store.set(key, entries);
+		const saved = { ...source, entries, pagination: { total: entries.length } };
+		return { ok: true, data: { context: [], data: [saved] } };
+	};
+	const answer_save = (rqo: { source: Entry; data: { changed_data: Item[] } }) => {
+		saves.push(rqo.data.changed_data);
+		const now = fate.shift();
+		if (now === 'refused') return failure('perm.denied', false);
+		if (now === undefined) return persist(rqo.source, rqo.data.changed_data);
+		if (now === 'lost_but_stored') persist(rqo.source, rqo.data.changed_data);
+		const replay = { generation: 'token', created: Date.now() };
+		return Object.assign(failure('client.timeout', true), { replay });
+	};
+
+	const page = globalThis as unknown as Entry;
+	const before = ['SHOW_DEBUG', 'SHOW_DEVELOPER', 'window', 'document'].map(
+		(key) => [key, page[key]] as const,
+	);
+	/** Page-wide instances by key, as get_instance keeps them. */
+	const instances = new Map<string, Entry>();
+	const get_instance = async (options: Entry) => {
+		const key = JSON.stringify([options.section_id, options.tipo, options.id_variant ?? null]);
+		const known = instances.get(key);
+		if (known !== undefined) return known;
+		const instance = Object.assign(Object.create(component_common.prototype), options, {
+			id: key,
+			id_base: key,
+			lang: 'lg-eng',
+			model: options.tipo === LINK ? 'component_select' : 'component_input_text',
+			context: { properties: {} },
+			change_value_pool: [],
+			status: null as string | null,
+			// a component built once is not read again (component_common.build)
+			async build(this: Entry) {
+				if (this.status === 'built') return true;
+				const entries = structuredClone(store.get(`${options.section_id}/${options.tipo}`) ?? []);
+				this.data = { entries, changed_data: [], pagination: { total: entries.length } };
+				this.datum = { context: [], data: [this.data] };
+				this.status = 'built';
+				return true;
+			},
+			async destroy() {
+				instances.delete(key);
+			},
+		});
+		instances.set(key, instance);
+		return instance;
+	};
+
+	beforeAll(async () => {
+		served2 = serveToolClient(
+			['tool_identify'],
+			{
+				ui: { ...ui, component: { exec_save_successfully_animation() {} } },
+				tool_common: class {},
+				wire_tool: () => {},
+				get_instance,
+				clone: structuredClone,
+				get_all_instances: () => [],
+				create_source: ({ section_tipo, section_id, tipo, lang, mode }: Entry) => ({
+					section_tipo,
+					section_id,
+					tipo,
+					lang,
+					mode,
+				}),
+				outcome_unknown: (error: { transport?: boolean }) => error?.transport === true,
+				handle_api_error: async () => ({ recovered: false }),
+				event_manager: { publish: () => {}, subscribe: () => 'token' },
+				data_manager: {
+					request: async ({ body }: { body: Entry }) => {
+						if (body.action === 'save') return answer_save(body as never);
+						requests.push(body);
+						return new Promise((resolve) => held.push(resolve));
+					},
+					probe: async () => {
+						if (ledger === 'stored')
+							return persist(
+								{
+									section_tipo: 'test3',
+									section_id: '7',
+									tipo: FIELD,
+									lang: 'lg-eng',
+									mode: 'edit',
+								},
+								[],
+							);
+						return ledger === 'never'
+							? Object.assign(failure('token', false), { idempotent_replay: true })
+							: failure('client.timeout', true);
+					},
+				},
+			},
+			[
+				'core/common/js/api_error.js',
+				'core/common/js/events.js',
+				'core/common/js/lifecycle.js',
+				'core/common/js/unknown_outcome.js',
+				'core/component_common/js/component_common.js',
+				'core/search/js/search_utils.js',
+			],
+		);
+		Object.assign(page, {
+			SHOW_DEBUG: false,
+			SHOW_DEVELOPER: false,
+			// what the unsaved-edits registry reads of the page
+			window: { addEventListener() {}, removeEventListener() {} },
+			document: { querySelector: () => null, querySelectorAll: () => [] },
+		});
+		api_error = await served2.load('core/common/js/api_error.js');
+		({ component_common } = await served2.load('core/component_common/js/component_common.js'));
+		({ tool_identify } = await served2.load('tools/tool_identify/js/tool_identify.js'));
+	});
+	afterAll(() => {
+		rmSync(served2.root, { recursive: true, force: true });
+		for (const [key, value] of before) page[key] = value;
+	});
+	beforeEach(() => {
+		store.clear();
+		instances.clear();
+		for (const list of [saves, requests, held]) list.length = 0;
+		fate = [];
+		ledger = 'unknown';
+	});
+
+	const opened = (extra: Entry = {}) =>
+		Object.assign(new tool_identify(), {
+			seed: { section_tipo: 'test3', section_id: 7 },
+			get_tool_label: () => null,
+			resolve_labels: async () => ({}),
+			...extra,
+		});
+	const denarius = {
+		value: { kind: 'text', values: ['Denarius'] },
+		target: { writable: true, component_tipo: FIELD, section_tipo: 'test3' },
+	};
+	const texts = () => (store.get(`7/${FIELD}`) ?? []).map((el) => el.value);
+
+	test('a refused value accepted again is stored once (RDA-886)', async () => {
+		const self = opened();
+		fate = ['refused'];
+		expect(await self.accept_proposal(denarius)).toBe(false);
+		expect(instances.size, "the try's instance ends with it").toBe(0);
+		expect(await self.accept_proposal(denarius)).toBeTruthy();
+		expect(saves.map((items) => items.length)).toEqual([1, 1]);
+		expect(texts()).toEqual(['Denarius']);
+		// a third press finds it there
+		expect(await self.accept_proposal(denarius)).toBeTruthy();
+		expect(texts()).toEqual(['Denarius']);
+	});
+
+	test('a lost answer is never "nothing was written", nor written over blindly (RDA-886)', async () => {
+		const self = opened();
+		fate = ['lost'];
+		expect(await self.accept_proposal(denarius)).toBeNull();
+		expect(await self.accept_proposal(denarius), 'the server cannot tell yet').toBeNull();
+		expect(saves).toHaveLength(1);
+		ledger = 'never';
+		expect(await self.accept_proposal(denarius)).toBeTruthy();
+		expect(texts()).toEqual(['Denarius']);
+	});
+
+	test('a lost answer whose value WAS stored is settled without a second one (RDA-886)', async () => {
+		for (const knows of ['stored', 'unknown'] as const) {
+			store.clear();
+			ledger = knows;
+			fate = ['lost_but_stored'];
+			const self = opened();
+			expect(await self.accept_proposal(denarius)).toBeNull();
+			expect(await self.accept_proposal(denarius)).toBeTruthy();
+			expect(texts()).toEqual(['Denarius']);
+			expect(self.accepted).toBe(1);
+			expect(self.unknown_writes.size, 'nothing is left unsaved').toBe(0);
+		}
+	});
+
+	test('a member whose link failed is LINKED by the retry, not reported as already so (RDA-886)', async () => {
+		const self = opened();
+		const run = async () => {
+			const members = [{ section_tipo: 'test3', section_id: 1 }];
+			const [outcome] = await self.attach_members({
+				members,
+				type: TYPE,
+				link_component_tipo: LINK,
+			});
+			return outcome.status;
+		};
+		fate = ['refused', 'lost_but_stored'];
+		expect(await run()).toBe('failed');
+		expect(store.get(`1/${LINK}`)).toBeUndefined();
+		expect(await run()).toBe('failed');
+		expect(await run()).toBe('already');
+		expect(store.get(`1/${LINK}`)).toHaveLength(1);
+	});
+
+	test("a record opened by itself groups the SECTION; the user's filter is sent as it is (RDA-1064)", async () => {
+		const asked: { sqo: Entry }[] = [];
+		const sent = async (pins: Entry[], filter: Entry | null) => {
+			const sqo = { filter_by_locators: pins, filter };
+			const self = opened({
+				caller: { rqo: { sqo } },
+				tool_request: async ({ options }: { options: { sqo: Entry } }) => {
+					asked.push(options);
+					return { ok: true, data: { clusters: [] } };
+				},
+			});
+			await self.cluster();
+			expect(sqo.filter_by_locators, "the caller's own is untouched").toBe(pins);
+			return asked.at(-1)?.sqo;
+		};
+		const own = { section_tipo: 'test3', section_id: '7' };
+		expect(await sent([own], null)).toEqual({ filter: null });
+		const hits = [own, { section_tipo: 'test3', section_id: '8' }];
+		expect(await sent(hits, null)).toEqual({ filter_by_locators: hits, filter: null });
+	});
+
+	test('a pool of one says there was nothing to compare (RDA-1064)', async () => {
+		const { build_clusters_panel } = await served2.load(
+			'tools/tool_identify/js/render_tool_identify_clusters.js',
+		);
+		const said = async (records_considered: number) => {
+			const self = opened({ cluster: async () => true, resolve_type_link: async () => null });
+			self.clusters = { clusters: [], records_considered };
+			const panel: FakeNode = build_clusters_panel(self, new FakeNode());
+			panel.find('identify_cluster_run')?.click();
+			const [answer] = (await painted).textOf('identify_notice');
+			return answer;
+		};
+		expect(await said(1)).toContain('nothing to compare');
+		expect(await said(2)).toContain('Nothing grouped');
+	});
+
+	test('a run asked for while one is going starts nothing: one set of notices (RDA-1185)', async () => {
+		const { build_proposals_panel } = await served2.load(
+			'tools/tool_identify/js/render_tool_identify.js',
+		);
+		const panel: FakeNode = build_proposals_panel(opened(), new FakeNode());
+		const button = panel.find('identify_propose') as FakeNode;
+		button.click();
+		expect(requests).toHaveLength(1);
+		const sources = [{ source: 'vision_model', declined: { reason: 'not_requested' } }];
+		held.shift()?.({ ok: true, data: { sources, proposals: [] } });
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(panel.textOf('identify_source_notice')).toHaveLength(1);
+		button.click();
+		expect(requests).toHaveLength(2);
+	});
 });
