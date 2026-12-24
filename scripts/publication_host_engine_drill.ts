@@ -114,10 +114,10 @@ import { publicationHostFingerprint } from '../src/core/publication_host/pairing
 import { markProcessesDir } from '../test/helpers/test_media_root.ts';
 import {
 	assertServedDatabase,
+	claimSuiteDatabase,
 	findFreePort,
 	localSuiteFingerprint,
 	probeServedDatabase,
-	resolveSuiteDatabase,
 	suiteServerEnvironment,
 } from './client_test_server.ts';
 import { operatorConfig } from './lib/operator_config.ts';
@@ -1727,7 +1727,7 @@ async function run(
 
 async function main(servers: readonly Server[]): Promise<number> {
 	const book = createRowBook();
-	const { suiteDb } = resolveSuiteDatabase();
+	const suiteDb = claimSuiteDatabase('test:pubhost:engine');
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'dd_pubhost_engine_')));
 	const privateDir = join(root, 'private');
 	mkdirSync(privateDir, { mode: 0o700 });

@@ -140,11 +140,11 @@ import { scratchDir } from '../test/helpers/scratch_dir.ts';
 import { suiteMariadbEnvironment } from '../test/helpers/suite_mariadb_env.ts';
 import {
 	assertServedDatabase,
+	claimSuiteDatabase,
 	ensureSuiteServerMariadb,
 	findFreePort,
 	localSuiteFingerprint,
 	probeServedDatabase,
-	resolveSuiteDatabase,
 } from './client_test_server.ts';
 import { operatorConfig, renderEnvFile } from './lib/operator_config.ts';
 import {
@@ -692,6 +692,7 @@ async function buildDrillArchive(scratch: string, suiteDb: string): Promise<stri
 		'../src/core/area_maintenance/backup.ts'
 	);
 	const { config } = await import('../src/config/config.ts');
+	const { pgClientEnv } = await import('../src/core/install/pg_exec.ts');
 	if (config.db.database !== suiteDb) {
 		throw new Error(
 			`the drill's config resolved database '${config.db.database}', not the suite database '${suiteDb}' — refusing to read anything else`,
@@ -722,10 +723,7 @@ async function buildDrillArchive(scratch: string, suiteDb: string): Promise<stri
 		{
 			stdout: 'ignore',
 			stderr: 'pipe',
-			env: {
-				...(process.env as Record<string, string>),
-				...(config.db.password !== '' ? { PGPASSWORD: config.db.password } : {}),
-			},
+			env: pgClientEnv(config.db),
 		},
 	);
 	if (dump.exitCode !== 0 || !existsSync(out)) {
@@ -1452,7 +1450,7 @@ async function prereleaseLeg(ctx: {
 async function main(): Promise<void> {
 	deadline = Date.now() + TOTAL_DEADLINE_MS;
 	const keepScratch = process.argv.includes('--keep');
-	const { suiteDb } = resolveSuiteDatabase();
+	const suiteDb = claimSuiteDatabase('test:update');
 
 	// Point THIS process at the suite database before any engine import freezes
 	// a connection (same seam as the client runner); the marker assertion is

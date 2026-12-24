@@ -60,6 +60,7 @@ import {
 } from '../../scripts/lib/crawl_selection.ts';
 import { buildDataItem } from '../../src/core/resolve/component_data.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
+import { scriptTreeFiles } from '../helpers/door_census.ts';
 import {
 	bankCrawlInventory,
 	bankPostureBudget,
@@ -472,19 +473,54 @@ describe('one suite run at a time — the suite run lock', () => {
 		expect([existsSync(path), existsSync(claim)]).toEqual([false, false]);
 	});
 
-	test('every runner that reseeds the suite fixtures takes the lock', () => {
-		for (const file of [
-			'test/preload/canonical_test3.ts',
-			'scripts/client_test_runner.ts',
-			'scripts/feature_crawl.ts',
-			'scripts/tool_viewport_check.ts',
-			'scripts/client_test_serve.ts',
-			'scripts/test_db_setup.ts',
-		])
-			expect(readFileSync(join(import.meta.dir, '../..', file), 'utf8')).toMatch(
-				/acquireSuiteRunLock\(/,
-			);
+	/**
+	 * The runners are DERIVED (RDA-1632): a script that resolves the suite database, or starts its
+	 * test-data writers, holds the lock. A list of six files let four drills write to it holding nothing.
+	 */
+	test('every script that takes the suite database for itself holds the lock, and so does bun test', () => {
+		const TAKES =
+			/\b(?:resolveSuiteDatabase|rebuildTestMediaRoot|installAclIdentityFixture|ensureSuiteLoginPassword)\(/;
+		const HOLDS = /\b(?:acquireSuiteRunLock|claimSuiteDatabase)\(/;
+		const runners = scriptTreeFiles().filter(
+			({ source }) => TAKES.test(source) || HOLDS.test(source),
+		);
+		expect(runners.map(({ file }) => file)).toContain('scripts/update_drill.ts');
+		expect(runners.filter(({ source }) => !HOLDS.test(source)).map(({ file }) => file)).toEqual([]);
+		const preload = readFileSync(join(REPO_ROOT, 'test/preload/canonical_test3.ts'), 'utf8');
+		expect(preload).toMatch(HOLDS);
 	});
+
+	test('a live run stops every drill before it touches anything', async () => {
+		const suiteDb = 'zz_never_created_test';
+		const locks = suiteRunLockPath(suiteDb, join(dir, 'dedalo_suite_run_locks'));
+		mkdirSync(join(dir, 'dedalo_suite_run_locks'), { recursive: true, mode: 0o700 });
+		writeFileSync(
+			locks,
+			JSON.stringify({ pid: process.pid, holder: 'planted run', started: 'now' }),
+		);
+		const env: Record<string, string | undefined> = {
+			...process.env,
+			TMPDIR: dir,
+			DEDALO_TEST_DATABASE: suiteDb,
+			DEDALO_SUITE_RUN_LOCK: undefined,
+			BUN_TEST_WORKER_ID: undefined,
+		};
+		for (const drill of ['update_drill', 'update_full_drill']) {
+			const child = Bun.spawn(
+				[process.execPath, 'run', join(REPO_ROOT, 'scripts', `${drill}.ts`)],
+				{
+					env,
+					stdout: 'ignore',
+					stderr: 'pipe',
+				},
+			);
+			const said = await new Response(child.stderr).text();
+			expect(await child.exited, drill).not.toBe(0);
+			expect(said, drill).toContain(
+				`REFUSED: suite database '${suiteDb}' is in use by planted run`,
+			);
+		}
+	}, 60_000);
 });
 
 describe('coverage floors — engineering/crawl_inventory.json', () => {

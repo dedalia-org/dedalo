@@ -1539,8 +1539,8 @@ async function main(): Promise<void> {
 	}, TOTAL_DEADLINE_MS);
 	// Point THIS process (and every child, which inherits the environment) at
 	// the suite database BEFORE any engine import.
-	const { resolveSuiteDatabase } = await import('./client_test_server.ts');
-	const { suiteDb } = resolveSuiteDatabase();
+	const { claimSuiteDatabase } = await import('./client_test_server.ts');
+	const suiteDb = claimSuiteDatabase('test:update:full');
 	process.env.DB_NAME = suiteDb;
 	process.env.DEDALO_DATABASE_CONN = suiteDb;
 	let code = 0;

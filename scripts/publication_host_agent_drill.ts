@@ -120,7 +120,7 @@ import {
 import { SUITE_MARIADB_PASSWORD, SUITE_MARIADB_USER } from '../test/helpers/suite_mariadb_env.ts';
 import { markProcessesDir, TEST_MEDIA_MARKER } from '../test/helpers/test_media_root.ts';
 import { zzdTargetDatabases } from '../test/helpers/zzd_diffusion_fixture.ts';
-import { resolveSuiteDatabase } from './client_test_server.ts';
+import { claimSuiteDatabase } from './client_test_server.ts';
 import {
 	configtestBreaker,
 	execSeamProblem,
@@ -706,7 +706,7 @@ function copyWorkFiles(): Record<string, Uint8Array> {
 }
 
 function prepareCopy(scene: Scene): CopyScene {
-	const { suiteDb } = resolveSuiteDatabase();
+	const suiteDb = claimSuiteDatabase('test:pubhost:agent');
 	const work = join(scene.dir, 'work_media');
 	mkdirSync(work, { recursive: true });
 	writeFileSync(
