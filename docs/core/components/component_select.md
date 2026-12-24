@@ -184,8 +184,8 @@ All properties are optional and live in the ontology node `properties` JSON. `co
 !!! note "Standard context properties"
     Like every component, `component_select` also honours the generic ontology context blocks carried into the datum `context`: `properties`, `request_config` (RQO) and `view` (the render view to use). Observer/observable wiring, when needed, is configured in `properties` like any other component (see the index page *Observers and observables* section). Any other custom key seen in production should be verified in the ontology.
 
-!!! warning "Single value enforced in the client"
-    The dropdown structurally allows only one choice. The client also enforces it on the *new record* path: it first removes any existing locator (a `remove` save) before creating and linking the new target record, so the select never accumulates more than one relation.
+!!! note "One value, enforced by the server"
+    A select holds one locator: any insert replaces the stored one (`monovalue` in the component descriptor). The *new record* button (`+`) is drawn only when the user may create records in the first target section: its context entry carries that level as `target_sections[0].permissions_new`, and the save asks the same permission.
 
 ## Render views & modes
 

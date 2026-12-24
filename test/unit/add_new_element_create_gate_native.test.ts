@@ -71,6 +71,7 @@ import {
 	type ToolAddNewElementAccess,
 	toolAddNewElementAccess,
 } from '../../src/core/relations/save.ts';
+import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { sectionButtonRows } from '../../src/core/section/buttons.ts';
 import * as sectionRead from '../../src/core/section/read.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -81,8 +82,15 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
+import { authorizeRecordCreate } from '../../src/core/security/write_door.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
+	AUTHZ_BUTTON_NEW,
 	AUTHZ_CHILDREN,
 	AUTHZ_FEATURE_SECTIONS,
 	AUTHZ_NO_BUTTON_SECTION,
@@ -112,6 +120,7 @@ import {
 	markSectionCreateDoorDriven,
 	sectionCreateDoorDriveReport,
 } from '../helpers/create_door_probes.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -559,6 +568,82 @@ const PERM_REFUSED: readonly [string, string][] = [
 	[AUTHZ_READ_BUTTON_SECTION, 'test6100: section 2, button_new test6274 at READ (1)'],
 	[AUTHZ_NO_BUTTON_SECTION, 'test38: section 2, NO button_new'],
 ];
+
+describe('the select "+" — target_sections[].permissions_new answers what the save door will (RDA-891)', () => {
+	const SELECTS: readonly [string, string][] = [
+		['zzncg1', AUTHZ_SECTION],
+		['zzncg2', AUTHZ_READ_BUTTON_SECTION],
+		['zzncg3', AUTHZ_NO_BUTTON_SECTION],
+	];
+	const selects = situation({
+		tld: 'zzncg',
+		name: 'select_create_level',
+		nodes: SELECTS.map(([tipo, target]) => ({
+			tipo,
+			parent: AUTHZ_SECTION,
+			model: 'component_select',
+			term: { 'lg-spa': tipo },
+			properties: {
+				source: {
+					request_config: [{ sqo: { section_tipo: [{ value: [target], source: 'section' }] } }],
+				},
+			},
+		})),
+		records: [],
+	});
+	/** The button at 2 on a section at 1: only the section half of the rule refuses them. */
+	const READERS = profileIdentities('add_new_element_create_gate RDA-891', {
+		reader: {
+			userId: 945741,
+			project: 945743,
+			grants: [
+				[AUTHZ_SECTION, AUTHZ_SECTION, 1],
+				[AUTHZ_SECTION, AUTHZ_BUTTON_NEW, 2],
+			],
+		},
+	});
+	let reader: Principal;
+	beforeAll(async () => {
+		await ensureSituation(selects);
+		({ reader } = await READERS.install());
+	}, 30000);
+	afterAll(async () => {
+		await READERS.sweep();
+		await dropSituation(selects);
+	});
+
+	/** What the "+" of a select on `target` reads: the first target's create level. */
+	const plusLevel = async (tipo: string, principal: Principal) => {
+		const entry = await buildStructureContext({
+			tipo,
+			sectionTipo: AUTHZ_SECTION,
+			mode: 'edit',
+			lang: 'lg-spa',
+			permissions: 2,
+			principal,
+			configFrom: { source: 'own', reason: 'unit-test' },
+		});
+		return entry?.target_sections?.[0]?.permissions_new;
+	};
+
+	test('offered on a granted target only; the superuser has no "+" where there is no button_new', async () => {
+		const personas = { editor: ids.portalEditor, child: ids.childEditor, reader, root: superuser };
+		for (const [who, principal] of Object.entries(personas)) {
+			for (const [tipo, target] of SELECTS) {
+				const admitted = (
+					await answerOf(() => authorizeRecordCreate(principal, target, { door: 'test' }))
+				).code;
+				expect(
+					{ who, target, offered: ((await plusLevel(tipo, principal)) ?? 0) > 1 },
+					`the "+" of ${who} on ${target}`,
+				).toEqual({ who, target, offered: admitted === null });
+			}
+		}
+		expect(await plusLevel('zzncg1', ids.portalEditor)).toBeGreaterThan(1);
+		expect(await plusLevel('zzncg2', ids.portalEditor)).toBe(0);
+		expect(await plusLevel('zzncg3', superuser)).toBe(0);
+	});
+});
 
 for (const temporal of [false, true]) {
 	const door = temporal ? 'temporal door (is_temporal save)' : 'portal save door';

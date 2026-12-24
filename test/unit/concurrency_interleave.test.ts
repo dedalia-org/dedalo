@@ -29,7 +29,7 @@
 // seed-shipped ones (rsc/dd/hierarchy/ontology/lg) have no twin and stay, because they
 // ship with every installation.
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
@@ -44,6 +44,8 @@ import {
 import {
 	buildStructureContext,
 	clearStructureContextCache,
+	type StructureContextCore,
+	type StructureContextEntry,
 } from '../../src/core/resolve/structure_context.ts';
 import { readSectionRows } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -58,6 +60,7 @@ import {
 } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { getElementTools } from '../../src/core/tools/registry.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
@@ -328,53 +331,101 @@ describe('request isolation — tools registry cache (S1-13)', () => {
  * stated in its own header: `coreCache` is keyed
  * `applicationLang_tipo_sectionTipo_mode` with NO user dimension, therefore
  * every field on the cached core must be user-INDEPENDENT. `tools` and
- * `buttons` are on that core. The day either becomes user-dependent, the key
- * must gain a user dimension — and this is the test that says so.
+ * `buttons` are empty there and stamped per call.
+ *
+ * Two real identities, each inside its own request scope (RDA-1624): the core built
+ * COLD by each is the same (one cached object compared with itself proves nothing),
+ * and over a WARM core each still gets their own level and tools.
  */
 describe('request isolation — structure-context core cache (ISO-02)', () => {
 	const TIPO = 'test6836';
 	const SECTION_TIPO = 'test2';
+	const IDENTITIES = profileIdentities('concurrency_interleave ISO-02', {
+		reader: { userId: 945721, project: 945723, grants: [[SECTION_TIPO, TIPO, 1]] },
+	});
+	let reader: Principal;
+	beforeAll(async () => {
+		({ reader } = await IDENTITIES.install());
+	}, 30000);
+	afterAll(() => IDENTITIES.sweep());
 
-	test('two different-permission principals share the cached core BYTE-FOR-BYTE', async () => {
+	/** The context `principal`'s own request builds, at the level the request resolved. */
+	const contextOf = async (principal: Principal, permissions: number) => {
+		const entry = await runWithRequestContext(
+			{ principal, session: null, requestId: 'iso-02', clientIp: '127.0.0.1' },
+			() =>
+				runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
+					buildStructureContext({
+						configFrom: { source: 'own', reason: 'unit-test' },
+						tipo: TIPO,
+						sectionTipo: SECTION_TIPO,
+						mode: 'edit',
+						lang: 'lg-eng',
+						permissions,
+					}),
+				),
+		);
+		if (entry === null) throw new Error('the fixture element did not resolve');
+		return entry;
+	};
+	const toolNames = (entry: StructureContextEntry) =>
+		(entry.tools as { name?: string }[]).map((tool) => tool.name);
+
+	test('the core one user builds is the core another would build (each built cold)', async () => {
 		clearStructureContextCache();
-		// permissions 1 (read) then 2 (write): the widest real spread, since only
-		// userId -1 ever reaches 3.
-		const low = await runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
-			buildStructureContext({
-				configFrom: { source: 'own', reason: 'unit-test' },
-				tipo: TIPO,
-				sectionTipo: SECTION_TIPO,
-				mode: 'edit',
-				lang: 'lg-eng',
-				permissions: 1,
-			}),
-		);
-		const high = await runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
-			buildStructureContext({
-				configFrom: { source: 'own', reason: 'unit-test' },
-				tipo: TIPO,
-				sectionTipo: SECTION_TIPO,
-				mode: 'edit',
-				lang: 'lg-eng',
-				permissions: 2,
-			}),
-		);
-		expect(low, 'the fixture element did not resolve — the corpus moved').not.toBeNull();
-		expect(high).not.toBeNull();
+		const readerBuilt = await contextOf(reader, 1);
+		clearStructureContextCache(); // else the second call only re-reads the first one's core
+		const adminBuilt = await contextOf(ADMIN, 2);
+		// Every field of StructureContextCore but `tools` / `buttons`, which are stamped per
+		// call. One that differs can no longer be cached under a key with no user dimension:
+		// make it a per-call stamp, or add the user to the key.
+		const core = ({
+			label,
+			tipo,
+			section_tipo,
+			model,
+			legacy_model,
+			parent_grouper,
+			mode,
+			translatable,
+			properties,
+			css,
+			sortable,
+			render_class,
+			delete_policy,
+			declared_order,
+			add_label,
+		}: StructureContextEntry): Omit<StructureContextCore, 'tools' | 'buttons'> => ({
+			label,
+			tipo,
+			section_tipo,
+			model,
+			legacy_model,
+			parent_grouper,
+			mode,
+			translatable,
+			properties,
+			css,
+			sortable,
+			render_class,
+			delete_policy,
+			declared_order,
+			add_label,
+		});
+		expect(core(adminBuilt).label).not.toBeNull();
+		expect(core(adminBuilt)).toEqual(core(readerBuilt));
+	}, 30000);
 
-		// THE INVARIANT. The core is cached under a key with no user dimension, so
-		// the cached fields must be identical for both principals. If a future
-		// change makes `tools`/`buttons` depend on the actor, this diverges HERE —
-		// which is the whole point, because in production it would instead mean one
-		// user's toolbar served to another from a long-lived process.
-		for (const field of ['tools', 'buttons', 'label', 'model', 'properties', 'css'] as const) {
-			expect(
-				JSON.stringify((high as unknown as Record<string, unknown>)[field]),
-				`core field '${field}' differs between permission levels — coreCache has NO user ` +
-					'dimension in its key, so this field can no longer be cached there. Either make ' +
-					'it a per-call stamp (like entry.tools) or add a user dimension to the key.',
-			).toBe(JSON.stringify((low as unknown as Record<string, unknown>)[field]));
-		}
+	test('a warm core serves each user their own level and tools', async () => {
+		clearStructureContextCache();
+		const readerFirst = await contextOf(reader, 1);
+		const adminWarm = await contextOf(ADMIN, 2);
+		const readerWarm = await contextOf(reader, 1);
+		expect([readerFirst.permissions, adminWarm.permissions, readerWarm.permissions]).toEqual([
+			1, 2, 1,
+		]);
+		expect(toolNames(readerWarm)).toEqual(toolNames(readerFirst));
+		expect(toolNames(adminWarm).length).toBeGreaterThan(toolNames(readerWarm).length);
 	}, 30000);
 
 	test('the cache key still carries lang, tipo, section and mode — and no user', async () => {

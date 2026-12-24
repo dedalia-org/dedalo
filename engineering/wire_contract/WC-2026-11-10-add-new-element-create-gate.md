@@ -129,3 +129,12 @@ their write surface from `test183` (no `button_new`) to `test65`. Two pins chang
 `ts_api_mutations_native` (add_child's refusal coordinates are the predicate's), and
 `sql_confinement_tripwire` retired `explicit.ts` from the direct dd_ontology read ratchet. No frozen fixture carries an `add_new_element`
 save or a non-admin create (the harvest ran as an admin) — **Re-harvest: none.**
+
+## Addendum 2026-12-24 — a select says whether "+" is allowed (RDA-891)
+
+The client draws the "+" of a `component_select` on `context.target_sections[0].permissions_new`. The server sent
+no such key, so the button was never drawn, for anybody. The structure context now stamps it on each target of a
+`component_select` (no other model): the reader's `button_new` level when the create gate of this entry would admit
+them, `0` when it would refuse (section level below 2, no `button_new`, button level below 2 — the superuser
+included). Additive key. Gate: `add_new_element_create_gate_native` (the level against `authorizeRecordCreate`, for
+four users and three targets).

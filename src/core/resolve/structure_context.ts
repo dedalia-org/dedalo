@@ -61,8 +61,15 @@ import { declaredOrderOf } from '../relations/order_locators.ts';
 import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type { ParsedRequestConfigItem } from '../relations/request_config/explicit.ts';
 import type { RqoRequestConfigItem } from '../relations/request_config/from_rqo.ts';
+import { sectionButtonRows } from '../section/buttons.ts';
 import { stampSectionContext } from '../section/context.ts';
-import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import {
+	getPermissions,
+	getSectionPermissions,
+	type Principal,
+	SUPERUSER_ID,
+} from '../security/permissions.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 import { currentApplicationLang } from './request_lang.ts';
 
 /** The cached structural CORE (request-invariant fields). */
@@ -193,10 +200,15 @@ export interface StructureContextEntry extends StructureContextCore {
 	 * one entry. A key with one entry stamps nothing.
 	 */
 	caller_chain?: string;
-	/** component_filter only: the projects target descriptors (PHP
-	 * component_filter_json :117-123 — [{tipo:'dd153', label}]; the client's
-	 * filter edit buttons iterate them). */
-	target_sections?: { tipo: string; label: string | null }[];
+	/** The sections a relation component links to; a component_filter's is the fixed
+	 * projects target (PHP component_filter_json :117-123 — [{tipo:'dd153', label}]). */
+	target_sections?: {
+		tipo: string;
+		label: string | null;
+		/** component_select only: the reader's create level in the target — the client
+		 * draws "+" on the first target's level >= 2 (view_default_edit_select.js). */
+		permissions_new?: number;
+	}[];
 	/** Base columns_map (PHP :1679) — present only alongside a request_config. */
 	columns_map?: unknown[];
 	/** Section-only extras (PHP :2056-2100). */
@@ -277,10 +289,11 @@ export interface StructureContextEntry extends StructureContextCore {
  * per-call stamp (`StructureContextEntry`), never cached here.
  *
  * INVARIANT (spec §4 request isolation): if any field on `StructureContextCore`
- * ever becomes user/permission-dependent — notably `tools`/`buttons`, today
- * ontology-derived — this key MUST gain a user dimension, or one user's core
- * would bleed to another in the long-lived process. The concurrency interleave
- * test pins per-user permission stamping against this cached core.
+ * ever becomes user/permission-dependent — `tools`/`buttons` are empty here and
+ * filled per call for that reason — this key MUST gain a user dimension, or one
+ * user's core would bleed to another in the long-lived process. The concurrency
+ * interleave test builds the core cold under two users and compares it, and pins
+ * the per-user level and tools stamped over a warm one.
  */
 const coreCache = createOntologyCache<string, StructureContextCoreInternal>();
 
@@ -1702,10 +1715,7 @@ export async function buildStructureContext(options: {
 			targetTipos.push(...extractSqoSectionTipos(item));
 		}
 		entry.target_sections = await Promise.all(
-			targetTipos.map(async (targetTipo) => ({
-				tipo: targetTipo,
-				label: await labelByTipo(targetTipo),
-			})),
+			targetTipos.map((tipo) => targetSectionEntry(tipo, core.model, options.principal)),
 		);
 	}
 
@@ -1887,7 +1897,6 @@ async function closeSharedTargetButtons(
 	principal: Principal | undefined,
 ): Promise<void> {
 	if (!Array.isArray(entry.request_config)) return;
-	const { currentPrincipal } = await import('../security/request_context.ts');
 	if ((principal ?? currentPrincipal())?.userId === SUPERUSER_ID) return;
 	if (!(await targetsSharedSection(entry.request_config))) return;
 	properties.show_interface = {
@@ -1895,6 +1904,37 @@ async function closeSharedTargetButtons(
 		button_edit: false,
 		button_list: false,
 	};
+}
+
+/** One target of a relation component; the select's "+" is offered on the first one's create level. */
+async function targetSectionEntry(tipo: string, model: string, principal: Principal | undefined) {
+	const target = { tipo, label: await labelByTipo(tipo) };
+	return model === 'component_select'
+		? { ...target, permissions_new: await createLevelIn(tipo, principal) }
+		: target;
+}
+
+/**
+ * The reader's level for creating a record in `sectionTipo`: the New-button rule of
+ * security/write_door.ts authorizeRecordCreate (the capped section level AND the first
+ * button_new at 2 or more), as a level instead of a refusal — 0 when it would refuse, so
+ * a "+" is offered iff the save door admits it. Pinned against that door by
+ * add_new_element_create_gate_native. No principal in the process = 3, like the sibling
+ * stamps of a target section (request_config/explicit.ts).
+ */
+async function createLevelIn(
+	sectionTipo: string,
+	principal: Principal | undefined,
+): Promise<number> {
+	const reader = principal ?? currentPrincipal();
+	if (reader === undefined) return 3;
+	if ((await getSectionPermissions(reader, sectionTipo)) < 2) return 0;
+	const buttonNew = (await sectionButtonRows(sectionTipo)).find(
+		(row) => row.model === 'button_new',
+	);
+	if (buttonNew === undefined) return 0;
+	const level = await getPermissions(reader, sectionTipo, buttonNew.tipo);
+	return level < 2 ? 0 : level;
 }
 
 /** The table of the sections shared between installations (PHP `matrix_table==='matrix_dd'`). */
