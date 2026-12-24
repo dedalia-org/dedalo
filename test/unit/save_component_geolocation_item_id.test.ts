@@ -26,8 +26,8 @@
 import { describe, expect, test } from 'bun:test';
 import { isMonovalueModel } from '../../src/core/components/registry.ts';
 import {
+	__test,
 	applyUpdate,
-	getIdFromKey,
 	isLangSlicedModel,
 	normalizeItemId,
 } from '../../src/core/section/record/save_component.ts';
@@ -172,11 +172,11 @@ describe('component_geolocation item id — the array never grows past 1', () =>
 		expect(normalizeItemId((updated[0] as { id: unknown }).id)).toBe(7);
 	});
 
-	test('getIdFromKey cannot rescue a non-sliced id-less update', () => {
+	test('siblingIdsByPosition cannot rescue a non-sliced id-less update', () => {
 		// it groups by lang, and geolocation items carry none — which is why the
 		// monovalue guard, not `key`, is what closes the id-less path
 		const stored = [geoValue(41.6523, -4.7245, 7)];
-		expect(getIdFromKey(stored, 0, [])).toBeNull();
+		expect(__test.siblingIdsByPosition(stored, [])(0)).toBeNull();
 	});
 
 	test('a non-matching id appends rather than clobbering another item', () => {

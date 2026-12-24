@@ -91,13 +91,13 @@ type StepOutcome = SaveResult | null;
 /** The item ids an all-empty literal collapse releases (T2-SL-4). */
 function releasedByCollapse(
 	storedItems: readonly unknown[],
-	alreadyRemoved: readonly AppliedRemove[],
+	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
-	const seen = new Set(alreadyRemoved.map((remove) => String(remove.targetId)));
+	const seen = new Set<string>();
 	const released: AppliedRemove[] = [];
 	for (const item of storedItems) {
 		const id = (item as { id?: unknown } | null)?.id;
-		if (!isReleaseableId(id) || seen.has(String(id))) continue;
+		if (!isReleaseableId(id) || seen.has(String(id)) || alreadyReleased.has(String(id))) continue;
 		seen.add(String(id));
 		released.push({ targetId: id, removedEntries: [] });
 	}
@@ -108,23 +108,38 @@ function isReleaseableId(id: unknown): id is number | string {
 	return (typeof id === 'number' || typeof id === 'string') && id !== '';
 }
 
+/** What the batch has released so far: each release, and its ids as one growing Set. */
+type ReleaseLedger = Pick<SaveUnit, 'appliedRemoves' | 'releasedIds'>;
+
+/**
+ * THE ONE DOOR a release enters by. The id Set grows with the list, so a change
+ * pays for its OWN before and after only; rebuilt per change it cost
+ * changes × everything released so far, which the budget never saw (RDA-865).
+ */
+function recordReleases(ledger: ReleaseLedger, releases: readonly AppliedRemove[]): void {
+	for (const release of releases) {
+		ledger.appliedRemoves.push(release);
+		ledger.releasedIds.add(String(release.targetId));
+	}
+}
+
 /** THE ONE RELEASE RULE's door (RCZ-092): a slot is not a main. */
 function releasedFromMain(
 	model: string,
 	before: readonly unknown[],
 	after: readonly unknown[],
-	alreadyRemoved: readonly AppliedRemove[],
+	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
 	if (model === 'component_dataframe') return [];
-	return releasedByReplace(before, after, false, alreadyRemoved);
+	return releasedByReplace(before, after, false, alreadyReleased);
 }
 
-/** What a replace (`set_data` / `clear`) releases (RCX-308). */
+/** What a replace (`set_data` / `clear`) releases (RCX-308). A slot ignores `alreadyReleased`. */
 export function releasedByReplace(
 	before: readonly unknown[],
 	after: readonly unknown[],
 	isSlot: boolean,
-	alreadyRemoved: readonly AppliedRemove[],
+	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
 	if (isSlot) {
 		const linked = new LocatorAddressSet(after);
@@ -137,7 +152,7 @@ export function releasedByReplace(
 			const key = itemIdKey(item);
 			return key !== null && !kept.has(key);
 		}),
-		alreadyRemoved,
+		alreadyReleased,
 	);
 }
 
@@ -258,7 +273,7 @@ function collapseEmptyLiteral(
 		changedData: readonly unknown[];
 		items: unknown[];
 		storedItems: readonly unknown[];
-		appliedRemoves: AppliedRemove[];
+		ledger: ReleaseLedger;
 		rewrites: boolean;
 	},
 	isEmptyComponentData: DeltaPorts['isEmptyComponentData'],
@@ -270,7 +285,7 @@ function collapseEmptyLiteral(
 	if (!collapsed) {
 		return { items: input.items, rewrites: input.rewrites, keyValue: (items) => items };
 	}
-	input.appliedRemoves.push(...releasedByCollapse(input.storedItems, input.appliedRemoves));
+	recordReleases(input.ledger, releasedByCollapse(input.storedItems, input.ledger.releasedIds));
 	return { items: [], rewrites: true, keyValue: () => null };
 }
 
@@ -425,13 +440,10 @@ async function applySetDataChange(
 	}
 	const storedItemsBaseline = unit.items.slice();
 	unit.items = await replaceSetDataItems(unit, rawItems, storedItemsBaseline, ports);
-	unit.appliedRemoves.push(
-		...releasedByReplace(
-			storedItemsBaseline,
-			unit.items,
-			unit.model === 'component_dataframe',
-			unit.appliedRemoves,
-		),
+	const isSlot = unit.model === 'component_dataframe';
+	recordReleases(
+		unit,
+		releasedByReplace(storedItemsBaseline, unit.items, isSlot, unit.releasedIds),
 	);
 	unit.hasRemovals = true;
 	return null;
@@ -481,9 +493,8 @@ function replaceSetDataItems(
 }
 
 function applyClearChange(unit: SaveUnit): StepOutcome {
-	unit.appliedRemoves.push(
-		...releasedByReplace(unit.items, [], unit.model === 'component_dataframe', unit.appliedRemoves),
-	);
+	const isSlot = unit.model === 'component_dataframe';
+	recordReleases(unit, releasedByReplace(unit.items, [], isSlot, unit.releasedIds));
 	unit.hasRemovals = true;
 	unit.items = [];
 	return null;
@@ -497,7 +508,7 @@ function applyRemoveChange(unit: SaveUnit, change: ChangedDataItem): StepOutcome
 	if (removed.length === 0) {
 		return { ok: false, message: `remove: no item with id ${targetId}` };
 	}
-	unit.appliedRemoves.push({ targetId, removedEntries: removed });
+	recordReleases(unit, [{ targetId, removedEntries: removed }]);
 	return null;
 }
 
@@ -553,9 +564,8 @@ function adoptSiblingItemId(
 	ports: DeltaPorts,
 ): void {
 	if (!unit.lane.langSliced || isNullishId(change.key)) return;
-	const resolved = ports.resolveSiblingId(unit.items, Number(change.key), [
-		unit.lane.effectiveLang,
-	]);
+	const siblingIdAt = ports.resolveSiblingId(unit.items, [unit.lane.effectiveLang]);
+	const resolved = siblingIdAt(Number(change.key));
 	if (resolved !== null) item.id = resolved;
 }
 
@@ -602,7 +612,7 @@ async function applyUpdateChange(
 	// A frame re-pointed at another record unlinks its old target, as a remove does
 	// (a main's own update is settled by id in finalizeDeltaState).
 	if (unit.model === 'component_dataframe') {
-		unit.appliedRemoves.push(...releasedByReplace(before, unit.items, true, []));
+		recordReleases(unit, releasedByReplace(before, unit.items, true, unit.releasedIds));
 	}
 	return null;
 }
@@ -702,8 +712,9 @@ export async function finalizeDeltaState(
 		componentTipo: unit.request.componentTipo,
 	});
 	applyDateTimes(unit.model, unit.items);
-	unit.appliedRemoves.push(
-		...releasedFromMain(unit.model, unit.storedValue, unit.items, unit.appliedRemoves),
+	recordReleases(
+		unit,
+		releasedFromMain(unit.model, unit.storedValue, unit.items, unit.releasedIds),
 	);
 	const collapse = collapseEmptyLiteral(
 		{
@@ -712,7 +723,7 @@ export async function finalizeDeltaState(
 			changedData: unit.changedData,
 			items: unit.items,
 			storedItems: unit.storedValue,
-			appliedRemoves: unit.appliedRemoves,
+			ledger: unit,
 			rewrites: unit.hasRemovals || unit.hasReorders || unit.hasReplacingInserts,
 		},
 		ports.isEmptyComponentData,

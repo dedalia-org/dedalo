@@ -637,37 +637,76 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 	test('a slot replace releases what the new list does not address, in O(N)', () => {
 		const at = (ids: unknown[]) =>
 			ids.map((section_id) => ({ section_tipo: 'test65', section_id }));
-		expect(releasedByReplace(at([1, 2, 3]), at(['02', 4]), true, [])).toEqual([
+		expect(releasedByReplace(at([1, 2, 3]), at(['02', 4]), true, new Set())).toEqual([
 			{ targetId: 'replace', removedEntries: at([1, 3]) },
 		]);
 		assertLinear(
 			'releasedByReplace(slot)',
 			(n) => ({ before: locators(n), after: locators(2 * n).slice(n) }),
-			(input) => releasedByReplace(input.before, input.after, true, []),
+			(input) => releasedByReplace(input.before, input.after, true, new Set()),
 			1000,
 		);
 	});
 
+	/** The real change loop over `items`, with inert lane ports. */
+	const runLoop = async (changedData: unknown[], items: unknown[], model?: string) => {
+		const unit = {
+			request: { componentTipo: 'x', sectionTipo: SECTION, sectionId: 1 },
+			model,
+			changedData,
+			lane: {},
+			items,
+			appliedRemoves: [] as AppliedRemove[],
+			releasedIds: new Set<string>(),
+		};
+		await applyDeltaLoop(
+			unit as unknown as SaveUnit,
+			{
+				assertItemLaneTargets: () => {},
+				untaggedScope: () => ({
+					begin: (_action: string, list: unknown[]) => list,
+					end: (list: unknown[]) => list,
+				}),
+			} as unknown as DeltaPorts,
+		);
+		return unit;
+	};
+
+	test('a main batch releases each id once, and a change pays for its own items only (RDA-865)', async () => {
+		const ids = (from: number, count: number) =>
+			Array.from({ length: count }, (_, i) => ({ id: from + i }));
+		const setData = (value: unknown[]) => ({ action: 'set_data', value });
+		const clear = { action: 'clear' };
+		const small = await runLoop(
+			[setData(ids(2, 2)), { action: 'remove', id: 3 }, setData(ids(1, 3)), clear, clear],
+			ids(1, 2),
+			'component_number',
+		);
+		// 1 by the first set_data, 3 by the remove, 2 by the clear; none twice
+		expect(small.appliedRemoves.map((release) => release.targetId)).toEqual([1, 3, 2]);
+		const shapes: Record<string, (n: number) => unknown[]> = {
+			// the cost of each clear was everything released before it, charged as 0
+			'one set_data, then clears': (n) => [setData(ids(1, n)), ...Array(n).fill(clear)],
+			'alternating set_data': (n) =>
+				Array.from({ length: n }, (_, i) => setData(ids(1 + 10 * i, 10))),
+		};
+		for (const [name, changesOf] of Object.entries(shapes)) {
+			await assertLinearAsync(
+				`main releases, ${name}`,
+				async (n) => {
+					const unit = await runLoop(changesOf(n), [], 'component_number');
+					expect(unit.appliedRemoves.length).toBeGreaterThanOrEqual(n);
+				},
+				250,
+				32_000,
+			);
+		}
+	}, 60_000);
+
 	test('a remove over N items is O(N) and hands on the entries it dropped', async () => {
 		const run = async (n: number) => {
 			const items = frames(n);
-			const unit = {
-				request: { componentTipo: 'x', sectionTipo: SECTION, sectionId: 1 },
-				changedData: [{ action: 'remove', id: 1 }],
-				lane: {},
-				items: [...items],
-				appliedRemoves: [] as AppliedRemove[],
-			};
-			await applyDeltaLoop(
-				unit as unknown as SaveUnit,
-				{
-					assertItemLaneTargets: () => {},
-					untaggedScope: () => ({
-						begin: (_action: string, list: unknown[]) => list,
-						end: (list: unknown[]) => list,
-					}),
-				} as unknown as DeltaPorts,
-			);
+			const unit = await runLoop([{ action: 'remove', id: 1 }], [...items]);
 			expect(unit.items.length).toBe(n - 1);
 			expect(unit.appliedRemoves).toEqual([{ targetId: 1, removedEntries: [items[0]] }]);
 		};

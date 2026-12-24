@@ -65,6 +65,7 @@ import { canonicalJson } from '../../concepts/canonical_json.ts';
 import { isJsonObject } from '../../concepts/guards.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { TC_PATTERN } from '../../resolve/tr_marks.ts';
+import { ParagraphPresence } from './paragraph_presence.ts';
 
 /** One stored/incoming data item (literal value item or locator). */
 export type AppendItem = Record<string, unknown>;
@@ -114,7 +115,7 @@ export interface AppendMergeInput {
 	preallocatedIds?: readonly (number | undefined)[];
 	/**
 	 * Lang-sliced literals: the id the SIBLING languages already give the item
-	 * at `position` of this lang's slice (the engine's getIdFromKey, PHP
+	 * at `position` of this lang's slice (the engine's siblingIdsByPosition, PHP
 	 * get_id_from_key — the first-translation rule), or null. Consulted for a
 	 * new item with no pre-allocated id; an id already used in this slice (or
 	 * handed out in this merge) is never taken — the allocator mints one then.
@@ -948,14 +949,79 @@ export function containsDedaloTag(text: string): boolean {
 	);
 }
 
+/**
+ * Every fragment joins ONE host item: the slice's stored one, else a new item
+ * under the first fragment's ids. The host is found once and its text judged
+ * (paragraph_presence.ts) and joined once, so N fragments cost N: each used to
+ * search the items and rescan the whole text built so far (RDA-863).
+ */
 function mergeTextParagraphs(input: AppendMergeInput): AppendMergeResult {
-	const texts = input.incoming.map((raw) => incomingText(raw, input));
-	const items = [...input.stored];
-	const result: AppendMergeResult = { items, skipped: [], idMapPlan: [] };
-	for (const [index, text] of texts.entries()) {
-		appendParagraph(input, result, index, text);
-	}
+	const fragments = input.incoming.map((raw) => incomingFragment(raw, input));
+	const first = fragments.findIndex((fragment) => fragment !== null);
+	const result: AppendMergeResult = { items: [...input.stored], skipped: [], idMapPlan: [] };
+	const at = input.stored.findIndex((item) => isObject(item) && inLiteralScope(item, input));
+	const stored = input.stored[at] as AppendItem | undefined;
+	const current = stored === undefined || first === -1 ? '' : storedText(stored, input);
+	const added = newParagraphs(fragments, current, result.skipped);
+	if (first === -1) return result;
+	const host = textHost(input, stored, first, current, added);
+	result.items[at === -1 ? result.items.length : at] = host;
+	result.idMapPlan = textIdMap(input.incoming, fragments, textTarget(host));
 	return result;
+}
+
+/** Every non-empty incoming value's file id points at the one host. */
+function textIdMap(
+	incoming: readonly unknown[],
+	fragments: readonly (string | null)[],
+	target: AppendIdTarget,
+): AppendIdMapEntry[] {
+	const plan: AppendIdMapEntry[] = [];
+	for (const [index, raw] of incoming.entries()) {
+		if (fragments[index] !== null && isObject(raw)) recordId(plan, raw, target);
+	}
+	return plan;
+}
+
+/** The fragments the text does not hold yet, joined; the others are skipped by reason. */
+function newParagraphs(
+	fragments: readonly (string | null)[],
+	current: string,
+	skipped: AppendSkip[],
+): string {
+	const presence = new ParagraphPresence(fragments.filter((fragment) => fragment !== null));
+	presence.extend(current);
+	const added: string[] = [];
+	for (const [index, fragment] of fragments.entries()) {
+		if (fragment === null) {
+			skipped.push({ index, reason: 'empty' });
+		} else if (presence.holds(fragment)) {
+			skipped.push({ index, reason: 'duplicate' });
+		} else {
+			presence.extend(fragment);
+			added.push(fragment);
+		}
+	}
+	return added.join('');
+}
+
+/**
+ * The item that carries the merged text. A stored host is kept by reference when
+ * nothing was added and never mutated; a new one takes the ids of the first fragment.
+ */
+function textHost(
+	input: AppendMergeInput,
+	stored: AppendItem | undefined,
+	first: number,
+	current: string,
+	added: string,
+): AppendItem {
+	if (stored !== undefined) return added === '' ? stored : { ...stored, value: current + added };
+	const raw = input.incoming[first];
+	const state = literalMergeState(input, 'string', []);
+	const item = newLiteralItem(isObject(raw) ? raw : {}, input, first, state);
+	item.value = added;
+	return item;
 }
 
 /** The incoming value as text — refused loudly when tagged or not a string. */
@@ -986,75 +1052,16 @@ export function paragraphFragment(text: string): string {
 	return `<p>${trimmed}</p>`;
 }
 
-function appendParagraph(
-	input: AppendMergeInput,
-	result: AppendMergeResult,
-	index: number,
-	text: string | null,
-): void {
-	const raw = input.incoming[index];
-	if (text === null || text.trim() === '') {
-		result.skipped.push({ index, reason: 'empty' });
-		return;
-	}
-	const fragment = paragraphFragment(text);
-	const hostIndex = result.items.findIndex((item) => isObject(item) && inLiteralScope(item, input));
-	if (hostIndex === -1) {
-		appendNewTextItem(input, result, index, fragment);
-		return;
-	}
-	extendTextItem(input, result, hostIndex, fragment, index);
-	if (isObject(raw)) recordId(result.idMapPlan, raw, textTarget(result.items[hostIndex]));
+/** An incoming value as its paragraph fragment, or null for an empty one. */
+function incomingFragment(raw: unknown, input: AppendMergeInput): string | null {
+	const text = incomingText(raw, input);
+	return text === null || text.trim() === '' ? null : paragraphFragment(text);
 }
 
 /** The host's id when it has one, else its reference (see targetOf). */
 function textTarget(host: unknown): AppendIdTarget {
 	const item = host as AppendItem;
 	return isAbsentId(item.id) ? { kind: 'new', item } : { kind: 'existing', id: item.id };
-}
-
-function appendNewTextItem(
-	input: AppendMergeInput,
-	result: AppendMergeResult,
-	index: number,
-	fragment: string,
-): void {
-	const raw = input.incoming[index];
-	const slice = result.items.filter(
-		(entry): entry is AppendItem => isObject(entry) && inLiteralScope(entry, input),
-	);
-	const item = newLiteralItem(
-		isObject(raw) ? raw : {},
-		input,
-		index,
-		literalMergeState(input, 'string', slice),
-	);
-	item.value = fragment;
-	result.items.push(item);
-	if (isObject(raw)) recordId(result.idMapPlan, raw, { kind: 'new', item });
-}
-
-/** stored + fragment, as a NEW object (the stored item itself is never mutated). */
-function extendTextItem(
-	input: AppendMergeInput,
-	result: AppendMergeResult,
-	hostIndex: number,
-	fragment: string,
-	index: number,
-): void {
-	const host = result.items[hostIndex] as AppendItem;
-	const current = storedText(host, input);
-	if (current.includes(fragment)) {
-		result.skipped.push({ index, reason: 'duplicate' });
-		return;
-	}
-	// A host created earlier in THIS merge is extended in place: its object is
-	// already referenced by idMapPlan and must be the one the engine ids.
-	if (!input.stored.includes(host)) {
-		host.value = current + fragment;
-		return;
-	}
-	result.items[hostIndex] = { ...host, value: current + fragment };
 }
 
 function storedText(host: AppendItem, input: AppendMergeInput): string {

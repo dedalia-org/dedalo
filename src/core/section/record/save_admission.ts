@@ -78,6 +78,8 @@ export interface SaveUnit {
 	/** The save's one constraint reader (RelationInsertContext.constraints). */
 	constraints: PickerConstraintReader;
 	appliedRemoves: AppliedRemove[];
+	/** The ids in `appliedRemoves` (String()-keyed), grown with it: save_delta.ts recordReleases. */
+	releasedIds: Set<string>;
 	items: unknown[];
 	atomicInserts: unknown[];
 	hasRemovals: boolean;
@@ -441,6 +443,7 @@ export function createSaveUnit(input: {
 		dataframePairing: input.dataframePairing,
 		constraints: input.constraints,
 		appliedRemoves: [],
+		releasedIds: new Set(),
 		items: input.subsetItems,
 		atomicInserts: [],
 		hasRemovals: false,

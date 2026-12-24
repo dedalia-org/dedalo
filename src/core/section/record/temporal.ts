@@ -134,7 +134,7 @@ function positiveItemId(id: unknown): number | null {
 }
 
 /**
- * The shared-id lookup of `getIdFromKey` (save_component.ts — PHP get_id_from_key),
+ * The shared-id lookup of `siblingIdsByPosition` (save_component.ts — PHP get_id_from_key),
  * with its lang grouping built ONCE for the whole array instead of once per
  * id-less item (RCY-013: that was a second O(n²) beside the id max). Same answer:
  * the first other-language group whose item at `index` carries a positive id;

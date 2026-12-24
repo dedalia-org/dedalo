@@ -860,40 +860,49 @@ export function normalizeItemId(id: unknown): unknown {
 	return typeof id === 'string' && /^\d+$/.test(id) ? Number.parseInt(id, 10) : id;
 }
 
-/**
- * PHP component_common::get_id_from_key (:1432-1486) — resolve the SHARED item
- * id for an array position from the sibling languages. Groups the full stored
- * array by lang (skipping `skipLangs`, i.e. the language being written), takes
- * the entry at position `key` in each group, and returns the first valid
- * positive numeric id found. Null when nothing resolves (a fresh id is minted).
- */
-export function getIdFromKey(
-	items: unknown[],
-	key: number,
+/** The stored items of each language, in stored order, without `skipLangs`. */
+function itemsByLang(
+	items: readonly unknown[],
 	skipLangs: readonly string[],
-): number | null {
+): Map<string, { id?: unknown }[]> {
 	const grouped = new Map<string, { id?: unknown }[]>();
 	for (const item of items) {
 		if (item === null || typeof item !== 'object') continue;
 		const itemLang = (item as { lang?: string }).lang ?? null;
 		if (itemLang === null || skipLangs.includes(itemLang)) continue;
 		const group = grouped.get(itemLang);
-		if (group === undefined) {
-			grouped.set(itemLang, [item as { id?: unknown }]);
-		} else {
-			group.push(item as { id?: unknown });
+		if (group === undefined) grouped.set(itemLang, [item as { id?: unknown }]);
+		else group.push(item as { id?: unknown });
+	}
+	return grouped;
+}
+
+/** An item id as a positive integer (a number, or the text of one), else null. */
+function positiveItemId(id: unknown): number | null {
+	const numeric = typeof id === 'number' ? id : typeof id === 'string' ? Number(id) : Number.NaN;
+	return Number.isFinite(numeric) && Math.trunc(numeric) > 0 ? Math.trunc(numeric) : null;
+}
+
+/**
+ * The shared item id of EVERY array position, read off the sibling languages in
+ * one pass (PHP component_common::get_id_from_key :1432-1486): the full stored
+ * array is grouped by lang (without `skipLangs`, i.e. the language being
+ * written) and a position takes the first valid positive numeric id the groups
+ * hold there. Null when nothing resolves (a fresh id is minted). An append asks
+ * once per new value, so a scan per question was new × stored (RDA-864).
+ */
+function siblingIdsByPosition(
+	items: readonly unknown[],
+	skipLangs: readonly string[],
+): (position: number) => number | null {
+	const ids = new Map<number, number>();
+	for (const entries of itemsByLang(items, skipLangs).values()) {
+		for (const [position, entry] of entries.entries()) {
+			const id = positiveItemId(entry.id);
+			if (id !== null && !ids.has(position)) ids.set(position, id);
 		}
 	}
-	for (const entries of grouped.values()) {
-		const candidate = entries[key];
-		if (candidate === undefined) continue;
-		const id = candidate.id ?? null;
-		const numeric = typeof id === 'number' ? id : typeof id === 'string' ? Number(id) : Number.NaN;
-		if (Number.isFinite(numeric) && Math.trunc(numeric) > 0) {
-			return Math.trunc(numeric);
-		}
-	}
-	return null;
+	return (position) => ids.get(position) ?? null;
 }
 
 /**
@@ -1033,7 +1042,7 @@ export function applyUpdate(
 	// (item_lanes.ts — a media item's id is its own, unique across languages;
 	// inheriting a sibling's put two languages under one id).
 	if (!itemLane && targetId === null && change.key !== undefined && change.key !== null) {
-		const resolved = getIdFromKey(items, Number(change.key), [sliceLang]);
+		const resolved = siblingIdsByPosition(items, [sliceLang])(Number(change.key));
 		if (resolved !== null) {
 			targetId = resolved;
 			inheritId(resolved);
@@ -1517,7 +1526,7 @@ const DELTA_PORTS: Omit<DeltaPorts, 'applyAddNewElementStep'> = {
 	assertItemLaneTargets,
 	untaggedScope,
 	applyUpdate,
-	resolveSiblingId: getIdFromKey,
+	resolveSiblingId: siblingIdsByPosition,
 	appendPortsFor,
 };
 
@@ -1563,7 +1572,7 @@ export async function judgeRelationAppend(
 		langSliced: lane.langSliced,
 		translatable: lane.translatable,
 		dataframePairing: null,
-		resolveSiblingId: getIdFromKey,
+		resolveSiblingId: siblingIdsByPosition,
 		constraints: saveConstraints(request),
 	};
 	await preLockLinkTargets('relation', changedData, lockLocatorTargets);
@@ -1652,7 +1661,7 @@ export async function judgeIriAppend(
 		langSliced: lane.langSliced,
 		translatable: lane.translatable,
 		dataframePairing: null,
-		resolveSiblingId: getIdFromKey,
+		resolveSiblingId: siblingIdsByPosition,
 		constraints: saveConstraints(request),
 	};
 	const outcome = await mergeAppendForSave(
@@ -2074,7 +2083,7 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 		request,
 		batch,
 		lane,
-		resolveSiblingId: getIdFromKey,
+		resolveSiblingId: siblingIdsByPosition,
 		constraints: saveConstraints(request),
 	};
 	const applied = await applyFrameItems(ctx, stored, changedData, FRAME_PORTS);
@@ -2129,3 +2138,6 @@ async function writeFrameBatch(
 		slot,
 	);
 }
+
+/** For the gates only. */
+export const __test = { siblingIdsByPosition };

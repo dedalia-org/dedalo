@@ -278,7 +278,7 @@ async function settleFrameItem(
 		},
 		ports,
 	);
-	return { items, outcome: null, removes: releasedByReplace(subset, items, true, []) };
+	return { items, outcome: null, removes: releasedByReplace(subset, items, true, new Set()) };
 }
 
 /** The batch's per-item outcomes folded into the result. */
