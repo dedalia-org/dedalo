@@ -729,6 +729,89 @@ describe('audit chain — every tamper is red', () => {
 		]);
 	});
 
+	test('RDA-1425: chain.head deleted, or put back from an older backup: BROKEN, no rotation, and no sealed segment touched', async () => {
+		const states: readonly [string, (dir: string, older: string) => void, RegExp][] = [
+			['deleted', dir => unlinkSync(join(dir, CHAIN_HEAD)), /^chain\.head: missing, but segments\/audit\.000001\.jsonl\.gz is sealed/],
+			// the segments went with it: the trail still says a month was sealed
+			['deleted with every segment', dir => {
+				unlinkSync(join(dir, CHAIN_HEAD));
+				rmSync(join(dir, SEGMENT_DIR), { recursive: true, force: true });
+			}, /^chain\.head: missing, but the trail continues audit\.000003\.jsonl\.gz/],
+			['put back old', (dir, older) => {
+				unlinkSync(join(dir, CHAIN_HEAD));
+				writeFileSync(join(dir, CHAIN_HEAD), older);
+			}, /beyond chain\.head \(seq 2\)$/],
+		];
+		for (const [how, damage, says] of states) {
+			const dir = await chained();
+			const { name, sha256: digest } = JSON.parse(gunzipSync(readFileSync(seg(dir, 3))).toString('utf8').split('\n')[0] ?? '').prev;
+			damage(dir, JSON.stringify({ seq: 2, name, sha256: digest, sealed_at: '2026-02-15T00:00:00.000Z' }));
+			const segments = (): [string, string][] =>
+				existsSync(join(dir, SEGMENT_DIR))
+					? readdirSync(join(dir, SEGMENT_DIR)).sort().map(file => [file, sha256(readFileSync(join(dir, SEGMENT_DIR, file)))])
+					: [];
+			const before = { segments: segments(), trail: readFileSync(live(dir), 'utf8') };
+			expect([how, verifyChain(dir).ok]).toEqual([how, false]);
+			expect(verifyChain(dir).problems).toContainEqual(expect.stringMatching(says));
+			// a month later, twice: refused each time, everything where it was, the live file +a
+			for (const now of ['2026-05-01T00:00:00Z', '2026-06-05T00:00:00Z']) {
+				const io = drillIo({ now: new Date(now) });
+				expect(() => rotateAudit(dir, io)).toThrow(/nothing is rotated or sealed until chain\.head is put back/);
+				expect(io.calls.filter(call => call.startsWith('-'))).toEqual([]);
+			}
+			expect({ segments: segments(), trail: readFileSync(live(dir), 'utf8') }).toEqual(before);
+		}
+	});
+
+	test('RDA-1425: chain.head written again as the operations guide says: intact with the segments, and BROKEN but rotating again without them', async () => {
+		const head = (digest: string) => `{"seq":3,"name":"${segmentName(3)}","sha256":"${digest}","sealed_at":"2026-05-01T00:00:00Z"}\n`;
+		const rebuilt = await chained();
+		unlinkSync(join(rebuilt, CHAIN_HEAD));
+		writeFileSync(join(rebuilt, CHAIN_HEAD), head(sha256(readFileSync(seg(rebuilt, 3)))));
+		expect(verifyChain(rebuilt).problems).toEqual([]);
+
+		const gone = await chained();
+		expect(readFileSync(live(gone), 'utf8').split('\n')[0]).toContain(`"after":"${segmentName(3)}"`);
+		unlinkSync(join(gone, CHAIN_HEAD));
+		rmSync(join(gone, SEGMENT_DIR), { recursive: true, force: true });
+		writeFileSync(join(gone, CHAIN_HEAD), head('lost'));
+		appendFileSync(live(gone), line('2026-05-01T00:00:00.000Z', 'after-the-loss'));
+		expect(rotateAudit(gone, drillIo({ now: new Date('2026-07-01T00:00:00Z') }))?.name).toBe(segmentName(4));
+		expect(verifyChain(gone).problems).toContain(`${segmentName(1)}: missing (no segment, no tombstone)`);
+	});
+
+	test('RDA-1425: a segment whose write was cut (its temp left behind) is no lost head: the next run seals it', () => {
+		for (const sealedBefore of [0, 1]) {
+			const dir = scratch();
+			seed(dir);
+			if (sealedBefore === 1) {
+				rotateAudit(dir, drillIo({ now: new Date('2026-03-01T00:00:00Z') }));
+				appendFileSync(live(dir), line('2026-03-02T00:00:00.000Z', 'later'));
+			}
+			const now = { now: new Date('2026-05-01T00:00:00Z') };
+			expect(() => rotateAudit(dir, crashing(drillIo(now), 'renamed'))).toThrow('crash at renamed');
+			mkdirSync(join(dir, SEGMENT_DIR), { recursive: true });
+			writeFileSync(`${seg(dir, sealedBefore + 1)}.tmp`, 'cut');
+			rotateAudit(dir, drillIo(now));
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: sealedBefore + 1, pruned: 0, problems: [] });
+			expect(readdirSync(join(dir, SEGMENT_DIR)).filter(file => file.endsWith('.tmp'))).toEqual([]);
+		}
+	});
+
+	test('RDA-1425: a set-aside trail never replaces a segment sealed with other entries', async () => {
+		const dir = scratch();
+		seed(dir);
+		rotateAudit(dir, drillIo({ now: new Date('2026-03-01T00:00:00Z') }));
+		const first = sha256(readFileSync(seg(dir, 1)));
+		unlinkSync(join(dir, CHAIN_HEAD));
+		writeFileSync(join(dir, SEALING_NAME), line('2026-04-01T00:00:00.000Z', 'other'));
+		const io = drillIo({ now: new Date('2026-05-01T00:00:00Z') });
+		expect(() => rotateAudit(dir, io)).toThrow(/is already sealed with other entries — refused to replace it/);
+		expect(io.calls.filter(call => call.startsWith('-i'))).toEqual([]);
+		expect(sha256(readFileSync(seg(dir, 1)))).toBe(first);
+		expect(existsSync(join(dir, SEALING_NAME))).toBe(true);
+	});
+
 	test('the LIVE trail deleted, emptied, cut inside its START, or without it: BROKEN, and still BROKEN once it is sealed', async () => {
 		const gone = await chained();
 		unlinkSync(live(gone));

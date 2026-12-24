@@ -10,6 +10,8 @@
  * editing or deleting any segment (the newest included) breaks the chain, and `verifyChain` says
  * where. After the first seal the live file always begins with root's START line: one that is missing
  * or begins otherwise is a break too, and stays one once it is sealed (`start_problem`, RDA-1764).
+ * A lost `chain.head` is a break as well: the segments and the START line say that one was written,
+ * and no rotation runs until it is back, so none can seal over a sealed segment (RDA-1425).
  *
  * NO LINE IS LOST TO A ROTATION — a LOCK, not a timing guess (review of becc9cc4c6 #4). The agent
  * opens the trail by path for every line and writes it under a SHARED flock, after checking its
@@ -705,7 +707,10 @@ function sealAs(dir: string, sealingFd: number, header: SealHeader, proved: Scan
 	const name = segmentName(header.seq);
 	const path = join(segments, name);
 	// a crash after this write and before the head left it unheaded: it is this seal, redone
-	if (existsSync(path)) io.attr.immutable(path, false);
+	if (existsSync(path)) {
+		assertSameSeal(path, header);
+		io.attr.immutable(path, false);
+	}
 	const digest = writeSegment(path, header, sealingFd, proved);
 	io.window?.('segment');
 	io.attr.immutable(path, true);
@@ -717,6 +722,17 @@ function sealAs(dir: string, sealingFd: number, header: SealHeader, proved: Scan
 		sealed_at: header.sealed_at,
 		content_sha256: proved.sha256,
 	};
+}
+
+/** The segment on disk under this seal's name must be this same seal, or it is kept as it is (RDA-1425). */
+function assertSameSeal(path: string, header: SealHeader): void {
+	const found = sealHeaderOf(path);
+	const identity = (seal: SealHeader): string =>
+		JSON.stringify([seal.seq, seal.prev, seal.captured_sha256 ?? seal.bytes]);
+	if (identity(found) === identity(header)) return;
+	throw new Error(
+		`audit rotate: '${path}' is already sealed with other entries — refused to replace it; the segment and ${SEALING_NAME} are kept as evidence`,
+	);
 }
 
 /**
@@ -892,6 +908,7 @@ function finishSealing(dir: string, sealing: string, io: ChainIo): void {
 function recoverThenReopen(dir: string, io: ChainIo): void {
 	let refusal: unknown = null;
 	try {
+		refuseLostHead(dir);
 		recover(dir, io);
 	} catch (error) {
 		refusal = error;
@@ -1054,10 +1071,50 @@ function liveStartProblems(dir: string, head: Head): string[] {
 	return problem === null ? [] : [`${AUDIT_FILE_NAME}: ${problem}`];
 }
 
+/**
+ * What shows that a seal NEWER than `head` was made, so chain.head was lost or put back old (RDA-1425).
+ * Sealed names beyond the head — except the next segment while its trail is still set aside: that seal
+ * crashed before the head. With no head at all, also a trail whose START line continues a sealed segment;
+ * the trail that started first is the set-aside one when there is one.
+ */
+function lostHeadProblems(dir: string, head: Head | null): string[] {
+	const pending = existsSync(join(dir, SEALING_NAME));
+	const next = (head?.seq ?? 0) + 1;
+	const state = head === null ? 'missing' : `is seq ${head.seq}`;
+	const problems = sealedNames(dir)
+		.filter((name) => Number(name.slice(6, 12)) >= next && !(pending && name === segmentName(next)))
+		.map((name) => `${CHAIN_HEAD}: ${state}, but ${SEGMENT_DIR}/${name} is sealed`);
+	const oldest = join(dir, pending ? SEALING_NAME : AUDIT_FILE_NAME);
+	if (head !== null || !existsSync(oldest)) return problems;
+	const after = startOf(readFirstLine(oldest))?.after ?? null;
+	return after === null ? problems : [...problems, `${CHAIN_HEAD}: missing, but the trail continues ${after}`];
+}
+
+/** The segments and tombstones on disk, by name; a `.tmp` is a write that was cut (createRootFile), never a seal. */
+function sealedNames(dir: string): string[] {
+	const segments = join(dir, SEGMENT_DIR);
+	if (!existsSync(segments)) return [];
+	return readdirSync(segments)
+		.filter((name) => /^audit\.\d{6}\./.test(name) && !name.endsWith('.tmp'))
+		.sort();
+}
+
+/** No swap and no seal over a chain whose head was lost: the next seal would take a sealed segment's name. */
+function refuseLostHead(dir: string): void {
+	const problems = lostHeadProblems(dir, readHead(dir));
+	if (problems.length === 0) return;
+	throw new Error(
+		`audit rotate: refused, nothing is rotated or sealed until ${CHAIN_HEAD} is put back (publication host operations, "The audit trail") — ${problems.join('; ')}`,
+	);
+}
+
 /** Walk the chain from segment 1 to chain.head; every link and the head must agree. */
 export function verifyChain(dir: string): ChainVerdict {
 	const head = readHead(dir);
-	if (head === null) return { ok: true, segments: 0, pruned: 0, problems: [] };
+	if (head === null) {
+		const lost = lostHeadProblems(dir, null);
+		return { ok: lost.length === 0, segments: 0, pruned: 0, problems: lost };
+	}
 	const segments = join(dir, SEGMENT_DIR);
 	const problems: string[] = [];
 	let prev: ChainLink | null = null;
@@ -1074,11 +1131,7 @@ export function verifyChain(dir: string): ChainVerdict {
 		);
 	}
 	problems.push(...liveStartProblems(dir, head));
-	const after = existsSync(segments)
-		? readdirSync(segments).filter(
-				(n) => /^audit\.\d{6}\./.test(n) && Number(n.slice(6, 12)) > head.seq,
-			)
-		: [];
+	const after = sealedNames(dir).filter((name) => Number(name.slice(6, 12)) > head.seq);
 	for (const name of after) problems.push(`${name}: beyond ${CHAIN_HEAD} (seq ${head.seq})`);
 	return { ok: problems.length === 0, segments: head.seq, pruned, problems };
 }

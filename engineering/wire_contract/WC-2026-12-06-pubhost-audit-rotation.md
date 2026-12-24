@@ -296,9 +296,9 @@ NEEDS (EL VM drill): the timer's run under SELinux enforcing executes `<D>/bun` 
   `chown`/`chmod` by path is left in `audit_chain.ts` / `audit_rotate_main.ts` (census).
 - **The unit** gains `PrivateDevices=yes` (no block device reachable by any name; `ProtectSystem=strict`
   never covered `/dev`); the renderer header's "SANDBOX: it writes the audit directory only" is
-  restated as what the unit does confine. `CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER
-  CAP_LINUX_IMMUTABLE CAP_DAC_OVERRIDE` is NOT yet rendered: `render/systemd_floors.ts` must date it
-  first (open, see the remediation record).
+  restated as what the unit does confine. `CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+  CAP_LINUX_IMMUTABLE` is rendered too (`render/audit_rotate.ts` `ROTATOR_CAPABILITIES`, dated in
+  `render/systemd_floors.ts`; corrected 2026-12-24, RDA-1492: this entry said it was still open).
 - **The directory is closed around the new live inode** (RCZ-047). `audit/` goes 0700 (fchmod on an
   O_DIRECTORY|O_NOFOLLOW descriptor) after the capture, before the next file exists, and back to
   0755 after the new live inode is `+a` and the set-aside inode is seized — before the lock is
@@ -511,3 +511,23 @@ entries became a permanently intact chain.
 - Limit: this finds a loss (a restore, a slip), not a forger. Root can write a START line.
 
 Gate: `publication/host_agent/tests/audit_chain.test.ts`, "the LIVE trail deleted, emptied, …".
+
+## Addendum 2026-12-24 — RDA-1425: a lost `chain.head` is a break, and stops every rotation
+
+A missing `chain.head` meant "nothing sealed yet": verify answered intact, and the next rotation took
+number 1 again and replaced the sealed `audit.000001.jsonl.gz` with the live trail.
+
+- With no head, any segment or tombstone, or a trail whose START line names a sealed segment, is
+  `chain.head: missing, but …` and exit 1. With a head older than the segments, `beyond chain.head`
+  (as before).
+- In either state the run refuses before it swaps, seals or prunes, exits 1 and keeps every file; +a
+  on the live file is still re-asserted. The one exception is a crash between the segment and the
+  head: the trail is still set aside, and the next run finishes that same seal. A `.tmp` left by a cut
+  write (a power cut, the memory limit) is no segment: the next run writes it again.
+- A seal replaces a segment on disk only when its header is the same seal (seq, previous link,
+  captured sha256); any other is refused and kept.
+- `chain.head` written again by hand from the newest segment verifies. With no segment left either,
+  a head whose sha256 is a word (`lost`) lets the rotation go on, and every check stays BROKEN.
+- Limit, as above: this finds a loss, not a forger. Root can write `chain.head`.
+
+Gate: `publication/host_agent/tests/audit_chain.test.ts`, the "RDA-1425" tests.

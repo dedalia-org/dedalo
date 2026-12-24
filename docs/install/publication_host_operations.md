@@ -174,6 +174,28 @@ since the last segment may be lost: put the file back from a backup if you have 
 run `provision apply`, which creates a missing trail again, empty. The trail then goes on, but the
 break is recorded in the next segment and every later check names it.
 
+`chain.head: missing` or `beyond chain.head` means that this file was deleted, or restored from an
+older backup than the segments. Nothing is rotated until it is right again, so no sealed segment can
+be replaced; the agent keeps writing its trail. Put back the `chain.head` that belongs to the newest
+segment. If you have no copy, first run `zcat` on the segments to see that none is missing or
+altered: the file you write is what every later check will trust. Then write it as root from the
+newest segment (here number 3):
+
+```shell
+cd <state_root>/audit
+sum=$(sha256sum segments/audit.000003.jsonl.gz | cut -d ' ' -f 1)
+printf '{"seq":3,"name":"audit.000003.jsonl.gz","sha256":"%s","sealed_at":"%s"}\n' "$sum" "$(date -u +%FT%TZ)" > chain.head
+chmod 0444 chain.head
+```
+
+Run the check again: it must print `intact`. If the newest file in `segments/` is a
+`audit.<number>.pruned.json`, the declared retention removed that segment: use the `sha256` written in
+that file.
+
+If the segments are lost too and no backup has them, take the number and the name from `after` in the
+first line of `audit.jsonl`, and write `"sha256":"lost"`. Rotations then go on, and every later
+check prints `BROKEN` and names the lost segments.
+
 To read a segment, use `zcat`. Its
 first line is the seal record, the entries follow.
 
@@ -196,7 +218,7 @@ paired host. The **Media access control** panel links to it. For each host it sh
 | Pairing | the agent still publishes the expected fingerprint; when it does not, the work system stops before sending its token |
 | Agent version | which agent release runs there |
 | Bun version | the publication host runs exactly the Bun version the work system pins (its `.bun-version` file, see [the site's Bun](publication_host_manual.md#one-bun-per-site)). Green when they are equal; red when they differ in any way, even a patch or a prerelease tail, with the two versions shown (for example `1.4.1 != 1.4.2`); unknown (with a dash) when the host cannot be reached or proved, reports no version, or the work system pins none. The panel shows the expected version (this work system) and the reported one (the host) beside the media rule hashes |
-| Media mode | `shared`, `copy` or `none`, as declared on the publication host |
+| Media mode | `shared`, `copy` or `none`, as declared on the publication host. With `none` the host serves no media, so there are no media rules to apply: the **Apply media rules** button is disabled |
 | Media mount, Media read-only | the shared media mount is present, and the agent cannot write to it. Read-only is measured by trying to write as the agent, whose sandbox alone forbids it in shared mode, so green does not prove the mount itself is read-only: check its `ro` flag with `findmnt` on the media root |
 | Media reachable by the web server | every directory from `/` down to the publication markers lets the web server's account (www-data on Debian and Ubuntu, apache or nginx on Red Hat's family) pass. The agent works it out as the system does: each directory's owner, group, permission bits and access list (setfacl), and the groups the account belongs to. Red means one directory is closed to that account: every published file answers "not found" although the agent reads it fine. In copy mode, restarting the agent repairs the folders it created (see [copy mode](#copy-mode-a-verified-copy-of-the-published-media)); any other directory you open yourself, with the `setfacl` line Probe media prints. Unknown means a fact could not be read (an access list, or an account the system's user files do not list), or the media is on a network mount (NFS, SMB, sshfs), where the file server decides who passes; once a record with media is published, **Probe public gate** proves it through the web server itself and the row turns OK. **Probe media** names the directory |
 | Media rules | the media rules installed there are the ones the work system would generate now (expected and reported hash side by side) |
