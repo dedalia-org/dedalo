@@ -221,9 +221,9 @@ The **Raspa Data Quality Score**, Dédalo's cumulative 0–10 metric for evaluat
 See: [The Raspa Data Quality Score](raspa_score.md). Related: [ontology](#ontology), [diffusion](#diffusion), [translatable / lg-nolan / transliterate](#translatable-lg-nolan-transliterate).
 
 ### relation (bidirectional / unidirectional)
-*SQL equivalent: a foreign key — one-way or mutually maintained.*
+*SQL equivalent: a foreign key, readable from one side or from both.*
 
-A connection between records, materialized as one or more [locators](#locator) whose `type` carries the flavor. A **unidirectional** relation points only one way (the source stores the locator); a **bidirectional** relation is mirrored on both records so each knows the other; a **multidirectional** relation links several. The related-relation tipos: `dd620` unidirectional, `dd467` bidirectional, `dd621` multidirectional (also `dd89` related, [dd151](#dd151) link, `dd47`/`dd48` parent/children). All relation locators are stored in the `relation` typed column, keyed by component tipo.
+A connection between records, materialized as one or more [locators](#locator) whose `type` carries the flavor. A **unidirectional** relation points only one way (the source stores the locator); a **bidirectional** relation is also stored once, and the target record shows it because the inverse is computed on read; a **multidirectional** relation follows the links in both directions, step after step, and links several. The related-relation tipos: `dd620` unidirectional, `dd467` bidirectional, `dd621` multidirectional (also `dd89` related, [dd151](#dd151) link, `dd47`/`dd48` parent/children). All relation locators are stored in the `relation` typed column, keyed by component tipo.
 See: [Locator](../core/locator.md), [data model — relations](../core/data_model/relations.md). Related: [locator](#locator), [dd151](#dd151), [relations array](#relations-array), [from_component_tipo](#from_component_tipo).
 
 ### relations array

@@ -189,7 +189,7 @@ Modes:
 
 - **edit** — read/write. Ticking a box fires `change_handler()`, which builds a frozen `changed_data` item (`action: insert | remove`) and calls `change_value()` immediately (every change is saved, to recalculate value keys). A guard prevents un-ticking the **last** project: at least one project must stay selected (`"You must select at least one project"`). A **reset** button clears all assignments (with confirmation); an **edit** button opens the target Projects section in a new window.
 - **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render. The listed value is the labels of the assigned projects, **restricted to the projects the logged user is authorised for** (others are silently dropped).
-- **search** — builds an SQO filter. The same checkbox tree is rendered, plus a `q_operator` text input; ticking a box publishes `change_search_element` rather than saving. Saves are blocked in search mode.
+- **search** — builds an SQO filter. The same checkbox tree is rendered, plus a `q_operator` text input; ticking a box publishes `change_search_element` rather than saving. Nothing is saved in search mode.
 
 DOM (edit / default): `wrapper_component component_filter <tipo> <mode>` -> `buttons` (no label by default), `content_data` -> `ul.branch` -> one or more `li.item_li` -> `input.item_input` + `label.item_label` (+ nested `ul.branch` for groupers).
 
@@ -203,7 +203,7 @@ DOM (edit / default): `wrapper_component component_filter <tipo> <mode>` -> `but
 [{"type":"dd675","section_tipo":"dd153","section_id":1,"from_component_tipo":"test101"}]
 ```
 
-On import the relations engine normalises every incoming locator: it injects `type` (the filter type), forces `from_component_tipo` to this component's own `tipo`, and de-dupes against the locators already stored. Two filter locators are the same when their `section_tipo`, `section_id`, `type` and `from_component_tipo` all match — the one locator-equality rule, `compareLocators()` (`src/core/concepts/locator.ts`). See [importing data — Related data](../../using/importing_data.md#related-data).
+On import the relations engine normalises every incoming locator: it injects `type` (the filter type), forces `from_component_tipo` to this component's own `tipo`, and de-dupes against the locators already stored. Two filter locators are the same when their `section_tipo`, `section_id`, `type` and `tag_id` all match — the one link-identity rule, `sameRelationLink()` (`src/core/relations/save.ts`). See [importing data — Related data](../../using/importing_data.md#related-data).
 
 !!! warning "Access-control still applies on import"
     Importing does not bypass the write path: a save is gated by the per-record projects scope (`isRecordInScope`, `src/core/security/record_scope.ts`), so an importing user cannot mutate a record outside their own projects. Plan imports with the importing user's project permissions in mind.

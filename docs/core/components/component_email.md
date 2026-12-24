@@ -27,10 +27,10 @@
             "mode"    : "list"
         }
     ],
-    "data": "object",
-    "sample_data": {
-        "lg-nolan": [{"id":1,"lang":"lg-nolan","value":"my_email@dedalo.dev"}]
-    },
+    "data": "array of items",
+    "sample_data": [
+        {"id": 1, "lang": "lg-nolan", "value": "my_email@dedalo.dev"}
+    ],
     "value": "array of strings",
     "sample_value": ["my_email@dedalo.dev", "other@dedalo.dev"]
 }
@@ -57,24 +57,24 @@ E-mail addresses are inherently language-neutral, so the component is **non-tran
 
 ## Data model
 
-**Data:** `object` keyed by language (always `lg-nolan` for this component), whose value is an array of data items.
+**Data:** `array of items`.
 
 **Value:** `array` of `strings`, or `null`.
 
 Each data item is an object `{id, lang, value}` where `value` is the e-mail string, `lang` is always `lg-nolan`, and `id` is the per-item counter assigned by the shared save engine. Bare scalars are wrapped into `{value, lang:'lg-nolan'}` and empty arrays/`[null]`/`['']` collapse to `null`; the address-cleaning step (stripping control characters and header-injection sequences) is the gap described under *Validation* below.
 
-**Storage shape** inside the matrix `data` column (language-keyed object, value as array of items):
+**Storage shape** inside the matrix `string` column: the item array, under the component's `tipo` ([rsc102](https://dedalo.dev/ontology/rsc102) here):
 
 ```json
 {
-    "lg-nolan": [
+    "rsc102": [
         {"id": 1, "lang": "lg-nolan", "value": "raspa@dedalo.dev"},
         {"id": 2, "lang": "lg-nolan", "value": "other@other.org"}
     ]
 }
 ```
 
-Because the component is non-translatable, there is a single language group, `lg-nolan`; there is no per-language variant and no transliteration. When the component is instantiated it reads its data from the section and resolves only the `lg-nolan` group.
+Because the component is non-translatable, every item is `lg-nolan`; there is no per-language variant and no transliteration. An object keyed by language is only an accepted [import shape](#import-export-model), never the stored one.
 
 ### Validation
 

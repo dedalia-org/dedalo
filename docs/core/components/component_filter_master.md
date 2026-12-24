@@ -207,8 +207,9 @@ Modes:
 [{"type":"dd675","section_id":1,"section_tipo":"dd153","from_component_tipo":"dd170"}]
 ```
 
-The cell can also hold project numbers as plain text, `1` or `1,5,8`, in a column headed
-`dd170_dd153`.
+The cell can also hold project numbers as plain text, `1` or `1,5,8`. The column is headed
+`dd170`, or `dd170_dd153` with the target section spelled out: the component points at one
+section only (Projects, `dd153`), so the two read the same.
 
 An empty cell clears the existing data (result `null`). See [importing data](../../using/importing_data.md#related-data).
 

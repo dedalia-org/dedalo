@@ -27,10 +27,10 @@
             "mode"    : "list"
         }
     ],
-    "data": "object",
-    "sample_data": {
-        "lg-nolan": ["$argon2id$v=19$m=65536,t=3,p=1$..."]
-    },
+    "data": "array of items",
+    "sample_data": [
+        {"id": 1, "lang": "lg-nolan", "value": "$argon2id$v=19$m=65536,t=3,p=1$..."}
+    ],
     "value": "array of strings",
     "sample_value": ["****************"]
 }
@@ -123,14 +123,14 @@ not this one.
 
 ## Data model
 
-**Data:** `object` with language as property (`lg-nolan` for the canonical
-non-translatable instance — see below).
+**Data:** `array of items` (`lg-nolan` for the canonical non-translatable
+instance — see below).
 
-**Value:** `array` of `strings`, or `null`. Each string is a stored *credential*
+**Value:** `array` of `strings`, or `null`. Each string (an item's `value`) is a stored *credential*
 (an Argon2id hash for current data, or a legacy AES blob for not-yet-upgraded data).
 
-**Storage:** Like every string component, the persisted unit inside the matrix
-`data` column is an array of items `{id, value}`. Its descriptor declares
+**Storage:** Like every string component, the persisted unit is an array of items
+`{id, lang, value}` in the matrix `string` column, under the component's `tipo`. Its descriptor declares
 `classSupportsTranslation: true` — the same class-level capability as
 [component_input_text](component_input_text.md) — so translatability is driven by
 the ontology node, not hard-coded by the model. The canonical instance
@@ -142,7 +142,9 @@ Stored shape (current Argon2id hash):
 
 ```json
 {
-    "lg-nolan" : ["$argon2id$v=19$m=65536,t=3,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"]
+    "dd133" : [
+        {"id": 1, "lang": "lg-nolan", "value": "$argon2id$v=19$m=65536,t=3,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"}
+    ]
 }
 ```
 
@@ -151,7 +153,9 @@ Legacy reversible AES blob (base64), still readable during the migration window 
 
 ```json
 {
-    "lg-nolan" : ["SzlpYmp6TXg5VEN4RDVRZnVPMU9yVStjZWJmYVV1M003aDM3bVAremVxcz0="]
+    "dd133" : [
+        {"id": 1, "lang": "lg-nolan", "value": "SzlpYmp6TXg5VEN4RDVRZnVPMU9yVStjZWJmYVV1M003aDM3bVAremVxcz0="}
+    ]
 }
 ```
 
@@ -365,8 +369,8 @@ opening it to logins, not invoked automatically by the auth flow.
 **Save through the section.** Like all components, `component_password` never
 touches the DB directly; it goes through the same generic
 `src/core/section/record/save_component.ts` as any other string component,
-with the hashing gate described above applied first. Saves are refused in
-`search`/`tm` modes.
+with the hashing gate described above applied first. The client sends no save
+from a search or Time Machine view.
 
 **Default tools.** The shipped context exposes `tool_propagate_component_data` and
 `tool_time_machine`. The canonical `dd133` instance has no `tool_lang` (it is

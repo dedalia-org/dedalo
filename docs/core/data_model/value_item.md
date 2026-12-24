@@ -337,7 +337,7 @@ two properties, `context` (the structure/ontology) and `data` (the value). See
     "section_tipo": "rsc197",
     "tipo": "rsc85",
     "lang": "lg-spa",
-    "value": [
+    "entries": [
       { "id": 1, "lang": "lg-spa", "value": "Alicia" }
     ],
     "changed_data": []
@@ -345,9 +345,9 @@ two properties, `context` (the structure/ontology) and `data` (the value). See
 }
 ```
 
-`datum.data.value` is the **array of value items** — the same `{id, lang?,
-value|locator}` envelopes the server stores. In the JS component instance this
-array becomes `self.data.entries`
+`datum.data.entries` is the **array of value items** — the same `{id, lang?,
+value|locator}` envelopes the server stores. In the JS component instance it is
+`self.data.entries`
 (`client/dedalo/core/component_common/js/component_common.js`): the getter
 returns `this.data.entries`, and applying a change resolves the item to edit
 by matching `entry.id === changed_id` — id-keyed, never index-keyed:

@@ -252,8 +252,7 @@ or by the portal client alias):
       target section(s) and which child component(s) supply the visible value. With
       `section_tipo: [{"source":"self"}]` the children may span several section tipos.
     - `config_relation` — when present, `config_relation.relation_type` overrides the
-      default relation type and `config_relation.relation_type_rel` sets directionality;
-      both are read on instantiation.
+      default relation type. `config_relation.relation_type_rel` has no effect here.
 - **Effect:** drives the value resolution and the datalist of selectable target
   records. See the *dedalo-datalist-resolution* skill.
 

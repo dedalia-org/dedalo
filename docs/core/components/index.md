@@ -300,7 +300,7 @@ Properties are written in JSON.
 
 ## Datum
 
-The datum is a JSON object holding everything needed to build and render a component. It has two properties: `context` and `data`. The `data` property carries a `value` property with the component's database value.
+The datum is a JSON object holding everything needed to build and render a component. It has two properties: `context` and `data`. The `data` property carries an `entries` property with the component's database value.
 
 Datum structure in JSON:
 
@@ -308,7 +308,7 @@ Datum structure in JSON:
 {
     "context":{},
     "data":{
-        "value":[]
+        "entries":[]
     }
 }
 ```
@@ -505,7 +505,7 @@ Example of the context for *Birth town* [rsc91](https://dedalo.dev/ontology/rsc9
 
 ## data
 
-Every component defines its own data structure, but all components share a `value` property carrying the stored database value. Because all components store their data as an array, the value is always an array.
+Every component defines its own data structure, but all components share an `entries` property carrying the stored database value. Because all components store their data as an array, `entries` is always an array.
 
 Example of the data for *Birth town* [rsc91](https://dedalo.dev/ontology/rsc91), a `component_portal` (a relation component):
 
@@ -516,7 +516,7 @@ Example of the data for *Birth town* [rsc91](https://dedalo.dev/ontology/rsc91),
     "tipo": "rsc91", // ontology tipo of the component instance
     "lang": "lg-nolan", // language of the component instance
     "from_component_tipo": "rsc91", // sub-data component_tipo (used to link back when the component is called by another component)
-    "value": [
+    "entries": [
         {
             "type": "dd151",
             "section_id": 3896,
@@ -540,8 +540,8 @@ Example of the data for *Birth town* [rsc91](https://dedalo.dev/ontology/rsc91),
     The TS section-read pipeline emits each data item through `buildDataItem()`
     (`src/core/resolve/component_data.ts`, the `DataItem` interface). It carries
     the same identity fields (`section_id`, `section_tipo`, `tipo`, `mode`,
-    `lang`, `from_component_tipo`), but the value payload key is **`entries`**
-    (not `value`), and relation/portal items add `parent_tipo`,
+    `lang`, `from_component_tipo`), with the value payload in **`entries`**;
+    relation/portal items add `parent_tipo`,
     `parent_section_id` and `pagination`; literal items add `fallback_value`.
     See the per-model `samples/api_data.json` reference sets.
 

@@ -222,7 +222,7 @@ The component implements the modes `edit`, `list`, `tm` (Time Machine, rendered 
     {"dedalo_data":[{"value":{"config":{"a":1}},"id":1}]}
     ```
 
-    Wrapped items must be objects with a `value` property, otherwise the row is ignored with an error. A legacy single-`lg-` keyed object whose value is an array of `{value:…}` items is also recognised and unwrapped.
+    Wrapped items must be objects with a `value` property, otherwise the row is ignored with an error. A cell that is an object with one `lg-` key holding a non-empty list is read as a legacy export by language: the key is dropped, each element becomes an item (`{value:…}` as it is, anything else inside `value`), and the cell gets a warning. Wrap such an object in `dedalo_data` to store it whole.
 
 - **Empty cell** clears the existing component data (`result` is `null`).
 
@@ -234,7 +234,7 @@ See [Importing data → JSON](../../using/importing_data.md#json) and [Exporting
 
 - **Language-neutral.** Its descriptor declares no `classSupportsTranslation`, so it is always instantiated with `lang = lg-nolan`; `translatable` is `false`. There is no per-language storage and no `tool_lang`.
 - **Default tools.** Per the ontology, the component exposes `tool_propagate_component_data`, `tool_time_machine` and `tool_upload`. The upload tool accepts only files with the `.json` extension — the `allowed_extensions` feature of the component context (`["json"]`), validated on upload; the file content is then JSON-decoded, set as the value and saved, and the temp file is removed. A file larger than **64 MB** is refused before it is read (`media.too_large`, naming the file, its size and the limit), and content that is not UTF-8 JSON is refused (`media.upload_rejected`); either way nothing is written.
-- **Search.** `component_json` is searchable: its descriptor declares `searchBuilder: 'json'`, and `src/core/search/conform.ts` dispatches that family to `buildJsonFragment` (`src/core/search/builders/builder_json.ts`). Because the stored `value` is arbitrary JSON, matching operates on its TEXT projection (`elem->>'value'`) with the query held as a bound parameter, case- and accent-insensitive; the operator set covers empty / not-empty / exact / contains / not-contains and the wildcard shapes. Search saves are blocked like in any component (search/tm modes do not persist).
+- **Search.** `component_json` is searchable: its descriptor declares `searchBuilder: 'json'`, and `src/core/search/conform.ts` dispatches that family to `buildJsonFragment` (`src/core/search/builders/builder_json.ts`). Because the stored `value` is arbitrary JSON, matching operates on its TEXT projection (`elem->>'value'`) with the query held as a bound parameter, case- and accent-insensitive; the operator set covers empty / not-empty / exact / contains / not-contains and the wildcard shapes. The client sends no save from a search or Time Machine view.
 - **Persistence.** Like all components it never touches the DB directly; the write goes through the owning section record, which is the single writer to the `misc` column. Time Machine rows are written after save.
 - **Regeneration.** Regeneration re-saves the value, decoding any stringified JSON back to native JSON; if a stored value fails to decode it aborts rather than silently dropping the invalid data, so an admin can inspect it.
 - **Editor performance.** The JSONEditor module is preloaded on idle and instantiated only when the component enters the viewport; its CSS is injected once across all instances.

@@ -168,7 +168,7 @@ All properties are optional and live in the ontology node `properties` JSON. The
 ### config_relation
 
 - **Values:** an object, currently `{relation_type, relation_type_rel}`.
-- **Effect:** `config_relation.relation_type` overrides the locator `type` written by this component (default `dd47`); `config_relation.relation_type_rel` sets the directionality (`type_rel`) on the locator. For parent relations the default type `dd47` is normally left implicit.
+- **Effect:** `config_relation.relation_type` overrides the locator `type` written by this component (default `dd47`). `config_relation.relation_type_rel` has no effect here. For parent relations the default type `dd47` is normally left implicit.
 
 ### source
 
@@ -210,7 +210,7 @@ Modes:
 
 - **edit** — read/write the parent locators; add/remove parents, with auto-reference and descendant-cycle rejection, and automatic child-order maintenance.
 - **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render and is fed as subdata rows.
-- **search** — builds an SQO relation filter against the target section(s); saves are blocked in search mode.
+- **search** — builds an SQO relation filter against the target section(s); nothing is saved in search mode.
 
 The server CSS for the parent itself is minimal (`client/dedalo/core/component_relation_parent/css/component_relation_parent.less` only defines a `view_default` wrapper); the visual styling is inherited from the portal stylesheet.
 

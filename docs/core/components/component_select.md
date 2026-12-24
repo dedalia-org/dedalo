@@ -90,7 +90,7 @@
 
 - `type` is the relation-type tipo. It defaults to `DEDALO_RELATION_TYPE_LINK = "dd151"` (the generic link type), and can be overridden from `properties.config_relation.relation_type`.
 - `section_tipo` / `section_id` point at the chosen record in the target section.
-- `from_component_tipo` is forced to this component's own `tipo` by the relations engine on save (it clones the incoming locator first to protect observers, rejects auto-references and malformed locators, and de-dupes by comparing `['section_tipo','section_id','type','from_component_tipo']` — `compareLocators()`, `src/core/concepts/locator.ts`).
+- `from_component_tipo` is forced to this component's own `tipo` by the relations engine on save (it clones the incoming locator first to protect observers, rejects auto-references and malformed locators, and drops a duplicate: a link with the same `section_tipo`, `section_id`, `type` and `tag_id` — `sameRelationLink()`, `src/core/relations/save.ts`).
 - `id` is the per-item counter id used to pair the value with a [component_dataframe](component_dataframe.md) row when one is attached.
 
 !!! note "Datum vs. API `entries`"
@@ -169,7 +169,7 @@ All properties are optional and live in the ontology node `properties` JSON. `co
 ### config_relation
 
 - **Values:** an object `{relation_type, relation_type_rel}`.
-- **Effect:** overrides the relation tipo written into each locator. `relation_type` defaults to the descriptor's `defaultRelationType` (`dd151`) for `component_select`; set it to use a different relation type. `relation_type_rel` records directionality (uni/bi/multidirectional); `component_select` declares no default directionality, so the link is unidirectional, stored only on the originating side.
+- **Effect:** overrides the relation tipo written into each locator. `relation_type` defaults to the descriptor's `defaultRelationType` (`dd151`) for `component_select`; set it to use a different relation type. `relation_type_rel` has no effect here (directionality belongs to [component_relation_related](component_relation_related.md#config_relation)): the link is stored only on the originating side.
 
 ### css
 
@@ -199,7 +199,7 @@ Views are selected from `context.view` (default `default`) and dispatched by the
 | `mini` | — | yes | — | Minimal wrapper used by service autocomplete / datalists. |
 | `text` | — | yes / tm | — | Plain `<span>` with the joined value (entries joined by `context.fields_separator`), no chrome. |
 
-The **search** render builds a filter input per entry: a `q_operator` text input plus the same `<select>` (with an empty option prepended), publishing `change_search_element` as the user edits. It produces an SQO filter over the related target; saves are blocked in search mode.
+The **search** render builds a filter input per entry: a `q_operator` text input plus the same `<select>` (with an empty option prepended), publishing `change_search_element` as the user edits. It produces an SQO filter over the related target; nothing is saved in search mode.
 
 Modes:
 

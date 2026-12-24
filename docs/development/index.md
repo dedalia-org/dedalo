@@ -152,7 +152,7 @@ Two house standards govern how Dédalo is documented:
             const self = options.self
 
             const data  = self.data || {}
-            const value = data.value || []
+            const value = data.entries || []
 
             const save_promise = await component_common.prototype.save.call(this, data);
         }

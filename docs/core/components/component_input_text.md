@@ -69,7 +69,7 @@
 
 **Value:** `array` of `strings`, or `null`.
 
-**Storage shape.** A component never touches the database; it reads and writes through its section, which stores the component data in its matrix `data` column. For `component_input_text` the persisted value is an **array of value items**, one per data entry. `value` carries the literal string and `id` is the per-item counter id; `lang` is present on every item only when the component is translatable.
+**Storage shape.** A component never touches the database; it reads and writes through its section, which stores the component data in the matrix `string` column, under the component's `tipo`. For `component_input_text` the persisted value is an **array of value items**, one per data entry. `value` carries the literal string and `id` is the per-item counter id; `lang` is the item's language, `lg-nolan` when the component is not translatable.
 
 Translatable variant (one item per language version, ids paired across languages):
 
@@ -213,7 +213,7 @@ Modes:
 
 - **edit** — read/write a real record; supports add/remove of items, `unique` and `mandatory` UI, transliteration. Opening a record in edit never writes a value: a `dato_default` is written once, when the record is created (see [Ontology authoring](../ontology/authoring.md#dato_default-a-default-is-written-when-the-record-is-created)).
 - **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render. The listed value has one special case: in `tm` mode, on the users section, the root user (`section_id = -1`) resolves to `Root`.
-- **search** — builds an SQO filter input; one text input per filter, with a language-behaviour checkbox for translatable components, and the `ontology7` TLD-split special case (a pasted/typed `rsc170` splits into `rsc` + `170`). Saves are blocked in search mode. Server-side the filter is turned into SQL by `src/core/search/builders/builder_string.ts` (shared by `component_input_text`, `component_text_area` and `component_email`), dispatched from `src/core/search/conform.ts`.
+- **search** — builds an SQO filter input; one text input per filter, with a language-behaviour checkbox for translatable components, and the `ontology7` TLD-split special case (a pasted/typed `rsc170` splits into `rsc` + `170`). Nothing is saved in search mode. Server-side the filter is turned into SQL by `src/core/search/builders/builder_string.ts` (shared by `component_input_text`, `component_text_area` and `component_email`), dispatched from `src/core/search/conform.ts`.
 
 DOM (edit / default): `wrapper_component component_input_text <tipo> <mode>` -> `label`, `buttons`, `content_data` -> one or more `content_value` -> `input.input_value`.
 
@@ -236,6 +236,6 @@ It also accepts a v7 item array (`[{"value":"x"}]`), a single object item (`{"va
 
 - **Observers / observables.** `events_subscription.js` ships with no active subscriptions for this component (the handlers are commented-out examples). Observer/observable wiring, when needed, is configured in the ontology `properties` like any other component (see the index page *Observers and observables* section). An observer whose `observe` entry has a `server` block is recomputed by the engine after every write; one with only a `client` block reacts in the browser. See [Observers](../system/observers.md).
 - **Default tools.** A translatable instance exposes `tool_lang`, `tool_lang_multi`, `tool_propagate_component_data` and `tool_time_machine` in `context.tools`; the set narrows for non-translatable instances. Tools are read-only context.
-- **Security.** Saves are refused in `search` / `tm` modes and short-circuited when `save_to_database === false` (`src/core/section/record/save_component.ts`). `component_input_text` stores plain strings and is not rendered as HTML, which limits stored-XSS exposure.
+- **Security.** A save needs write permission on the component and a real record (`section_id`). The server does not look at the request's `mode`, and no key makes a save a dry run: a save sent with `mode: "tm"` or `"search"` is written. The client sends none from a search or Time Machine view. `component_input_text` stores plain strings and is not rendered as HTML, which limits stored-XSS exposure.
 - **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`; same 0 none / 1 read / 2 read+write / 3 admin scale). Read users (level 1) get the read-only `content_value`; defaults and saves require level >= 2.
 - **Related components:** [component_text_area](component_text_area.md), [component_email](component_email.md), [component_number](component_number.md), [component_date](component_date.md), [component_iri](component_iri.md), [component_dataframe](component_dataframe.md), [component_select](component_select.md), [component_portal](component_portal.md).

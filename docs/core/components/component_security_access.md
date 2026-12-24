@@ -37,7 +37,7 @@
 ```
 
 !!! note "Atypical literal component"
-    Unlike most literal components (whose value is an array of scalar strings keyed by lang), `component_security_access` stores an **array of permission objects**. It is a non-translatable, direct literal component — it owns and saves its own data — but the payload is a flat permission matrix, not a list of localized strings. The component is registered as single-value at the section level: one permission set per profile record.
+    Unlike most literal components (whose items each hold one scalar `value`), `component_security_access` stores an **array of permission objects**. It is a non-translatable, direct literal component — it owns and saves its own data — but the payload is a flat permission matrix, not a list of localized strings. The component is registered as single-value at the section level: one permission set per profile record.
 
 ## Definition
 
@@ -94,7 +94,9 @@ Each row reads as: *"this profile has permission `value` over element `tipo`, lo
 
 ### Datalist (the tree), not stored
 
-In `edit` mode the datum also ships a `datalist`: the complete ontology hierarchy (areas → sections → elements) used to render the tree. This is **derived, not stored data** — it is computed by `getSecurityAccessDatalist()` (`src/core/resolve/security_access_datalist.ts`) and is identical for all profiles (permissions differ, the tree does not). Resolving it is expensive (measured ≈3–6 s); there is currently no per-language cache for it, so the tree is recomputed on every read. Each datalist item carries its full parent chain in `ar_parent`, letting the client resolve children/parents (and propagate values up the tree) without re-walking the ontology:
+In `edit` mode the datum also ships a `datalist`: the complete ontology hierarchy (areas → sections → elements) used to render the tree. This is **derived, not stored data** — it is computed by `getSecurityAccessDatalist()` (`src/core/resolve/security_access_datalist.ts`) and does not depend on the profile being edited (permissions differ, the tree does not). It depends on **who is looking**: a global administrator gets the whole tree; anyone else gets only the areas and sections present in the permission data (`dd774`) of their own profile, at any level (a section they hold shows all its elements). An area or section missing from the tree of a delegated administrator is one their own profile does not hold.
+
+Building the tree takes seconds on a full ontology, so it is cached at two levels: the structure, per application language and denied areas, and the finished tree, per set of granted elements on top of those. Any ontology write clears both; a save or delete in Users or Profiles clears the finished trees. Each datalist item carries its full parent chain in `ar_parent`, letting the client resolve children/parents (and propagate values up the tree) without re-walking the ontology:
 
 ```json
 {
@@ -112,18 +114,6 @@ In `edit` mode the datum also ships a `datalist`: the complete ontology hierarch
 Each ontology update writes one additions-only diff to `<private>/backups/ontology/changes/simple_schema_changes_<YYYY-MM-DD_HH-MM-SS>.json`: the sections that gained children, as `[{ "tipo": "numisdata4", "children_added": ["numisdata674", …] }]`. In `edit` mode the datum carries their filenames, newest first, in `changes_files` (`listSchemaChangesFiles()`, `src/core/ontology/schema_changes.ts`). An administrator uses them to find the new elements that still need a permission.
 
 Picking a file in the **Latest changes** selector calls `dd_area_maintenance_api` → `parse_simple_schema_changes_files` with `options.filename`. It answers one entry per changed section, labelled in the application language: `{ section: {tipo, label}, parents: [{tipo, label}], children: [{tipo, label}] }`, with `parents` from the farthest ancestor to the nearest (`dd0` left out). Clicking a section opens its path in the tree. Only a global administrator may read a file (`perm.denied` otherwise), and only a bare filename of the writer's exact shape is accepted (`request.invalid_options` otherwise), so a request can never reach another file. Gate: `test/unit/schema_changes_native.test.ts`.
-
-!!! danger "Gap: the datalist covers only the GLOBAL-ADMIN (unfiltered) branch"
-    The intended full behavior narrows the returned **area list** to the areas
-    present in a caller's own security-access data for non-global-admin
-    callers. `security_access_datalist.ts` implements **only** the
-    global-admin/unfiltered branch — its own module header records this as
-    a ledgered gap: *"This port implements ONLY the global-admin / unfiltered
-    branch, because the TS read path currently runs as admin/root. A future
-    ACL-threading pass must pass the principal here and filter `getAreas` to
-    the areas present in the user's own security-access data."* Until that
-    lands, requesting this datalist as a non-admin principal returns the
-    full unfiltered tree rather than one narrowed to the caller's own access.
 
 ## Ontology instantiation
 
@@ -191,7 +181,7 @@ The client (`component_security_access.js`) maps modes to renderers as follows:
 
 - **edit** is the rich view: the ontology tree is rendered as nested `ul`/`li`, each node showing radio buttons for permission levels (color-coded in CSS: `val_0` red, `val_1` orange, `>=2` green). Selecting a value on a node propagates up the parent chain (`update_parents_radio_butons`) and a `button_save` (sticky) commits the change. A side `changes_container` holds the **Latest changes** selector (see [Latest changes](#latest-changes-changes_files-not-stored)). A **tree filter** above the tree narrows it to the entries whose *label or tipo* match, keeping each match's ancestor path, opening the branches on the way down and highlighting the matching rows (`security_access_filter.js`; the counter reports the real number of reachable matches, at most 500 of them are drawn). Matching is per *entry*, not per tipo — a section group shared by many sections appears once per section. Filtering is visual only: permission values, and every propagation walk, always read the full datalist, so a global radio set while a query is active still grants the whole subtree. Layout: on desktop the tree takes all the width left of the changes column (at most 20rem); the save buttons sit at its top-right corner, over the filter bar, instead of reserving a column of their own. On phones (≤ 600px) each row keeps its checkbox or radios on the same line as its label, the indent halves and the `[tipo model n]` hint drops to its own line.
 - **list / tm** views are intentionally austere — the raw permission matrix is not human-friendly, so `view_default_list_security_access` renders the placeholder string `"View list unavailable"`. The Time Machine mode reuses the list renderer.
-- **search** mode renders a placeholder (`"Working here! (search mode)"`); saving is blocked in search mode at the component level. The Profiles section is not filtered by search: the descriptor declares no `searchBuilder` and this is not a relation model, so `src/core/search/conform.ts` throws (`model 'component_security_access' declares no searchBuilder family and is not a relation model — unsearchable through conform`) rather than applying a row filter.
+- **search** mode renders a placeholder (`"Working here! (search mode)"`); nothing is saved from it. The Profiles section is not filtered by search: the descriptor declares no `searchBuilder` and this is not a relation model, so `src/core/search/conform.ts` throws (`model 'component_security_access' declares no searchBuilder family and is not a relation model — unsearchable through conform`) rather than applying a row filter.
 
 !!! note "Web worker for tree math"
     `init()` registers `worker_security_access.js`. The recursive `get_children` / `get_parents` walks over the (potentially large) datalist are offloaded to this worker to keep the UI responsive while propagating permission values across the tree.
@@ -216,7 +206,7 @@ See the full import model in [importing data](../../using/importing_data.md) and
 
 - **Single source of truth for permissions.** The stored matrix feeds the runtime permission table: `src/core/security/permissions.ts` reads a caller's grants straight from the `dd774` datum in their profile record (`dd234`, via the profile-select `dd1725`), with its own per-user cache (`clearPermissionsCache`). Editing the matrix itself requires admin-level access.
 - **`setSectionPermissions()`.** The programmatic entry point used when generating hierarchies for users (grants a profile a permission over a list of section tipos *and all their children*) is `setSectionPermissions()` in `src/core/security/section_permissions.ts`. It resolves the user's profile (`dd1725` → `dd234`), expands each section to its elements through the same recursive ontology walk the ACL tree uses (`getGrantChildrenTipos()`), merges into the existing `dd774` matrix (an existing `(tipo, section_tipo)` pair is updated in place, never duplicated), and writes through the normal save chokepoint — so the grant is Time-Machine audited and invalidates the permissions cache (`clearPermissionsCache`). Default level `2`; `0` is accepted.
-- **Tree logic without a file cache.** `src/core/resolve/security_access_datalist.ts` reproduces the tree-building algorithm (see the gap note under [Ontology instantiation](#ontology-instantiation) regarding the non-admin filtering branch), but there is no per-language file cache — the tree is recomputed on every request.
+- **Tree cache.** `src/core/resolve/security_access_datalist.ts` builds the tree and keeps it in memory (see [Datalist](#datalist-the-tree-not-stored) for what each level holds and what clears it). There is no file cache.
 - **Not sortable.** This component's list columns are never sortable: the descriptor declares `sortable: false`, and `resolveSortable()` (`src/core/resolve/structure_context.ts`) honors it directly.
 - **Default tools** (from `context.tools`): `tool_propagate_component_data` (copy a profile's permission set to other records) and `tool_time_machine` (permission changes are versioned like any other save). No `tool_lang` — the component is non-translatable.
 - **Observers/observables:** none configured; permission propagation happens entirely client-side across the tree via `event_manager` topics (`update_item_value_*`, `update_area_radio_*`), not through the ontology observer mechanism.

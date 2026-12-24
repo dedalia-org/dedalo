@@ -37,20 +37,22 @@ date.
     component's `date_mode` property. See
     [§4 Components that produce it](#4-components-that-produce-it).
 
-!!! warning "TS coverage today: partial"
+!!! note "Where the arithmetic lives, and the one uncovered search"
     The virtual-calendar arithmetic (`year × 372 + month × 31 + day` days, in
-    seconds) is implemented at the specific call sites that need it:
+    seconds, months and days counted from 0) is implemented at the specific call sites that need it:
     `virtualDateNow()` for the `dd197`/`dd201` audit stamps
     (`src/core/section/record/create_record.ts`), the Time Machine `dd559`
     timestamp (`src/core/tm_record/tm_record.ts`, `src/core/db/time_machine.ts`),
     media `file_time` (`src/core/media/files_info.ts`), and search
     (`convertDateToSeconds()`, `src/core/search/builders/builder_date.ts`).
-    Search covers only numeric `start.time` comparisons for the default
-    `date` mode — the `range`/`period`/`time`/`time_range`/`date_time` modes
-    are not yet covered there. A general `component_date` field's `time` is
+    Search covers the `date`, `range`, `period`, `time` and `date_time` modes
+    (see [component_date → Search](../components/component_date.md#notes)). In
+    `time_range` only `*` and `!*` work: a value is refused with
+    `engine.uncovered_scope`. A general `component_date` field's `time` is
     recomputed server-side on every save (see [§2](#2-canonical-json-shape));
-    a `time` the client sends is ignored. Full parsing of `dmy`/`mdy`/BCE-signed CSV input is likewise not yet
-    implemented server-side.
+    a `time` the client sends is ignored. The CSV import reads `ymd`, `dmy` and
+    `mdy` dates and negative (BCE) years
+    (see [Importing data → Dates](../../using/importing_data.md#dates)).
 
 ---
 
@@ -110,24 +112,25 @@ column is resolved through `getColumnNameByModel('component_date')`
 (`src/core/ontology/resolver.ts`), which reads `column: 'date'` off
 `component_date/descriptor.ts`.
 
-Inside that column, the value is **keyed by the component's ontology `tipo`**,
-and `component_date` is non-translatable, so the language key is always
-`lg-nolan`:
+Inside that column, the value is **keyed by the component's ontology `tipo`**.
+`component_date` is non-translatable, so there is no language key and the items
+carry no `lang`:
 
 ```json
 {
-  "rsc85": {
-    "lg-nolan": [
-      { "start": { "year": 1999, "month": 1, "day": 1, "time": 64249459200 } }
-    ]
-  }
+  "rsc89": [
+    { "id": 1, "start": { "year": 1999, "month": 1, "day": 1, "time": 64249459200 } }
+  ]
 }
 ```
 
-- `rsc85` — the component tipo (the "column" within the section).
-- `lg-nolan` — the fixed language slot (dates are language-independent).
-- the value is an **array** of *record items*; each item holds one or more
-  containers (`start` / `end` / `period`) whose values are `dd_date` shapes.
+- `rsc89` — the component tipo (the "column" within the section).
+- the value is an **array** of *record items*; each item holds its `id` and one
+  or more containers (`start` / `end` / `period`) whose values are `dd_date`
+  shapes.
+
+An object keyed by language (`{"lg-nolan": [ … ]}`) is a legacy form that the CSV
+import still accepts and turns into this array. The engine never stores it.
 
 Ordering is meant to use the `time` ordinal (the JSONB `start.time` path).
 The one exception is the Time Machine timestamp field (tipo `dd559`,
@@ -189,16 +192,16 @@ this ordinal.
 
 ## 6. Client-side model
 
-In the JSON API the value reaches the browser inside the component datum's
-`data.value` layer (see [Components → data](../components/index.md#data)). Because
-the component is non-translatable, the data slot is keyed by `lg-nolan`:
+In the JSON API the value reaches the browser as the `entries` array of the
+component's data item (see [Components → data](../components/index.md#data)).
+Because the component is non-translatable, the item's `lang` is `lg-nolan`:
 
 ```json
 {
-  "tipo": "rsc85",
+  "tipo": "rsc89",
   "lang": "lg-nolan",
-  "value": [
-    { "start": { "year": 2012, "month": 11, "day": 7, "time": 64694592000 } }
+  "entries": [
+    { "id": 1, "start": { "year": 2012, "month": 11, "day": 7, "time": 64694592000 } }
   ]
 }
 ```

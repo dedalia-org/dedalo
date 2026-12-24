@@ -289,7 +289,7 @@ Modes (the standard component set `["edit","list","tm","search"]`):
 
 - **edit** — read/write a real record; upload (`tool_upload`), version management (`tool_media_versions`), text extraction (`tool_pdf_extractor`), transcription (`tool_transcription`), and the pdf.js viewer.
 - **list / tm** — read-only listing; the list cell shows the reduced (thumb-quality) data. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
-- **search** — builds an SQO filter input; one text input per filter (only one input is allowed). Saves are blocked in search mode. **Gap:** the media models declare no `searchBuilder` family, so a search filter against `component_pdf` throws loudly in `src/core/search/conform.ts` instead of resolving to SQL.
+- **search** — builds an SQO filter input; one text input per filter (only one input is allowed). Nothing is saved in search mode. **Gap:** the media models declare no `searchBuilder` family, so a search filter against `component_pdf` throws loudly in `src/core/search/conform.ts` instead of resolving to SQL.
 
 DOM (edit / default): `wrapper_component component_pdf <tipo> <mode>` -> `label`, `buttons`, `content_data` -> `content_value`.
 

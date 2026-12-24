@@ -129,7 +129,7 @@ Locator fields:
 !!! note "Datum vs. API `entries`"
     The transmitted unit is a `{context, data}` datum (the JSON-API contract). In the API payload (`samples/api_data.json`) the locator items are surfaced under `data.entries`, alongside `from_component_tipo` and a `datalist` of the selectable yes/no options. `context` carries the description (`tipo`, `model`, `mode`, `lang`, `label`, `properties`, `permissions`, `tools`, `view`) and never the values. See the *dedalo-context-data-layers* skill for the full layering rules.
 
-Duplicate detection on save compares locators on `['section_tipo','section_id','type','from_component_tipo']` (`compareLocators()`, `src/core/concepts/locator.ts`): two locators agreeing on all four are de-duped.
+Two links are the same when their `section_tipo`, `section_id`, `type` and `tag_id` all match (and `lang`, on a translatable relation): `sameRelationLink()`, `src/core/relations/save.ts` (`WC-2026-12-13-relation-link-identity`).
 
 ## Ontology instantiation
 
@@ -170,7 +170,7 @@ Realistic `properties` block. The component is typically used with empty `proper
 `component_publication` defines **no component-specific properties of its own**. Its descriptor fixes its behaviour instead:
 
 - `defaultRelationType: 'dd151'` — the relation type written into every locator. Not an ontology option.
-- A fixed duplicate-detection key (`section_tipo`, `section_id`, `type`, `from_component_tipo`). Not an ontology option.
+- A fixed duplicate-detection key (`section_tipo`, `section_id`, `type`, `tag_id`). Not an ontology option.
 - The component can be used to sort records in list mode by publication status.
 - No `classSupportsTranslation` is declared, so any translatability declared in the ontology is ignored and the language is always `lg-nolan`.
 
@@ -205,7 +205,7 @@ Modes:
 
 - **edit** — interactive switch. Toggling the checkbox calls the unified `change_handler()`, which picks the *yes* (`section_id 1`) or *no* (`section_id 2`) locator from the `datalist`, builds a `changed_data` entry and **saves on every change** (`change_value({refresh:false})`); it then publishes `change_publication_value_<id_base>` on the event manager so dependent UI (for example a notes tag's state) can react. In read mode (`permissions===1`) the switch is replaced by the resolved label.
 - **list / tm** — read-only listing; the JS wires `tm` to the same renderer as `list`. The label shown in the cell comes from the shared relation-list value resolution (`getRelationListValue()`, `src/core/relations/datalist.ts`).
-- **search** — builds an SQO filter. Each yes/no option is a `radio` input; selecting one sets the filter locator (`from_component_tipo` injected = the component's own tipo), and **Alt-clicking** a selected option de-selects it (a "no value" filter, `action: 'remove'`). A `q_operator` text input is provided. Saves are blocked in search mode (the change handler publishes `change_search_element` instead of saving).
+- **search** — builds an SQO filter. Each yes/no option is a `radio` input; selecting one sets the filter locator (`from_component_tipo` injected = the component's own tipo), and **Alt-clicking** a selected option de-selects it (a "no value" filter, `action: 'remove'`). A `q_operator` text input is provided. Nothing is saved in search mode (the change handler publishes `change_search_element` instead of saving).
 
 DOM (edit / default): `wrapper_component component_publication <tipo> <mode>` -> `content_data.nowrap` -> one or more `content_value` -> `label.switcher_publication` -> `input[type=checkbox]` + `<i>` (the switch graphic).
 

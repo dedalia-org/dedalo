@@ -17,7 +17,7 @@ Use it to produce a readable or printable rendering of a finished transcription.
 **Client** (`tools/tool_tr_print/js/`). The instance is `tool_tr_print.js`; `render_tool_tr_print.js` builds the UI. Following the `tool_common` lifecycle:
 
 - `init()` seeds the project languages and the source language from the caller.
-- `build()` resolves `self.transcription_component` — the `component_text_area` whose tipo matches the caller — snapshots `self.ar_raw_data` from its `data.value`, and pre-fetches tag resolution data via `self.transcription_component.get_tags_info(['index','note','reference'])`, stored on `self.tags_info`.
+- `build()` resolves `self.transcription_component` — the `component_text_area` whose tipo matches the caller — snapshots `self.ar_raw_data` from its `data.entries`, and pre-fetches tag resolution data via `self.transcription_component.get_tags_info(['index','note','reference'])`, stored on `self.tags_info`.
 - `edit()` builds a two-column layout: a **left** control panel and a **right** transcript pane (with a metadata header above the body). `tags_to_html()` expands the raw markup into display HTML via `tr.add_tag_img_on_the_fly`.
 
 A **view-mode selector** offers three renderings of the transcript:
@@ -62,7 +62,7 @@ The tool is UI-only, so there is no `tool_request` to `tool_tr_print`. The trans
 ```js
 // build() snapshot + prefetch
 self.transcription_component = self.ar_instances.find(el => el.tipo === self.caller.tipo)
-self.ar_raw_data             = self.transcription_component.data.value          // [{ value: '<p>…[TC_…_TC]…</p>' }, …]
+self.ar_raw_data             = self.transcription_component.data.entries        // [{ value: '<p>…[TC_…_TC]…</p>' }, …]
 self.tags_info               = await self.transcription_component.get_tags_info(['index','note','reference'])
 
 // render (Original view): expand each raw block to display HTML

@@ -33,11 +33,11 @@
             "mode"    : "list"
         }
     ],
-    "data": "object",
-    "sample_data": {
-        "lg-spa":["<p>La descripción del objeto</p>"],
-        "lg-eng":["<p>The object description</p>"]
-    },
+    "data": "array of items",
+    "sample_data": [
+        {"id": 1, "lang": "lg-spa", "value": "<p>La descripción del objeto</p>"},
+        {"id": 1, "lang": "lg-eng", "value": "<p>The object description</p>"}
+    ],
     "value": "array of strings",
     "sample_value": ["<p>The object description</p>"]
 }
@@ -107,37 +107,38 @@ component and stores the same HTML.
 
 ## Data model
 
-**Data:** `object` with languages as properties (one entry array per language).
+**Data:** `array of items`. Each item is an object `{id, lang, value}`.
 
 **Value:** `array` of `strings` (HTML), or `null`.
 
-**Storage:** In the matrix `data` column, `component_text_area` stores its value
-exactly like the other literal-direct string components: an object keyed by
-language, each language holding an array of strings. The strings are HTML
-fragments (paragraph-wrapped) optionally containing Dédalo inline tags.
+**Storage:** `component_text_area` stores its value exactly like the other
+literal-direct string components: in the matrix `string` column, under its own
+`tipo`, one flat array of items for all the languages. The versions of one text
+share their `id`. Each `value` is an HTML fragment (paragraph-wrapped) optionally
+containing Dédalo inline tags. An object keyed by language is only an accepted
+[import shape](#import-export-model), never the stored one.
 
 Translatable node (the common case):
 
 ```json
-{
-    "lg-spa" : ["<p>La historia del objeto…</p>"],
-    "lg-eng" : ["<p>The history of the object…</p>"]
-}
+[
+    {"id": 1, "lang": "lg-spa", "value": "<p>La historia del objeto…</p>"},
+    {"id": 1, "lang": "lg-eng", "value": "<p>The history of the object…</p>"}
+]
 ```
 
 A non-translatable node (`translatable: false`) stores a single value under
 `lg-nolan`:
 
 ```json
-{
-    "lg-nolan" : ["<p>Plain note without language</p>"]
-}
+[
+    {"id": 1, "lang": "lg-nolan", "value": "<p>Plain note without language</p>"}
+]
 ```
 
 At instantiation a translatable component only manages the value of the language
 it was instantiated in (see [Translatable property](index.md#translatable-property)).
-Internally each item is the canonical `{id, value, lang}` shape of the
-`{context, data}` datum. A transcription value with inline tags looks like:
+A transcription value with inline tags looks like:
 
 ```json
 [
@@ -365,7 +366,7 @@ export cell.
   another language's value when the current one is empty); `tm` reuses the list renderer.
 - **search** renders one (or more) plain `input[type=text]` fields plus, when the
   component is translatable, the "search in all langs" checkbox. The query is split
-  (`q_split = true`). Saves are blocked in `search`/`tm` modes (shared contract).
+  (`q_split = true`). The client sends no save from a search or Time Machine view.
   Server-side the filter is turned into SQL by the shared
   `src/core/search/builders/builder_string.ts` (same builder as
   [component_input_text](component_input_text.md) and

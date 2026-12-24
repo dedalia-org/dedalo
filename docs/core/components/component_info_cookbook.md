@@ -319,12 +319,14 @@ export const user_activity: InfoWidgetDescriptor = {
 
 `computeInfoWidgets` skips it. The client fetches it
 from the shared `widget_common.js` autoload path. The RQO and its response
-envelope:
+envelope (`$CSRF` is the `csrf_token` of the session's last answer, the login
+included; without it the call is refused with `auth.csrf_failed`, HTTP 403):
 
 ```bash
 curl -s "$DEDALO/api/v1/json" \
   -H 'Content-Type: application/json' \
   -H "Cookie: dedalo_ts_session=$SESSION" \
+  -H "X-Dedalo-Csrf-Token: $CSRF" \
   --data '{
     "dd_api" : "dd_component_info",
     "action" : "get_widget_data",
@@ -514,16 +516,18 @@ import { get_archive_states } from '../../src/core/components/component_info/wid
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 
-// 1. build scratch records (tracked for cleanup — 0-row deletes must fail loudly)
-const host = await createSectionRecord('numisdata3', -1);
-// … seed the portal + coins via UPDATE matrix SET relation = … (see the test) …
+// 1. build scratch records on the generic `test` TLD (tracked for cleanup — 0-row
+//    deletes must fail loudly)
+const host = await createSectionRecord('test6099', -1);
+// … seed the portal and the records it links via UPDATE matrix_test SET relation = …
+//   (setColumn in the test): a `test` section stores in `matrix_test`, never in `matrix` …
 
 // 2. a synthetic IPO straight to the descriptor
 const STATES_IPO = [{
   input: [
-    { type: 'source', section_tipo: 'self',    component_tipo: 'numisdata77' },
-    { type: 'answer', section_tipo: 'current', component_tipo: 'numisdata57' },
-    { type: 'closed', section_tipo: 'current', component_tipo: 'numisdata157' },
+    { type: 'source', section_tipo: 'self',    component_tipo: 'test6157' },
+    { type: 'answer', section_tipo: 'current', component_tipo: 'test6139' },
+    { type: 'closed', section_tipo: 'current', component_tipo: 'test6226' },
   ],
   output: ['answer_afirmative', 'answer_count', 'answer_total' /* … */].map((id) => ({ id })),
 }];
@@ -531,10 +535,13 @@ const STATES_IPO = [{
 // 3. drive computeData directly and assert the shape
 if (!('computeData' in get_archive_states)) throw new Error('descriptor is a stub');
 const items = await get_archive_states.computeData(STATES_IPO, {
-  sectionTipo: 'numisdata3', sectionId: host, mode: 'list', lang: 'lg-spa',
+  sectionTipo: 'test6099', sectionId: host, mode: 'list', lang: 'lg-spa',
 });
 expect(items.find((i) => i.widget_id === 'answer_total')?.value).toBe(3);
 ```
+
+A gate binds only the `test` TLD (or a `zz…` scratch TLD of its own): a test file that
+names an installation's tipos is refused by `generic_tld_tripwire`.
 
 Key hygiene (from the test): **track every created row and delete it in
 `afterAll`** — a 0-row delete throws (the scratch-write law); also clear

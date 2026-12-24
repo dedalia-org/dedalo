@@ -209,7 +209,7 @@ All properties are optional and live in the ontology node `properties` JSON. `co
     { "config_relation": { "relation_type": "dd151" } }
     ```
 
-  `relation_type_rel` (locator `type_rel`) controls uni/bi/multidirectionality the same way as other related components; for a language tag it is normally left at the default.
+  `relation_type_rel` has no effect here: directionality belongs to [component_relation_related](component_relation_related.md#config_relation).
 
 ### source / request_config
 
@@ -252,7 +252,7 @@ Modes:
 
 - **edit** — read/write a single selection. Every change runs through the shared `handle_select_change` handler (in `component_select.js`): the option `value` is a JSON-encoded locator, which is parsed, re-tagged with `from_component_tipo`, given the current entry `id`, and force-saved via `change_value`. Choosing the empty option emits a `remove` action. A *list* button can open the languages section in a new window; creating a brand-new target record first removes any existing value, enforcing the single-selection contract.
 - **list / tm** — read-only listing; `tm` (Time Machine) is aliased to the list render. `getSelectLangListValue()` (`src/core/relations/select_lang.ts`) resolves the stored locator to its language name, applying the missing-language fallback (` *`).
-- **search** — builds an SQO relation filter; saves are blocked.
+- **search** — builds an SQO relation filter; nothing is saved.
 
 DOM (edit / default): `wrapper_component component_select_lang <tipo> <mode> view_default` → `label`, `buttons_container`, `content_data` → `content_value` → `select.select`.
 
@@ -303,5 +303,5 @@ Language codes are validated against `^lg-[a-z0-9]+$` and resolved to a language
 - **Shared relation behaviour.** Locator normalization and validation, adding/removing a locator (with the dataframe cascade), grid/export/diffusion resolution, the relations-index persistence, parent-reference cleanup on delete, and search all come from the shared relations engine (`src/core/relations/`) rather than from anything this model declares itself.
 - **Observers / observables.** Wiring, when needed, is configured in the ontology `properties` (`observe` / `observers`) like any other component; see the index page *Observers and observables* section.
 - **Default tools.** A standard instance exposes `tool_propagate_component_data` and `tool_time_machine` in `context.tools`. Tools are read-only context, assembled from the model + ontology; the class does not hardcode them.
-- **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`): 0 none / 1 read / 2 read+write / 3 admin. Read users (level 1) get the read-only label; selecting and saving require level >= 2. Saves are refused in `search` mode.
+- **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`): 0 none / 1 read / 2 read+write / 3 admin. Read users (level 1) get the read-only label; selecting and saving require level >= 2. The client sends no save from a search view; the server does not look at the request's `mode`.
 - **Related components:** [component_select](component_select.md) (the generic single-select sibling model it specialises), [component_text_area](component_text_area.md) (the paired content field whose language it declares), [component_av](component_av.md) (media whose language it can set), [component_check_box](component_check_box.md) and [component_radio_button](component_radio_button.md) (other closed-list relation pickers), [component_portal](component_portal.md), [component_dataframe](component_dataframe.md).

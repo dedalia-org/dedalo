@@ -161,7 +161,7 @@ The canonical locator shape for this component is `{id, type, section_tipo, sect
     Unlike [component_relation_related](component_relation_related.md), this component declares no default directionality, so model locators carry no `type_rel` uni/bi/multidirectional marker by default. The link is stored on the originating side.
 
 !!! note "Duplicate detection"
-    Adding a locator de-dupes against the existing data by comparing `['section_tipo','section_id','type','from_component_tipo']` (`compareLocators()`, `src/core/concepts/locator.ts`). Auto-references and malformed locators are rejected by the relations engine.
+    Adding a locator already stored changes nothing. Two links are the same when their `section_tipo`, `section_id`, `type` and `tag_id` all match (and `lang`, on a translatable relation): `sameRelationLink()`, `src/core/relations/save.ts` (`WC-2026-12-13-relation-link-identity`). Two locators to the same record with different `tag_id` are two links. `from_component_tipo` decides nothing: the engine sets it to this component's own `tipo`. Auto-references and malformed locators are rejected by the relations engine.
 
 ## Ontology instantiation
 
@@ -274,7 +274,7 @@ Modes:
 
 - **edit** — read/write a real record; the read path resolves the stored locators plus the `datalist` of selectable options, and adds the resolved `target_sections` to the context. The user picks target records from the select.
 - **list / tm** — read-only listing; both resolve their labels through the shared datalist engine (`getRelationListValue`, `src/core/relations/datalist.ts`). `tm` (Time Machine) reuses the list render.
-- **search** — builds an SQO filter input through the shared relation search path. Saves are blocked in search mode.
+- **search** — builds an SQO filter input through the shared relation search path. Nothing is saved in search mode.
 
 ## Import / export model
 

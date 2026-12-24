@@ -27,37 +27,37 @@
             "mode"    : "list"
         }
     ],
-    "data": "object",
-    "sample_data": {
-        "lg-nolan": [
-            {
-                "start" : {
-                    "year": 2012,
-                    "month": 11,
-                    "day": 7,
-                    "hour": 17,
-                    "minute": 33,
-                    "second": 49,
-                    "time": 64694655229
-                },
-                "end" : {
-                    "year": 2012,
-                    "month": 12,
-                    "day": 8,
-                    "hour": 22,
-                    "minute": 15,
-                    "second": 35,
-                    "time": 64697436935
-                }
+    "data": "array of items",
+    "sample_data": [
+        {
+            "id": 1,
+            "start" : {
+                "year": 2012,
+                "month": 11,
+                "day": 7,
+                "hour": 17,
+                "minute": 33,
+                "second": 49,
+                "time": 64694655229
             },
-            {
-                "start": {
-                    "year": 322,
-                    "time": 10349337600
-                }
+            "end" : {
+                "year": 2012,
+                "month": 12,
+                "day": 8,
+                "hour": 22,
+                "minute": 15,
+                "second": 35,
+                "time": 64697436935
             }
-        ]
-    },
+        },
+        {
+            "id": 2,
+            "start": {
+                "year": 322,
+                "time": 10349337600
+            }
+        }
+    ],
     "value": "array of objects",
     "sample_value": [{
         "start" : {
@@ -72,7 +72,7 @@
 
 ## Definition
 
-`component_date` is a **literal-direct** component that manages dates and time values. Because dates are language-independent, the component is forced to be **non-translatable**: it always resolves under `lg-nolan`, the only language key in its stored data.
+`component_date` is a **literal-direct** component that manages dates and time values. Because dates are language-independent, the component is forced to be **non-translatable**: it always resolves under `lg-nolan`, and its stored items carry no language.
 
 Unlike free text, a date is structured: it is stored as a `dd_date` object (year / month / day / hour / minute / second / ms) rather than a string, so it can be sorted, searched with ranges, and rendered in different locale orders (`dmy`, `ymd`, `mdy`) without ambiguity. The component supports **partial** dates (a bare year, a year+month, etc.), **negative years** (BCE), and an absolute-seconds `time` value the server computes on every save so the database can range-query across the whole timeline (see *Notes*).
 
@@ -96,16 +96,17 @@ The behaviour of the component is driven by the ontology property `date_mode`:
 
 ## Data model
 
-**Data:** `object` with `lg-nolan` as the only property.
+**Data:** `array of items`. Each item is an object with its `id` and one or more date containers.
 
 **Value:** `array` of `dd_date` containers (objects), or `null`.
 
-**Storage:** the value lives in the matrix `date` column. The component reads/writes only the `lg-nolan` slot (it is never per-language).
+**Storage:** the value lives in the matrix `date` column. Inside it, the item array sits under the component's `tipo` ([rsc89](https://dedalo.dev/ontology/rsc89) here), with no language key:
 
 ```json
 {
-    "lg-nolan": [
+    "rsc89": [
         {
+            "id": 1,
             "start": {
                 "year": 1999, "month": 1, "day": 1,
                 "time": 64249459200
@@ -184,7 +185,7 @@ A clock time `17:33:49`:
 [{ "start": { "hour": 17, "minute": 33, "second": 49 } }]
 ```
 
-When the component is instantiated, it gets its data from its section and only reads the value without language (`lg-nolan`).
+When the component is instantiated, it gets its item array from its section. An object keyed by language (`{"lg-nolan": […]}`) is only an accepted [import shape](#import-export-model), never the stored one.
 
 ## Ontology instantiation
 
@@ -291,7 +292,7 @@ Required for literal mains (relation mains activate the dataframe from the slot 
 
 ## Render views & modes
 
-Modes: `edit`, `list`, `tm` (Time Machine, read-only — `tm` reuses the `list` renderer), `search` (builds SQO date filters; saves are blocked).
+Modes: `edit`, `list`, `tm` (Time Machine, read-only — `tm` reuses the `list` renderer), `search` (builds SQO date filters; nothing is saved).
 
 | View | edit | list | Notes |
 | --- | :---: | :---: | --- |
@@ -330,7 +331,7 @@ See the full date import definition [here](../../using/importing_data.md#dates).
 
 ## Notes
 
-- **Save path.** Every save recomputes the absolute-seconds `time` of every stored container (`period`, `start` and `end`, each whenever present, and the item itself when it carries a root `hour`) and ignores any `time` the caller sends. The save refuses (`request.invalid_data`, nothing written) a container that is not an object, a field (`year`, `month`, `day`, `hour`, `minute`, `second`, `ms`) that is not a whole number, and a date so far from year 0 that its `time` no longer fits a 64-bit integer (beyond about 280 million years). Empty data still saves an empty value (date deletion); saving is refused in `search`/`tm` modes.
+- **Save path.** Every save recomputes the absolute-seconds `time` of every stored container (`period`, `start` and `end`, each whenever present, and the item itself when it carries a root `hour`) and ignores any `time` the caller sends. The save refuses (`request.invalid_data`, nothing written) a container that is not an object, a field (`year`, `month`, `day`, `hour`, `minute`, `second`, `ms`) that is not a whole number, and a date so far from year 0 that its `time` no longer fits a 64-bit integer (beyond about 280 million years). Empty data still saves an empty value (date deletion). The client sends no save from a search or Time Machine view; the server does not look at the request's `mode`, so a save that reaches it for a real record is written.
 - **Search.** `src/core/search/builders/builder_date.ts` (dispatched from `src/core/search/conform.ts`) builds the clause from the field's `date_mode`:
     - `*` / `!*`: the field has a date / has none, in every mode.
     - `=`, `<`, `>`, `<=`, `>=` with a date: a partial date is a whole period (`1936` is all of 1936), so `=` finds every date inside it and `>` starts after it ends.
