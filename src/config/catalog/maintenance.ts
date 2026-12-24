@@ -247,7 +247,9 @@ IS_AN_ONTOLOGY_SERVER=false
 		defaultDoc: '`<private dir>/db/dd_ontology_recovery.sql.gz`',
 		heading: 'Ontology recovery file path',
 		typeLabel: 'string',
-		doc: `This parameter defines where the ontology recovery file is written and read. Before an ontology update, Dédalo dumps the whitelisted slice of the ontology into this gzipped SQL file, so a failed update can be examined and the previous definitions restored.
+		doc: `This parameter defines where the ontology recovery file is written and read. The file is a gzipped SQL copy of the core ontology definitions, from which a damaged ontology can be repaired offline.
+
+**No update writes it.** The superuser builds it in Maintenance, *Build database version*, with the recovery file button. Build it while the ontology is healthy, and again before every update: a repair can only put back what the last build holds. The three files before the last one are kept beside it, and a build in which a part of the ontology lost more than half of its definitions is refused. The steps are in [Recovery mode](../recovery_mode.md).
 
 Unset, the file lives at \`db/dd_ontology_recovery.sql.gz\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and the recovery dump is exactly the file you need AFTER an update went wrong. A recovery file still sitting at the legacy in-tree location (\`install/db/dd_ontology_recovery.sql.gz\`) keeps being read while no file exists at the new location, with a warning; the next build always writes to this path.
 
@@ -440,7 +442,7 @@ DEDALO_GEOIP_DIR="/srv/dedalo/geoip"
 		default: true,
 		heading: 'Auto-download and refresh the IP to Country database',
 		typeLabel: 'bool',
-		doc: `When enabled, the server downloads the IP to Country database on first use and refreshes it monthly. Disable it to use only a database file placed manually in \`DEDALO_GEOIP_DIR\` (e.g. air-gapped installs).
+		doc: `When enabled, the server downloads the IP to Country database when it starts without one, and replaces it when the copy is more than 30 days old. It checks at start-up and then once a day, so a download that failed is tried again the next day. Disable it to use only a database file you place there yourself (e.g. air-gapped installs). It must be named exactly \`dbip-country-lite.mmdb\`; when it replaces an earlier copy, delete \`dbip-country-lite.mmdb.sha256\` beside it.
 
 \`\`\`bash
 DEDALO_GEOIP_AUTO_UPDATE=true

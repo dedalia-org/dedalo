@@ -236,7 +236,7 @@ A re-run of the installer keeps the port, address, certificate pair and modes yo
     Never set it to `false` anywhere a real user can reach.
 
 !!! note "One download at first boot"
-    On its first start the server downloads the free DB-IP country database (from `https://download.db-ip.com`) into `../private/geoip/`. The Activity section uses it to show a country flag beside an IP address, and the server refreshes it monthly. Offline, the server starts anyway and shows no flags. To make no download at all, set `DEDALO_GEOIP_AUTO_UPDATE=false` (or `DEDALO_GEOIP_ENABLED=false`).
+    On its first start the server downloads the free DB-IP country database (from `https://download.db-ip.com`) into `../private/geoip/`. The Activity section uses it to show a country flag beside an IP address. The server checks it once a day and replaces it when it is more than 30 days old. Offline, the server starts anyway and shows no flags. To make no download at all, set `DEDALO_GEOIP_AUTO_UPDATE=false` (or `DEDALO_GEOIP_ENABLED=false`).
 
 ## 7. Run it
 

@@ -108,9 +108,9 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 	},
 	{
 		key: 'DEDALO_GEOIP_AUTO_UPDATE',
-		claim: 'the server downloads the IP-to-Country database on first use and refreshes it monthly',
-		performedBy: 'ensureGeoipDb',
-		definedIn: 'src/core/geoip/ensure.ts',
+		claim: 'the server checks the IP-to-Country database at start-up and once a day after that',
+		performedBy: 'startGeoipInit',
+		definedIn: 'src/core/boot/phases/warmup.ts',
 	},
 	{
 		key: 'DEDALO_SLOW_REQUEST_MS',
