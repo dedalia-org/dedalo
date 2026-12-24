@@ -15,7 +15,9 @@
  *    freshTargetProblems — the run's refusal and the Database screen's probe,
  *    one function) over db_restore.ts inspectTargetDatabase's measured encoding;
  *  - the server's boot (database_encoding_boot.ts) over current_database();
- *  - the restore sidecar pins it (area_maintenance/restore_sidecar_identity.ts).
+ *  - the restore sidecar pins it (area_maintenance/restore_sidecar_identity.ts);
+ *  - the vector database's schema door (src/ai/rag/vector_store.ts
+ *    refuseNonUtf8Store), before anything is applied to it.
  * The words an operator is told to type (screen_text.ts databasePrerequisite,
  * the refusals below) carry CREATE_DATABASE_ENCODING_CLAUSE, so a database made
  * exactly as the screen says is one the doors accept. So do the manual's `createdb`
