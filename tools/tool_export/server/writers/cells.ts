@@ -107,7 +107,7 @@ export function cellToText(
  * What flat_table.js _build_cell (rich mode) puts in a <td>, as data:
  *   empty  — nothing
  *   media  — one lazy <img class="export_media_thumb" src=url> per url (images only)
- *   links  — the cell's ' | '-joined items, each an <a href target=_blank>
+ *   links  — the cell's items (' | ' between them), each an <a href target=_blank>
  *            when its address is http(s), text otherwise (a link column, and an
  *            audiovisual / 3D one, whose file no <img> can draw)
  *   text   — textContent
@@ -125,14 +125,35 @@ function linkHref(address: string): string | null {
 	return /^https?:\/\//i.test(address) ? address : null;
 }
 
+/** flat_table.js iri_href: the address an iri item starts with, whatever glue its title follows. */
+function iriHref(text: string): string | null {
+	const address = /^https?:\/\/[^\s|]+/i.exec(text)?.[0] ?? null;
+	return address !== null && address.length < text.length ? address.replace(/[,;:]$/, '') : address;
+}
+
+/** flat_table.js iri_items: a piece that begins as no address belongs to the title of the link before it. */
+function iriItems(value: string): string[] {
+	const items: string[] = [];
+	for (const piece of value.split(' | ')) {
+		const last = items.at(-1);
+		const beginsAsAddress = /\w[:./]\w|:\/\//.test(piece.split(/[\s,]/, 1)[0] ?? '');
+		if (last !== undefined && iriHref(last) !== null && !beginsAsAddress) {
+			items[items.length - 1] = `${last} | ${piece}`;
+		} else {
+			items.push(piece);
+		}
+	}
+	return items;
+}
+
 /** flat_table.js cell_links: the items of an iri / av cell, in order. */
 function cellLinks(cellType: unknown, value: unknown, options: CellTextOptions): CellLink[] {
-	const items = String(value).split(' | ');
 	if (cellType === 'iri') {
-		// an item is '<iri>' or '<iri>, <title>'
-		return items.map((text) => ({ href: linkHref(text.split(', ')[0] as string), text }));
+		// an item is '<iri>' or '<iri><glue><title>'
+		return iriItems(String(value)).map((text) => ({ href: iriHref(text), text }));
 	}
-	return items
+	return String(value)
+		.split(' | ')
 		.map((url) => resolveMediaUrl(url, options.origin))
 		.filter((url) => url !== '')
 		.map((url) => ({ href: linkHref(url), text: url }));

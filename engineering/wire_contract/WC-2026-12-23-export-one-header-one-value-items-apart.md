@@ -16,6 +16,14 @@
 | `value` column header of a relation leaf | the related field's label came from the first record's own atoms: a run whose first record is empty named the relation only | the header comes from the export plan: the same whatever the records hold. A leaf that fans out into no field (declared dataframe step, compact portal, inverse and info leaves) shows its declared path |
 | `grid_value`, a relation picked together with one of its own fields | both walked to the same values and minted the same column: `a \| a` | an atom belongs to the FIRST ddo that reaches it; the same values, order and columns as the relation alone |
 
+**Addendum 2026-12-24 (RDA-1468).** The cell text is unchanged; its two readers (`cells.ts`
+`iriItems` / `iriHref`, `flat_table.js` `iri_items` / `iri_href`) no longer assume `, ` inside an
+`iri` item. The link is the item's leading http(s) run, up to the first space or `|`, less one
+`,`, `;` or `:` at its end. A declared `fields_separator` that begins otherwise (`-`) still joins
+the address. A piece after a link that does not begin as an address belongs to
+that link's title. Before, a declared ` — ` made `<url> — <title>` the address, and a title holding
+` | ` was cut in two.
+
 ## Gates
 
 `tool_export_native` ("a link column two relations deep…", "a relation column has one header…"),

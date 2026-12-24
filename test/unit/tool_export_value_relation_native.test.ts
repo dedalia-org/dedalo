@@ -110,6 +110,7 @@ import {
 	toolExportComponentsWithReferences,
 	toolExportGetExportGrid,
 } from '../../tools/tool_export/server/tool_export.ts';
+import { cellParts } from '../../tools/tool_export/server/writers/cells.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { exportFrontierIdentity } from '../helpers/export_frontier_identity.ts';
 import {
@@ -1728,7 +1729,16 @@ describe.if(DB_READY)('D7 — grid_value cell join = PHP join_cell; iri glue pre
 	for (const format of ['value', 'grid_value']) {
 		test(`${format}: iri glue — properties rung`, async () => {
 			const result = await exportColumn(format, HOST, HID.iri, IRI_SEP);
-			expect(cellByKey(result, `${HOST}_${IRI_SEP}`)).toBe(`${ONE} — ${TITLE} | ${TWO}`);
+			const cell = cellByKey(result, `${HOST}_${IRI_SEP}`);
+			expect(cell).toBe(`${ONE} — ${TITLE} | ${TWO}`);
+			// RDA-1468: the reader of that cell links each address, whatever the glue
+			expect(cellParts({ cell_type: 'iri' }, cell, { origin: '' })).toEqual({
+				kind: 'links',
+				items: [
+					{ href: ONE, text: `${ONE} — ${TITLE}` },
+					{ href: TWO, text: TWO },
+				],
+			});
 		});
 		test(`${format}: iri glue — default ", "`, async () => {
 			const result = await exportColumn(format, HOST, HID.iri, IRI_PLAIN);

@@ -256,7 +256,33 @@ describe('cell text equals the client', () => {
 			'http://a.org/1',
 			'http://b.org/2',
 		]);
-		expect(hrefs('http://a.org/1, One | plain')).toEqual(['http://a.org/1', null]);
+		expect(hrefs('http://a.org/1, One | www.b.org')).toEqual(['http://a.org/1', null]);
+	});
+
+	test('RDA-1468: a declared glue and a title with " | " keep each link whole, in both readers', () => {
+		const iri = { t: 'col', cell_type: 'iri' };
+		const links = (value: string) => {
+			const parts = cellParts(iri, value, { origin: ORIGIN });
+			const items = parts.kind === 'links' ? parts.items.map((l) => [l.href, l.text]) : [];
+			const td = client(false)._build_cell(iri, value) as FakeNode;
+			const shown = td.children.filter((_, index) => index % 2 === 0);
+			expect(shown.map((node) => [node.href ?? null, node.textContent])).toEqual(items);
+			return items;
+		};
+		for (const glue of [' — ', ' - ', ' ', ': ', '; ', ', ', '|', ' | ']) {
+			expect(links(`https://a.org/x${glue}Dédalo website`)).toEqual([
+				['https://a.org/x', `https://a.org/x${glue}Dédalo website`],
+			]);
+		}
+		expect(links('https://a.org/1, Vase | British Museum | https://b.org/2, Two')).toEqual([
+			['https://a.org/1', 'https://a.org/1, Vase | British Museum'],
+			['https://b.org/2', 'https://b.org/2, Two'],
+		]);
+		expect(links('https://a.org/1,2')).toEqual([['https://a.org/1,2', 'https://a.org/1,2']]);
+		expect(links('Title only | https://b.org/2')).toEqual([
+			[null, 'Title only'],
+			['https://b.org/2', 'https://b.org/2'],
+		]);
 	});
 
 	test('RDA-314: a video or 3D cell is its address as a link, never an <img>', () => {

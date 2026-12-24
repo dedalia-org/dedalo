@@ -286,7 +286,7 @@ flat_table.prototype._build_cell = function(col, value) {
 
 /**
 * CELL_LINKS
-* The items of an 'iri' or 'av' cell, in order: '<iri>' or '<iri>, <title>', or a file URL.
+* The items of an 'iri' or 'av' cell, in order: '<iri>' or '<iri><glue><title>', or a file URL.
 * Only an http(s) address is a link: a javascript: or scheme-less one stays text.
 * (server twin: server/writers/cells.ts cellLinks)
 * @param {string} cell_type
@@ -295,16 +295,61 @@ flat_table.prototype._build_cell = function(col, value) {
 */
 const cell_links = function(cell_type, value) {
 
-	const link_href = (address) => /^https?:\/\//i.test(address) ? address : null
-	const items = String(value).split(' | ')
 	if (cell_type==='iri') {
-		return items.map(text => ({ href : link_href(text.split(', ')[0]), text : text }))
+		return iri_items(String(value)).map(text => ({ href : iri_href(text), text : text }))
 	}
-	return items
+	return String(value)
+		.split(' | ')
 		.map(resolve_media_url)
 		.filter(url => url!=='')
-		.map(url => ({ href : link_href(url), text : url }))
+		.map(url => ({ href : /^https?:\/\//i.test(url) ? url : null, text : url }))
 }//end cell_links
+
+
+
+/**
+* IRI_HREF
+* The http(s) address an iri item starts with, or null. The glue before the title is
+* the component's own (properties.fields_separator, ', ' by default) and the cell does
+* not say which: the address ends at the first space or '|', which no address holds, and
+* a ',', ';' or ':' written before that space is the glue's (RDA-1468).
+* @param {string} text
+* @returns {string|null}
+*/
+const iri_href = function(text) {
+
+	const address = /^https?:\/\/[^\s|]+/i.exec(text)?.[0] ?? null
+
+	return address!==null && address.length<text.length
+		? address.replace(/[,;:]$/, '')
+		: address
+}//end iri_href
+
+
+
+/**
+* IRI_ITEMS
+* The items of an iri cell. A piece after a link that does not begin as an address
+* belongs to that link's title, which may hold ' | ' itself (RDA-1468).
+* @param {string} value
+* @returns {Array<string>}
+*/
+const iri_items = function(value) {
+
+	const items = []
+	for (const piece of value.split(' | ')) {
+		const in_title = items.length>0
+			&& iri_href(items[items.length-1])!==null
+			&& !/\w[:./]\w|:\/\//.test(piece.split(/[\s,]/, 1)[0])
+		if (in_title) {
+			items[items.length-1] += ' | ' + piece
+		}else{
+			items.push(piece)
+		}
+	}
+
+	return items
+}//end iri_items
 
 
 

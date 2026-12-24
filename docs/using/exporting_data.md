@@ -320,8 +320,9 @@ In the **presets** block at the top of the configuration panel:
   breakdown + all options) as a new preset and opens a small editor to give it a
   **name** (one per preset), and optionally mark it **Public** (shared with all
   users) or **Default** (applied by itself when you open Export on this section
-  and the browser remembers no column selection for it). The editor's fields show
-  no tool buttons.
+  and the browser remembers no column selection for it). Your own Default preset
+  comes first; another user's Public one marked Default is used only when you have
+  none. The editor's fields show no tool buttons.
 - **Click a preset row** to apply it: it rebuilds the selected columns in order and
   restores the format and options. The applied preset is marked with a filled
   circle.
@@ -633,7 +634,11 @@ atoms (`src/diffusion/export/join_atoms.ts joinExportAtoms`): records by segment
 the component's own `request_config` `show` → its `properties` → defaults
 (`' | '` records, `', '` fields). A column of `cell_type` `img`, `av` or `iri` is the
 exception: its items are always joined with `' | '`, whatever separators are
-declared, because every reader takes the cell apart on it. `component_input_text`, `component_date` and
+declared, because every reader takes the cell apart on it. In an `iri` item the
+address ends at the first space or `|`, without a `,`, `;` or `:` written just
+before it. A `fields_separator` that begins with a space or `|`, or is one of those
+three signs and a space, keeps the link whole; any other (`-`) becomes part of the
+address. A title may contain `' | '`. `component_input_text`, `component_date` and
 `component_iri` join their own items with `records_separator ?? ' | '`; other
 leaves with the fields separator. An empty value (`''` or `'0'`) is skipped, but
 an empty related record keeps its slot. The fan-out stops only on a cycle (the
