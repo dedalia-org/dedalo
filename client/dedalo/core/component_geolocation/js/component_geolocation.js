@@ -213,11 +213,42 @@ const GEOGRAPHIC_CRS = ['EPSG:4326', 'EPSG:4258']
 const BASE_LAYER_Z_INDEX = 0
 
 /**
-* ADD_ACTIONS
-* The changed_data actions that ADD a record to a portal (a pick, or a new record):
-* what makes the last entry a newly picked place (map_update_coordinates).
+* PICK_ACTIONS
+* The changed_data actions that put a record into the observed component: a pick, a new
+* record, or a select's replaced value. Only these make a place picked (picked_place).
 */
-const ADD_ACTIONS = ['insert', 'add_new_element']
+const PICK_ACTIONS = ['insert', 'add_new_element', 'update']
+
+/**
+* PLACE_KEY
+* The identity of a held place, its section_id in either form (3 or '3').
+* @param {Object|null} locator
+* @returns {string}
+*/
+const place_key = (locator) => `${locator?.section_tipo}_${locator?.section_id}`
+
+/**
+* PICKED_PLACE
+* The place an update_value event says was picked, or null: a refresh, a removal and a
+* reorder pick nothing. The entries are the PAGE the caller shows, so its last one is the
+* pick only when the change does not name another (RDA-1554).
+* @param {Array|undefined} changed_data - the event's (change_value's); none on a refresh
+* @param {Array} entries - the caller's shown locators, not empty
+* @returns {Object|null} the entry picked; null when nothing was, or it is not shown
+*/
+const picked_place = (changed_data, entries) => {
+
+	const change = (changed_data || []).findLast(el => PICK_ACTIONS.includes(el?.action))
+	if (!change) {
+		return null
+	}
+	if (!change.value?.section_id) {
+		// a record created by the change: its id is not known here
+		return change.action==='update' ? null : entries.at(-1)
+	}
+
+	return entries.find(el => place_key(el)===place_key(change.value)) || null
+}
 
 
 
@@ -3075,10 +3106,9 @@ component_geolocation.prototype.update_draw_data = function(layer_id) {
 * Resolution logic:
 *  1. Reads `target_geolocation_tipo` from `caller.request_config_object.hide.ddo_map`
 *     (role='target_geolocation_tipo'), falling back to 'hierarchy31'.
-*  2. Uses `caller.data.entries` to identify which record was last selected (the
-*     portal's last entry's section_id).
-*  3. Acts only on a place this instance has not answered for yet (seen_places):
-*     a refresh, reorder or removal of the caller moves nothing, a Keep stays kept.
+*  2. Reads from `changed_data` which record was picked (picked_place): a refresh,
+*     reorder or removal of the caller moves nothing, a Keep stays kept.
+*  3. Does not ask twice about the place it just answered for (answered_place).
 *  4. Searches `caller.datum.data` for the geolocation component data at that
 *     section_tipo + section_id and takes its VIEW (lat, lon, zoom) — never its
 *     id, altitude, shapes (lib_data) or map definition.
@@ -3108,42 +3138,29 @@ component_geolocation.prototype.map_update_coordinates = async function(options)
 		|| 'hierarchy31' // Default geolocation map in thesarus
 
 	const original_value = caller.data.entries
+	// the place last answered for is forgotten once it left the caller, also when the
+	// caller was emptied: picking it again is a new pick
+	const shown_keys = (Array.isArray(original_value) ? original_value : []).map(place_key)
+	if (!shown_keys.includes(self.answered_place)) {
+		self.answered_place = null
+	}
 	// if the caller has not data, do not update the map
 	// (!) WC-001: an empty caller emits `[]` (truthy) — the length check is the
 	// real guard; without it last_value is undefined and .section_id throws.
 	if(!Array.isArray(original_value) || original_value.length===0){
 		return
 	}
-	// get the last value of the caller portal
-	// it will use to find the target_geolocation_tipo data
-	const last_value = original_value[original_value.length-1]
-
 	// (!) ONLY A NEWLY PICKED PLACE MOVES THE MAP. update_value is published after every
-	// change of the caller (add, remove, reorder) and after its window-blur refresh, with
-	// no word on what changed. A place this instance already answered for (moved to,
-	// kept, or found already there) is not asked about again: a Keep stays kept, a
-	// refresh or a removal moves nothing, and a second event while the dialog is open
-	// finds the place already claimed. The places the caller held before the first event
-	// count as seen: ALL of them unless that event says it ADDED the last one (RCZ-226:
-	// a removal or a window-blur refresh as the first event read as a pick). A place that
-	// leaves the caller is forgotten, so picking it again later is a new pick.
-		const place_key = (locator) => `${locator?.section_tipo}_${locator?.section_id}`
-		const held_keys = new Set(original_value.map(place_key))
-		if (!self.seen_places) {
-			const added = (options.changed_data || []).some(el => ADD_ACTIONS.includes(el?.action))
-			const held_before = added ? original_value.slice(0, -1) : original_value
-			self.seen_places = new Set(held_before.map(place_key))
-		}
-		for (const seen_key of [...self.seen_places]) {
-			if (!held_keys.has(seen_key)) {
-				self.seen_places.delete(seen_key)
-			}
-		}
-		const last_key = place_key(last_value)
-		if (self.seen_places.has(last_key)) {
+	// change of the caller (add, remove, reorder) and after its window-blur refresh: only
+	// an event whose change puts a place in is a pick, the first one or any later one
+	// (RCZ-226, RDA-1554). The place just answered for (moved to, kept, or found already
+	// there) is not asked about again while the caller still shows it: a second event
+	// while the dialog is open finds it claimed.
+		const last_value = picked_place(options.changed_data, original_value)
+		if (!last_value || place_key(last_value)===self.answered_place) {
 			return
 		}
-		self.seen_places.add(last_key)
+		self.answered_place = place_key(last_value)
 
 	// (!) the place is matched by section_tipo AND section_id: two toponymies
 	// (es1, fr1) can hold the same section_id

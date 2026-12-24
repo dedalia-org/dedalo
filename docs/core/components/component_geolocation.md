@@ -246,7 +246,7 @@ Client-side event subscriptions handled by the component. Recognised perform fun
 
 - `map_update_coordinates` — on a related component's `update_value`, take the view (position and zoom) of a referenced record's geolocation into this map, asking first when this record already has a position of its own (see [Notes](#notes)).
 - `load_tag_into_geo_editor` — on `click_tag_geo`, load the layer pointed by a transcription `geo` tag.
-- `layer_data_change` — on `editor_tag_geo_change`, insert/remove a layer when its tag is added/removed in the text.
+- `layer_data_change` — on `editor_tag_geo_change`, insert/remove a layer when its tag is added/removed in the text. A removed layer is kept in memory, so an undo in the text brings its shapes back; a new tag never takes the number of a tag removed in the same session.
 - `get_data_tag` — on the text editor request (e.g. `key_up_f2`), hand a new `geo` tag descriptor to the calling [component_text_area](component_text_area.md).
 
 `map_update_coordinates` reads, on the **observable** related component, a `request_config` `hide` entry with `role: "target_geolocation_tipo"` to know which geolocation component of the pointed record to copy; absent that, it falls back to the thesaurus default geolocation tipo.

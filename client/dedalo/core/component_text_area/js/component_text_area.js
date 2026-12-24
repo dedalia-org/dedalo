@@ -1002,6 +1002,9 @@ component_text_area.prototype.update_changed_data = function (options) {
 * 'editor_tag_<type>_change_<id_base>' so that tool panels (indexation, notes, geo)
 * can react independently to the specific tag type that changed.
 *
+* The highest geo tag number taken out of the text is remembered (removed_geo_tag_id):
+* a new geo tag never takes it again (get_last_tag_id).
+*
 * @param {Array} options - Array of change objects from the CKEditor change:data event,
 *   each with at least { type: string } identifying the changed annotation type
 * @returns {void}
@@ -1020,6 +1023,9 @@ component_text_area.prototype.change_data_handler = function(options) {
 	const changes_len	= ar_changes.length
 	for (let i = changes_len - 1; i >= 0; i--) {
 		const change = ar_changes[i]
+		if (change.type==='geo' && change.action==='remove') {
+			self.removed_geo_tag_id = Math.max(self.removed_geo_tag_id || 0, parseInt(change.tag_id) || 0)
+		}
 		const event_name = 'editor_tag_'+ change.type + '_change_' + self.id_base
 		event_manager.publish(event_name, change)
 	}
@@ -1325,9 +1331,13 @@ component_text_area.prototype.tag_data_object_to_string = function(data) {
 * numeric id found, or 0 when no tags of that type exist yet.
 * Used before creating a new tag to determine the next sequential id.
 *
+* (!) A geo tag removed in this session keeps its number: an undo brings the tag back, and
+* the map (component_geolocation.layer_data_change) gives its shapes back by that number.
+* A new tag under it would get the removed tag's shapes, and save them (RDA-1406).
+*
 * @param {string} tag_type - CSS class / annotation type name, e.g. 'index', 'geo', 'reference'
 * @param {Object} text_editor - service_ckeditor instance to inspect
-* @returns {number} Highest existing tag_id for the given type, or 0
+* @returns {number} Highest tag_id in use for the given type, or 0
 */
 component_text_area.prototype.get_last_tag_id = function(tag_type, text_editor) {
 
@@ -1337,8 +1347,9 @@ component_text_area.prototype.get_last_tag_id = function(tag_type, text_editor) 
 		tag_type : tag_type
 	})
 
-
-	return last_tag_id
+	return (tag_type==='geo')
+		? Math.max(parseInt(last_tag_id) || 0, self.removed_geo_tag_id || 0)
+		: last_tag_id
 }//end get_last_tag_id
 
 
