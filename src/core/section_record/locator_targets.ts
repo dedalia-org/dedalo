@@ -229,7 +229,11 @@ function refuseDeletedTarget(
 	throw new DedaloError('relation.target_deleted', {
 		message: `${door}: ${owner.sectionTipo}/${owner.sectionId} ${componentTipo} → ${sentence}`,
 		publicMessage: sentence,
-		details: { section_tipo: target.sectionTipo },
+		details: {
+			section_tipo: target.sectionTipo,
+			section_id: target.sectionId,
+			component_tipo: componentTipo,
+		},
 		coordinates: {
 			section_tipo: owner.sectionTipo,
 			section_id: owner.sectionId,

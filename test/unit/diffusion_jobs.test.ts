@@ -320,7 +320,10 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect(String(failedRow?.result?.msg)).toContain('Interrupted after 3 attempts');
 		// The persisted outcome is a converter-made FAILURE RECORD, not a bare msg.
 		expect(failedRow?.result?.ok).toBe(false);
-		expect((failedRow?.result?.error as { code?: string })?.code).toBe('diffusion.runner_lost');
+		expect(failedRow?.result?.error).toMatchObject({
+			code: 'diffusion.runner_lost',
+			details: { attempts: 3 },
+		});
 		// What its committed batches reported is still owed (jobs/run_report.ts).
 		expect(failedRow?.result?.errors).toEqual(['zz run line', 'zz writer line']);
 	});

@@ -1112,9 +1112,12 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 	// The failure RECORDs (`{ok:false, error:{code:'diffusion.runner_lost',…}}`,
 	// and the publication guard's) are converter-made in TS and bound as jsonb
 	// (`$N::text::jsonb` — the Bun.sql bind rule: a bare `::jsonb` on a string
-	// param double-encodes it as a jsonb STRING scalar); only the attempt-count
-	// `msg` line is composed in SQL (the count is known only inside the UPDATE).
-	const runnerLost = JSON.stringify(toFailureRecord(new DedaloError('diffusion.runner_lost')));
+	// param double-encodes it as a jsonb STRING scalar); the attempt count
+	// (the `msg` line and the label's `details.attempts`) is written in SQL: it is
+	// known only inside the UPDATE, so the 0 bound here is never stored.
+	const runnerLost = JSON.stringify(
+		toFailureRecord(new DedaloError('diffusion.runner_lost', { details: { attempts: 0 } })),
+	);
 	const block = await staleRunBlock();
 	const reports = await staleRunReports(staleAfterSeconds);
 	const swept = (await sql.unsafe(
@@ -1134,7 +1137,8 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 		     result = CASE
 		         WHEN stale.blocked THEN $5::text::jsonb || stale.kept || jsonb_build_object('msg', $6::text)
 		         WHEN jobs.attempt < jobs.max_attempts THEN jobs.result
-		         ELSE $2::text::jsonb || stale.kept || jsonb_build_object(
+		         ELSE jsonb_set($2::text::jsonb, '{error,details,attempts}', to_jsonb(jobs.attempt))
+		             || stale.kept || jsonb_build_object(
 		             'msg', 'Interrupted after ' || jobs.attempt || ' attempts (runner lost)') END,
 		     totals = CASE
 		         WHEN stale.blocked THEN jobs.totals || jsonb_build_object('msg', $6::text)

@@ -328,6 +328,7 @@ async function assertTargetAllowed(
 	if (targets.length === 0 || (await isTargetAllowed(targets, targetSection))) return;
 	throw new DedaloError('relation.insert_refused', {
 		message: `Target section '${targetSection}' is not allowed for '${slice.fieldTipo}'`,
+		details: { constraint: 'off_target', section_tipo: targetSection },
 		coordinates: { reason: 'off_target', component_tipo: slice.fieldTipo },
 	});
 }

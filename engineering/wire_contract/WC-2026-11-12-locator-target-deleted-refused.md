@@ -40,7 +40,7 @@ the record delete's `FOR UPDATE` on its target conflicts with it, so one of them
 ```
 {ok:false, error:{code:'relation.target_deleted', status:409,
   message:'The linked record S2/T was deleted — remove the link (or restore the record from Time Machine) and save again',
-  details:{section_tipo:'S2'}}}
+  details:{section_tipo:'S2', section_id:T, component_tipo:P}}}
 ```
 
 "Deleted" = no live row AND Time Machine history at the address (the delete writes its TM

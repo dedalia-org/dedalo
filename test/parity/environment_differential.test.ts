@@ -142,7 +142,7 @@ describe.if(hasPhpCredentials())('environment payload differential (Phase 7 gate
 		tsLabels = await getLabels(oracleAppLang);
 	});
 
-	test('get_label: every oracle key is served, renamed, or ledger-removed (WC-033/WC-034)', () => {
+	test('get_label: every oracle key is served, renamed, reworded or ledger-removed (WC-033/WC-034)', () => {
 		const phpLabels = phpEnv.get_label as Record<string, string>;
 		// WC-2026-11-07-labels-separate-resource: the dictionary left the environment.
 		expect(tsEnv).not.toHaveProperty('get_label');
@@ -159,6 +159,7 @@ describe.if(hasPhpCredentials())('environment payload differential (Phase 7 gate
 			renames: Record<string, string>;
 			tool_migrations: Record<string, unknown>;
 			removals: string[];
+			rewordings: Record<string, string>;
 		};
 		const removed = new Set([...wc034.removals, ...Object.keys(wc034.tool_migrations)]);
 		const unaccounted: string[] = [];
@@ -170,6 +171,10 @@ describe.if(hasPhpCredentials())('environment payload differential (Phase 7 gate
 				if (tsLabels[renamed] === undefined) unaccounted.push(`${key} → ${renamed} (missing)`);
 			} else if (removed.has(key)) {
 				if (tsLabels[key] !== undefined) unaccounted.push(`${key} (ledger-removed but served)`);
+			} else if (wc034.rewordings[key] !== undefined) {
+				// Reworded: still served, and NOT with the oracle's words (else the row is stale).
+				if (tsLabels[key] === undefined || tsLabels[key] === value)
+					unaccounted.push(`${key} (ledger-reworded but missing or unchanged)`);
 			} else if (tsLabels[key] !== value) {
 				unaccounted.push(`${key} (value mismatch or missing)`);
 			}

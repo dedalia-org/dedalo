@@ -150,7 +150,8 @@ const tool_reason_text = (api_error, details) => {
 * ERROR_TEXT
 * The sentence to show for an ApiError, in the user's language when the label
 * exists: get_label[label_key] → format_label(template, details) (`${param}` and
-* `%s`) → English `message` → `code`.
+* `%s`) → English `message` → `code`. A label left with a placeholder the details do
+* not fill gives way to the `message`.
 * A TOOL refusal (`details.reason_key` + `api_error.tool`) goes first through the
 * tool's own label `reason_<key>` and then the wire `message`, so the user reads ONE
 * translated (or, failing a translation, the tool's declared English) sentence instead of the core
@@ -173,7 +174,14 @@ export const error_text = (api_error) => {
 	}
 
 	if (api_error.label_key && typeof labels[api_error.label_key]==='string' && labels[api_error.label_key].length) {
-		return fill_positional(format_label(labels[api_error.label_key], details), details)
+		const text = fill_positional(format_label(labels[api_error.label_key], details), details)
+		// a placeholder the wire cannot fill is no sentence: the message stands in
+		// (the rule of tool_reason_text). With no message of its own (an ApiError then holds
+		// its code there) the label is still the best there is
+		const has_message = typeof api_error.message==='string' && api_error.message.length>0 && api_error.message!==api_error.code
+		if (!has_message || !UNRESOLVED_PLACEHOLDER.test(text)) {
+			return text
+		}
 	}
 
 	if (typeof api_error.message==='string' && api_error.message.length) {

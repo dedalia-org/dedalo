@@ -779,6 +779,10 @@ describe('T1-19 B / C28: births are judged under the locator-target law', () => 
 		const before = await rowCount(SECTION);
 		const duplicated = await settle(duplicateSectionRecord(SECTION, source, USER_ID));
 		expect(codeOf(duplicated)).toBe('relation.target_deleted');
+		// The refusal names the record and the field, so the user can remove that link (RDA-1446).
+		expect(duplicated).toMatchObject({
+			reason: { details: { section_tipo: SECTION, section_id: gone, component_tipo: PORTAL } },
+		});
 		expect(await rowCount(SECTION)).toBe(before);
 		// The source itself stays as it was (editable residue, G3).
 		expect(references(await bagOf(source), gone)).toBe(true);

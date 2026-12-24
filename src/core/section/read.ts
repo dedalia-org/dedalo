@@ -4414,8 +4414,8 @@ export async function readSectionRowsEmission(
 	}
 	if (rqo.sqo === undefined) {
 		throw new DedaloError('request.invalid_rqo', {
-			message:
-				'readSectionRows: rqo.sqo is required (PHP "non received case" dd_core_api :2201-2251 uncovered)',
+			message: 'readSectionRows: rqo.sqo is required (no default is built for its absence)',
+			details: { issue_paths: 'sqo' },
 		});
 	}
 
@@ -4832,6 +4832,14 @@ function literalFrameDdo(
 	return frameDdo;
 }
 
+function ddoMapTooDeep(tipo: string, callerTipo: string, row: EmitRow): DedaloError {
+	return new DedaloError('request.invalid_rqo', {
+		message: `emitDdoData: ddo_map recursion exceeded ${MAX_DDO_DEPTH} levels at '${tipo}' (parent '${callerTipo}') — the map is cyclic or pathologically deep`,
+		details: { issue_paths: 'ddo_map' },
+		coordinates: { tipo, section_tipo: row.section_tipo, section_id: row.section_id },
+	});
+}
+
 /** emitDdoData's body (the per-model emission), before the item → node binding. */
 async function emitDdoDataUnbound(
 	ddo: GoverningDdo,
@@ -4846,12 +4854,7 @@ async function emitDdoDataUnbound(
 	depth: number,
 	scope?: EmitScope,
 ): Promise<void> {
-	if (depth > MAX_DDO_DEPTH) {
-		throw new DedaloError('request.invalid_rqo', {
-			message: `emitDdoData: ddo_map recursion exceeded ${MAX_DDO_DEPTH} levels at '${ddo.tipo}' (parent '${callerTipo}') — the map is cyclic or pathologically deep`,
-			coordinates: { tipo: ddo.tipo, section_tipo: row.section_tipo, section_id: row.section_id },
-		});
-	}
+	if (depth > MAX_DDO_DEPTH) throw ddoMapTooDeep(ddo.tipo, callerTipo, row);
 	const model = await getModelByTipo(ddo.tipo);
 	if (model === null) {
 		throw new DedaloError('request.invalid_tipo', {

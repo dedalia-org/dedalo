@@ -79,8 +79,18 @@ describe('RENDER_API_ERROR — error_text', function() {
 			assert.equal(text, 'Field date: not a date')
 		})
 		await with_label('error_test_client_gate', 'Missing ${nope}', async () => {
-			assert.equal(error_text(new ApiError({code: 'x.y', label_key: 'error_test_client_gate', details: {}})), 'Missing ${nope}', 'unknown placeholders stay visible')
+			assert.equal(error_text(new ApiError({code: 'x.y', label_key: 'error_test_client_gate', details: {}})), 'Missing ${nope}', 'no message to stand in: unknown placeholders stay visible')
 		})
+	})
+
+	it('a core label the details cannot fill gives way to the message (RDA-1177)', async function() {
+		for (const label of ['Over ${max_pages} pages', 'Over %s pages']) {
+			await with_label('error_test_client_gate', label, async () => {
+				const error = (details) => new ApiError({code: 'x.y', label_key: 'error_test_client_gate', message: 'The document has too many pages', details})
+				assert.equal(error_text(error({})), 'The document has too many pages')
+				assert.equal(error_text(error({max_pages: 40})), 'Over 40 pages')
+			})
+		}
 	})
 
 	it('falls back to the English message, then to the code / client fallback', async function() {

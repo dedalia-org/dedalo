@@ -137,6 +137,7 @@ export async function loadMediaSource(
 		if (file.size > maxBytes) {
 			throw new DedaloError('mcp.media_too_large', {
 				publicMessage: `File is ${file.size} bytes (max ${maxBytes}).`,
+				details: { max_bytes: maxBytes },
 			});
 		}
 		return {
@@ -149,6 +150,7 @@ export async function loadMediaSource(
 	if (source.data.length > (maxBytes * 4) / 3 + 4) {
 		throw new DedaloError('mcp.media_too_large', {
 			publicMessage: `Encoded payload exceeds the ${maxBytes}-byte cap.`,
+			details: { max_bytes: maxBytes },
 		});
 	}
 	let bytes: Uint8Array;
@@ -167,6 +169,7 @@ export async function loadMediaSource(
 	if (bytes.byteLength > maxBytes) {
 		throw new DedaloError('mcp.media_too_large', {
 			publicMessage: `File is ${bytes.byteLength} bytes (max ${maxBytes}).`,
+			details: { max_bytes: maxBytes },
 		});
 	}
 	if (source.filename.trim() === '') {
