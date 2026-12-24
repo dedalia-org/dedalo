@@ -24,7 +24,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
-import { runMessage } from '../../src/core/area_maintenance/widgets/reconcile_status.ts';
+import { runMessage } from '../../src/core/area_maintenance/run_message.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
 const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;

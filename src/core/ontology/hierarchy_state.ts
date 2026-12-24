@@ -2388,6 +2388,13 @@ export function hierarchyIsDrifted(state: HierarchyState): boolean {
 	return active && !state.usable;
 }
 
+/** The scoped ids that are no hierarchy1 record: nothing was judged for them (RDA-1167). */
+function missingRecords(states: readonly HierarchyState[]): number[] {
+	return states
+		.filter((state) => state.checks.some((check) => check.id === 'registry' && !check.ok))
+		.map((state) => state.section_id);
+}
+
 /**
  * The registry shape (core/reconcile/registry.ts, S-10): the hierarchy1
  * registry versus the provisioning it promises (ontology, root term, targets).
@@ -2429,7 +2436,7 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 		return {
 			drift: drifted.length,
 			applied,
-			detail: { inspected: states.length, drifted, ensured },
+			detail: { inspected: states.length, missing: missingRecords(states), drifted, ensured },
 		};
 	},
 };

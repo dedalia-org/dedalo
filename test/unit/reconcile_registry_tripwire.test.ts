@@ -374,7 +374,7 @@ describe('reconcile registry completeness (S-10)', () => {
 			join(ROOT, 'src/core/area_maintenance/widgets/reconcile_status.ts'),
 			'utf8',
 		);
-		expect(widgetSource).toContain('requireApplyPrincipal(name, apply, principal)');
+		expect(widgetSource).toContain('requireApplyPrincipal(definition, apply, principal)');
 	});
 
 	test('publication_probe is an INTERVAL observation whose scheduled apply only records it (phase 6, P3)', () => {
@@ -424,7 +424,7 @@ describe('the ops doc (PRODUCTION.md §6.5) names what the registry runs', () =>
 	});
 
 	test('the gauge row names exactly the keys the gauge publishes', () => {
-		const row = /^\| `GET \/api\/v1\/counters` → `gauges\.reconcile` \|(.*)\|$/m.exec(doc);
+		const row = /^\| `GET \/api\/v1\/counters` → `reconcile` \|(.*)\|$/m.exec(doc);
 		expect(row).not.toBeNull();
 		const named = [...(row?.[1] ?? '').matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).sort();
 		const gauge = reconcileGauge() as Record<string, Record<string, unknown>>;

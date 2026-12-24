@@ -125,6 +125,8 @@ function selectHosts(scope: ReconcileScope | undefined): PublicationHostRecord[]
 	if (unknown.length > 0) {
 		throw new DedaloError('resource.not_found', {
 			message: `media_copy: unknown publication host(s): ${unknown.join(', ')}`,
+			// The names are the operator's own input: said back, so a typing error reads as one.
+			publicMessage: `No publication host is registered under this name: ${unknown.join(', ')}`,
 			coordinates: { publication_host: unknown.join(',') },
 		});
 	}

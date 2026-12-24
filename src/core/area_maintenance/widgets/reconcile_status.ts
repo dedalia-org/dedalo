@@ -11,6 +11,9 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { listProjectedTlds } from '../../ontology/ontology_state.ts';
+import { getModelByTipo } from '../../ontology/resolver.ts';
+import { loadRegistry } from '../../publication_host/registry.ts';
 import { registerAllReconciles } from '../../reconcile/catalog.ts';
 import {
 	applyPolicyOf,
@@ -19,11 +22,11 @@ import {
 	lastReconcileRun,
 	type ReconcileApplyPolicy,
 	type ReconcileDefinition,
-	type ReconcileReport,
 	type ReconcileScope,
 	runReconcile,
 } from '../../reconcile/registry.ts';
 import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
+import { runMessage } from '../run_message.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 
 /** One listing row — the wire shape the client renders. */
@@ -83,45 +86,56 @@ async function reconcileStatusGetValue(
  * offers that APPLY: this `perm.denied` answers a request no rendered button sends. (An
  * `applyRefused` definition is refused by the registry itself, `request.invalid`.)
  */
-function requireApplyPrincipal(name: string, apply: boolean, principal: Principal): void {
-	const definition = getReconcile(name);
-	if (!apply || definition === null || applyPolicyOf(definition) !== 'root') return;
+function requireApplyPrincipal(
+	definition: ReconcileDefinition,
+	apply: boolean,
+	principal: Principal,
+): void {
+	if (!apply || applyPolicyOf(definition) !== 'root') return;
 	if (principal.userId === SUPERUSER_ID) return;
 	throw new DedaloError('perm.denied', {
-		message: `only the root user can apply the '${name}' reconcile`,
+		message: `only the root user can apply the '${definition.name}' reconcile`,
 	});
+}
+
+/** Does this scope value name something? By what the definition says a scope entry is. */
+const SCOPE_KNOWS: Readonly<Record<string, (value: string) => Promise<boolean>>> = {
+	'section tipo': isSection,
+	'host section tipo': isSection,
+	'portal component tipo': async (value) => (await getModelByTipo(value)) !== null,
+	// the `ontology` reconcile's own list: a tld that lost every node but its root is drift, not a typo
+	tld: async (value) => (await listProjectedTlds()).includes(value.trim().toLowerCase()),
+	'publication host name': async (value) =>
+		loadRegistry().hosts.some((host) => host.name === value),
+};
+
+async function isSection(value: string): Promise<boolean> {
+	return (await getModelByTipo(value)) === 'section';
 }
 
 /**
- * What a run found but could not repair: the owner's `missing` / `held` / `failed`
- * LISTS (rich_text_images: a referenced file absent from the web folder is never
- * drift). Counters of the same name elsewhere are not lists and are not read.
+ * The scope values that name nothing: the definitions filter by them, so a mistyped one
+ * reads no record and answers drift 0 (RDA-1167). Named in the message, not refused: a
+ * section that has left the ontology is still a legitimate scope for its leftovers.
  */
-function unresolvedNote(report: ReconcileReport): string {
-	const parts = (['missing', 'held', 'failed'] as const).flatMap((key) => {
-		const list = report.detail[key];
-		return Array.isArray(list) && list.length > 0 ? [`${key} ${list.length}`] : [];
-	});
-	return parts.length === 0 ? '' : `; unresolved: ${parts.join(', ')} — see the report`;
+async function unknownScopeValues(
+	definition: ReconcileDefinition,
+	scope: ReconcileScope | undefined,
+): Promise<string[]> {
+	const knows = SCOPE_KNOWS[definition.scopeLabel ?? ''];
+	if (scope === undefined || knows === undefined) return [];
+	const known = await Promise.all(scope.map(knows));
+	return scope.filter((_value, index) => known[index] === false);
 }
 
-/** The operator sentence for one run: in sync, repaired, DEFERRED (nothing applied, owed), or dry. */
-export function runMessage(name: string, apply: boolean, report: ReconcileReport): string {
-	if (report.deferred !== undefined) {
-		return `${name}: drift ${report.drift}, nothing applied — DEFERRED: ${report.deferred.reason}. Run it again`;
-	}
-	if (report.refused !== undefined) {
-		return `${name}: drift ${report.drift}, nothing applied — REFUSED: ${report.refused.reason}`;
-	}
-	const note = unresolvedNote(report);
-	if (report.drift === 0) {
-		return note === ''
-			? `OK. ${name}: the two stores agree (drift 0)`
-			: `${name}: drift 0, nothing to repair${note}`;
-	}
-	return apply
-		? `${name}: drift ${report.drift}, applied ${report.applied}${note}`
-		: `${name}: drift ${report.drift} — dry run, nothing written. Run with apply to repair${note}`;
+/** `options.scope` as sent: absent, or a list of strings; anything else is refused. */
+function scopeOption(raw: unknown): ReconcileScope | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (Array.isArray(raw) && raw.every((value) => typeof value === 'string')) return raw;
+	throw new DedaloError('request.invalid', {
+		publicMessage: 'scope must be an array of strings',
+		coordinates: { widget_action: 'reconcile_status.run_reconcile' },
+	});
 }
 
 /**
@@ -135,38 +149,27 @@ async function reconcileStatusRunReconcile(
 	await registerAllReconciles();
 	const name = typeof options.name === 'string' ? options.name : '';
 	const apply = options.apply === true;
-	requireApplyPrincipal(name, apply, principal);
-	let scope: ReconcileScope | undefined;
-	if (options.scope !== undefined && options.scope !== null) {
-		if (!Array.isArray(options.scope) || !options.scope.every((v) => typeof v === 'string')) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: 'scope must be an array of strings',
-				coordinates: { widget_action: 'reconcile_status.run_reconcile' },
-			});
-		}
-		scope = options.scope as string[];
-	}
-	let outcome: Awaited<ReturnType<typeof runReconcile>>;
-	try {
-		// The operator who pressed it is the run's actor (RCY-070): a writing apply is
-		// authored by them and judged under their grants, never the superuser's.
-		outcome = await runReconcile(name, {
-			apply,
-			actorUserId: principal.userId,
-			...(scope === undefined ? {} : { scope }),
-		});
-	} catch (error) {
-		if (error instanceof DedaloError && error.code === 'resource.not_found') {
-			return { data: false, msg: `Error. Unknown reconcile '${name}'` };
-		}
-		throw error;
-	}
-	const { report, record } = outcome;
-	const rows = await reconcileRows(principal);
+	// Judged by NAME, before the run: a `resource.not_found` thrown INSIDE a run (a mistyped
+	// publication host in the scope) is that run's own refusal and reaches the client as such.
+	const definition = getReconcile(name);
+	if (definition === null) return { data: false, msg: `Error. Unknown reconcile '${name}'` };
+	requireApplyPrincipal(definition, apply, principal);
+	const scope = scopeOption(options.scope);
+	// The operator who pressed it is the run's actor (RCY-070): a writing apply is
+	// authored by them and judged under their grants, never the superuser's.
+	const { report, record } = await runReconcile(name, {
+		apply,
+		actorUserId: principal.userId,
+		...(scope === undefined ? {} : { scope }),
+	});
 	return {
 		data: true,
-		msg: runMessage(name, apply, report),
-		extend: { report, record, reconciles: rows },
+		msg: runMessage(name, apply, report, {
+			policy: applyPolicyOf(definition),
+			policyReason: applyPolicyReason(definition),
+			unknownScope: await unknownScopeValues(definition, scope),
+		}),
+		extend: { report, record, reconciles: await reconcileRows(principal) },
 	};
 }
 

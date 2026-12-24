@@ -16,7 +16,7 @@
  *  - `applyPolicyOf` — the ONE derivation (`'admin' | 'root' | 'refused'`) every door
  *    publishes, so a client never renders a button the server will refuse.
  *
- * LEGS (pure + the live catalog; no store is touched — the one run is a stub):
+ * LEGS (P1-P6, P8: pure + the live catalog, no store is touched, runs are stubs):
  *  P1 the facet contract: a reason is required; `applyRefused` excludes
  *     `applyRootOnly` and `autoApply` (both describe an apply that runs).
  *  P2 the derivation, and the live catalog: media_copy is `'root'`.
@@ -29,14 +29,20 @@
  *  P5 THE REFUSAL OFF THE PAGE: root's APPLY of publication_apis through the widget
  *     door is `request.invalid` — never a `perm.*` code (the client's no-access page)
  *     — and nothing runs, nothing is recorded.
+ *  P6 "the two stores agree" only when everything was judged, whatever name or shape the
+ *     definition gives the units it could not judge (RDA-1167).
+ *  P7 EVERY scoped definition, run dry through the widget with a scope that names nothing:
+ *     never "agree", never "Unknown reconcile" (RDA-1167, RDA-1479). Reads the suite DB.
+ *  P8 the dry-run advice follows the apply policy (RDA-1002).
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test';
+import { runMessage } from '../../src/core/area_maintenance/run_message.ts';
 import {
 	type ReconcileStatusRow,
 	widget as reconcileStatusWidget,
-	runMessage,
 } from '../../src/core/area_maintenance/widgets/reconcile_status.ts';
+import { deleteDdOntologyNode, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { registerAllReconciles } from '../../src/core/reconcile/catalog.ts';
 import {
 	applyPolicyOf,
@@ -176,8 +182,138 @@ describe('P6 the operator sentence never says OK over unresolved items', () => {
 		const msg = runMessage('rich_text_images', false, report);
 		expect(msg).not.toContain('agree');
 		expect(msg).toContain('missing 2');
-		expect(runMessage('x', false, { drift: 0, applied: 0, detail: { missing: 3 } })).toContain(
-			'agree',
+	});
+
+	// RDA-1167: the same fact under every shape the registered definitions write it in.
+	test.each([
+		['a count', { failed: 3 }, 'failed 3'],
+		['a list of unreadable sections', { unreadable: [{ section_tipo: 'test3' }] }, 'unreadable 1'],
+		['a scope entry that was skipped', { skipped: [{ tipo: 'test3' }] }, 'skipped 1'],
+		['a per-tld record', { held: { test: 2 } }, 'held 1'],
+		['a failed VALIDATE', { validation_error: 'lock timeout' }, 'validation_error 1'],
+		['rows kept because the node is held', { kept_held: ['test3'] }, 'kept_held 1'],
+		['nodes without a source record', { sourceless: { test: 4 } }, 'sourceless 1'],
+		['a public table two sections claim', { shared_tables: ['web|t: a, b'] }, 'shared_tables 1'],
+		['a mirror whose law is refused', { sublawRefused: 2 }, 'sublawRefused 2'],
+		['a wiped project with no history', { unrecoverable: 1 }, 'unrecoverable 1'],
+		['a file inside its grace day', { recent: ['a.jpg'] }, 'recent 1'],
+	])('drift 0 with %s is not "agree"', (_label, detail, note) => {
+		const msg = runMessage('x', false, { drift: 0, applied: 0, detail });
+		expect(msg).not.toContain('agree');
+		expect(msg).toContain(note);
+	});
+
+	test('a store that is switched off was not compared', () => {
+		const report = { drift: 0, applied: 0, detail: { enabled: false } };
+		expect(runMessage('media_index', false, report)).toContain('nothing was compared');
+	});
+
+	test('nothing left unresolved still reads as agreement', () => {
+		const detail = { failed: 0, skipped: [], held: {}, validation_error: null, refused: '' };
+		expect(runMessage('x', false, { drift: 0, applied: 0, detail })).toBe(
+			'OK. x: the two stores agree (drift 0)',
 		);
+	});
+});
+
+/** Every registered definition a scope can narrow, with a value of its kind that names nothing. */
+const NAMES_NOTHING: Readonly<Record<string, string>> = {
+	'section tipo': 'test999999',
+	'host section tipo': 'test999999',
+	'portal component tipo': 'test999999',
+	tld: 'nosuchtld',
+	'hierarchy1 section id': '999999999',
+	'publication host name': 'web-prodd',
+};
+
+async function checkWithUnknownScope(definition: ReconcileDefinition): Promise<string> {
+	const value = NAMES_NOTHING[definition.scopeLabel ?? ''];
+	expect(value, `${definition.name}: no unknown value for this scope label`).toBeDefined();
+	const run = reconcileStatusWidget.apiActions?.run_reconcile;
+	const answer = await run?.({ name: definition.name, scope: [value] }, ROOT).then(
+		(response) => response.msg,
+		(error: { publicMessage?: string; coordinates?: unknown }) =>
+			error.publicMessage ?? JSON.stringify(error.coordinates),
+	);
+	return String(answer);
+}
+
+describe('P7 a scope that names nothing never reads as a clean result (RDA-1167, RDA-1479)', () => {
+	test('every definition that takes a scope', async () => {
+		const scoped = (await registerAllReconciles()).filter((one) => one.scopeLabel !== null);
+		expect(scoped.length).toBeGreaterThan(8);
+		for (const definition of scoped) {
+			const answer = await checkWithUnknownScope(definition);
+			expect(answer, definition.name).not.toContain('agree');
+			expect(answer, definition.name).not.toContain('Unknown reconcile');
+		}
+	}, 120_000);
+
+	test('a mistyped publication host is named, not the reconcile', async () => {
+		const run = reconcileStatusWidget.apiActions?.run_reconcile;
+		const answer = run?.({ name: 'media_copy', scope: ['web-prodd'] }, ROOT) as Promise<unknown>;
+		// the PUBLIC message: the one sentence of the error the operator reads
+		await expect(answer).rejects.toMatchObject({
+			code: 'resource.not_found',
+			publicMessage: 'No publication host is registered under this name: web-prodd',
+		});
+	});
+
+	test('a tld that holds only its root node is a known scope: it may have lost the others', async () => {
+		await upsertDdOntologyNode({
+			tipo: 'zzrkt0',
+			tld: 'zzrkt',
+			term: { 'lg-spa': 'zzrkt' },
+			model: 'main',
+			is_main: true,
+		});
+		try {
+			const run = reconcileStatusWidget.apiActions?.run_reconcile;
+			const answer = await run?.({ name: 'ontology', scope: ['zzrkt'] }, ROOT);
+			expect(answer?.msg).toContain('ontology');
+			expect(answer?.msg).not.toContain('names nothing');
+		} finally {
+			await deleteDdOntologyNode('zzrkt0');
+		}
+	});
+
+	test('only an unregistered name is an unknown reconcile', async () => {
+		const run = reconcileStatusWidget.apiActions?.run_reconcile;
+		expect(await run?.({ name: 'no_such_reconcile' }, ROOT)).toEqual({
+			data: false,
+			msg: "Error. Unknown reconcile 'no_such_reconcile'",
+		});
+	});
+});
+
+describe('P8 a dry run invites to apply only where an apply exists (RDA-1002)', () => {
+	const drifted = { drift: 2, applied: 0, detail: {} };
+
+	test('every definition: the advice follows its declared policy', async () => {
+		const seen = new Set<string>();
+		for (const definition of await registerAllReconciles()) {
+			const policy = applyPolicyOf(definition);
+			const policyReason = applyPolicyReason(definition);
+			const msg = runMessage(definition.name, false, drifted, { policy, policyReason });
+			seen.add(policy);
+			expect(msg.includes('Run with apply'), definition.name).toBe(policy === 'admin');
+			if (policy === 'refused') expect(msg, definition.name).toContain(String(policyReason));
+			if (policy === 'root') expect(msg, definition.name).toContain('Only the root user');
+		}
+		expect([...seen].sort()).toEqual(['admin', 'refused', 'root']);
+	});
+
+	test('the widget passes the policy of the definition it ran', async () => {
+		const name = 'record_missing_defaults';
+		const mutable = getReconcile(name) as { run: ReconcileDefinition['run'] };
+		const original = mutable.run;
+		mutable.run = async () => drifted;
+		try {
+			const answer = await reconcileStatusWidget.apiActions?.run_reconcile?.({ name }, ADMIN);
+			expect(answer?.msg).toContain('cannot be applied here');
+			expect(answer?.msg).not.toContain('Run with apply');
+		} finally {
+			mutable.run = original;
+		}
 	});
 });

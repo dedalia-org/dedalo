@@ -75,3 +75,21 @@
   refused APPLY = `request.invalid`); `reconcile_registry_tripwire` (only
   `publication_apis` declares `applyRefused`); `publication_host_api_reconcile` (the
   direct call refuses `request.invalid`).
+
+## Addendum 2026-12-24 — what `msg` may claim, and who answers "unknown" (RDA-1002, 1167, 1479)
+
+Shapes unchanged; the text of `msg` and one failure change
+(`src/core/area_maintenance/run_message.ts`):
+
+- `the two stores agree` only when nothing in the report's detail is unresolved (`failed`, `skipped`,
+  `unreadable`, `kept_held`, `validation_error`… as a list, a count, a record or a sentence) and every
+  scope value names something this install knows; an unknown one is named: `the scope names nothing
+  this installation knows: …`. A run over a store that is switched off (`detail.enabled: false`) answers
+  `nothing was compared`;
+- a dry run with drift ends with `Run with apply to repair` only for `apply: 'admin'`; `'refused'` gives
+  `apply_reason`, `'root'` says that only root can apply it;
+- `{data:false, msg:"Error. Unknown reconcile '<name>'"}` answers an unregistered NAME only, before any
+  run. A `resource.not_found` thrown inside a run (a mistyped publication host) is now that failure, with
+  the host name in its public message for `media_copy`.
+
+Gate: `reconcile_apply_policy_native` P6–P8 (every scoped definition run with a scope that names nothing).
