@@ -6,6 +6,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
+import { changedItemsRefusal } from '../../src/core/section/record/item_content_law.ts';
 import { FakeNode, fakeElement, serveToolClient } from '../helpers/served_tool_client.ts';
 
 const MAIN = 'test3';
@@ -18,6 +19,12 @@ const NAME = 'test52';
 const asked: string[] = [];
 const alerts: string[] = [];
 let portalAnswers: boolean | 'false' = true;
+/** The one stored template, when there is one, and every palette level drawn. */
+let template: Record<string, unknown> | null = null;
+// biome-ignore lint/suspicious/noExplicitAny: the options of render_components_list
+const drawn: any[] = [];
+/** The fields a new template record is saved with. */
+const assembled: { tipo: string; model: string; changed_data: { value: unknown }[] }[] = [];
 const COLUMNS = [
 	{ tipo: 'test17', label: 'Year', section_tipo: RELATED, model: 'component_input_text' },
 	{ tipo: 'test18', label: 'Place', section_tipo: RELATED, model: 'component_input_text' },
@@ -25,10 +32,28 @@ const COLUMNS = [
 const served = serveToolClient(
 	['tool_print'],
 	{
-		ui: { create_dom_element: fakeElement },
+		ui: { create_dom_element: fakeElement, tool: { build_content_data: () => new FakeNode() } },
+		when_in_viewport: () => {},
+		read_stored_entries: async () => [{ id: 1, value: structuredClone(template) }],
+		render_components_list: (options: unknown) => drawn.push(options),
+		get_target_choices: (el: { target_section_tipo: string[] }) =>
+			el.target_section_tipo.map((id) => ({ id, section_tipo: id })),
 		clone: structuredClone,
 		data_manager: { request: async () => ({ ok: true, data: { context: [], data: [] } }) },
+		request_once: async () => ({ ok: true, data: 41 }),
+		is_earlier_creation: () => false,
+		assemble_record: async (record: { fields: typeof assembled }) => {
+			assembled.push(...record.fields);
+			return { ok: true, data: 41 };
+		},
 		get_instance: async (options: Record<string, unknown>) => {
+			if (options.model === 'section') {
+				const entries = [{ id: 1, value: template }];
+				const data = template
+					? [{ tipo: 'dd625', section_tipo: 'dd25', section_id: '41', entries }]
+					: [];
+				return { build: async () => true, destroy: () => {}, datum: { data } };
+			}
 			asked.push(`${options.section_tipo}/${options.section_id}/${options.tipo}`);
 			return {
 				...options,
@@ -79,6 +104,9 @@ afterAll(() => {
 beforeEach(() => {
 	asked.length = 0;
 	alerts.length = 0;
+	drawn.length = 0;
+	assembled.length = 0;
+	template = null;
 	portalAnswers = true;
 });
 
@@ -256,6 +284,145 @@ describe('free text (RDA-1339)', () => {
 	test('a template saved before the mark still shows the text of its markup', async () => {
 		const block = { type: 'static_text', static: { text: '<div>Report &amp; <b>notes</b></div>' } };
 		expect((await render(block)).textContent).toBe('Report & notes');
+	});
+});
+
+/** The whole editor of a tool, as opening Print builds it. */
+const opened = async (extra: Record<string, unknown> = {}) => {
+	const { render_tool_print } = await served.load('tools/tool_print/js/render_tool_print.js');
+	// biome-ignore lint/suspicious/noExplicitAny: the tool instance the code fills
+	const tool: any = toolWith(
+		{},
+		{
+			fill_mode: false,
+			target_section_tipo: MAIN,
+			section_elements: [{ model: 'section', label: 'Coins' }],
+			get_tool_label: () => null,
+			mark_dirty: () => {
+				tool.dirty = true;
+			},
+			...extra,
+		},
+	);
+	const editor = (await render_tool_print.prototype.edit.call(tool, {
+		render_level: 'content',
+	})) as FakeNode;
+	await Bun.sleep(5);
+	return { tool, editor };
+};
+
+describe('the Page panel shows the template that loaded (RDA-1338)', () => {
+	const A3 = {
+		schema_version: 2,
+		name: 'Binding',
+		target_section_tipo: MAIN,
+		page_defaults: {
+			size: 'A3',
+			width_mm: 297,
+			height_mm: 420,
+			orientation: 'landscape',
+			margins_mm: { top: 10, right: 10, bottom: 10, left: 30 },
+		},
+		grid: { snap: false },
+		flow: { rows: [] },
+	};
+	// biome-ignore lint/suspicious/noExplicitAny: the panel's inputs, fake nodes
+	const shown = ({ format, orientation, linked, margins }: any) => [
+		format.value,
+		orientation.value,
+		linked.checked,
+		...['top', 'right', 'bottom', 'left'].map((side) => margins[side].value),
+	];
+
+	test('format, orientation, margins and Link; one margin edited leaves the others; New resets', async () => {
+		template = A3;
+		const { tool, editor } = await opened();
+		expect(tool.current_template_id).toBe('41');
+		expect(shown(tool.page_inputs)).toEqual(['A3', 'landscape', false, 10, 10, 10, 30]);
+		expect(tool.snap_check.checked).toBe(false);
+
+		tool.page_inputs.margins.top.value = '15';
+		await tool.page_inputs.margins.top.fire('change');
+		expect(tool.layout.page_defaults.margins_mm).toEqual({
+			top: 15,
+			right: 10,
+			bottom: 10,
+			left: 30,
+		});
+
+		tool.dirty = false;
+		await (editor.querySelector('.btn_new') as FakeNode).fire('click');
+		expect(shown(tool.page_inputs)).toEqual(['A4', 'portrait', true, 20, 20, 20, 20]);
+		tool.page_inputs.margins.left.value = '12';
+		await tool.page_inputs.margins.left.fire('change');
+		expect(tool.layout.page_defaults.margins_mm).toEqual({
+			top: 12,
+			right: 12,
+			bottom: 12,
+			left: 12,
+		});
+	});
+});
+
+describe('the palette opens every section a relation points to (RDA-1381)', () => {
+	const place = { tipo: PORTAL, label: 'Place', target_section_tipo: [RELATED, 'test2'] };
+
+	test('a chooser with each target; the chosen one loads, and is the one reopened', async () => {
+		const loaded: unknown[] = [];
+		const { tool } = await opened({
+			get_section_elements_context: async ({ section_tipo }: { section_tipo: string }) => {
+				loaded.push(section_tipo);
+				return [{ model: 'section', label: section_tipo }];
+			},
+		});
+		const drill = async () => {
+			const item = Object.assign(new FakeNode(), { ddo: place, path: [toPortal] });
+			tool.palette_scroll.appendChild(item);
+			await tool.palette_scroll.fire('click', { target: { closest: () => item } });
+			await Bun.sleep(5);
+		};
+		await drill();
+		const level = drawn.at(-1);
+		expect(level).toMatchObject({ section_tipo: RELATED, path: [toPortal] });
+		expect(level.section_choices.map((el: { id: string }) => el.id)).toEqual([RELATED, 'test2']);
+		level.on_choice_change(level.section_choices[1]);
+		await Bun.sleep(5);
+		expect(drawn.at(-1)).toMatchObject({ section_tipo: 'test2', path: [toPortal] });
+
+		await (tool.palette_breadcrumb.querySelector('.palette_back') as FakeNode).fire('click');
+		expect(drawn.at(-1)).toMatchObject({ section_tipo: MAIN });
+		await drill();
+		expect(drawn.at(-1)).toMatchObject({ section_tipo: 'test2' });
+		expect(loaded).toEqual([RELATED, 'test2', 'test2']);
+	});
+
+	test('a relation with ONE target offers no choice: its list is titled by the section, not a tipo', async () => {
+		const { tool } = await opened({
+			get_section_elements_context: async () => [{ model: 'section', label: 'Places' }],
+		});
+		const ddo = { ...place, target_section_tipo: [RELATED] };
+		const item = Object.assign(new FakeNode(), { ddo, path: [toPortal] });
+		tool.palette_scroll.appendChild(item);
+		await tool.palette_scroll.fire('click', { target: { closest: () => item } });
+		await Bun.sleep(5);
+		// render_components_list titles the list with current_choice.label when it is given one
+		expect(drawn.at(-1)).toMatchObject({ section_tipo: RELATED, current_choice: null });
+	});
+});
+
+describe('a new template', () => {
+	test('every field of it is one the save door takes', async () => {
+		const presets = await served.load('tools/tool_print/js/print_layout_presets.js');
+		const layout = { flow: { rows: [] } };
+		const self = { target_section_tipo: MAIN };
+		expect(await presets.create_new_layout({ self, name: 'Mine', layout, is_public: true })).toBe(
+			41,
+		);
+		expect(assembled.map((field) => field.tipo)).toEqual(['dd625', 'dd654', 'dd640']);
+		for (const { model, changed_data } of assembled) {
+			expect(changedItemsRefusal(model, changed_data as never)).toBeNull();
+		}
+		expect(assembled[0]?.changed_data[0]?.value).toMatchObject({ value: { name: 'Mine' } });
 	});
 });
 

@@ -106,6 +106,10 @@ export const tool_print = function () {
 	this.target_section_tipo= null
 	this.section_elements	= []
 	this.section_elements_components_exclude = ['component_password']
+	// one choice per family of virtual sections in the palette's drill-down
+	// (render_common.js get_target_choices): a table cell is read from its row's own
+	// section, so a field picked in one toponymy prints for all of them
+	this.group_target_sections = true
 
 	// preview record (fills boxes in the editor / print)
 	this.preview_section_id	= null

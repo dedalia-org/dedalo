@@ -50,7 +50,7 @@
 	import {is_api_error, request_failed} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
-	import {render_components_list} from '../../../core/common/js/render_common.js'
+	import {get_target_choices, render_components_list} from '../../../core/common/js/render_common.js'
 	import {
 		new_layout,
 		render_canvas,
@@ -246,13 +246,9 @@ const get_content_data_edit = async function(self) {
 			if (!item || !self.palette_scroll.contains(item)) return
 			e.stopPropagation()
 			e.preventDefault()
-			const ddo = item.ddo
-			if (!ddo || !ddo.target_section_tipo) return
-			self.palette_stack.push({
-				section_tipo	: Array.isArray(ddo.target_section_tipo) ? ddo.target_section_tipo[0] : ddo.target_section_tipo,
-				path			: item.path,
-				label			: ddo.label || ddo.tipo
-			})
+			const level = item.ddo ? drill_level(self, item.ddo, item.path) : null
+			if (!level) return
+			self.palette_stack.push(level)
 			render_palette(self)
 		}, true)
 		render_palette(self)
@@ -289,10 +285,33 @@ const get_content_data_edit = async function(self) {
 
 
 /**
+* DRILL_LEVEL
+* The palette level a relation opens: every section it can point to is a choice
+* (RDA-1381), opened on the one used last for this field, else the first.
+* @param {Object} self - tool_print instance
+* @param {Object} ddo - the relation's element context
+* @param {Array} path - the relation's path from the printed section
+* @returns {Object|null} {tipo, path, label, choices, choice}; null when it has no target
+*/
+export const drill_level = function(self, ddo, path) {
+
+	const choices	= get_target_choices(ddo, self)
+	const last_id	= self.palette_last_choice?.[ddo.tipo]
+	const choice	= choices.find(el => el.id===last_id) || choices[0]
+
+	return choice
+		? { tipo: ddo.tipo, path, label: ddo.label || ddo.tipo, choices, choice }
+		: null
+}//end drill_level
+
+
+
+/**
 * RENDER_PALETTE
 * Renders the current drill-down level into the palette scroll area, replacing
 * whatever was there. Level 0 = the target section; deeper levels = related
-* sections pushed onto self.palette_stack by clicking a relation component.
+* sections pushed onto self.palette_stack by clicking a relation component. A level
+* whose relation points to several sections carries their chooser in its section bar.
 *
 * The async section element fetch is done BEFORE swapping the DOM so the panel
 * never flashes visibly empty mid-load — the old list stays visible until the
@@ -311,10 +330,12 @@ const render_palette = async function(self) {
 
 	render_palette_breadcrumb(self)
 
-	const stack	= self.palette_stack
-	const level	= stack.length
-		? stack[stack.length-1]
-		: { section_tipo: self.target_section_tipo, path: [], label: null }
+	const stack			= self.palette_stack
+	const level			= stack.length ? stack[stack.length-1] : { path: [] }
+	const section_tipo	= level.choice ? level.choice.section_tipo : self.target_section_tipo
+
+	// the last level or section asked for is the one shown, however late an earlier answers
+	const run = self.palette_run = (self.palette_run || 0) + 1
 
 	const container = ui.create_dom_element({ element_type:'div', class_name:'components_list_container' })
 
@@ -325,22 +346,31 @@ const render_palette = async function(self) {
 	} else {
 		try {
 			section_elements = await self.get_section_elements_context({
-				section_tipo			: level.section_tipo,
+				section_tipo			: section_tipo,
 				ar_components_exclude	: self.section_elements_components_exclude
 			})
 		} catch (e) {
 			console.error('render_palette: get_section_elements_context failed', e)
 			section_elements = []
 		}
+		if (run!==self.palette_run) return
 	}
 
 	render_components_list({
 		self					: self,
-		section_tipo			: level.section_tipo,
+		section_tipo			: section_tipo,
 		target_div				: container,
 		path					: level.path,
 		section_elements		: section_elements,
-		ar_components_exclude	: self.section_elements_components_exclude
+		ar_components_exclude	: self.section_elements_components_exclude,
+		section_choices			: level.choices,
+		// one target is no choice: its list keeps the section's own label
+		current_choice			: level.choices?.length>1 ? level.choice : null,
+		on_choice_change		: (choice) => {
+			level.choice = choice
+			self.palette_last_choice = { ...self.palette_last_choice, [level.tipo]: choice.id }
+			render_palette(self)
+		}
 	})
 
 	// swap in only after the (async) build so the panel never flashes empty mid-load
@@ -524,6 +554,7 @@ const render_toolbar = async function(self, container) {
 		})
 		snap_check.type		= 'checkbox'
 		snap_check.checked	= !!(self.layout.grid && self.layout.grid.snap)
+		self.snap_check		= snap_check
 		snap_check.addEventListener('change', () => {
 			self.layout.grid.snap = snap_check.checked
 		})
@@ -869,109 +900,161 @@ const render_inspector = function(self, container) {
 		})
 
 	// page settings
-		const page_section = ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'inspector_section',
-			parent			: body
-		})
-		ui.create_dom_element({
-			element_type	: 'h3',
-			class_name		: 'panel_subtitle',
-			inner_html		: (get_label.page || 'Page'),
-			parent			: page_section
-		})
-		const page_settings = ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'inspector_page_settings',
-			parent			: page_section
-		})
-		// format
-		const fmt_row = ui.create_dom_element({
-			element_type	: 'label',
-			class_name		: 'inspector_row',
-			inner_html		: '<span>Format</span>',
-			parent			: page_settings
-		})
-		const fmt_sel = ui.create_dom_element({ element_type:'select', parent:fmt_row })
-		Object.keys(PAGE_FORMATS).forEach(k => ui.create_dom_element({ element_type:'option', value:k, text_content:k, parent:fmt_sel }))
-		fmt_sel.value = self.layout.page_defaults.size
-		fmt_sel.addEventListener('change', () => {
-			self.layout.page_defaults.size = fmt_sel.value
-			self.layout.page_defaults.width_mm = PAGE_FORMATS[fmt_sel.value].width_mm
-			self.layout.page_defaults.height_mm = PAGE_FORMATS[fmt_sel.value].height_mm
-			render_canvas(self, self.canvas_container)
-			self.mark_dirty()
-		})
-		// orientation
-		const or_row = ui.create_dom_element({
-			element_type	: 'label',
-			class_name		: 'inspector_row',
-			inner_html		: '<span>Orientation</span>',
-			parent			: page_settings
-		})
-		const or_sel = ui.create_dom_element({ element_type:'select', parent:or_row })
-		;['portrait','landscape'].forEach(v => ui.create_dom_element({ element_type:'option', value:v, text_content:v, parent:or_sel }))
-		or_sel.value = self.layout.page_defaults.orientation
-		or_sel.addEventListener('change', () => {
-			self.layout.page_defaults.orientation = or_sel.value
-			render_canvas(self, self.canvas_container)
-			self.mark_dirty()
-		})
-		// margins (per side, mm) — kept clear of content; the flow engine positions
-		// the column inside them and subtracts them from the usable page height, so
-		// pagination respects them. Default 20 mm (2 cm). A "Link" toggle (default on)
-		// keeps all four sides equal; turn it off to set each side independently.
-		const mg_head = ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'inspector_row margins_head',
-			parent			: page_settings
-		})
-		ui.create_dom_element({ element_type:'span', inner_html:(get_label.margins || 'Margins (mm)'), parent:mg_head })
-		if (typeof self._margins_linked==='undefined') {
-			const m0 = self.layout.page_defaults.margins_mm || {}
-			self._margins_linked = (m0.top===m0.right && m0.right===m0.bottom && m0.bottom===m0.left)
-		}
-		const link_lbl = ui.create_dom_element({ element_type:'label', class_name:'margins_link', title:'Link all sides', parent:mg_head })
-		const link_chk = ui.create_dom_element({ element_type:'input', parent:link_lbl })
-		link_chk.type = 'checkbox'; link_chk.checked = self._margins_linked
-		ui.create_dom_element({ element_type:'span', inner_html:(get_label.link || 'Link'), parent:link_lbl })
-
-		const mg_grid = ui.create_dom_element({ element_type:'div', class_name:'margins_grid', parent:page_settings })
-		const cur_m   = Object.assign({ top:20, right:20, bottom:20, left:20 }, self.layout.page_defaults.margins_mm || {})
-		const sides   = [['top','T'],['right','R'],['bottom','B'],['left','L']]
-		const inputs  = {}
-		const clampv  = (x) => { let v = parseFloat(x); if (!isFinite(v)||v<0) v=0; if (v>60) v=60; return v }
-		sides.forEach(([side, lbl]) => {
-			const f = ui.create_dom_element({ element_type:'label', class_name:'margin_field', parent:mg_grid })
-			ui.create_dom_element({ element_type:'span', text_content:lbl, parent:f })
-			const inp = ui.create_dom_element({ element_type:'input', parent:f })
-			inp.type='number'; inp.min='0'; inp.max='60'; inp.step='1'; inp.value = cur_m[side]
-			inputs[side] = inp
-			inp.addEventListener('change', () => {
-				const v = clampv(inp.value)
-				inp.value = v
-				if (!self.layout.page_defaults.margins_mm) self.layout.page_defaults.margins_mm = {}
-				if (self._margins_linked) {
-					self.layout.page_defaults.margins_mm = { top:v, right:v, bottom:v, left:v }
-					sides.forEach(([s]) => { inputs[s].value = v })
-				} else {
-					self.layout.page_defaults.margins_mm[side] = v
-				}
-				render_canvas(self, self.canvas_container)
-				self.mark_dirty()
-			})
-		})
-		link_chk.addEventListener('change', () => {
-			self._margins_linked = link_chk.checked
-			if (self._margins_linked) {   // re-link: level all sides to Top
-				const v = clampv(inputs.top.value)
-				self.layout.page_defaults.margins_mm = { top:v, right:v, bottom:v, left:v }
-				sides.forEach(([s]) => { inputs[s].value = v })
-				render_canvas(self, self.canvas_container)
-				self.mark_dirty()
-			}
-		})
+		render_page_settings(self, body)
 }//end render_inspector
+
+
+
+/**
+* RENDER_PAGE_SETTINGS
+* The Page panel of the inspector: format, orientation and the four margins of
+* self.layout.page_defaults. Its values are set by sync_page_settings, here and each time
+* another layout replaces self.layout.
+* @param {Object} self - tool_print instance; gets self.page_inputs {format, orientation, linked, margins}
+* @param {HTMLElement} parent - the inspector body
+* @returns {void}
+*/
+export const render_page_settings = function(self, parent) {
+
+	const page_section = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'inspector_section',
+		parent			: parent
+	})
+	ui.create_dom_element({
+		element_type	: 'h3',
+		class_name		: 'panel_subtitle',
+		inner_html		: (get_label.page || 'Page'),
+		parent			: page_section
+	})
+	const page_settings = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'inspector_page_settings',
+		parent			: page_section
+	})
+	const select_row = (label, values) => {
+		const row = ui.create_dom_element({
+			element_type	: 'label',
+			class_name		: 'inspector_row',
+			parent			: page_settings
+		})
+		ui.create_dom_element({ element_type:'span', text_content:label, parent:row })
+		const select = ui.create_dom_element({ element_type:'select', parent:row })
+		values.forEach(v => ui.create_dom_element({ element_type:'option', value:v, text_content:v, parent:select }))
+		return select
+	}
+	const repaint = () => {
+		render_canvas(self, self.canvas_container)
+		self.mark_dirty()
+	}
+
+	// format
+		const format = select_row('Format', Object.keys(PAGE_FORMATS))
+		format.addEventListener('change', () => {
+			self.layout.page_defaults.size = format.value
+			self.layout.page_defaults.width_mm = PAGE_FORMATS[format.value].width_mm
+			self.layout.page_defaults.height_mm = PAGE_FORMATS[format.value].height_mm
+			repaint()
+		})
+
+	// orientation
+		const orientation = select_row('Orientation', ['portrait','landscape'])
+		orientation.addEventListener('change', () => {
+			self.layout.page_defaults.orientation = orientation.value
+			repaint()
+		})
+
+	// margins
+		const {linked, margins} = render_margin_fields(self, page_settings, repaint)
+
+	self.page_inputs = { format, orientation, linked, margins }
+	sync_page_settings(self)
+}//end render_page_settings
+
+
+
+/**
+* RENDER_MARGIN_FIELDS
+* The margins per side, mm — kept clear of content; the flow engine positions the
+* column inside them and subtracts them from the usable page height, so pagination
+* respects them. While "Link" is ticked the four sides are kept equal.
+* @param {Object} self - tool_print instance
+* @param {HTMLElement} parent
+* @param {function} repaint - after a change of the layout
+* @returns {Object} {linked: input, margins: {top, right, bottom, left} inputs}
+*/
+const render_margin_fields = function(self, parent, repaint) {
+
+	const head = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'inspector_row margins_head',
+		parent			: parent
+	})
+	ui.create_dom_element({ element_type:'span', inner_html:(get_label.margins || 'Margins (mm)'), parent:head })
+	const link_lbl = ui.create_dom_element({ element_type:'label', class_name:'margins_link', title:'Link all sides', parent:head })
+	const linked = ui.create_dom_element({ element_type:'input', parent:link_lbl })
+	linked.type = 'checkbox'
+	ui.create_dom_element({ element_type:'span', inner_html:(get_label.link || 'Link'), parent:link_lbl })
+
+	const grid		= ui.create_dom_element({ element_type:'div', class_name:'margins_grid', parent:parent })
+	const margins	= {}
+	const clampv	= (x) => { let v = parseFloat(x); if (!isFinite(v)||v<0) v=0; if (v>60) v=60; return v }
+	const level_all	= (v) => {
+		self.layout.page_defaults.margins_mm = { top:v, right:v, bottom:v, left:v }
+		Object.values(margins).forEach(input => { input.value = v })
+	}
+	for (const [side, lbl] of [['top','T'],['right','R'],['bottom','B'],['left','L']]) {
+		const field = ui.create_dom_element({ element_type:'label', class_name:'margin_field', parent:grid })
+		ui.create_dom_element({ element_type:'span', text_content:lbl, parent:field })
+		const input = ui.create_dom_element({ element_type:'input', parent:field })
+		input.type='number'; input.min='0'; input.max='60'; input.step='1'
+		margins[side] = input
+		input.addEventListener('change', () => {
+			const v = clampv(input.value)
+			input.value = v
+			if (linked.checked) {
+				level_all(v)
+			} else {
+				self.layout.page_defaults.margins_mm = { ...self.layout.page_defaults.margins_mm, [side]: v }
+			}
+			repaint()
+		})
+	}
+	linked.addEventListener('change', () => {
+		if (linked.checked) {   // re-link: level all sides to Top
+			level_all(clampv(margins.top.value))
+			repaint()
+		}
+	})
+
+	return { linked, margins }
+}//end render_margin_fields
+
+
+
+/**
+* SYNC_PAGE_SETTINGS
+* Shows on the Page panel, and on the toolbar's Snap box, what self.layout stores. Link is ticked when the four margins
+* are equal: ticked over unequal ones, the first edit would level them (RDA-1338).
+* @param {Object} self - tool_print instance
+* @returns {void}
+*/
+export const sync_page_settings = function(self) {
+
+	if (self.snap_check) self.snap_check.checked = self.layout.grid?.snap===true
+
+	const inputs = self.page_inputs
+	if (!inputs) return
+
+	const { size, orientation, margins_mm } = self.layout.page_defaults
+	const margins = { top:20, right:20, bottom:20, left:20, ...margins_mm }
+	inputs.format.value			= size
+	inputs.orientation.value	= orientation
+	inputs.linked.checked		= Object.values(margins).every(v => v===margins.top)
+	for (const [side, input] of Object.entries(inputs.margins)) {
+		input.value = margins[side]
+	}
+}//end sync_page_settings
 
 
 
@@ -1335,6 +1418,7 @@ const do_new = function(self) {
 	sync_public_check(self)
 	render_canvas(self, self.canvas_container)
 	sync_inspector(self, null)
+	sync_page_settings(self)
 }//end do_new
 
 
@@ -1548,11 +1632,13 @@ const do_delete = async function(self) {
 	if (res) {
 		self.current_template_id = null
 		self.layout = new_layout(self)
+		self.sel = null
 		self.dirty = false
 		await refresh_template_picker(self)
 		sync_public_check(self)
 		render_canvas(self, self.canvas_container)
 		sync_inspector(self, null)
+		sync_page_settings(self)
 	}
 }//end do_delete
 
@@ -1605,6 +1691,7 @@ const load_template = async function(self, section_id) {
 
 	render_canvas(self, self.canvas_container)
 	sync_inspector(self, null)
+	sync_page_settings(self)
 
 	// refresh box contents in the current fill mode
 		refresh_all_box_content(self)

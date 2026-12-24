@@ -125,6 +125,9 @@ export class FakeNode {
 			await handler({ stopPropagation() {}, preventDefault() {}, target: this, ...event });
 		}
 	}
+	contains(node: FakeNode): boolean {
+		return node === this || this.children.some((child) => child.contains(node));
+	}
 	/** The first descendant (or this node) holding the class. */
 	querySelector(selector: string): FakeNode | null {
 		const name = selector.split('.').at(-1) ?? '';
