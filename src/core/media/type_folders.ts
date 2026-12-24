@@ -192,6 +192,8 @@ export function linkedQualityFolders(root: string): { path: string; target: stri
  *
  * LIMIT: a boot during the outage of a type folder's OWN volume fills that mount point
  * (the root is an installed tree, and boot repairs those); nothing here can see it after.
+ * The nightly media backup can: a type folder with no FILE in it is refused there while a
+ * kept generation holds one (deploy/dedalo-tree-backup.sh).
  */
 export function unmountedMediaReason(root: string, folder: string | null): string | null {
 	const bare = bareMediaRootReason(root);

@@ -126,7 +126,8 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // .SVG/.XML/.XSL/.XSLT extensions cannot bypass quarantine headers on case-insensitive mounts.
 // 10 (RDA-242/395): the hash is taken from the rendered text, so every value in it counts;
 // a neutral rule after MEDIA_HTACCESS_ADDONS keeps the default deny unconditional.
-export const TEMPLATE_VERSION = 10;
+// 11 (RDA-876): the nginx header names the refresh of root's copy (comment only).
+export const TEMPLATE_VERSION = 11;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -1549,16 +1550,19 @@ export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string
 		'# Do not edit: this file is overwritten whenever the configuration changes.',
 		configHashLine(),
 		'#',
-		'# WIRING (two includes — nginx requires it, a `map` is http{}-only):',
-		'#   http   { include <media>/dedalo_media_protection_map.nginx.conf; }',
-		'#   server { include <media>/dedalo_media_protection.nginx.conf;     }',
+		"# WIRING (two includes of ROOT'S COPIES — nginx requires it, a `map` is http{}-only):",
+		'#   http   { include /etc/nginx/dedalo/<instance>/media_protection_map.conf; }',
+		'#   server { include /etc/nginx/dedalo/<instance>/media_protection.conf;     }',
 		'# Omit the map and nginx REFUSES TO START ("unknown $dedalo_auth_key") — loud,',
 		'# which is the intent: a half-wired gate must never boot half-open.',
 		'#',
-		'# (!) RELOAD REQUIRED. Unlike the Apache .htaccess (read per request), nginx reads',
-		'# this at reload: after a mode change, run `nginx -t && nginx -s reload` or the OLD',
-		"# rules keep serving. A new session's cookie VALUE needs no reload — that is exactly",
-		'# why the cookie NAME is fixed and only its value changes.',
+		"# (!) REFRESH REQUIRED. The site includes ROOT'S COPY of this file, never this one:",
+		'# after a mode change, refresh the copy as root with dedalo-media-rules.sh (it tests',
+		'# and reloads nginx) or the OLD rules keep serving. The command is in',
+		'# docs/install/production.md, "Changing the media access mode". The nginx container of',
+		'# the full Docker stack does it by itself. A site that includes this file directly needs',
+		"# `nginx -t && nginx -s reload`. A new session's cookie VALUE needs none of it: that",
+		'# is why the cookie NAME is fixed.',
 		'#',
 		'# Operational notes:',
 		'#  - Do NOT enable open_file_cache on these locations (or keep open_file_cache_valid',

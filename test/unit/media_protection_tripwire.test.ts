@@ -39,6 +39,7 @@ import {
 	MEDIA_WORKING_FILE_EXTENSIONS as AGENT_WORKING_FILE_EXTENSIONS,
 	classifyMediaPath as classifyAgentMediaPath,
 } from '../../publication/host_agent/src/media/grammar.ts';
+import { publishedPageFiles } from '../../scripts/lib/docs_paths.ts';
 import { config } from '../../src/config/config.ts';
 import { mediaTreeEntries } from '../../src/core/install/media_tree.ts';
 import {
@@ -1111,5 +1112,26 @@ describe('media protection: the publication-host AGENT classifies like the gates
 				`agent disagrees on ${testCase.path} (${testCase.why})`,
 			).toBe(testCase.key);
 		}
+	});
+});
+
+describe('RDA-1334: the manual sends the MEDIA cookie to the media gate', () => {
+	/** The curl examples of one page that request a media URL with a Cookie header. */
+	function mediaCookieExamples(page: string): string[] {
+		const oneLine = page.replaceAll('\\\n', ' ');
+		return oneLine
+			.split('\n')
+			.filter((line) => /\bcurl\b/.test(line) && line.includes('/dedalo/media/'))
+			.filter((line) => line.includes('Cookie: '));
+	}
+
+	test('no page tells the reader to send the session cookie', () => {
+		const examples = publishedPageFiles('.').flatMap((file) =>
+			mediaCookieExamples(readFileSync(file, 'utf8')).map((line) => ({ file, line })),
+		);
+		// reverse_proxy.md, multi_instance.md, troubleshooting.md
+		expect(examples.length).toBeGreaterThanOrEqual(3);
+		const wrong = examples.filter(({ line }) => !line.includes(`Cookie: ${MEDIA_AUTH_COOKIE}=`));
+		expect(wrong).toEqual([]);
 	});
 });
