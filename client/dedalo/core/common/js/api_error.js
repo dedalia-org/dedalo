@@ -440,6 +440,23 @@ export const normalize_stream_error = (frame, ctx = {}) => {
 }; //end normalize_stream_error
 
 /**
+ * FOLLOWING_LOST
+ * Whether the FOLLOWING of a job ended while the job's own fate is unknown: no frame at
+ * all, a last frame that is still running (a cut stream), or a stream the server refused
+ * for the caller's session (`auth.*`: logged out, maintenance). `is_running:false` on
+ * such a refusal ends the following and says nothing about the job
+ * (WC-2026-12-22-job-events-reconnect-frame).
+ * @param {Object|null} frame - the last frame read
+ * @return bool
+ */
+export const following_lost = (frame) => {
+	if ((frame?.is_running ?? true) === true) {
+		return true;
+	}
+	return String(normalize_stream_error(frame)?.code).startsWith('auth.');
+}; //end following_lost
+
+/**
  * REQUEST_FAILED
  * THE way to ask "did this call fail" on a data_manager.request envelope:
  * the transport attaches an ApiError under `error` on every failure, and

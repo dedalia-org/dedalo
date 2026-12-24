@@ -8,7 +8,7 @@
 	import {ui} from '../../common/js/ui.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {request_failed, normalize_stream_error, response_data} from '../../common/js/api_error.js'
+	import {following_lost, request_failed, normalize_stream_error, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {error_text, render_error_inline} from '../../common/js/render_api_error.js'
 	import {append_text_lines} from '../../common/js/utils/util.js'
@@ -599,6 +599,25 @@ const toggle_section_group_label_siblings = function (e) {
 
 
 /**
+* RENDER_MAY_BE_RUNNING
+* The line every panel shows when it stopped following a job whose end it never saw.
+* @param {HTMLElement} parent
+* @param {string} [class_name]
+* @returns {HTMLElement}
+*/
+export const render_may_be_running = function(parent, class_name='stream_not_opened') {
+
+	return ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: class_name,
+		text_content	: get_label.process_may_be_running || 'The process may still be running on the server. Check its result before you start it again.',
+		parent			: parent
+	})
+}//end render_may_be_running
+
+
+
+/**
 * RENDER_STREAM_NOT_OPENED
 * What a job's panel shows when its progress stream could not be opened: why, that
 * the job may still be running, and the form given back (RDA-745). Without it the
@@ -621,12 +640,7 @@ export const render_stream_not_opened = function(options) {
 		text_content	: error_text(error),
 		parent			: container
 	})
-	ui.create_dom_element({
-		element_type	: 'div',
-		class_name		: 'stream_not_opened',
-		text_content	: get_label.process_may_be_running || 'The process may still be running on the server. Check its result before you start it again.',
-		parent			: container
-	})
+	render_may_be_running(container)
 
 	lock_items.forEach(el => {
 		el.classList.remove('loading', 'button_spinner')
@@ -758,7 +772,10 @@ export const render_run_report = function(container, sse_response) {
 *   - `{HTMLElement} process_status_node` — root panel node.
 *   - `{Function} update_info_node(sse_response, [callback])` — call on each SSE chunk.
 *     `callback(info_node)` is used for fully custom rendering inside the info area.
-*   - `{Function} done()` — removes the spinner immediately (e.g. on stream abort).
+*     A stream refused for the caller's session (`auth.*`: logged out, maintenance) says
+*     nothing about the job (following_lost): the handle and the Stop button stay, the
+*     panel says the job may still be running, and the relogin overlay opens (RDA-954).
+*   - `{Function} done({lost})` — the stream ended. `lost:true`: without the job's end.
 */
 export const render_stream = function(options) {
 
@@ -859,6 +876,15 @@ export const render_stream = function(options) {
 	// after navigation or refresh (retrieved via data_manager.get_local_db_data).
 		store_process_handle(id, pid, pfile)
 
+	// say_lost. The panel stopped following a job that may be running: its handle and
+	// the Stop button stay, and the panel says so ONCE, whoever noticed it first (the
+	// refusal frame or the caller's `done`).
+		let lost_node = null
+		const say_lost = () => {
+			spinner.remove()
+			lost_node ??= render_may_be_running(process_status_node, 'stream_not_opened error')
+		}
+
 	// update_info_node function. loop from data_manager.read_stream
 	// Closure over spinner, info_node, button_stop_process, and config options so the
 	// caller does not need to pass those references on every SSE chunk.
@@ -944,16 +970,11 @@ export const render_stream = function(options) {
 							// the reason, in the user's language, inside the panel the
 							// user is already looking at (text-only)
 							render_error_inline(info_node.msg_node, api_error)
-							// … and the recovery on top of it: a session that died
-							// mid-job must reach the relogin overlay, not a dead line
-							// of text. Every other code is already stated inline, so
-							// the policy's toast would only repeat it.
-							if (api_error.code.startsWith('auth.')) {
-								handle_api_error(api_error)
-							}
 						}
 
-						button_stop_process.classList.add('hide')
+						if (!following_lost(sse_response)) {
+							button_stop_process.classList.add('hide')
+						}
 					}
 				}
 
@@ -976,7 +997,17 @@ export const render_stream = function(options) {
 			// running state check. If false, delete local DB reference
 			// Finalise the panel: remove the spinner, clean local DB state,
 			// and mark the message node so CSS can style the completion state.
-				if(is_running===false) {
+				if(is_running===false && following_lost(sse_response)) {
+
+					// the FOLLOWING was refused for the session: the job goes on
+					say_lost()
+					// … and the recovery on top of it: a session that died mid-job
+					// must reach the relogin overlay, not a dead line of text, with a
+					// caller's own rendering too. Every other code is already stated
+					// inline, so the policy's toast would only repeat it.
+					handle_api_error(normalize_stream_error(sse_response, {tool}))
+
+				}else if(is_running===false) {
 					spinner.remove()
 
 					if(delete_local_db_data === true){
@@ -1004,16 +1035,11 @@ export const render_stream = function(options) {
 	// connection, a proxy cut): the job may still be running, so its handle and the
 	// Stop button stay, and the panel says so instead of looking finished (RDA-779).
 		const done = ({lost=false} = {}) => {
-			spinner.remove()
-			if (lost) {
-				ui.create_dom_element({
-					element_type	: 'div',
-					class_name		: 'stream_not_opened error',
-					text_content	: get_label.process_may_be_running || 'The process may still be running on the server. Check its result before you start it again.',
-					parent			: process_status_node
-				})
+			if (lost || lost_node) {
+				say_lost()
 				return
 			}
+			spinner.remove()
 			if (delete_local_db_data === true) {
 				data_manager.delete_local_db_data(id, 'status')
 			}

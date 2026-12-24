@@ -10,7 +10,7 @@
  * HOW IT RUNS: a fake `ui.create_dom_element` and a minimal node. No network, no DB.
  */
 
-import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 
@@ -27,6 +27,7 @@ else {
 		classes = new Set<string>();
 		listeners: Record<string, (() => void)[]> = {};
 		text = '';
+		dataset: Record<string, string> = {};
 		content_data?: FakeNode;
 		classList = {
 			add: (name: string) => void this.classes.add(name),
@@ -98,7 +99,13 @@ else {
 		globals.window = { location: { reload: () => (reloads += 1) }, addEventListener() {} };
 		globals.document = { querySelector: () => null, addEventListener() {} };
 		globals.SHOW_DEBUG = false;
-		mock.module(UI_PATH, () => ({ ui: { create_dom_element: createDomElement } }));
+		mock.module(UI_PATH, () => ({
+			ui: {
+				create_dom_element: createDomElement,
+				show_message: (parent: FakeNode, text: string) =>
+					createDomElement({ class_name: 'message', text_content: text, parent }),
+			},
+		}));
 		report = await import(REPORT_PATH);
 	});
 
@@ -200,6 +207,146 @@ else {
 			kept.mockRestore();
 			dropped.mockRestore();
 		}
+	});
+
+	describe('a stream that stops saying anything about its job', () => {
+		// the server's own refusal frame (src/core/api/process_status.ts refusalFrame)
+		const REFUSED = {
+			is_running: false,
+			pid: null,
+			data: { msg: 'Not logged' },
+			errors: ['Not logged'],
+			error: { code: 'auth.not_logged', message: 'Not logged' },
+		};
+		const RUNNING = { is_running: true, data: { msg: 'record 3 of 900' } };
+		const ENDED = { is_running: false, data: { msg: 'done' }, errors: [] };
+		const relogins = { count: 0 };
+		let dropped: ReturnType<typeof spyOn>;
+		let kept: ReturnType<typeof spyOn>;
+		let dispatch: {
+			set_relogin_renderer_for_test: (renderer: () => Promise<void>) => unknown;
+			reset_error_dispatch_state: () => void;
+		};
+		/** nothing dropped yet, no overlay open yet */
+		const watch = () => {
+			dropped.mockClear();
+			relogins.count = 0;
+			dispatch.reset_error_dispatch_state();
+			dispatch.set_relogin_renderer_for_test(async () => {
+				relogins.count += 1;
+			});
+		};
+		let undo_console: ReturnType<typeof spyOn>;
+
+		beforeAll(async () => {
+			const { data_manager } = await import(join(CLIENT_CORE, 'common/js/data_manager.js'));
+			dispatch = await import(join(CLIENT_CORE, 'common/js/error_dispatch.js'));
+			kept = spyOn(data_manager, 'set_local_db_data').mockImplementation(async () => true);
+			dropped = spyOn(data_manager, 'delete_local_db_data').mockImplementation(async () => true);
+			undo_console = spyOn(console, 'error').mockImplementation(() => undefined);
+			Object.assign(globals.document as object, textNodes);
+			globals.HTMLElement = FakeNode;
+			globals.page_globals = { stream_readers: [], is_logged: true };
+		});
+		beforeEach(watch);
+		afterAll(() => {
+			for (const spy of [kept, dropped, undo_console]) spy.mockRestore();
+			dispatch.reset_error_dispatch_state();
+			Reflect.deleteProperty(globals, 'HTMLElement');
+			Reflect.deleteProperty(globals, 'page_globals');
+		});
+
+		const new_container = () => {
+			const container = new FakeNode();
+			Object.defineProperty(container, 'firstChild', { get: () => container.children[0] });
+			return container;
+		};
+		const LOST_TEXT = 'may still be running';
+		const lost_lines = (container: FakeNode) =>
+			container.texts().filter((text) => text.includes(LOST_TEXT)).length;
+
+		test('RDA-954: a refusal for the session is not the job’s end, with a caller’s own rendering too', async () => {
+			const { render_stream } = await import(join(CLIENT_CORE, 'common/js/render_common.js'));
+			for (const callback of [undefined, () => {}]) {
+				watch();
+				const container = new_container();
+				const panel = render_stream({ container, id: 'zz_run', pid: 1, pfile: 'zz.json' });
+				panel.update_info_node(RUNNING, callback);
+				panel.update_info_node(REFUSED, callback);
+				// what the tools call when they have read a terminal frame
+				panel.done({ lost: false });
+				await Bun.sleep(0);
+				expect(dropped).not.toHaveBeenCalled();
+				expect(lost_lines(container)).toBe(1);
+				expect(container.querySelector('.button_stop_process')?.classes.has('hide')).toBe(false);
+				expect(relogins.count).toBe(1);
+			}
+			// control: the job's own end drops the handle and claims nothing
+			watch();
+			const container = new_container();
+			const panel = render_stream({ container, id: 'zz_run', pid: 1, pfile: 'zz.json' });
+			panel.update_info_node(ENDED);
+			panel.done({ lost: false });
+			expect(dropped).toHaveBeenCalled();
+			expect(lost_lines(container)).toBe(0);
+			expect(relogins.count).toBe(0);
+		});
+
+		test('RDA-1016: the shared tracker tells its caller which end it was, and the panel too', async () => {
+			const { data_manager } = await import(join(CLIENT_CORE, 'common/js/data_manager.js'));
+			const { update_process_status } = await import(join(CLIENT_CORE, 'common/js/common.js'));
+			const stream_of = (frames: unknown[]) =>
+				new ReadableStream({
+					start(controller) {
+						for (const frame of frames) {
+							controller.enqueue(new TextEncoder().encode(`data:\n${JSON.stringify(frame)}\n\n`));
+						}
+						controller.close();
+					},
+				});
+			const open = spyOn(data_manager, 'request_stream');
+			const log = spyOn(console, 'log').mockImplementation(() => undefined);
+			const track = async (answer: () => Promise<unknown>) => {
+				open.mockImplementation(answer);
+				const container = new_container();
+				const settled = await new Promise<{ is_running?: boolean; lost: boolean }>((resolve) => {
+					update_process_status(
+						'zz_run',
+						1,
+						'zz.json',
+						container,
+						1000,
+						(frame: { is_running?: boolean }, end: { lost: boolean }) =>
+							resolve({ is_running: frame?.is_running, lost: end.lost }),
+					);
+				});
+				return { ...settled, said: lost_lines(container) };
+			};
+			try {
+				const not_opened = async () => {
+					throw new TypeError('Failed to fetch');
+				};
+				expect(await track(not_opened)).toEqual({ is_running: false, lost: true, said: 1 });
+				expect(await track(async () => stream_of([RUNNING]))).toEqual({
+					is_running: true,
+					lost: true,
+					said: 1,
+				});
+				expect(await track(async () => stream_of([RUNNING, REFUSED]))).toEqual({
+					is_running: false,
+					lost: true,
+					said: 1,
+				});
+				expect(await track(async () => stream_of([RUNNING, ENDED]))).toEqual({
+					is_running: false,
+					lost: false,
+					said: 0,
+				});
+			} finally {
+				open.mockRestore();
+				log.mockRestore();
+			}
+		});
 	});
 
 	const marcAnswer = (data: Record<string, unknown>, notices?: unknown) => ({

@@ -13,7 +13,7 @@
 	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input} from '../../common/js/events.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_inserted_rules} from '../../page/js/css.js'
-	import {render_stream, store_process_handle} from '../../common/js/render_common.js'
+	import {render_may_be_running, render_stream, store_process_handle} from '../../common/js/render_common.js'
 	// error system (api_error.js → error_policy.js → error_dispatch.js → render_api_error.js).
 	// The cycle common ↔ render_api_error (format_label) is resolved at call time:
 	// nothing here is used while the modules evaluate.
@@ -21,7 +21,7 @@
 	// render() builds one). They were referenced without being imported until
 	// 2026-09-04 (P2-25 / DEAD-07 gate): the branch threw ReferenceError instead
 	// of rendering the error panel it promises.
-	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, response_data, sent_nothing} from '../../common/js/api_error.js'
+	import {ApiError, CLIENT_ERROR, following_lost, is_api_error, request_failed, response_data, sent_nothing} from '../../common/js/api_error.js'
 	import {handle_api_error, is_page_identity_revoked} from '../../common/js/error_dispatch.js'
 	import {render_error_panel, render_build_failure, error_text, error_debug_suffix} from '../../common/js/render_api_error.js'
 
@@ -4478,6 +4478,9 @@ const render_process_status_failure = function (api_error) {
 *   non-2xx, no body), with a terminal frame `{is_running:false, error:ApiError}`
 *   (read it with normalize_stream_error); the failure is then also stated in
 *   `container`, panel-local (never page_globals.page_error).
+*   SECOND argument `{lost:boolean}`: true when the tracking ended WITHOUT the job's
+*   end (following_lost: not opened, cut, refused for the session). The job may still
+*   be running, so a caller must not read the frame as its outcome (RDA-1016).
 * @param {Function} [on_frame] - Called with EVERY frame read, before it is
 *   rendered — for a caller that draws its own progress from the job's `data`
 *   (update_ontology's progress bar) without opening a second stream.
@@ -4509,13 +4512,13 @@ export const update_process_status = function (id, pid, pfile, container, update
 	// used to be logged and dropped: the callback never ran, so a caller gating
 	// on it (the move_* preview → execute, update_code's track) waited forever.
 	let settled = false
-	const settle = (frame) => {
+	const settle = (frame, {lost}) => {
 		if (settled===true) {
 			return
 		}
 		settled = true
 		if (callback && typeof callback === 'function') {
-			callback(frame)
+			callback(frame, {lost})
 		}
 	}
 
@@ -4531,11 +4534,13 @@ export const update_process_status = function (id, pid, pfile, container, update
 		// page identity): nothing to state, but the caller still settles
 		if (api_error.code !== CLIENT_ERROR.ABORTED) {
 			container.replaceChildren(render_process_status_failure(api_error))
+			// the job was submitted: only its stream failed
+			render_may_be_running(container)
 		}
 		settle({
 			is_running	: false,
 			error		: api_error
-		})
+		}, {lost : true})
 	}
 
 	// before the stream: a job whose stream never opens is running all the same
@@ -4582,10 +4587,11 @@ export const update_process_status = function (id, pid, pfile, container, update
 		const on_done = () => {
 
 			// is triggered at the reader's closing
-			render_stream_response.done({lost: (last_response?.is_running ?? true)===true})
+			const lost = following_lost(last_response)
+			render_stream_response.done({lost})
 
 			// optional callback on done
-			settle(last_response)
+			settle(last_response, {lost})
 		}
 
 		// read stream. Creates ReadableStream that fire
