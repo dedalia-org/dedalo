@@ -39,9 +39,9 @@ export interface DefineRecord {
 	readonly file: string;
 	readonly line: number;
 	/**
-	 * The define sits inside a block (`if (!defined(…))`, `switch (DEDALO_ENTITY)`,
-	 * …) rather than at top level, so which branch wins is a RUNTIME fact a static
-	 * parse cannot know. Recorded, and surfaced in the report as ambiguous.
+	 * The define sits inside a branch (`if (!defined(…))` with or without braces,
+	 * `switch (DEDALO_ENTITY)`, `defined(…) || define(…)`, …) rather than at top level,
+	 * so which branch wins is a RUNTIME fact a static parse cannot know. Recorded, and surfaced in the report as ambiguous.
 	 */
 	readonly conditional: boolean;
 }
@@ -70,8 +70,11 @@ interface Token {
 	readonly line: number;
 	readonly start: number;
 	readonly end: number;
-	/** A double-quoted string containing `$` interpolates at runtime — never a literal. */
-	readonly interpolated?: boolean;
+	/**
+	 * A double-quoted string whose value this lexer does not know: it interpolates a
+	 * variable at runtime, or an escape gives a byte that is no text. Never a literal.
+	 */
+	readonly opaque?: boolean;
 }
 
 /** Frozen grammar table — never mutated, so it carries no cross-request state. */
@@ -92,6 +95,88 @@ const PUNCT: ReadonlySet<string> = new Set([
 	'-',
 	'!',
 ]);
+
+/** PHP's one-letter escapes of a double-quoted string (`\n`, `\$`, …). Every other `\c` keeps its backslash. */
+const DOUBLE_QUOTED_ESCAPES: Readonly<Record<string, string>> = Object.freeze({
+	n: '\n',
+	t: '\t',
+	r: '\r',
+	v: '\v',
+	e: '\x1b',
+	f: '\f',
+	'\\': '\\',
+	$: '$',
+	'"': '"',
+});
+
+/** PHP's numeric escapes, read at a backslash: octal, `\x` hexadecimal, `\u{…}` code point. */
+const NUMERIC_ESCAPE = /\\(?:([0-7]{1,3})|[xX]([0-9A-Fa-f]{1,2})|u\{([0-9A-Fa-f]{1,8})\})/y;
+
+/** One piece of a string: its value (null = not knowable as text) and the source length it takes. */
+interface StringPiece {
+	readonly text: string | null;
+	readonly length: number;
+}
+
+/** The character of a code point, or null when it is none (past the last one, a surrogate half). */
+function codePointText(code: number): string | null {
+	return code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? null : String.fromCodePoint(code);
+}
+
+/** The numeric escape at `at`, or null when there is none. */
+function numericEscape(src: string, at: number): StringPiece | null {
+	NUMERIC_ESCAPE.lastIndex = at;
+	const match = NUMERIC_ESCAPE.exec(src);
+	if (match === null) return null;
+	const [whole, octal, hex, point] = match;
+	const length = whole.length;
+	if (point !== undefined) return { text: codePointText(Number.parseInt(point, 16)), length };
+	// one BYTE (PHP drops an octal's overflow): below 0x80 it is a character; above, a part of
+	// one, and only the running PHP knows what the bytes around it make
+	const byte = Number.parseInt((octal ?? hex) as string, octal === undefined ? 16 : 8) & 0xff;
+	return { text: byte < 0x80 ? String.fromCharCode(byte) : null, length };
+}
+
+/** The escape at `at` (a backslash) of a double-quoted string, as PHP reads it. */
+function doubleQuotedEscape(src: string, at: number): StringPiece {
+	const next = src[at + 1] ?? '';
+	const simple = Object.hasOwn(DOUBLE_QUOTED_ESCAPES, next) ? DOUBLE_QUOTED_ESCAPES[next] : null;
+	if (typeof simple === 'string') return { text: simple, length: 2 };
+	// `\u{` that is no code point does not compile in PHP: nothing to know
+	return (
+		numericEscape(src, at) ?? { text: src.startsWith('u{', at + 1) ? null : `\\${next}`, length: 2 }
+	);
+}
+
+/** The piece of a single-quoted string at `at`: only `\'` and `\\` are escapes. */
+function singleQuotedPiece(src: string, at: number): StringPiece {
+	const next = src[at + 1] ?? '';
+	if (src[at] !== '\\') return { text: src[at] as string, length: 1 };
+	return { text: next === "'" || next === '\\' ? next : `\\${next}`, length: 2 };
+}
+
+/** The piece of a double-quoted string at `at`: an escape, a `$` that interpolates, or the character. */
+function doubleQuotedPiece(src: string, at: number): StringPiece {
+	if (src[at] === '\\') return doubleQuotedEscape(src, at);
+	const interpolates = src[at] === '$' && /[A-Za-z_{\u0080-\uffff]/.test(src[at + 1] ?? '');
+	return { text: interpolates ? null : (src[at] as string), length: 1 };
+}
+
+/** The string literal opening at `start`: its decoded value — its source, `opaque`, when a piece has none. */
+function readString(src: string, start: number): { text: string; end: number; opaque: boolean } {
+	const quote = src[start] as string;
+	const pieceAt = quote === "'" ? singleQuotedPiece : doubleQuotedPiece;
+	let text = '';
+	let opaque = false;
+	let i = start + 1;
+	while (i < src.length && src[i] !== quote) {
+		const piece = pieceAt(src, i);
+		opaque ||= piece.text === null;
+		text += piece.text ?? '';
+		i += piece.length;
+	}
+	return { text: opaque ? src.slice(start + 1, i) : text, end: i + 1, opaque };
+}
 
 /** Tokenize PHP, dropping comments and whitespace. Comment text is captured separately. */
 function lex(src: string): { tokens: Token[]; comments: string[] } {
@@ -139,42 +224,25 @@ function lex(src: string): { tokens: Token[]; comments: string[] } {
 			continue;
 		}
 		if (c === '?' && src[i + 1] === '>') {
+			// PHP ends the statement here
+			tokens.push({ type: 'punct', text: ';', line, start: i, end: i });
 			i += 2;
 			continue;
 		}
 
 		// strings
 		if (c === "'" || c === '"') {
-			const quote = c;
-			const start = i;
-			const startLine = line;
-			i++;
-			let decoded = '';
-			while (i < n && src[i] !== quote) {
-				if (src[i] === '\\') {
-					const next = src[i + 1] as string;
-					// single-quoted PHP only escapes \' and \\; double-quoted does more.
-					if (quote === "'") {
-						decoded += next === "'" || next === '\\' ? next : `\\${next}`;
-					} else {
-						decoded += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next;
-					}
-					i += 2;
-					continue;
-				}
-				if (src[i] === '\n') line++;
-				decoded += src[i];
-				i++;
-			}
-			i++; // closing quote
+			const literal = readString(src, i);
 			tokens.push({
 				type: 'str',
-				text: decoded,
-				line: startLine,
-				start,
-				end: i,
-				interpolated: quote === '"' && /\$|\{\$/.test(src.slice(start, i)),
+				text: literal.text,
+				line,
+				start: i,
+				end: literal.end,
+				opaque: literal.opaque,
 			});
+			line += src.slice(i, literal.end).split('\n').length - 1;
+			i = literal.end;
 			continue;
 		}
 
@@ -231,6 +299,13 @@ interface EvalContext {
 	readonly vars: Map<string, unknown>;
 }
 
+/** A PHP number literal: a leading 0 is octal; `08` does not compile. */
+function numberLiteral(text: string): number | typeof UNRESOLVED {
+	const digits = text.replace(/_/g, '');
+	const parsed = /^0\d/.test(digits) ? Number(`0o${digits.slice(1)}`) : Number(digits);
+	return Number.isFinite(parsed) ? parsed : UNRESOLVED;
+}
+
 /**
  * Evaluate the token slice [from, to) as a PHP value expression.
  * Returns UNRESOLVED for anything not statically knowable.
@@ -253,13 +328,12 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 
 		if (t.type === 'str') {
 			pos++;
-			return t.interpolated === true ? UNRESOLVED : t.text;
+			return t.opaque === true ? UNRESOLVED : t.text;
 		}
 
 		if (t.type === 'num') {
 			pos++;
-			const parsed = Number(t.text.replace(/_/g, ''));
-			return Number.isFinite(parsed) ? parsed : UNRESOLVED;
+			return numberLiteral(t.text);
 		}
 
 		// $var — resolvable only if a literal was assigned earlier
@@ -389,6 +463,50 @@ function matchParen(tokens: Token[], openIdx: number): number {
 	return -1;
 }
 
+/** The statements whose body may be a block written `(…): … end<keyword>;`. */
+const BLOCK_KEYWORDS: ReadonlySet<string> = new Set(['if', 'for', 'foreach', 'while', 'switch']);
+
+/** Does the block keyword at `index` open the `:` form (`if (…):`)? */
+function opensColonBlock(tokens: Token[], index: number): boolean {
+	const token = tokens[index] as Token;
+	if (token.type !== 'id' || !BLOCK_KEYWORDS.has(token.text.toLowerCase())) return false;
+	if (tokens[index + 1]?.text !== '(') return false;
+	const close = matchParen(tokens, index + 1);
+	return close !== -1 && tokens[close + 1]?.text === ':';
+}
+
+/** How a token moves the block depth: into a block, out of one, or not at all. */
+function blockStep(tokens: Token[], index: number): number {
+	const token = tokens[index] as Token;
+	if (token.type === 'punct') return token.text === '{' ? 1 : token.text === '}' ? -1 : 0;
+	if (token.type !== 'id') return 0;
+	if (opensColonBlock(tokens, index)) return 1;
+	const lower = token.text.toLowerCase();
+	return lower.startsWith('end') && BLOCK_KEYWORDS.has(lower.slice(3)) ? -1 : 0;
+}
+
+/**
+ * Per token: may it NOT run when the file does? True inside a block, and for a token that
+ * does not BEGIN its statement — `if (…) define(…)`, `else define(…)`,
+ * `defined('X') || define('X', …)`: what stands before it decides.
+ */
+function conditionalTokens(tokens: Token[]): boolean[] {
+	let depth = 0;
+	let previous = ';';
+	return tokens.map((token, index) => {
+		depth = Math.max(0, depth + blockStep(tokens, index));
+		const begins = previous === ';' || previous === '}';
+		previous = token.type === 'str' ? '' : token.text;
+		return depth > 0 || !begins;
+	});
+}
+
+/** Does `$var .= …` begin at `index`? */
+function appendsToVariable(tokens: Token[], index: number): boolean {
+	const [variable, dot, equals] = tokens.slice(index, index + 3);
+	return variable?.type === 'var' && dot?.text === '.' && equals?.text === '=';
+}
+
 const COMMENTED_DEFINE = /define\s*\(\s*['"]([A-Z_0-9]+)['"]/g;
 /** Frozen keyword table — never mutated, so it carries no cross-request state. */
 const INCLUDE_KEYWORDS: ReadonlySet<string> = new Set([
@@ -433,19 +551,10 @@ export function extractDefines(files: readonly { path: string; content: string }
 			}
 		}
 
-		let depth = 0; // brace depth: a define at depth>0 is inside a branch
+		const conditional = conditionalTokens(tokens);
 
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i] as Token;
-
-			if (token.type === 'punct' && token.text === '{') {
-				depth++;
-				continue;
-			}
-			if (token.type === 'punct' && token.text === '}') {
-				depth = Math.max(0, depth - 1);
-				continue;
-			}
 
 			if (token.type === 'id' && INCLUDE_KEYWORDS.has(token.text.toLowerCase())) {
 				// Seen, deliberately NOT followed: the migration reads <v6>/config/ only.
@@ -464,11 +573,18 @@ export function extractDefines(files: readonly { path: string; content: string }
 				continue;
 			}
 
-			// `$var = <literal>;` — so `define('X', $var)` can resolve (form (j)).
+			// `$var .= …` appends: what the variable holds is no longer the literal assigned.
+			if (appendsToVariable(tokens, i)) {
+				vars.delete(token.text);
+				continue;
+			}
+
+			// `$var = <literal>;` — so `define('X', $var)` can resolve (form (j)). Assigned in a
+			// branch, its value is as unknown as a branch's define.
 			if (token.type === 'var' && tokens[i + 1]?.text === '=' && tokens[i + 2]?.text !== '>') {
 				let end = i + 2;
 				while (end < tokens.length && tokens[end]?.text !== ';') end++;
-				const value = evalExpr(tokens, i + 2, end, ctx);
+				const value = conditional[i] === true ? UNRESOLVED : evalExpr(tokens, i + 2, end, ctx);
 				if (value !== UNRESOLVED) vars.set(token.text, value);
 				else vars.delete(token.text);
 				// Keep the SOURCE even when the value is runtime-unresolvable.
@@ -510,7 +626,7 @@ export function extractDefines(files: readonly { path: string; content: string }
 				kind: value === UNRESOLVED ? 'runtime' : 'literal',
 				file: file.path,
 				line: token.line,
-				conditional: depth > 0,
+				conditional: conditional[i] === true,
 			};
 
 			if (records.has(name)) {

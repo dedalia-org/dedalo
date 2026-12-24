@@ -524,8 +524,7 @@ const ALLOWLIST: readonly AllowlistEntry[] = [
 		verify: [
 			{
 				file: 'src/config/readers.ts',
-				must_contain:
-					"if (!url.startsWith('/') || url.startsWith('//')) continue; // same-origin only",
+				must_contain: "if (!url.startsWith('/') || url.startsWith('//')) {",
 			},
 			{
 				file: 'src/core/resolve/environment.ts',

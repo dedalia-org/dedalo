@@ -121,6 +121,104 @@ describe('PHP define() parser — value forms', () => {
 		}
 	});
 
+	// Each pair is what the PHP 8 CLI prints for the literal (RDA-1721). A dropped backslash
+	// is a wrong password, or a wrong v6 password key, that no report line shows.
+	test('a double-quoted string decodes the escapes of PHP and keeps every other backslash', () => {
+		const pairs: readonly (readonly [string, string])[] = [
+			[String.raw`"pa\sword\!9"`, String.raw`pa\sword\!9`],
+			[String.raw`"C:\dir\'q\'"`, String.raw`C:\dir\'q\'`],
+			[String.raw`"a\\b\"c\$d"`, String.raw`a\b"c$d`],
+			[String.raw`"\n\r\t\v\e\f"`, '\n\r\t\v\x1b\f'],
+			[String.raw`"x\x41\X42\x4g"`, 'xAB\x04g'],
+			[String.raw`"\101\60z\8"`, String.raw`A0z\8`],
+			[String.raw`"\u{e9}\u{1F600}"`, 'é😀'],
+			['"cost$ 5$1"', 'cost$ 5$1'],
+		];
+		for (const [literal, value] of pairs) {
+			expect(defineOf(`define('K', ${literal});`, 'K'), literal).toMatchObject({
+				kind: 'literal',
+				value,
+			});
+		}
+		// CONTROL: single quotes know only \' and \\
+		expect(defineOf(String.raw`define('K', 'a\n\'\\\x41');`, 'K')?.value).toBe(
+			String.raw`a\n'\\x41`,
+		);
+	});
+
+	test('a double-quoted string with no knowable text is runtime, never baked', () => {
+		for (const literal of [
+			'"host-$x"',
+			'"host-{$x}"',
+			'"host-${x}"',
+			String.raw`"\xC3\xB1"`,
+			String.raw`"\377"`,
+			String.raw`"\u{zz}"`,
+			String.raw`"\u{110000}"`,
+		]) {
+			expect(defineOf(`define('K', ${literal});`, 'K'), literal).toMatchObject({
+				kind: 'runtime',
+				value: null,
+			});
+		}
+	});
+
+	test('an escaped password reaches the .env reader as PHP held it', () => {
+		const value = defineOf(String.raw`define('K', "pa\sword\!9\$x");`, 'K')?.value;
+		const line = migratedEnvLine({ key: 'DB_PASSWORD', value: String(value) });
+		expect(parseEnvFile(line).DB_PASSWORD).toBe(String.raw`pa\sword\!9$x`);
+	});
+
+	test('an integer with a leading zero is octal, as in PHP', () => {
+		expect(defineOf("define('M', 0750);", 'M')?.value).toBe(488);
+		expect(defineOf("define('M', 0.75);", 'M')?.value).toBe(0.75);
+		expect(defineOf("define('M', 08);", 'M')?.kind).toBe('runtime');
+	});
+
+	test('a define in a branch without braces is conditional too; what follows is not', () => {
+		const r = parse(`
+			if (DEV) define('BARE', 1);
+			else define('OTHER', 1);
+			defined('GUARD') || define('GUARD', 1);
+			if (DEV):
+				define('COLON', 1);
+				define('COLON2', 1);
+			elseif (X):
+				define('COLON3', 1);
+			endif;
+			foreach ($list as $one) define('LOOP', 1);
+			$semicolon = ';';
+			define('TOP', 1);
+			if (DEV) { $a = 1; }
+			define('AFTER_BLOCK', 1) ?>
+			<?php define('AFTER_TAG', 1);
+		`);
+		const conditional = (name: string) => r.records.get(name)?.conditional;
+		for (const name of ['BARE', 'OTHER', 'GUARD', 'COLON', 'COLON2', 'COLON3', 'LOOP'])
+			expect(conditional(name), name).toBe(true);
+		for (const name of ['TOP', 'AFTER_BLOCK', 'AFTER_TAG'])
+			expect(conditional(name), name).toBe(false);
+	});
+
+	test('a variable assigned in a branch, or appended to, has no known value (RDA-1721)', () => {
+		const r = parse(`
+			$plain = 'a';
+			define('PLAIN', $plain);
+			$host = 'live';
+			if (DEV) $host = 'dev';
+			define('BARE', $host);
+			$pass = 'live';
+			if (DEV) { $pass = 'dev'; }
+			define('BLOCK', $pass);
+			$dir = '/srv';
+			$dir .= '/media';
+			define('APPENDED', $dir);
+		`);
+		expect(r.records.get('PLAIN')).toMatchObject({ kind: 'literal', value: 'a' });
+		for (const name of ['BARE', 'BLOCK', 'APPENDED'])
+			expect(r.records.get(name), name).toMatchObject({ kind: 'runtime', value: null });
+	});
+
 	test('a define inside a branch is recorded but flagged conditional', () => {
 		const r = parse(`
 			if (!defined('SHOW_DEBUG')) {

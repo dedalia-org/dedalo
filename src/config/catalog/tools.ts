@@ -19,7 +19,7 @@ export const TOOLS_KEYS = {
 
 Tools kept outside the Dédalo directory survive an update of the code and can be versioned on their own, which is what an institution developing its own tools wants. Every entry is an object with a \`path\` (the directory on disk holding the tool packages) and a \`url\` (the address the web server publishes that directory at, because the browser loads the tool's own interface code from there). The url must be an address of THIS site — a full address pointing at another host is rejected — and serving the directory at that address is your job, not Dédalo's.
 
-The list is empty by default. The installation's own \`tools/\` directory is always searched first and always wins a name collision, so an additional root can never quietly replace a tool that ships with Dédalo; a root that does not exist, is not a directory, or sits in a system temporary directory is refused and reported at boot.
+The list is empty by default. The installation's own \`tools/\` directory is always searched first and always wins a name collision, so an additional root can never quietly replace a tool that ships with Dédalo; a root that does not exist, is not a directory, or sits in a system temporary directory is refused and reported at boot. A value that is not a JSON list configures no root, and an entry without a \`path\` or with a url of another site is left out: the server log names the key, the entry and the reason.
 
 \`\`\`bash
 DEDALO_ADDITIONAL_TOOLS=[{"path":"/srv/custom_tools","url":"/custom_tools"}]

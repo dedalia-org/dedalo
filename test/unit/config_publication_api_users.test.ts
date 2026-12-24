@@ -8,7 +8,11 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
 import { extractDefines } from '../../src/config/php_defines.ts';
-import { readPublicationApiUsers, readPublicationApiV2Url } from '../../src/config/readers.ts';
+import {
+	readPublicationApiUsers,
+	readPublicationApiV2Url,
+	readToolRoots,
+} from '../../src/config/readers.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 
@@ -87,6 +91,59 @@ describe('readPublicationApiUsers', () => {
 	test('empty = no users', () => {
 		expect(read('').users).toEqual([]);
 		expect(read('  ').users).toEqual([]);
+	});
+});
+
+describe('readToolRoots (RDA-1309): what it drops, it says', () => {
+	const TOOLS_KEY = 'DEDALO_ADDITIONAL_TOOLS';
+	const savedTools = process.env[TOOLS_KEY];
+	afterEach(() => {
+		if (savedTools === undefined) delete process.env[TOOLS_KEY];
+		else process.env[TOOLS_KEY] = savedTools;
+	});
+	const readRoots = (value: string) => {
+		process.env[TOOLS_KEY] = value;
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const roots = readToolRoots(TOOLS_KEY);
+			return { roots, lines: errors.mock.calls.map((call) => String(call[0])) };
+		} finally {
+			errors.mockRestore();
+		}
+	};
+	const GOOD = { path: '/srv/custom_tools', url: '/custom_tools/' };
+	const KEPT = { path: '/srv/custom_tools', url: '/custom_tools' };
+
+	test('a valid list and an empty value are silent', () => {
+		expect(readRoots(JSON.stringify([GOOD]))).toEqual({ roots: [KEPT], lines: [] });
+		expect(readRoots('  ')).toEqual({ roots: [], lines: [] });
+	});
+
+	test('a value that is not JSON, or not an array, names the key', () => {
+		for (const bad of [`${JSON.stringify([GOOD])},{"path":"/x"}`, JSON.stringify(GOOD)]) {
+			const { roots, lines } = readRoots(bad);
+			expect(roots).toHaveLength(0);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain(TOOLS_KEY);
+		}
+	});
+
+	test('each dropped entry has its line; the good ones stay', () => {
+		const { roots, lines } = readRoots(
+			JSON.stringify([
+				{ path: '/srv/a', url: 'https://museum.example/a' },
+				GOOD,
+				{ path: '/srv/b' },
+				null,
+				{ path: '/srv/c', url: '//museum.example/c' },
+			]),
+		);
+		expect(roots).toEqual([KEPT]);
+		expect(lines).toHaveLength(4);
+		expect(lines.every((line) => line.includes(TOOLS_KEY))).toBe(true);
+		expect(lines[0]).toContain('entry 1');
+		expect(lines[0]).toContain('https://museum.example/a');
+		expect(lines[1]).toContain('entry 3');
 	});
 });
 

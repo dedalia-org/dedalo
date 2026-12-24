@@ -442,6 +442,29 @@ export function readMediaAccessMode(
 }
 
 /**
+ * THE parse of every key that holds a JSON array of OBJECTS: null when it is unset or
+ * empty, and null — loudly, naming the key, the consequence and the shape — when it is not
+ * JSON or not an array. The entries are the caller's to judge, and every dropped one owes a
+ * line (RDA-1309: a list that parsed on its own was silent).
+ */
+function objectListOf(key: string, consequence: string, shape: string): unknown[] | null {
+	const configured = raw(key);
+	if (configured === undefined || configured.trim() === '') return null;
+	let problem = 'is valid JSON but not an ARRAY';
+	try {
+		const parsed: unknown = JSON.parse(configured);
+		if (Array.isArray(parsed)) return parsed;
+	} catch (error) {
+		// swallow:probe the refusal below says it, with the parser's own reason
+		problem = `is not valid JSON (${error instanceof Error ? error.message : 'parse error'})`;
+	}
+	console.error(
+		`[config] ${key} ${problem} — ${consequence}. It must be a JSON array of ${shape}.`,
+	);
+	return null;
+}
+
+/**
  * A JSON array of {name,url,code} server descriptors; invalid entries are dropped.
  *
  * A MALFORMED value used to degrade to `[]` in total silence, and the two keys
@@ -456,23 +479,8 @@ export function readMediaAccessMode(
 export function readServerList(
 	key: string,
 ): readonly { name: string; url: string; code: string }[] {
-	const configured = raw(key);
-	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(configured);
-	} catch (error) {
-		console.error(
-			`[config] ${key} is not valid JSON (${error instanceof Error ? error.message : 'parse error'}) — NO servers are configured from it. Fix the value; it must be a JSON array of {name,url,code}.`,
-		);
-		return Object.freeze([]);
-	}
-	if (!Array.isArray(parsed)) {
-		console.error(
-			`[config] ${key} is valid JSON but not an ARRAY — NO servers are configured from it. It must be a JSON array of {name,url,code}.`,
-		);
-		return Object.freeze([]);
-	}
+	const parsed = objectListOf(key, 'NO servers are configured from it', '{name,url,code}');
+	if (parsed === null) return Object.freeze([]);
 	const kept = parsed.filter(
 		(entry): entry is { name: string; url: string; code: string } =>
 			entry !== null &&
@@ -640,26 +648,27 @@ export function readOntologyServerList(
 /**
  * Additional tool roots (JSON `[{"path":...,"url":...}]`). Entries missing a path/url, or
  * with a non-root-relative (cross-origin) url, are DROPPED — the browser import()s tool JS
- * from these urls, so they MUST be same-origin.
+ * from these urls, so they MUST be same-origin — each with a line saying which and why.
  */
 export function readToolRoots(key: string): readonly { path: string; url: string }[] {
-	const configured = raw(key);
-	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
-	try {
-		const parsed: unknown = JSON.parse(configured);
-		if (!Array.isArray(parsed)) return Object.freeze([]);
-		const roots: { path: string; url: string }[] = [];
-		for (const entry of parsed) {
-			const path = (entry as { path?: unknown })?.path;
-			const url = (entry as { url?: unknown })?.url;
-			if (typeof path !== 'string' || typeof url !== 'string') continue;
-			if (!url.startsWith('/') || url.startsWith('//')) continue; // same-origin only
-			roots.push({ path, url: url.replace(/\/$/, '') });
-		}
-		return Object.freeze(roots);
-	} catch {
-		return Object.freeze([]);
+	const parsed = objectListOf(key, 'NO additional tool root is configured from it', '{path,url}');
+	const roots: { path: string; url: string }[] = [];
+	for (const [index, entry] of (parsed ?? []).entries()) {
+		const root = toolRootOf(entry);
+		if (typeof root !== 'string') roots.push(root);
+		else console.error(`[config] ${key}: entry ${index + 1} was DROPPED (${root}).`);
 	}
+	return Object.freeze(roots);
+}
+
+/** One tool root, or why the entry is none. */
+function toolRootOf(entry: unknown): { path: string; url: string } | string {
+	const { path, url } = (entry ?? {}) as { path?: unknown; url?: unknown };
+	if (typeof path !== 'string' || typeof url !== 'string') return 'it needs string path and url';
+	if (!url.startsWith('/') || url.startsWith('//')) {
+		return `its url '${url}' is not an address of this site: it must start with one /`;
+	}
+	return { path, url: url.replace(/\/$/, '') };
 }
 
 /** An address the browser may open: http(s) or root-relative — never `//host`, `javascript:`, `data:`. */
@@ -702,23 +711,8 @@ export function readPublicationApiV2Url(key: string): string | null {
 export function readPublicationApiUsers(
 	key: string,
 ): readonly { db_name: string; code: string; api_ui: string | null }[] {
-	const configured = raw(key);
-	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(configured);
-	} catch (error) {
-		console.error(
-			`[config] ${key} is not valid JSON (${error instanceof Error ? error.message : 'parse error'}) — ignoring the value. It must be a JSON array of {db_name,code,api_ui?}.`,
-		);
-		return Object.freeze([]);
-	}
-	if (!Array.isArray(parsed)) {
-		console.error(
-			`[config] ${key} is valid JSON but not an ARRAY — ignoring the value. It must be a JSON array of {db_name,code,api_ui?}.`,
-		);
-		return Object.freeze([]);
-	}
+	const parsed = objectListOf(key, 'ignoring the value', '{db_name,code,api_ui?}');
+	if (parsed === null) return Object.freeze([]);
 	const users: { db_name: string; code: string; api_ui: string | null }[] = [];
 	for (const entry of parsed) {
 		const dbName = (entry as { db_name?: unknown })?.db_name;
