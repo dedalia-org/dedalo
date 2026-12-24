@@ -14,7 +14,9 @@
  *      call-number address): an id more than {@link EXPLICIT_ID_MAX_GAP} above
  *      the section's current counter (or its history floor) is refused unless
  *      the caller states a confirmed large raise — a person deciding it, with
- *      the number in front of them, never a typo in one cell.
+ *      the number in front of them, never a typo in one cell. A door that
+ *      creates many records in one run hands its {@link ExplicitIdRun}: the gap
+ *      then bounds what the whole run skips, not what each row does (RDA-1727).
  *
  * Engine doors that materialize KNOWN ids (provisioning, an undelete, an
  * archive restore, the save path's lost-create race) do not ask the gap: their
@@ -55,23 +57,63 @@ declare const LARGE_RAISE_CONFIRMATION: unique symbol;
 export type LargeRaiseConfirmation = boolean & { readonly [LARGE_RAISE_CONFIRMATION]: true };
 
 /**
+ * The ids one import RUN has skipped, per section (RDA-1727). Judged one row at a time
+ * against the counter the row before had just raised, a file whose keys step by the gap
+ * walked a counter to the ceiling with no confirmation. A skipped id is one the counter
+ * passes with no record at it, so a dense file of any length spends nothing, a record
+ * created below the counter gives its id back, and a raise that did not land (its row
+ * rolled back) is not counted.
+ */
+export class ExplicitIdRun {
+	readonly #sections = new Map<string, { skipped: number; raisedTo: number; jump: number }>();
+
+	/** The ids this run skipped in the section so far, given the live counter. */
+	skipped(sectionTipo: string, current: number): number {
+		const state = this.#sections.get(sectionTipo);
+		if (state === undefined) return 0;
+		return state.raisedTo > current ? state.skipped - state.jump : state.skipped;
+	}
+
+	/** An id the gap admitted, about to be created. */
+	admit(sectionTipo: string, current: number, sectionId: number): void {
+		const before = this.skipped(sectionTipo, current);
+		const jump = Math.max(sectionId - current - 1, 0);
+		const filled = sectionId <= current ? 1 : 0;
+		this.#sections.set(sectionTipo, {
+			skipped: Math.max(before + jump - filled, 0),
+			raisedTo: Math.max(sectionId, current),
+			jump,
+		});
+	}
+}
+
+/**
  * Refuse a USER-SUPPLIED explicit id that would raise the section's counter by
  * more than {@link EXPLICIT_ID_MAX_GAP} (`request.invalid`, public — the operator's
  * repair sentence reaches the import report, WC-2026-12-20-import-refusals-public; the
  * current counter and the gap are the LOG's: engine state, not the caller's input), unless `confirmedLargeRaise` — the caller's
  * statement that a person confirmed this raise. An id at or below the current
- * counter raises nothing and always passes.
+ * counter raises nothing and always passes. With a `run`, the ids it already skipped in
+ * the section count against the same gap.
  */
 export async function assertExplicitIdHeadroom(
 	tableName: string,
 	sectionTipo: string,
 	sectionId: number,
-	options: { door: string; confirmedLargeRaise?: LargeRaiseConfirmation | undefined },
+	options: {
+		door: string;
+		confirmedLargeRaise?: LargeRaiseConfirmation | undefined;
+		run?: ExplicitIdRun;
+	},
 ): Promise<void> {
 	if (options.confirmedLargeRaise === true) return;
 	const current = await currentCounterFloor(tableName, sectionTipo);
-	if (sectionId - current <= EXPLICIT_ID_MAX_GAP) return;
-	const sentence = `section_id ${sectionId} would raise the record counter of '${sectionTipo}' from ${current} by ${sectionId - current} (more than ${EXPLICIT_ID_MAX_GAP}); a counter can never be lowered again — confirm the raise to proceed`;
+	const skipped = options.run?.skipped(sectionTipo, current) ?? 0;
+	if (sectionId <= current || sectionId - current + skipped <= EXPLICIT_ID_MAX_GAP) {
+		options.run?.admit(sectionTipo, current, sectionId);
+		return;
+	}
+	const sentence = `section_id ${sectionId} would raise the record counter of '${sectionTipo}' from ${current} by ${sectionId - current}, after ${skipped} id(s) this run already skipped (more than ${EXPLICIT_ID_MAX_GAP}); a counter can never be lowered again — confirm the raise to proceed`;
 	throw new DedaloError('request.invalid', {
 		message: `${options.door}: ${sentence}`,
 		// the operator's own sentence for an import report: the caller's id and the
