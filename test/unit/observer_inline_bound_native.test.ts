@@ -515,6 +515,40 @@ process.exit(0);`,
 		}
 	}, 120_000);
 
+	test('B6c a swept group whose row CLAIM fails stays listed: the next sweep converges it (RDA-1633)', async () => {
+		let left: (() => void) | undefined;
+		const submit = spyOn(mediaJobs, 'submit').mockImplementation(((
+			kind: string,
+			_worker: unknown,
+			meta: { onTerminal?: (record: unknown) => void },
+		) => {
+			left = () => meta.onTerminal?.({ status: 'stopped' });
+			return { id: 'queued', kind, status: 'queued' };
+		}) as never);
+		try {
+			await settleDeferredSteps(guardOwing([1, 2, 3]), USER_ID, new Date());
+			left?.();
+			const claim = spyOn(store, 'claimPendingTask').mockImplementationOnce(async () => {
+				throw new Error('observer_inline_bound_native: injected claim failure');
+			});
+			let first: Awaited<ReturnType<typeof adoptOrphanedObligations>>;
+			try {
+				first = await adoptOrphanedObligations();
+			} finally {
+				claim.mockRestore();
+			}
+			expect([first.unsettled, first.replayed], 'FLOOR: one claim failed').toEqual([1, 2]);
+			expect(await termTasks()).toHaveLength(1);
+			expect((await adoptOrphanedObligations()).replayed).toBe(1);
+			expect(await termTasks(), 'the row waits for a restart').toEqual([]);
+			// settled whole: the group is no longer listed, nothing is swept again
+			expect((await adoptOrphanedObligations()).replayed).toBe(0);
+		} finally {
+			submit.mockRestore();
+			for (const row of await termTasks()) await store.deletePendingTask(row.id);
+		}
+	}, 120_000);
+
 	/** The deferred rows' payload fields, and the rows removed. */
 	async function takeDeferredPayloads(): Promise<Record<string, unknown>[]> {
 		const ids = (await termTasks()).map((task) => task.id);

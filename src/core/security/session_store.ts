@@ -165,8 +165,9 @@ export interface Session {
 	/**
 	 * Seconds this session has left, as of the request that resolved it: the LOWER
 	 * of the idle window (which this very request just refreshed) and what remains
-	 * of the absolute cap. Dispatch ships it to the client as `session_expires_in`
-	 * so the UI can warn BEFORE the next click fails — see SESSION_WARNING_SECONDS.
+	 * of the absolute cap. A server-side fact: no response carries it (WC-051). The client
+	 * gets the limits and `absoluteExpiresIn` with the page (resolve/environment.ts) and
+	 * keeps its own timer, so it can warn BEFORE the next click fails.
 	 *
 	 * Undefined for synthetic harness sessions, which have no row to age.
 	 */

@@ -224,6 +224,7 @@ describe('media_copy run', () => {
 		expect(await runMediaCopyReconcile({ apply: false })).toEqual({
 			drift: 0,
 			applied: 0,
+			unjudged: {},
 			detail: { hosts: {} },
 		});
 	});

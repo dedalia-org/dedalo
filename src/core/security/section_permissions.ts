@@ -35,7 +35,8 @@
  * security::reset_permissions_table.
  */
 
-import { readMatrixRecord } from '../db/matrix.ts';
+import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
+import { withTransaction } from '../db/postgres.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getGrantChildrenTipos, getSectionRealTipo } from '../resolve/security_access_datalist.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -103,27 +104,64 @@ export async function setSectionPermissions(
 		};
 	}
 
-	const profileTable = (await getMatrixTableFromTipo(PROFILES_SECTION)) ?? 'matrix_profiles';
-	const profileRecord = await readMatrixRecord(profileTable, PROFILES_SECTION, profileId);
-	if (profileRecord === null) {
-		return {
-			ok: false,
-			error: `Security profile record not found: ${PROFILES_SECTION}/${profileId}`,
-		};
-	}
-	const misc = (profileRecord.columns.misc as Record<string, unknown[]> | null) ?? {};
-	// The CURRENT grants — copied entry by entry, because we mutate levels in
-	// place below and the record object must not be aliased into the write.
-	const currentEntries: SecurityAccessEntry[] = (
-		(misc[SECURITY_ACCESS_COMPONENT] as SecurityAccessEntry[] | undefined) ?? []
-	).map((entry) => ({ ...entry }));
+	// Resolved BEFORE the lock: the ontology walk needs none of the profile's row.
+	return mergeIntoProfile(profileId, await grantPairs(sectionTipos, permissions), userId);
+}
 
-	// Build the (tipo, section_tipo) pairs this grant covers: the section
-	// itself, then every element inside it (PHP's values_list generator :845).
+/** The locked read-merge-save of one profile's grant list. */
+async function mergeIntoProfile(
+	profileId: number,
+	wanted: readonly SecurityAccessEntry[],
+	userId: number,
+): Promise<SetSectionPermissionsResult> {
+	const profileTable = (await getMatrixTableFromTipo(PROFILES_SECTION)) ?? 'matrix_profiles';
+
+	// The save writes the WHOLE grant list, so the list it is built from is read under the
+	// row lock and held to COMMIT (RDA-1648): an unlocked read put back a permission an
+	// administrator had revoked meanwhile. The save's own lock joins this one.
+	return withTransaction(async () => {
+		const stored = await readMatrixKeyForUpdate(
+			profileTable,
+			PROFILES_SECTION,
+			profileId,
+			'misc',
+			SECURITY_ACCESS_COMPONENT,
+		);
+		if (stored === null) {
+			return {
+				ok: false,
+				error: `Security profile record not found: ${PROFILES_SECTION}/${profileId}`,
+			};
+		}
+		const { entries, updated, added } = mergeGrants(stored as SecurityAccessEntry[], wanted);
+		// Persist through the save chokepoint (TM audit + modified stamps + the
+		// permissions-cache invalidation that is PHP's reset_permissions_table).
+		const saved = await saveComponentData({
+			componentTipo: SECURITY_ACCESS_COMPONENT,
+			sectionTipo: PROFILES_SECTION,
+			sectionId: profileId,
+			lang: DATA_NOLAN,
+			changedData: [{ action: 'set_data', value: entries }],
+			userId,
+		});
+		if (saved.ok !== true) {
+			return { ok: false, error: `Saving the security grants failed: ${saved.message}`, profileId };
+		}
+		return { ok: true, profileId, updated, added };
+	});
+}
+
+/**
+ * The (tipo, section_tipo) pairs a grant covers: each section itself, then every
+ * element inside it (PHP's values_list generator :845).
+ */
+async function grantPairs(
+	sectionTipos: readonly string[],
+	permissions: number,
+): Promise<SecurityAccessEntry[]> {
 	const wanted: SecurityAccessEntry[] = [];
 	for (const sectionTipo of sectionTipos) {
 		wanted.push({ tipo: sectionTipo, section_tipo: sectionTipo, value: permissions });
-
 		// Elements are read from the REAL section (a virtual alias would
 		// otherwise duplicate the child list), but each grant is KEYED BY THE
 		// SECTION AS ADDRESSED — es1/es2, not the real source section (PHP :864).
@@ -132,42 +170,27 @@ export async function setSectionPermissions(
 			wanted.push({ tipo: childTipo, section_tipo: sectionTipo, value: permissions });
 		}
 	}
+	return wanted;
+}
 
-	// Merge: update an existing (tipo, section_tipo) in place, else append.
-	const index = new Map<string, SecurityAccessEntry>();
-	for (const entry of currentEntries) {
-		index.set(`${entry.section_tipo}_${entry.tipo}`, entry);
-	}
+/** Merge `wanted` onto the stored grants: an existing pair takes the level in place, a new one is appended once. */
+function mergeGrants(
+	stored: readonly SecurityAccessEntry[],
+	wanted: readonly SecurityAccessEntry[],
+): { entries: SecurityAccessEntry[]; updated: number; added: number } {
+	const entries = stored.map((entry) => ({ ...entry }));
+	const index = new Map(entries.map((entry) => [`${entry.section_tipo}_${entry.tipo}`, entry]));
 	let updated = 0;
-	const appended: SecurityAccessEntry[] = [];
-	const seen = new Set<string>(); // a pair yielded twice must not be appended twice
 	for (const entry of wanted) {
 		const key = `${entry.section_tipo}_${entry.tipo}`;
 		const existing = index.get(key);
-		if (existing !== undefined) {
-			if (existing.value !== permissions) updated++;
-			existing.value = permissions;
+		if (existing === undefined) {
+			entries.push(entry);
+			index.set(key, entry);
 			continue;
 		}
-		if (seen.has(key)) continue;
-		seen.add(key);
-		appended.push(entry);
+		if (existing.value !== entry.value) updated++;
+		existing.value = entry.value;
 	}
-	const newData = [...currentEntries, ...appended];
-
-	// Persist through the save chokepoint (TM audit + modified stamps + the
-	// permissions-cache invalidation that is PHP's reset_permissions_table).
-	const saved = await saveComponentData({
-		componentTipo: SECURITY_ACCESS_COMPONENT,
-		sectionTipo: PROFILES_SECTION,
-		sectionId: profileId,
-		lang: DATA_NOLAN,
-		changedData: [{ action: 'set_data', value: newData }],
-		userId,
-	});
-	if (saved.ok !== true) {
-		return { ok: false, error: `Saving the security grants failed: ${saved.message}`, profileId };
-	}
-
-	return { ok: true, profileId, updated, added: appended.length };
+	return { entries, updated, added: entries.length - stored.length };
 }

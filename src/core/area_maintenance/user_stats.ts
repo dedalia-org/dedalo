@@ -13,6 +13,7 @@
  */
 
 import { USER_ACTIVITY_SECTION_TIPO } from '../concepts/section.ts';
+import { sessionWallClockCutoff } from '../db/db_timestamp.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import { acquireNodeLock, sql, withTransaction } from '../db/postgres.ts';
 import { SUPERUSER_ID } from '../security/permissions.ts';
@@ -568,6 +569,48 @@ function catchUpWindow(
 	return { from: lastDay === null ? null : addDays(lastDay, 1), until: today };
 }
 
+/** Every user record's id, in id order. */
+async function allUserIds(): Promise<number[]> {
+	const users = (await sql.unsafe(
+		'SELECT section_id FROM matrix_users WHERE section_tipo = $1 ORDER BY section_id',
+		[USERS_SECTION],
+	)) as { section_id: number }[];
+	return users.map((user) => user.section_id);
+}
+
+/** One user's oldest activity day before the instant `beforeIso` that no saved day covers, or null. */
+async function unsavedDayOf(userId: number, beforeIso: string): Promise<string | null> {
+	const last = await lastSavedStatsDay(userId);
+	const params: unknown[] = [];
+	const scope = [whoScope(userId, params)];
+	params.push(beforeIso);
+	scope.push(`a."timestamp" < ${sessionWallClockCutoff(`$${params.length}`)}`);
+	if (last !== null) {
+		params.push(addDays(last, 1));
+		scope.push(`a."timestamp" >= date($${params.length})`);
+	}
+	const rows = (await sql.unsafe(
+		`SELECT to_char(min(a."timestamp"), 'YYYY-MM-DD') AS day FROM matrix_activity a WHERE ${scope.join(' AND ')}`,
+		params,
+	)) as { day: string | null }[];
+	return rows[0]?.day ?? null;
+}
+
+/**
+ * The oldest day (`YYYY-MM-DD`, the stamping clock's) older than the instant `beforeIso`
+ * whose activity is not in the saved statistics of a user that still exists, or null.
+ * THE ACTIVITY PRUNE'S HOLD (RDA-1259, core/retention/prune.ts): a saved day can only be
+ * computed from its log rows, so a row pruned before its day is saved is history lost.
+ */
+export async function oldestUnsavedActivityDay(beforeIso: string): Promise<string | null> {
+	let oldest: string | null = null;
+	for (const userId of await allUserIds()) {
+		const day = await unsavedDayOf(userId, beforeIso);
+		if (day !== null && (oldest === null || day < oldest)) oldest = day;
+	}
+	return oldest;
+}
+
 /** Whether one user has at least one activity row in `[from, until)` — an index probe (whoScope), never a scan. */
 async function hasActivityIn(userId: number, from: string | null, until: string): Promise<boolean> {
 	const params: unknown[] = [];
@@ -597,12 +640,8 @@ export async function usersWithActivityToAggregate(
 	timeZone: string | null = null,
 ): Promise<number[]> {
 	const today = await activityToday(now, timeZone);
-	const users = (await sql.unsafe(
-		'SELECT section_id FROM matrix_users WHERE section_tipo = $1 ORDER BY section_id',
-		[USERS_SECTION],
-	)) as { section_id: number }[];
 	const pending: number[] = [];
-	for (const { section_id: userId } of users) {
+	for (const userId of await allUserIds()) {
 		const window = catchUpWindow(await lastSavedStatsDay(userId), today);
 		if (window !== null && (await hasActivityIn(userId, window.from, window.until))) {
 			pending.push(userId);

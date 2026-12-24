@@ -78,13 +78,21 @@ const SIGN_WORD = /^(?:[!=]=|!!|!\*|=|-+$)/;
  * contain", blanks allowed after it), and `-word` excludes anywhere. Any other sign after
  * the first word is the text the title holds (`Museo Nacional - Sala 3`, `Lote = 5`): it
  * goes out behind `+`, the sign that says "this text" (builders/types.ts containsTerm).
+ * So does a quoted word, wherever it stands: a literal is compared with the whole value,
+ * and here the value holds other words too (`Moneda 'Roma' plata`, RDA-1589). A star
+ * between blanks (`Tesoro Dinar * RIC 25`) is a word of its own, that any text answers;
+ * glued to `Dinar` it asked that the whole value begin with it.
  */
 function splitFreeWords(q: string): string[] {
-	const words = splitSearchWords(q.replace(/^\s*-\s+/, '-'));
-	// (a star that ends such a sign would anchor it: `!*` goes out as the text `!`)
-	return words.map((word, index) =>
-		index > 0 && SIGN_WORD.test(word) ? `+${word.replace('*', '')}` : word,
-	);
+	const words = q
+		.replace(/^\s*-\s+/, '-')
+		.split(/\s/)
+		.filter((word) => word !== '');
+	return words.map((word, index) => {
+		if (isLiteralQ(word)) return `+${word}`;
+		// (a star that ends such a sign would anchor it: `!*` goes out as the text `!`)
+		return index > 0 && SIGN_WORD.test(word) ? `+${word.replace('*', '')}` : word;
+	});
 }
 
 /**

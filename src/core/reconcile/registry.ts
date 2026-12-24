@@ -74,11 +74,21 @@ export interface ReconcileRunOptions {
 	actorUserId?: number;
 }
 
+/** What a run met and did not judge or repair, counted under the owner's own word for it. */
+export type UnjudgedUnits = Readonly<Record<string, number>>;
+
 export interface ReconcileReport {
-	/** Units of disagreement found between the two stores (0 = in sync). */
+	/** Units of disagreement found between the two stores (0 = in sync when `unjudged` is empty). */
 	drift: number;
 	/** Units repaired by THIS run (always 0 on a dry run). */
 	applied: number;
+	/**
+	 * What the run met and could not judge, or will not repair: a store it could not read, a
+	 * record held or skipped, a write that failed (build it with {@link unjudgedUnits}). REQUIRED:
+	 * drift 0 beside one of these is not "in sync", and only the definition knows it. Read by
+	 * every door that says how a run ended (run_message.ts, post_restore.ts, the CLI).
+	 */
+	unjudged: UnjudgedUnits;
 	/** The owner's own report — whatever its consumers already read. */
 	detail: Record<string, unknown>;
 	/**
@@ -129,9 +139,41 @@ export interface ReconcileDefinition {
 	 * Exclusive with `applyRootOnly` and `autoApply` (both are about an apply that runs).
 	 */
 	applyRefused?: { reason: string };
+	/**
+	 * An APPLY rewrites what the serving process holds in its in-process caches
+	 * (dd_ontology, record data) — say what. The CLI is another process, so it refuses
+	 * the apply while any other client holds the database (`recovery.writers_active`):
+	 * the running server would go on answering from the old rows (RDA-1403). The
+	 * widget and the scheduler run inside the server and are unaffected.
+	 */
+	applyInServer?: { reason: string };
 	/** The repo-relative modules this definition wraps (owner + shells) — the census maps hits through it. */
 	sources: readonly string[];
 	run(options: ReconcileRunOptions): Promise<ReconcileReport>;
+}
+
+/** How many units one value names: a count, a list's length, a record's size, or one reason. */
+function unitsOf(value: unknown): number {
+	if (typeof value === 'number') return value;
+	if (typeof value === 'string') return value === '' ? 0 : 1;
+	if (value === null || typeof value !== 'object') return 0;
+	return Object.keys(value).length;
+}
+
+/** A report's `unjudged`, from the owner's counts, lists or reason sentences; the empty ones left out. */
+export function unjudgedUnits(named: Readonly<Record<string, unknown>>): UnjudgedUnits {
+	return Object.fromEntries(
+		Object.entries(named)
+			.map(([word, value]) => [word, unitsOf(value)] as const)
+			.filter(([, units]) => units > 0),
+	);
+}
+
+/** `failed 2, unreadable 1`; empty when the run judged and repaired everything it met. */
+export function unjudgedNote({ unjudged }: Pick<ReconcileReport, 'unjudged'>): string {
+	return Object.entries(unjudged)
+		.map(([word, units]) => `${word} ${units}`)
+		.join(', ');
 }
 
 /** The last outcome the registry saw for one definition. */
@@ -213,6 +255,7 @@ function facetProblems(definition: ReconcileDefinition): string[] {
 		autoApply: definition.autoApply,
 		applyRootOnly: definition.applyRootOnly,
 		applyRefused: definition.applyRefused,
+		applyInServer: definition.applyInServer,
 	};
 	const problems = Object.entries(facets).flatMap(([facet, value]) =>
 		value !== undefined && value.reason.trim() === '' ? [`${facet} needs a reason`] : [],
@@ -302,11 +345,30 @@ export function lastReconcileRun(name: string): ReconcileRunRecord | null {
 }
 
 /**
- * The registered definition `name` names, when this request may run it: unknown
- * names are `resource.not_found`; an APPLY of an `applyRefused` definition is
- * `request.invalid`. Neither is a run, so the caller records nothing.
+ * A scope the definition cannot honour is refused: `[]` reads as EVERYTHING in several
+ * owners, and an unscopable one would run whole while the record says it was narrowed
+ * (RDA-1001).
  */
-function runnableDefinition(name: string, apply: boolean): ReconcileDefinition {
+function scopeProblem(
+	definition: ReconcileDefinition,
+	scope: ReconcileScope | undefined,
+): string | null {
+	if (scope === undefined) return null;
+	if (definition.scopeLabel === null) return 'it cannot be narrowed to a scope';
+	if (scope.length === 0 || scope.some((entry) => entry.trim() === ''))
+		return `an empty scope is not a scope (expected: ${definition.scopeLabel})`;
+	return null;
+}
+
+/**
+ * The registered definition `name` names, when this request may run it: unknown
+ * names are `resource.not_found`; an APPLY of an `applyRefused` definition, and a
+ * scope it cannot honour, are `request.invalid`. None is a run, so the caller records nothing.
+ */
+function runnableDefinition(
+	name: string,
+	{ apply, scope }: Pick<ReconcileRunOptions, 'apply' | 'scope'>,
+): ReconcileDefinition {
 	const definition = definitions.get(name);
 	if (definition === undefined) {
 		throw new DedaloError('resource.not_found', {
@@ -322,6 +384,14 @@ function runnableDefinition(name: string, apply: boolean): ReconcileDefinition {
 			coordinates: { reconcile: name },
 		});
 	}
+	const problem = scopeProblem(definition, scope);
+	if (problem !== null) {
+		throw new DedaloError('request.invalid', {
+			message: `reconcile '${name}': ${problem}`,
+			publicMessage: `The '${name}' reconcile was not run: ${problem}`,
+			coordinates: { reconcile: name },
+		});
+	}
 	return definition;
 }
 
@@ -334,7 +404,7 @@ export async function runReconcile(
 	name: string,
 	options: ReconcileRunOptions,
 ): Promise<{ report: ReconcileReport; record: ReconcileRunRecord }> {
-	const definition = runnableDefinition(name, options.apply);
+	const definition = runnableDefinition(name, options);
 	const startedAt = Date.now();
 	const base = {
 		name,

@@ -80,7 +80,9 @@ import {
 	type MediaIdentity,
 	type MediaPathOptions,
 	mediaFileStemRefusal,
+	mediaItemOfLang,
 	stemRecord,
+	withCurrentOriginal,
 } from './path.ts';
 import { acquireStemAddressLocks, findStemAddressHolder } from './stem_address.ts';
 
@@ -444,7 +446,11 @@ async function identifierFiles(
 		additionalPathOverride,
 	};
 	return storedLangs(row, componentTipo).flatMap((lang) =>
-		recordMediaPaths(spec, { componentTipo, sectionTipo, sectionId, lang }, pathOpts)
+		recordMediaPaths(
+			spec,
+			{ componentTipo, sectionTipo, sectionId, lang },
+			withCurrentOriginal(pathOpts, mediaItemOfLang(storedItems(row, componentTipo), lang)),
+		)
 			.filter((path) => existsSync(path))
 			.map((path) => `/${relative(root, path)}`),
 	);
@@ -452,9 +458,14 @@ async function identifierFiles(
 
 /** The languages a media component stores an item in — one null for a component with none. */
 function storedLangs(row: MatrixRecord | null, componentTipo: string): (string | null)[] {
-	const items = (row?.columns.media as Record<string, { lang?: string }[]> | null)?.[componentTipo];
-	const langs = (Array.isArray(items) ? items : []).map((item) => item?.lang ?? null);
+	const langs = storedItems(row, componentTipo).map((item) => item?.lang ?? null);
 	return [...new Set([null, ...langs])];
+}
+
+/** A media component's stored items. */
+function storedItems(row: MatrixRecord | null, componentTipo: string): { lang?: string }[] {
+	const items = (row?.columns.media as Record<string, { lang?: string }[]> | null)?.[componentTipo];
+	return Array.isArray(items) ? items : [];
 }
 
 /**
@@ -574,12 +585,16 @@ async function filesUnderStem(
 	if (config.media.rootPath === null || spec === null) return [];
 	if (stem !== null && !isStoredStemSegment(stem)) return [];
 	const found: string[] = [];
-	for (const [imageTipo, additionalPathOverride] of await heldFolders(owner, sibling.imageTipos)) {
-		const pathOpts = {
+	const row = await readMatrixRecord(owner.table, owner.sectionTipo, owner.sectionId);
+	const folders = await heldFolders(owner, sibling.imageTipos, row);
+	for (const [imageTipo, additionalPathOverride] of folders) {
+		const sectionOpts = {
 			...(await resolveMediaPathOptions(imageTipo, owner.sectionTipo)),
 			additionalPathOverride,
 			fileIdOverride: stem,
 		};
+		const item = mediaItemOfLang(storedItems(row, imageTipo), null);
+		const pathOpts = withCurrentOriginal(sectionOpts, item);
 		// A stem has NO lang suffix (PHP get_id): one identity per image.
 		const identity: MediaIdentity = {
 			componentTipo: imageTipo,
@@ -663,7 +678,7 @@ function existingSlotFiles(
 	stem: string | null,
 ): string[] {
 	const existing: string[] = [];
-	for (const [quality, extension] of managedFileSlots(spec)) {
+	for (const [quality, extension] of managedFileSlots(spec, pathOpts)) {
 		const location =
 			stem === null
 				? buildMediaLocation(spec, identity, quality, extension, pathOpts)

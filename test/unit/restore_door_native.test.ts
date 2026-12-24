@@ -740,11 +740,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 				);
 				expect((record as { apply: boolean }).apply).toBe(step.apply);
 			}
-			expect(reconcile.held).toEqual(
-				reconcile.steps
-					.filter((s) => !s.apply && s.report !== null && s.report.drift > 0)
-					.map((s) => s.name),
-			);
+			expect(reconcile.held).toEqual(reconcile.steps.filter(leftOwed).map((s) => s.name));
 			const journal = JSON.parse(readFileSync(join(JOURNAL_DIR, `${stamp}.json`), 'utf8'));
 			expect(journal.reconcile.steps.map((s: { name: string }) => s.name)).toEqual(
 				POST_RESTORE_PLAN.map((s) => s.name),
@@ -1092,11 +1088,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			for (const step of report.steps.slice(1)) {
 				expect((step.report === null) !== (step.error === null)).toBe(true);
 			}
-			expect(report.held).toEqual(
-				report.steps
-					.filter((s) => !s.apply && s.report !== null && s.report.drift > 0)
-					.map((s) => s.name),
-			);
+			expect(report.held).toEqual(report.steps.filter(leftOwed).map((s) => s.name));
 			expect(report.failed).toEqual(
 				report.steps.filter((s) => s.error !== null).map((s) => s.name),
 			);
@@ -1104,6 +1096,12 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 		RESTORE_TIMEOUT_MS,
 	);
 });
+
+/** What the plan leaves to the operator: drift found by a dry step, or something not judged. */
+function leftOwed({ apply, report }: PostRestoreReport['steps'][number]): boolean {
+	if (report === null) return false;
+	return (!apply && report.drift > 0) || Object.keys(report.unjudged).length > 0;
+}
 
 describe('the post-restore plan is total over the registry', () => {
 	test('9. every REGISTERED_NAMES entry has exactly one plan step with a reason; apply = {counters_media, media_index, media_copy}', () => {

@@ -69,8 +69,8 @@ export function withDedaloTime(date: DdDate): DdDate {
  * absolute-seconds `time` on EVERY dd_date container of ONE stored date item,
  * mutating in place, and always overriding any client-supplied value (the
  * server never trusts the client's `time`): `period`, `start`, `end` and — when
- * the item carries a root `hour` — the item itself, each stamped whenever it is
- * present (RCZ-281). PHP's modes were mutually exclusive (period, else
+ * the item carries a date field at its root — the item itself, each stamped whenever
+ * it is present (RCZ-281); a root `time` beside no root date field is dropped (RDA-1545). PHP's modes were mutually exclusive (period, else
  * start[/end], else root), so a `start.time` / `end.time` beside a `period`, or
  * an `end` without a `start`, was stored as SENT — and the date sort key
  * (`$[*].start.time`) and the range clause read it whatever the item's mode:
@@ -85,7 +85,13 @@ export function addTimeToDateItem(item: unknown): void {
 	for (const date of [container.period, container.start, container.end]) {
 		if (isDate(date) && isObjectLike(date)) stampTime(date);
 	}
-	if ((item as DdDate).hour !== undefined) stampTime(item as DdDate);
+	if (isRootDate(item)) stampTime(item as DdDate);
+	else Reflect.deleteProperty(item, 'time');
+}
+
+/** Does the item itself carry a date (any dd_date field at its root)? */
+function isRootDate(item: object): boolean {
+	return DD_DATE_FIELDS.some((field) => (item as DdDate)[field] !== undefined);
 }
 
 function isDate(value: DdDate | null | undefined): value is DdDate {
@@ -120,8 +126,8 @@ export function ddDateRefusal(date: Readonly<Record<string, unknown>>): string |
 
 /**
  * The storable-date law over ONE stored date item: every dd_date container
- * {@link addTimeToDateItem} stamps (`period`, `start`, `end`, or the bare-`hour`
- * root). Non-object containers are the value-shape law's (value_shape.ts).
+ * {@link addTimeToDateItem} stamps (`period`, `start`, `end`, or a date at the
+ * item's root). Non-object containers are the value-shape law's (value_shape.ts).
  */
 export function ddDateItemRefusal(item: Readonly<Record<string, unknown>>): string | null {
 	for (const key of ['period', 'start', 'end'] as const) {
@@ -130,7 +136,7 @@ export function ddDateItemRefusal(item: Readonly<Record<string, unknown>>): stri
 		const why = ddDateRefusal(container as Record<string, unknown>);
 		if (why !== null) return `'${key}': ${why}`;
 	}
-	return item.hour === undefined ? null : ddDateRefusal(item);
+	return isRootDate(item) ? ddDateRefusal(item) : null;
 }
 
 /**

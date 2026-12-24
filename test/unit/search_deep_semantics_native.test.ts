@@ -758,6 +758,10 @@ describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
 		'zzsign Uno == Dos != Tres',
 		'zzsign !! Ojo !* aqui',
 		'zzsign Museo Local',
+		"zzsign Moneda 'Roma' plata",
+		"'Zzsign' rock 'n' roll",
+		'zzsign Tesoro Dinar * RIC 25',
+		"zzsign ceca 'Ro*ma' bronce",
 	] as const;
 	const FIRST = 932291;
 	/** `offset` 0: the titled records; 10: the records whose related record they are. */
@@ -803,10 +807,17 @@ describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
 		}
 	});
 
+	test('RDA-1589: a term that is all quoted, or ends in a star, is still read whole', async () => {
+		const split = { q_split: true };
+		expect((await ask('test52', "'Roma'", split)).own).toEqual([]);
+		expect((await ask('test52', "'zzsign Museo Local'", split)).own).toEqual([4]);
+		expect((await ask('test52', 'zzsign museo*', split)).own).toEqual([0, 4]);
+	});
+
 	test('RDA-657: a sign glued to a word, or at the start of the text, is still the operator', async () => {
 		const split = { q_split: true }; // the one family that reads a text as words
 		expect(await ask('test52', 'zzsign museo -nacional', split)).toEqual(both(4));
-		expect((await ask('test52', '- museo', split)).own).toEqual([1, 2, 3]);
+		expect((await ask('test52', '- museo', split)).own).toEqual([1, 2, 3, 5, 6, 7, 8]);
 	});
 
 	test('RDA-667: `!=` with stars excludes exactly what the same text with `=` finds', async () => {

@@ -103,7 +103,6 @@ const DATA_CONSUMERS: ReadonlyArray<{
 		module: 'src/core/install/ontology_install.ts',
 		why: 'staged ontology manifests match the data version',
 	},
-	{ module: 'src/core/archive/extract.ts', why: 'archive manifests carry the data version' },
 	{
 		module: 'src/core/install/run_files_core.ts',
 		why: 'the plan file engine_version the resume check compares',
@@ -158,6 +157,10 @@ const DATA_CONSUMERS: ReadonlyArray<{
  */
 const MIXED: ReadonlyMap<string, string> = new Map([
 	[
+		'src/core/archive/extract.ts',
+		'the archive manifest carries both: engine_version = data version, engine_release = identity (display site below)',
+	],
+	[
 		'src/core/api/handlers/login_context.ts',
 		"login About: 'Code version' = identity (display site below), 'Data version' = DEDALO_DATA_VERSION",
 	],
@@ -200,6 +203,7 @@ const DISPLAY_SITES: readonly DisplaySite[] = [
 		within: /"Code version"/,
 	},
 	{ module: 'src/core/update/status.ts', fn: 'consumerStatus', key: 'engine_version' },
+	{ module: 'src/core/archive/extract.ts', fn: 'extractArchive', key: 'engine_release' },
 	{ module: 'src/core/install/probes.ts', fn: 'systemCheck', key: 'version' },
 	{ module: 'src/core/install/installer_identity.ts', fn: 'installerVersionLabel' },
 	{ module: 'src/core/install/host/stack/layout.ts', fn: 'imageVersionOf' },

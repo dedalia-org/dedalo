@@ -1229,8 +1229,8 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 	// it. Same pre-transaction reasoning: a property of the incoming changes alone.
 	assertClientItemIds(effectiveRequest, dataModel);
 
-	// THE NO-FIELD AND THE ALLOW-LIST REFUSALS (item_content_law.ts; B3 review M2,
-	// RDA-1379). Same pre-transaction reasoning, AFTER the shape law (items are
+	// THE COMPUTED-VALUE, NO-FIELD AND ALLOW-LIST REFUSALS (item_content_law.ts;
+	// RDA-1715, B3 review M2, RDA-1379). Same pre-transaction reasoning, AFTER the shape law (items are
 	// objects by then): nothing written, no counter raised, no Time Machine row.
 	const unread = contentRefusal(dataModel, effectiveRequest.changedData);
 	if (unread !== null) {

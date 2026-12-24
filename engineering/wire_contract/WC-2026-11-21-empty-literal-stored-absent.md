@@ -58,3 +58,18 @@ none of its model's value fields (`request.invalid_data`, nothing written) now c
 two models have no emptiness rule, so `[{"number":5}]` or `[{"value":"1990"}]` was stored as an
 item that says nothing. An item with nothing but its identity (the client emptying a slot) is
 served as before. Gate: `test/unit/value_shape_native.test.ts` (B1).
+
+**Addendum 2026-12-24 (RDA-1774, RDA-1715).** Two more refusals of the same door, same answer
+(`request.invalid_data`, nothing written):
+
+- *No value field*, for `component_json` (`value`) and `component_geolocation` (`lat`, `lon`, `zoom`,
+  `alt`, `lib_data`, `sources`, `legend`): both hold ONE item, so a bare document (`{"config": …}`)
+  or `{"latitude": …}` took the place of the stored value and read as empty. A document a record
+  already stores bare (an old search preset) gets its `value` when `tool_update_cache` regenerates it.
+- *Computed models* (`component_info`, `component_inverse`, `component_relation_index`): `insert`,
+  `update`, `add_new_element` and a `set_data` with items. A link stored under an index was read by
+  nothing there and counted as a pointer on the record it named. `remove`, `clear` and an empty
+  `set_data` are taken, so an item an older version left can go. `component_relation_children` writes
+  through to each child as before; `component_external` keeps `record.external_write_refused`.
+
+Gate: `test/unit/value_shape_native.test.ts` (B1, B1b), `descriptor_completeness_tripwire` (regenerate).

@@ -183,7 +183,7 @@ export interface LawComputeContext {
 	 * The dispatch's equivalence-class memo (RCZ-012): law (c) takes a
 	 * remembered dd621 class as the seed's closure half instead of re-walking
 	 * it per target. Only a caller that re-checks the classes after its loop
-	 * (observers.ts reconvergeMovedClasses) may pass one — a memoized class is
+	 * (observers.ts recomputeEdgeTargets) may pass one — a memoized class is
 	 * as old as its walk.
 	 */
 	classes?: RelatedClassMemo;

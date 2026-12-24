@@ -61,7 +61,7 @@ import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
 import { isStoredNameRefusal, resolveMediaPathOptions } from './ontology_path.ts';
 import { type MediaIdentity, requireMediaRoot } from './path.ts';
 import { refreshMediaItems, rescanMediaItems } from './repair.ts';
@@ -641,20 +641,27 @@ export const FILES_INFO_RECONCILE: ReconcileDefinition = {
 			parts.push(await sweepFilesInfo({ apply, section }));
 		}
 		const changes = parts.flatMap((part) => part.changes);
+		const total = (key: 'held' | 'missing' | 'locked' | 'heldOnApply' | 'refused') =>
+			parts.reduce((sum, part) => sum + part[key], 0);
+		// A stale index no apply rewrote: a SHRINK, a record gone or locked, a refused item.
+		const left = {
+			held: total('held'),
+			missing: total('missing'),
+			locked: total('locked'),
+			heldOnApply: total('heldOnApply'),
+			refused: total('refused'),
+		};
 		return {
 			drift: changes.length,
 			applied: parts.reduce((sum, part) => sum + part.repaired, 0),
+			unjudged: unjudgedUnits(left),
 			detail: {
 				root: parts[0]?.root ?? null,
 				scannedRows: parts.reduce((sum, part) => sum + part.scannedRows, 0),
 				scannedItems: parts.reduce((sum, part) => sum + part.scannedItems, 0),
-				held: parts.reduce((sum, part) => sum + part.held, 0),
-				// Applied-but-not-written outcomes (see FilesInfoSweepSummary).
-				missing: parts.reduce((sum, part) => sum + part.missing, 0),
-				locked: parts.reduce((sum, part) => sum + part.locked, 0),
-				heldOnApply: parts.reduce((sum, part) => sum + part.heldOnApply, 0),
+				// `held`, and the applied-but-not-written outcomes (see FilesInfoSweepSummary).
+				...left,
 				unchangedOnApply: parts.reduce((sum, part) => sum + part.unchangedOnApply, 0),
-				refused: parts.reduce((sum, part) => sum + part.refused, 0),
 				skippedModels: [...new Set(parts.flatMap((part) => part.skippedModels))],
 				// newItems are whole media arrays — too big for a gauge/widget report.
 				changes: changes.map(({ newItems: _omitted, ...change }) => change),

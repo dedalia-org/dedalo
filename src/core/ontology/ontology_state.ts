@@ -178,7 +178,7 @@ import {
 } from '../db/dd_ontology.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
 import { changedDeclaredOrderTipos, declaredOrderSignature } from '../relations/order_locators.ts';
 import {
 	defectKindList,
@@ -2087,6 +2087,7 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 		"Compare each TLD's dd_ontology projection with the records it is parsed from (missing / stale / orphaned / misfiled nodes); apply re-derives every drifted TLD from its source. A TLD with nodes and no source record is reported and never touched.",
 	scopeLabel: 'tld',
 	schedule: 'operator',
+	applyInServer: { reason: 'it rewrites dd_ontology, which every ontology cache holds' },
 	sources: ['src/core/ontology/ontology_state.ts'],
 	async run({ apply, scope, actorUserId }) {
 		// An operator-only apply (schedule 'operator'): its main-node writes are the
@@ -2114,6 +2115,13 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 				if (outcome.ok) applied += units;
 			}
 		}
-		return { drift, applied, detail: { tlds, states, rebuilt, held, sourceless } };
+		const nodesOf = (tally: Record<string, number>) =>
+			Object.values(tally).reduce((sum, count) => sum + count, 0);
+		return {
+			drift,
+			applied,
+			unjudged: unjudgedUnits({ held: nodesOf(held), sourceless: nodesOf(sourceless) }),
+			detail: { tlds, states, rebuilt, held, sourceless },
+		};
 	},
 };

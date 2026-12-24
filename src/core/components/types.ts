@@ -330,7 +330,8 @@ export type ItemGateId = 'geo_entry';
  *   class.component_text_area.php regenerate_component, same regex).
  * - 'json_string_decode': an item whose `value` is a JSON STRING (PHP-era
  *   double encoding) is decoded; a string that is not JSON refuses the record
- *   (v6 class.component_json.php regenerate_component).
+ *   (v6 class.component_json.php regenerate_component). An item stored as the bare
+ *   document, with no `value`, gets it under `value` (RDA-1774).
  */
 export type RegenerateId = 'text_area_legacy_tc' | 'json_string_decode';
 
@@ -588,7 +589,9 @@ export interface ComponentModel {
 	 *     THROUGH to the children, that would re-parent a thesaurus from stale
 	 *     leftovers);
 	 *   - the CSV import REFUSES a column mapped to it in any mode (its
-	 *     `importAppend` refusal names what to import instead).
+	 *     `importAppend` refusal names what to import instead);
+	 *   - the save door REFUSES any item sent to it (section/record/
+	 *     item_content_law.ts), component_relation_children apart.
 	 * A derived model must refuse append. Declared `true` only; omitted = the
 	 * component stores what it serves. component_info IS derived (owner C10
 	 * 2026-11-13, WC-2026-11-13-info-derived-async-published): its `misc` slot

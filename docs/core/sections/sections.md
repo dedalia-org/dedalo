@@ -108,7 +108,10 @@ Its guarantees, in the order they are enforced:
 - **`delete_mode`** chooses the per-record operation: `delete_record` calls
   `deleteSectionRecord()` (full removal, Time-Machine-backed — see
   [`section_record`](section_record.md)); `delete_data` (the default) calls
-  `deleteSectionData()` (clears the data, keeps the row).
+  `deleteSectionData()` (clears the data, keeps the row). A
+  `hierarchy1`/`ontology35` registry record refuses `delete_data`: emptying it
+  would leave a TLD installed with no record of it
+  (`request.invalid_options`; `perm.denied` for a non-administrator).
 
 !!! warning "A parent with children is skipped, not orphaned"
     A `delete_record` on a tree/thesaurus record that still has

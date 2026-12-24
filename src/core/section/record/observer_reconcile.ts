@@ -26,10 +26,11 @@ import { sql, withUnboundedStatements } from '../../db/postgres.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import { applyActorOrSystem, requireReconcileActor } from '../../ontology/apply_actor.ts';
 import { findRecordTable, getNode, listSectionNodes } from '../../ontology/resolver.ts';
-import type {
-	ReconcileDefinition,
-	ReconcileReport,
-	ReconcileRunOptions,
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	type ReconcileRunOptions,
+	unjudgedUnits,
 } from '../../reconcile/registry.ts';
 import { isStoredExternalLaw, resolveExternalLaw } from './external_laws/classify.ts';
 import {
@@ -104,8 +105,8 @@ export interface ReconcileOptions {
 	/** Per-record / per-tuple report lines (CLI prints, the updater logs). */
 	log?: (line: string) => void;
 	/** Structured per-drifted-record callback — the CENSUS channel (`--json`).
-	 * Fires for every drifted record, refusals included, so a drop budget can
-	 * be adjudicated by cause instead of by a single total. */
+	 * Fires for every drifted record, refusals and index-only drifts (`reindexed`)
+	 * included, so a drop budget can be adjudicated by cause instead of by a single total. */
 	onRecord?: (record: ReconcileRecord) => void;
 	/** Every declared mirror the sweep could NOT judge: its records were not looked at. */
 	onUnswept?: (unswept: UnsweptMirror) => void;
@@ -135,6 +136,8 @@ export interface ReconcileRecord {
 	seedDefects?: string[];
 	/** Which kernel refusal fired, if any. */
 	refusal?: 'degraded_seed' | 'big_result';
+	/** Its ancestor search index disagreed with the stored value (ReconcileSummary.reindexed); with nothing dropped, added or refused, that is the whole drift. */
+	reindexed?: true;
 }
 
 export interface ReconcileSummary {
@@ -352,8 +355,8 @@ export function selectReconcileTuples(
  * PHP-era slot stored there is still converged by the kernel — but they are
  * adjudicated non-host (ReconcileTuple.host) and visit stored holders only.
  *
- * Law (c) only: its tuple sections ARE "where the referenced records live".
- * The copy laws' are the sections that declare the observer
+ * Law (c) only: its tuple sections are "where the referenced records live",
+ * and the sections that declare the observer, the copy laws' only ones
  * (expandTuplesByHostSections). Refused tuples are reported once per spec
  * host — no fan-out (their candidates are never swept anyway).
  *
@@ -380,7 +383,8 @@ export async function expandTuplesByIndexSections<T extends ReconcileTupleSeed>(
 }
 
 /**
- * The copy laws' (source_overwrite, observed_data) tuple sections: every
+ * Every law's DECLARING sections. For the copy laws (source_overwrite,
+ * observed_data) they are the only ones: every
  * section that DECLARES the observer (`hostSectionsFor` — the one census the
  * kernel's host precondition reads). Their records are the term/coin records
  * themselves, stored under whatever face declares the observer — typically
@@ -388,8 +392,10 @@ export async function expandTuplesByIndexSections<T extends ReconcileTupleSeed>(
  * catalog sections of one real one), which neither the registry's host
  * (the observer's own, real section) nor the index (keyed by what a record
  * POINTS AT, not where it lives) names. Same append/dedup shape as the index
- * fan-out. Law (c) with a `data_from_field` too (RDA-176): a face whose records are
- * referenced only through an EQUIVALENT is named by neither the spec nor the index.
+ * fan-out. Law (c) needs them too: a face whose records are referenced only through
+ * an EQUIVALENT (RDA-176), or whose LAST reference is gone (RDA-1640), is named by
+ * neither the spec nor the index, and its stale mirrors were never visited. The
+ * candidates stay the referenced records and the stored holders of each face.
  */
 export async function expandTuplesByHostSections<T extends ReconcileTupleSeed>(
 	tuples: readonly T[],
@@ -411,10 +417,7 @@ export async function expandTuplesByHostSections<T extends ReconcileTupleSeed>(
 
 /** Does the law reach records no index row names (see expandTuplesByHostSections)? */
 function sweepsDeclaringSections(law: ReconcileTupleSeed['law']): boolean {
-	if (law.kind === 'inverse_search') {
-		return Array.isArray(law.dataFromField) && law.dataFromField.length > 0;
-	}
-	return law.kind === 'source_overwrite' || law.kind === 'observed_data';
+	return law.kind !== 'refused';
 }
 
 /** Per-record counter deltas the classifier hands back to the sweep. */
@@ -498,7 +501,7 @@ function classifyAgreeingValue(
 	counted.reindexed = 1;
 	return {
 		drifted: false,
-		record: null,
+		record: reconcileRecordOf(outcome, tuple, sectionId, 0, 0),
 		counted,
 		log: `  ${tuple.hostSection} §${sectionId} ${tuple.observerTipo}: value agrees, _hi ancestor index ${apply ? 'rewritten' : 'disagrees — an apply would rewrite it'}`,
 	};
@@ -563,6 +566,7 @@ function reconcileRecordOf(
 		added,
 		...(outcome.seedDefects !== undefined ? { seedDefects: outcome.seedDefects } : {}),
 		...kernelRefusal(outcome),
+		...(outcome.indexDrift === true ? { reindexed: true as const } : {}),
 	};
 }
 
@@ -820,6 +824,7 @@ async function sweepCandidate(
 	}
 	const verdict = classifyReconcileOutcome(outcome, tuple, id, apply);
 	summary.reindexed += verdict.counted.reindexed;
+	if (verdict.record !== null) onRecord(verdict.record);
 	if (!verdict.drifted) {
 		if (verdict.log !== null) log(verdict.log);
 		return null;
@@ -829,7 +834,6 @@ async function sweepCandidate(
 	summary.degradedSeedRecords += verdict.counted.degradedSeedRecords;
 	summary.bigResultRefused += verdict.counted.bigResultRefused;
 	summary.repaired += verdict.counted.repaired;
-	if (verdict.record !== null) onRecord(verdict.record);
 	if (verdict.log !== null) log(verdict.log);
 	return { shrinksSkipped: verdict.counted.shrinksSkipped };
 }
@@ -1031,6 +1035,12 @@ export async function observerMirrorsReport(
 	return {
 		drift: summary.drifted + summary.reindexed + summary.recomputeFailed + held.size,
 		applied: summary.repaired + (apply ? summary.reindexed : 0),
+		// Also what makes `scripts/observer_reconcile.ts` exit non-zero (observer_reconcile_cli.ts).
+		unjudged: unjudgedUnits({
+			failed: summary.recomputeFailed,
+			held: held.size,
+			sublawRefused: summary.sublawRefused,
+		}),
 		detail: { ...summary, records, held: [...held.values()] },
 	};
 }

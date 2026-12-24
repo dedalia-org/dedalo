@@ -401,6 +401,11 @@ export async function assertRecordWriteTarget(
 	});
 }
 
+/** False for a section naming a table this version does not hold (a definition defect). */
+async function tableIsKnown(sectionTipo: string): Promise<boolean> {
+	return (await getSectionTableVerdict(sectionTipo)).kind !== 'unrecognized';
+}
+
 /** No section admitted beyond the principal's own grant. */
 const NO_ADMITTED_SECTIONS: ReadonlySet<string> = new Set();
 
@@ -409,7 +414,10 @@ const NO_ADMITTED_SECTIONS: ReadonlySet<string> = new Set();
  * readable decision: the hits whose SECTION the principal may read, in input
  * order, together with the per-section id sets the projects probe then asks
  * about (deduplicated for the query, re-expanded onto the input by the caller).
- * One `getPermissions` per distinct section, cached across the walk.
+ * One `getPermissions` per distinct section, cached across the walk. A section naming a
+ * table this version does not hold drops here for everyone, as a refused grant does
+ * (RDA-1567): no record of it can be judged or shown, and the probe behind this leg
+ * refuses such a section, which refused the whole read of the healthy record it points at.
  */
 async function hitsWithSectionGrant<T extends { section_tipo: string; section_id: number }>(
 	hits: readonly T[],
@@ -423,8 +431,9 @@ async function hitsWithSectionGrant<T extends { section_tipo: string; section_id
 		let readable = sectionReadable.get(hit.section_tipo);
 		if (readable === undefined) {
 			readable =
-				admittedSections.has(hit.section_tipo) ||
-				(await getPermissions(principal, hit.section_tipo, hit.section_tipo)) >= 1;
+				(admittedSections.has(hit.section_tipo) ||
+					(await getPermissions(principal, hit.section_tipo, hit.section_tipo)) >= 1) &&
+				(await tableIsKnown(hit.section_tipo));
 			sectionReadable.set(hit.section_tipo, readable);
 		}
 		if (!readable) continue;
@@ -802,5 +811,6 @@ async function admittedRecordIds(
 	if (admin !== null) {
 		return new Set(records.filter((id) => admittedByList(admin, sectionTipo, id)));
 	}
-	return records.length === 0 ? new Set() : visibleSectionIds(sectionTipo, records, principal);
+	if (records.length === 0 || !(await tableIsKnown(sectionTipo))) return new Set();
+	return visibleSectionIds(sectionTipo, records, principal);
 }

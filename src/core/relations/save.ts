@@ -40,9 +40,9 @@ import {
 	compareLocators,
 	isLocatorInArray,
 	type Locator,
-	LocatorAddressSet,
 	locatorAddressKey,
 	locatorSchema,
+	noLongerLinked,
 } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -2125,8 +2125,7 @@ interface SlotRelease {
 
 /**
  * What frames leaving a slot release, by the SLOT's own policy; null under
- * `unlink`. A target a KEPT frame still links keeps its data (RDA-140; the slot's
- * own saves: section/record/save_delta.ts settledReleases).
+ * `unlink`. A target a KEPT frame still links keeps its data (noLongerLinked).
  */
 async function slotRelease(
 	slotTipo: string,
@@ -2135,9 +2134,7 @@ async function slotRelease(
 ): Promise<SlotRelease | null> {
 	const policy = dataframeDeletePolicyOf((await getNode(slotTipo))?.properties);
 	if (policy === 'unlink') return null;
-	const linked = new LocatorAddressSet(kept);
-	const released = removed.filter((entry) => !linked.has(entry));
-	return { policy, targets: dataframeTargetsOf(released) };
+	return { policy, targets: dataframeTargetsOf(noLongerLinked(removed, kept)) };
 }
 
 /**

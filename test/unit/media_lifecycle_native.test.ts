@@ -56,7 +56,10 @@ import * as magick from '../../src/core/media/engine/imagemagick.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
+	deriveSectionMediaPaths,
+	duplicateSectionMediaFiles,
 	listDeletedVersions,
+	listSectionMediaFiles,
 	removeSectionMediaFiles,
 	restoreDeletedSectionMediaFiles,
 } from '../../src/core/media/file_ops.ts';
@@ -300,6 +303,81 @@ describe('section media delete/restore round trip', () => {
 			rmSync(join(ROOT, 'image'), { force: true });
 			rmSync(disk, { recursive: true, force: true });
 		}
+	});
+
+	test('RDA-1742: a master whose type left the accepted uploads goes with its record: copy, delete, undelete, archive', async () => {
+		if (image === null) throw new Error('image spec unavailable');
+		resetMediaRoot(ROOT);
+		const retouched = config.media.imageQualityRetouched;
+		expect(image.qualities, 'FLOOR: the retouched tier exists').toContain(retouched);
+		// types no installation accepts = types the administrator took off the list
+		const masters = [
+			[image.originalQuality, 'rawx'],
+			[retouched, 'ZZTIFF'],
+		] as const;
+		const at = (sectionId: number) =>
+			masters.map(
+				([quality, extension]) =>
+					buildMediaLocation(image, { ...imageIdentity, sectionId }, quality, extension, pathOpts)
+						.absolutePath,
+			);
+		for (const path of at(SECTION_ID)) plant(path, 'master');
+		// a stored name is data: one that is no file name names no file, and stops no mover
+		const column = (original: string) => ({
+			test99: [
+				{
+					id: 1,
+					original_normalized_name: original,
+					modified_normalized_name: 'test99_test3_987654.ZZTIFF',
+				},
+			],
+		});
+		const media = column('test99_test3_987654.rawx');
+		const options = { mediaRoot: ROOT };
+
+		const listed = await listSectionMediaFiles(SECTION_TIPO, SECTION_ID, media, options);
+		expect(listed.files.sort()).toEqual(at(SECTION_ID).sort());
+		const derived = await deriveSectionMediaPaths(SECTION_TIPO, SECTION_ID, media, options);
+		expect(derived.files).toEqual(expect.arrayContaining(at(SECTION_ID)));
+
+		// an archive's record is untrusted input: the name it gives never makes a page a media file
+		for (const active of ['php', 'PHTML', 'html', 'svg.xhtml', 'js']) {
+			const forged = await deriveSectionMediaPaths(
+				SECTION_TIPO,
+				SECTION_ID,
+				column(`test99_test3_987654.${active}`),
+				options,
+			);
+			expect(forged.files.filter((path) => path.endsWith(`.${active.split('.').pop()}`))).toEqual(
+				[],
+			);
+		}
+
+		const clone = SECTION_ID + 1;
+		const copied = await duplicateSectionMediaFiles(
+			SECTION_TIPO,
+			SECTION_ID,
+			clone,
+			{ media },
+			options,
+		);
+		expect(copied.perComponent).toEqual([{ tipo: 'test99', sourceFiles: 2, copiedFiles: 2 }]);
+		for (const path of at(clone)) expect(existsSync(path), path).toBe(true);
+
+		const moved = await removeSectionMediaFiles(SECTION_TIPO, SECTION_ID, media, options);
+		expect(moved.files).toHaveLength(2);
+		for (const path of at(SECTION_ID)) expect(existsSync(path), path).toBe(false);
+		await restoreDeletedSectionMediaFiles(SECTION_TIPO, SECTION_ID, media, options);
+		for (const path of at(SECTION_ID)) expect(existsSync(path), path).toBe(true);
+
+		const forged = await removeSectionMediaFiles(
+			SECTION_TIPO,
+			SECTION_ID,
+			column('x./../../escape'),
+			options,
+		);
+		expect(forged.errors).toEqual([]);
+		expect(forged.files).toHaveLength(1);
 	});
 
 	test('restore picks the NEWEST deleted version and leaves the older ones', async () => {

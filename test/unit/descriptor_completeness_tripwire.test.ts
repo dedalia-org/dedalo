@@ -1281,6 +1281,16 @@ describe('the regenerate facet (T2-LIF-1/2)', () => {
 			{ id: 7, value: '{not json' },
 		]);
 		expect('refused' in refused && refused.refused.includes('item 7')).toBe(true);
+		// RDA-1774: a document stored bare gets the `value` every reader and the save door ask for.
+		expect(regenerateStoredItems('component_json', [{ id: 3, $and: [] }, { id: 4 }])).toEqual({
+			changed: true,
+			items: [{ id: 3, value: { $and: [] } }, { id: 4 }],
+		});
+		// … and only the item's identity is taken out of it: the document's own keys stay in it
+		expect(regenerateStoredItems('component_json', [{ id: 'main', lang: 'es', a: 1 }])).toEqual({
+			changed: true,
+			items: [{ value: { id: 'main', lang: 'es', a: 1 } }],
+		});
 		expect(regenerateStoredItems('component_json', [{ id: 1, value: { a: 1 } }])).toEqual({
 			changed: false,
 			items: [{ id: 1, value: { a: 1 } }],

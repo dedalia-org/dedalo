@@ -350,7 +350,7 @@ Parents whose children refused to go are **not** a failure: what was deleted rea
 
 ### Usage
 
-Requires level ≥ 2 on the section (`perm.denied`), and a non-admin must have the record in their projects scope (`perm.out_of_scope`). Ontology-main sections cascade (uninstall the TLD) under `delete_record`, global-admin only. Deleting a user or profile record also drops the affected security caches, so access reflects the deletion on the next request.
+Requires level ≥ 2 on the section (`perm.denied`), and a non-admin must have the record in their projects scope (`perm.out_of_scope`). Ontology-main sections (`hierarchy1`, `ontology35`) cascade (uninstall the TLD) under `delete_record`, global-admin only, and refuse `delete_data` — the default, so `delete_mode` must be sent there: `request.invalid_options` for a global administrator, `perm.denied` for anyone else. Deleting a user or profile record also drops the affected security caches, so access reflects the deletion on the next request.
 
 ### Example Request
 

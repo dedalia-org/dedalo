@@ -81,3 +81,13 @@
   more than one record.
 - **Gate:** `delete_multi_native` → "an sqo that pins one record is that record".
 - **Gate reconciliation:** no parity gate replays the refusal; no fixture change.
+
+## Addendum 2026-12-24 (RDA-1426) — a registry record is never emptied
+
+- **Shape before:** `delete_mode: 'delete_data'` (the default) on a `hierarchy1` / `ontology35` record
+  emptied it, for any writer of the section: the TLD stayed installed with no name, typology or state.
+- **Shape after:** refused, nothing written: `request.invalid_options` ("delete_data is not allowed on
+  ontology registry sections; use delete_record") for a global administrator, `perm.denied` for anyone
+  else. `delete_record` (the TLD uninstall) is unchanged. SEC7-016 / SEC7-023.
+- **Gate:** `sec7_wave2_tm_ontology_acl_native`.
+- **Gate reconciliation:** no parity gate replays a delete on these sections; no fixture change.

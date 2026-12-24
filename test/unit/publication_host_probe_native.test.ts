@@ -996,6 +996,7 @@ describe('PUBLICATION_PROBE_RECONCILE: scheduled; dry writes nothing, apply reco
 		expect(dry).toEqual({
 			drift: 1,
 			applied: 0,
+			unjudged: { skipped: 1 },
 			detail: {
 				hosts: { probe_private: 'unknown' },
 				skipped: ['probe_unset'],

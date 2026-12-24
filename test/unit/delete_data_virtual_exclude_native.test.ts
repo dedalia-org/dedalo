@@ -27,7 +27,10 @@
  *   zzvex20  VIRTUAL of zzvex1
  *     zzvex21  exclude_elements (order 1) → [zzvex3, zzvex4, zzvex6, zzvex10]
  *     zzvex22  exclude_elements (order 2) → [zzvex11]  (PHP reads [0] only)
+ *     zzvex12  component_portal    KEEP_MAIN2
+ *       zzvex13  component_dataframe   POLICY_SLOT, delete_target (also declared by zzvex10)
  *   zzvex30  target section of the portals and the frames
+ *     zzvex31  input_text          the frame-private value a released target loses
  *
  * Gate: RED on HEAD c6a6a79e4a (every excluded value was emptied).
  */
@@ -57,16 +60,20 @@ const USER_ID = -1;
 /** The full record and the record holding data ONLY in excluded components. */
 const FULL_ID = 1;
 const EXCLUDED_ONLY_ID = 2;
+/** Frame targets: one both mains link, one only the wiped main does. */
+const SHARED_FRAME = 4;
+const OWN_FRAME = 5;
+const REAL_SHARED_FRAME = 6;
 
 const term = (text: string) => ({ 'lg-spa': text, 'lg-eng': text });
 const text = (value: string) => [{ id: 1, lang: 'lg-nolan', value }];
 const link = (from: string, id: number) => [
 	{ id: 1, type: 'dd151', section_tipo: TARGET, section_id: id, from_component_tipo: from },
 ];
-const frame = (slot: string, main: string, target: number) => ({
-	id: target,
+const frame = (slot: string, main: string, target: number, id = target, idKey = 1) => ({
+	id,
 	type: 'dd490',
-	id_key: 1,
+	id_key: idKey,
 	section_tipo: TARGET,
 	section_id: target,
 	from_component_tipo: slot,
@@ -86,6 +93,16 @@ const FULL_RELATION = {
 	zzvex9: [frame('zzvex9', 'zzvex8', 2), frame('zzvex9', 'zzvex10', 3)],
 	zzvex10: link('zzvex10', 3),
 };
+/** RDA-1694: the slot whose policy empties a released target, `shared` linked by both mains. */
+const policyRelation = (shared: number) => ({
+	...FULL_RELATION,
+	zzvex12: [...link('zzvex12', 2), { ...link('zzvex12', 3)[0], id: 2 }],
+	zzvex13: [
+		frame('zzvex13', 'zzvex12', shared, 1),
+		frame('zzvex13', 'zzvex12', OWN_FRAME, 2, 2),
+		frame('zzvex13', 'zzvex10', shared, 3),
+	],
+});
 
 const s = situation({
 	tld: 'zzvex',
@@ -167,7 +184,9 @@ const s = situation({
 			term: term('Portal excluido 2'),
 			relations: [{ tipo: TARGET }],
 			properties: {
-				source: { request_config: [{ show: { ddo_map: [{ tipo: 'zzvex9' }] } }] },
+				source: {
+					request_config: [{ show: { ddo_map: [{ tipo: 'zzvex9' }, { tipo: 'zzvex13' }] } }],
+				},
 			},
 		},
 		{
@@ -176,6 +195,30 @@ const s = situation({
 			model: 'component_input_text',
 			order_number: 7,
 			term: term('Keep2'),
+		},
+		{
+			tipo: 'zzvex12',
+			parent: REAL,
+			model: 'component_portal',
+			order_number: 8,
+			term: term('Portal 2'),
+			relations: [{ tipo: TARGET }],
+		},
+		{
+			tipo: 'zzvex13',
+			parent: 'zzvex12',
+			model: 'component_dataframe',
+			order_number: 1,
+			term: term('Marco con politica'),
+			relations: [{ tipo: TARGET }],
+			properties: { dataframe: { delete_policy: 'delete_target' } },
+		},
+		{
+			tipo: 'zzvex31',
+			parent: TARGET,
+			model: 'component_input_text',
+			order_number: 1,
+			term: term('Nota'),
 		},
 		{
 			tipo: VIRTUAL,
@@ -205,10 +248,15 @@ const s = situation({
 		{ section_tipo: TARGET, section_id: 1, columns: { data: {} } },
 		{ section_tipo: TARGET, section_id: 2, columns: { data: {} } },
 		{ section_tipo: TARGET, section_id: 3, columns: { data: {} } },
+		...[SHARED_FRAME, OWN_FRAME, REAL_SHARED_FRAME].map((section_id) => ({
+			section_tipo: TARGET,
+			section_id,
+			columns: { data: {}, string: { zzvex31: text('NOTE') } },
+		})),
 		{
 			section_tipo: VIRTUAL,
 			section_id: FULL_ID,
-			columns: { string: FULL_STRING, relation: FULL_RELATION },
+			columns: { string: FULL_STRING, relation: policyRelation(SHARED_FRAME) },
 		},
 		{
 			section_tipo: VIRTUAL,
@@ -221,7 +269,7 @@ const s = situation({
 		{
 			section_tipo: REAL,
 			section_id: FULL_ID,
-			columns: { string: FULL_STRING, relation: FULL_RELATION },
+			columns: { string: FULL_STRING, relation: policyRelation(REAL_SHARED_FRAME) },
 		},
 	],
 });
@@ -303,6 +351,15 @@ describe.if(DB_READY)('delete_data on a virtual section (T1-23)', () => {
 		expect(virtualTm).not.toContain('zzvex10');
 	});
 
+	test('RDA-1694: a delete_target frame target a kept frame still links keeps its data', async () => {
+		expect(mainsOf(virtualRow.relation?.zzvex13)).toEqual(['zzvex10']);
+		const note = async (id: number) => (await rowOf(TARGET, id)).string?.zzvex31;
+		expect(await note(SHARED_FRAME)).toEqual(text('NOTE'));
+		expect(await note(OWN_FRAME), 'only the wiped main linked it').toBeUndefined();
+		// the real section hides nothing: no frame is kept, the target is released
+		expect(await note(REAL_SHARED_FRAME)).toBeUndefined();
+	});
+
 	test('a record holding only excluded data keeps it all; no component TM row, stamps refreshed', () => {
 		expect(excludedOnlyRow.string?.zzvex3).toEqual(text('ONLY_EX'));
 		expect(excludedOnlyRow.relation?.zzvex6).toEqual(link('zzvex6', 1));
@@ -320,7 +377,8 @@ describe.if(DB_READY)('delete_data on a virtual section (T1-23)', () => {
 
 	test('control: the REAL section has no exclusion — its record is emptied entirely', () => {
 		for (const tipo of Object.keys(FULL_STRING)) expect(realRow.string?.[tipo]).toBeUndefined();
-		for (const tipo of Object.keys(FULL_RELATION)) expect(realRow.relation?.[tipo]).toBeUndefined();
+		for (const tipo of Object.keys(policyRelation(REAL_SHARED_FRAME)))
+			expect(realRow.relation?.[tipo]).toBeUndefined();
 	});
 
 	test('alignment: wipe scope ⊆ the census the covered-slot restore recomputes; = edit scope', async () => {
@@ -328,7 +386,7 @@ describe.if(DB_READY)('delete_data on a virtual section (T1-23)', () => {
 		const census = new Set((await declaredSectionComponents(VIRTUAL)).map((c) => c.tipo));
 		const wipeTipos = scope.components.map((c) => c.tipo);
 		for (const tipo of wipeTipos) expect(census.has(tipo)).toBe(true);
-		expect(wipeTipos).toEqual(['zzvex2', 'zzvex8', 'zzvex9', 'zzvex11']);
+		expect(wipeTipos).toEqual(['zzvex2', 'zzvex8', 'zzvex9', 'zzvex11', 'zzvex12', 'zzvex13']);
 		expect([...scope.excluded].sort()).toEqual(
 			['zzvex10', 'zzvex3', 'zzvex4', 'zzvex5', 'zzvex6', 'zzvex7'].sort(),
 		);

@@ -56,6 +56,17 @@ export async function runRetentionPass(options: RetentionPassOptions): Promise<v
 	}
 }
 
+/** A prune that stopped before its window's end says so: it goes on once those days are saved. */
+function reportHeld(store: string, heldFrom: unknown): void {
+	if (typeof heldFrom !== 'string') return;
+	emit({
+		severity: 'warn',
+		subsystem: 'retention',
+		event: 'store_held',
+		fields: { store, held_from: heldFrom },
+	});
+}
+
 /** One store of a pass: logged when it found anything, never fatal. */
 async function runOneStore(name: string, options: RetentionPassOptions): Promise<void> {
 	try {
@@ -64,6 +75,7 @@ async function runOneStore(name: string, options: RetentionPassOptions): Promise
 			signal: options.signal,
 			batchRows: options.batchRows,
 		});
+		reportHeld(name, report.detail.held_from);
 		if (report.deleted > 0 || report.candidates > 0) {
 			console.log(
 				`[retention] ${name}: ${report.candidates} candidate(s), ${report.deleted} removed`,

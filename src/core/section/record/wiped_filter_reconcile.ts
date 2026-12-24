@@ -64,10 +64,11 @@ import {
 	getComponentFilterTipo,
 	listSectionNodes,
 } from '../../ontology/resolver.ts';
-import type {
-	ReconcileDefinition,
-	ReconcileReport,
-	ReconcileRunOptions,
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	type ReconcileRunOptions,
+	unjudgedUnits,
 } from '../../reconcile/registry.ts';
 import {
 	historyStamp,
@@ -472,6 +473,11 @@ async function runWipedFilters(options: ReconcileRunOptions): Promise<ReconcileR
 	return {
 		drift: summary.drift,
 		applied: summary.applied,
+		unjudged: unjudgedUnits({
+			unrecoverable: summary.unrecoverable,
+			project_missing: summary.project_missing,
+			failed: summary.failed,
+		}),
 		detail: summary as unknown as Record<string, unknown>,
 	};
 }

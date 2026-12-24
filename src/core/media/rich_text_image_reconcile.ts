@@ -45,7 +45,11 @@ import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { effectiveSaveLang, getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
-import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	unjudgedUnits,
+} from '../reconcile/registry.ts';
 import { filterItemsByLang, readComponentItems } from '../resolve/component_data.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -558,6 +562,7 @@ export async function runRichTextImages(options: {
 	return {
 		drift: ctx.drift,
 		applied: ctx.applied,
+		unjudged: unjudgedUnits({ missing: ctx.missing, held: ctx.held, failed: ctx.failed }),
 		detail: {
 			scannedRecords: ctx.scannedRecords,
 			changes: ctx.changes,
@@ -953,6 +958,7 @@ export async function runWebImageExposure(options: {
 	return {
 		drift: judged.exposed.length + (unreadable === null ? 0 : 1),
 		applied: withdrawn.applied,
+		unjudged: unjudgedUnits({ recent: judged.recent, failed: withdrawn.failed, unreadable }),
 		detail: {
 			exposed: judged.exposed,
 			recent: judged.recent,

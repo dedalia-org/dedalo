@@ -24,6 +24,7 @@
  * (its own header, below).
  */
 
+import { noLongerLinked } from '../concepts/locator.ts';
 import { dataframePairingOf } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -662,6 +663,14 @@ async function deleteDataframeTargets(
 	}
 }
 
+/** A relation key's delete policy: `unlink` for a component that is no dataframe slot. */
+async function slotDeletePolicy(tipo: string): Promise<DataframeDeletePolicy> {
+	const node = await getNode(tipo);
+	return node?.model === 'component_dataframe'
+		? dataframeDeletePolicyOf(node.properties)
+		: 'unlink';
+}
+
 /**
  * THE WHOLE-RECORD DOOR: when a record is deleted outright, every dataframe
  * slot it carried loses its frames with the row — and each slot's policy
@@ -669,21 +678,23 @@ async function deleteDataframeTargets(
  * slot must not keep its frame-private data because the curator deleted the
  * coin instead of the valuation). Called by deleteSectionRecord with the
  * snapshot's `relation` bag, inside its transaction; the deletes queue on the
- * commit lane like every other door.
+ * commit lane like every other door. `keptBag` is what the record still holds in
+ * those slots (a data wipe on a virtual section leaves the frames of the mains it
+ * hides): a target one of them links is not released (noLongerLinked).
  */
 export async function applyOwnFramePolicies(
 	relationBag: unknown,
+	keptBag: Readonly<Record<string, readonly unknown[]>>,
 	userId: number,
 	bulkProcessId: number | null = null,
 ): Promise<void> {
 	if (relationBag === null || typeof relationBag !== 'object') return;
 	for (const [slotTipo, entries] of Object.entries(relationBag as Record<string, unknown>)) {
 		if (!Array.isArray(entries) || entries.length === 0) continue;
-		const node = await getNode(slotTipo);
-		if (node?.model !== 'component_dataframe') continue;
-		const policy = dataframeDeletePolicyOf(node.properties);
+		const policy = await slotDeletePolicy(slotTipo);
 		if (policy === 'unlink') continue;
-		await applyDataframeDeletePolicy(policy, dataframeTargetsOf(entries), userId, bulkProcessId);
+		const released = noLongerLinked(entries, keptBag[slotTipo] ?? []);
+		await applyDataframeDeletePolicy(policy, dataframeTargetsOf(released), userId, bulkProcessId);
 	}
 }
 

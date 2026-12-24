@@ -55,6 +55,7 @@ import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { deriveLegacyMachineName } from '../ontology/machine_name.ts';
 import { resolveInside } from '../security/path_confinement.ts';
+import { parseReleaseVersion } from '../update/release_identity.ts';
 
 /** The format identifier and the version this engine writes and reads. */
 export const ARCHIVE_FORMAT = 'dedalo-archive';
@@ -107,7 +108,10 @@ export interface ArchiveManifest {
 	format: typeof ARCHIVE_FORMAT;
 	format_version: number;
 	created_at: string;
+	/** The DATA version of the engine that wrote it. */
 	engine_version: string;
+	/** The release that wrote it (`7.0.0-beta.10`). OPTIONAL: archives before it carry none. */
+	engine_release?: string;
 	ontology: {
 		file: string;
 		/** sha256 of the file bytes. */
@@ -277,6 +281,7 @@ function parseManifestFile(archiveDir: string): ArchiveManifest {
 			format_version: decoded.format_version as number,
 			created_at: decoded.created_at as string,
 			engine_version: decoded.engine_version as string,
+			...statedRelease(decoded.engine_release),
 			ontology: decoded.ontology as ArchiveManifest['ontology'],
 			sections: decoded.sections as ArchiveSection[],
 			media: decoded.media as ArchiveManifest['media'],
@@ -287,6 +292,16 @@ function parseManifestFile(archiveDir: string): ArchiveManifest {
 		if (error instanceof DedaloError) throw error;
 		return invalidArchive(`${MANIFEST_FILE} is not readable JSON: ${(error as Error).message}`);
 	}
+}
+
+/**
+ * The release key as read: kept when it is a release name, else as if absent. It only
+ * says who wrote the archive; no reader decides anything on it, so it never refuses one.
+ */
+function statedRelease(value: unknown): { engine_release?: string } {
+	return typeof value === 'string' && parseReleaseVersion(value) !== null
+		? { engine_release: value }
+		: {};
 }
 
 /** Format + version: this engine reads exactly one. */

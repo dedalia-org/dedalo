@@ -5,7 +5,7 @@
  * property of the model and the incoming changes alone.
  */
 
-import { isLangSlicedModel } from '../../components/registry.ts';
+import { isDerivedModel, isLangSlicedModel } from '../../components/registry.ts';
 import { getColumnNameByModel } from '../../ontology/resolver.ts';
 import {
 	DATE_ITEM_FIELDS,
@@ -22,9 +22,14 @@ import { valueShapeRefusal } from './value_shape.ts';
 /** The part of a ChangedDataItem these laws read. */
 type ItemChange = Pick<ChangedDataItem, 'action' | 'value'>;
 
+/** Where a geolocation entry holds its content (its descriptor lists them; a half-drawn entry may hold any one). */
+const GEO_ITEM_FIELDS = ['lat', 'lon', 'zoom', 'alt', 'lib_data', 'sources', 'legend'] as const;
+
 /**
  * The value fields of the models that declare no emptiness rule: `[{"number":5}]` in a
- * number and `[{"value":"1990"}]` in a date were stored as items that say nothing (RDA-899).
+ * number and `[{"value":"1990"}]` in a date were stored as items that say nothing
+ * (RDA-899); a bare JSON document or `{latitude, longitude}` likewise, and both models
+ * hold ONE item, so the stored value went with it (RDA-1774).
  */
 const UNSLICED_VALUE_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<
 	string,
@@ -32,6 +37,8 @@ const UNSLICED_VALUE_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<
 >([
 	['component_number', ['value']],
 	['component_date', DATE_ITEM_FIELDS],
+	['component_json', ['value']],
+	['component_geolocation', GEO_ITEM_FIELDS],
 ]);
 
 /** "Does this item hold its content in no field `model` stores?", or null for a model that has no such law. */
@@ -92,12 +99,40 @@ function allowListRefusal(model: string | null, changedData: readonly ItemChange
 	return null;
 }
 
-/** Why an item's CONTENT says nothing its model reads, or null — the two laws above, asked by the save door. */
+/** Whether a change stores something: an item it carries, or the locator the engine builds for it. */
+function storesAnItem(change: ItemChange): boolean {
+	return change.action === 'add_new_element' || itemsOfChange(change).length > 0;
+}
+
+/**
+ * THE COMPUTED-VALUE REFUSAL (RDA-1715): a model that owns no stored value (descriptor
+ * `derived`) takes no item. A link stored in an index field was read by nothing there and
+ * counted as a pointer on the record it named. What an older version left behind can still
+ * go ('remove', 'clear', an empty set_data). component_relation_children is exempt: its save
+ * writes each child's own parent link (relations/children_write.ts).
+ */
+function computedValueRefusal(
+	model: string | null,
+	changedData: readonly ItemChange[],
+): string | null {
+	if (model === null || model === 'component_relation_children' || !isDerivedModel(model)) {
+		return null;
+	}
+	const index = changedData.findIndex(storesAnItem);
+	if (index === -1) return null;
+	return `changed_data[${index}] (${changedData[index]?.action}): ${model} stores no value, what it shows is computed from other data; change it there`;
+}
+
+/** Why an item's CONTENT says nothing its model reads, or null — the laws above, asked by the save door. */
 export function contentRefusal(
 	model: string | null,
 	changedData: readonly ItemChange[],
 ): string | null {
-	return fieldlessValueRefusal(model, changedData) ?? allowListRefusal(model, changedData);
+	return (
+		computedValueRefusal(model, changedData) ??
+		fieldlessValueRefusal(model, changedData) ??
+		allowListRefusal(model, changedData)
+	);
 }
 
 /**

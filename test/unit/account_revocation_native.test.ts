@@ -49,6 +49,7 @@
 // dd128/dd131/dd133/dd244/dd64 tipos are seed-shipped (every installation has them) and
 // have no `test` twin.
 
+import { Database } from 'bun:sqlite';
 import {
 	afterAll,
 	afterEach,
@@ -443,7 +444,7 @@ describe('the transition census is TOTAL, by derivation', () => {
 		);
 		// And the fail-OPEN idiom is gone: nothing here frees a credential by deleting
 		// the row that names it. (A RATCHET, secondary to the behavioural legs below —
-		// the order itself is proved by driving the bare store functions.)
+		// the order itself is proved there with the row delete made to fail.)
 		expect(source).not.toMatch(/DELETE FROM sessions[^']*RETURNING media_key/);
 	});
 });
@@ -908,8 +909,53 @@ describe('no store path frees a media credential before it can be revoked', () =
 	// read access to the entire digitised archive, permanently, with nothing left to
 	// name it. The order is now inside the store, so these tests drive the BARE store
 	// functions (never session_media) and assert the marker is already gone when they
-	// return. The crash window itself is not simulable in-process; what is provable is
-	// that no caller is relied upon.
+	// return. The state BETWEEN the two steps is made observable by a row delete that
+	// fails (RDA-1612): the marker must be gone already while the row still stands.
+
+	/** Run `end` while no session row can be deleted: a trigger on the store refuses it. */
+	function withRowDeleteRefused(end: () => unknown): void {
+		const store = new Database(sessionStore.SESSION_DB_PATH);
+		store.exec(
+			"CREATE TRIGGER refuse_session_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'injected: no session row can be deleted'); END",
+		);
+		try {
+			expect(end).toThrow('injected: no session row can be deleted');
+		} finally {
+			store.exec('DROP TRIGGER refuse_session_delete');
+			store.close();
+		}
+	}
+
+	test.each([
+		['logout', (session: { token: string }) => destroySession(session.token)],
+		['per user', (_session: unknown, userId: number) => destroyUserSessionsDetail(userId)],
+		['prune', () => pruneExpiredSessionsDetail()],
+	] as [string, (session: { token: string }, userId: number) => unknown][])(
+		'%s: the marker is gone BEFORE the row is (RDA-1612)',
+		async (path, end) => {
+			const username = nextUsername();
+			const userId = await insertUser({ username });
+			const session = await loginAs(username);
+			if (path === 'prune') {
+				ageSessionForTests(session.token, { lastSeenSecondsAgo: 60 * 60 * 24 * 400 });
+			}
+			const rowCount = (): number => {
+				const store = new Database(sessionStore.SESSION_DB_PATH, { readonly: true });
+				try {
+					return store.query('SELECT 1 FROM sessions WHERE media_key = ?').all(session.mediaKey)
+						.length;
+				} finally {
+					store.close();
+				}
+			};
+			withRowDeleteRefused(() => end(session, userId));
+			expect(rowCount(), 'FLOOR: the row was not deleted').toBe(1);
+			expect(existsSync(join(authDir, session.mediaKey))).toBe(false);
+			// the next sweep, logout or revocation still ends it
+			destroySession(session.token);
+			expect(rowCount()).toBe(0);
+		},
+	);
 
 	test('destroySession (the bare store call) revokes the marker itself', async () => {
 		const username = nextUsername();

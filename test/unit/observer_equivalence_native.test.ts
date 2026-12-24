@@ -392,10 +392,11 @@ describe('equivalence-class targets (dd621 closure)', () => {
 
 	test('the removal is AUDITED: every recomputed member gets a TM row', async () => {
 		await resetToFullChain();
-		const before = (await sql.unsafe(
-			`SELECT count(*)::int AS c FROM matrix_time_machine WHERE tipo = $1`,
-			[EQ_MIRROR],
-		)) as { c: number }[];
+		// only the removal's own rows: the reset above wrote some for every member (RDA-1570)
+		const [mark] = (await sql.unsafe(
+			'SELECT COALESCE(MAX(id), 0)::bigint::text AS id FROM matrix_time_machine',
+			[],
+		)) as { id: string }[];
 		await saveComponentData({
 			componentTipo: EQ_PEER,
 			sectionTipo: TERM_SECTION,
@@ -404,13 +405,23 @@ describe('equivalence-class targets (dd621 closure)', () => {
 			changedData: [{ action: 'set_data', key: 0, value: [] }],
 			userId: -1,
 		});
-		const after = (await sql.unsafe(
-			`SELECT DISTINCT section_id FROM matrix_time_machine WHERE tipo = $1`,
-			[EQ_MIRROR],
-		)) as { section_id: number }[];
-		// A silent recompute is not acceptable on a value users read.
-		expect((before[0]?.c ?? 0) > 0 || after.length > 0).toBe(true);
-		expect(after.map((row) => Number(row.section_id)).sort((a, b) => a - b)).toEqual(TERMS);
+		const rows = (await sql.unsafe(
+			`SELECT section_id, data FROM matrix_time_machine
+			  WHERE tipo = $1 AND id > $2::bigint ORDER BY section_id, id`,
+			[EQ_MIRROR, mark?.id ?? '0'],
+		)) as { section_id: number; data: { section_id: unknown }[] | null }[];
+		// A silent recompute is not acceptable on a value users read: one row per
+		// member, holding the shrunk mirror.
+		expect(
+			rows.map((row) => [
+				Number(row.section_id),
+				(row.data ?? []).map((entry) => Number(entry.section_id)).sort((a, b) => a - b),
+			]),
+		).toEqual([
+			[TERM_X, [REF_X, REF_Y]],
+			[TERM_Y, [REF_X, REF_Y]],
+			[TERM_Z, [REF_Z]],
+		]);
 	}, 30000);
 });
 

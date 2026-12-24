@@ -462,6 +462,7 @@ describe('media_index fence — no hold-and-wait across publication targets, and
 		expect(report).toEqual({
 			drift: 3,
 			applied: 0,
+			unjudged: {},
 			detail: { enabled: true, deferred: { busy_target: `sql:${DB_B}` } },
 			// The registry-level signal the scheduler re-arms on (D5, reconcile_scheduler_native).
 			deferred: {
@@ -497,6 +498,7 @@ describe('media_index fence — no hold-and-wait across publication targets, and
 		expect(report).toEqual({
 			drift: 0,
 			applied: 0,
+			unjudged: {},
 			detail: { enabled: true, added: 0, removed: 0 },
 		});
 		expect(existsSync(join(base, 'pub', KEY_A))).toBe(true);

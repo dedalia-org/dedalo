@@ -166,6 +166,11 @@ export const MEDIA_EXTENSION_GRAMMAR = '[A-Za-z0-9]+';
 const MEDIA_LANG = new RegExp(`^${MEDIA_LANG_GRAMMAR}$`);
 const MEDIA_EXTENSION = new RegExp(`^${MEDIA_EXTENSION_GRAMMAR}$`);
 
+/** Is `extension` one a media path may carry? A stored file name is data: asked before it names one. */
+export function isMediaExtension(extension: string): boolean {
+	return MEDIA_EXTENSION.test(extension);
+}
+
 export function buildMediaIdentifier(identity: MediaIdentity): string {
 	const componentTipo = assertValidTipo(identity.componentTipo, 'media identifier component_tipo');
 	const sectionTipo = assertValidTipo(identity.sectionTipo, 'media identifier section_tipo');

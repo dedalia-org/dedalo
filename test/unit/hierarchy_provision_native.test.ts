@@ -50,7 +50,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { deleteTldNodes } from '../../src/core/db/dd_ontology.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	type GenerateVirtualSectionResponse,
@@ -59,6 +59,7 @@ import {
 import { createMainSection } from '../../src/core/ontology/ontology_write.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { setSectionPermissions } from '../../src/core/security/section_permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 
 const TLD = 'zznt'; // synthetic scratch TLD — swept by the zz% hygiene query
@@ -117,6 +118,22 @@ async function granteeGrants(): Promise<{ tipo: string; section_tipo: string; va
 		[granteeProfileId],
 	)) as { grants: { tipo: string; section_tipo: string; value: number }[] | null }[];
 	return rows[0]?.grants ?? [];
+}
+
+/** Wait until a session of this database waits for a lock in a statement naming `table`. */
+async function untilLockWait(table: string): Promise<void> {
+	const deadline = Date.now() + 20_000;
+	while (Date.now() < deadline) {
+		const rows = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM pg_stat_activity
+			  WHERE datname = current_database() AND pid <> pg_backend_pid()
+			    AND cardinality(pg_blocking_pids(pid)) > 0 AND query LIKE $1`,
+			[`%${table}%`],
+		)) as { n: number }[];
+		if ((rows[0]?.n ?? 0) > 0) return;
+		await Bun.sleep(20);
+	}
+	throw new Error(`no session ever waited for a row of ${table}`);
 }
 
 /** Same hierarchy1 registry fixture the differential seeds (typology 1). */
@@ -380,6 +397,45 @@ describe('generate_virtual_section — TS-native provisioning of a scratch TLD',
 		const keys = grants.map((entry) => `${entry.section_tipo}_${entry.tipo}`);
 		expect(new Set(keys).size).toBe(keys.length);
 	});
+
+	test('a permission revoked while the grant runs stays revoked (RDA-1648)', async () => {
+		const userId = granteeUserId as number;
+		const profileId = granteeProfileId as number;
+		const before = await granteeGrants();
+		const revoked = before[0] as { tipo: string; section_tipo: string };
+		const isRevoked = (entry: { tipo: string; section_tipo: string }) =>
+			entry.tipo === revoked.tipo && entry.section_tipo === revoked.section_tipo;
+		const written = Promise.withResolvers<void>();
+		const commit = Promise.withResolvers<void>();
+		// an administrator's save of the same profile, not committed yet
+		const admin = withTransaction(async () => {
+			await updateMatrixKeyData(
+				'matrix_profiles',
+				'dd234',
+				profileId,
+				'misc',
+				'dd774',
+				before.filter((entry) => !isRevoked(entry)),
+			);
+			written.resolve();
+			await commit.promise;
+		});
+		await written.promise;
+		const grant = setSectionPermissions({ sectionTipos: ['test2'], userId, permissions: 1 });
+		try {
+			await untilLockWait('matrix_profiles');
+		} finally {
+			commit.resolve();
+			await admin;
+		}
+		expect((await grant).ok).toBe(true);
+		const after = await granteeGrants();
+		expect(after.some(isRevoked), 'the revoked permission came back').toBe(false);
+		// … and nothing else was lost: the other grants, and the new one
+		expect(after.filter((entry) => entry.section_tipo !== 'test2')).toHaveLength(before.length - 1);
+		expect(after.find((entry) => entry.tipo === 'test2')?.value).toBe(1);
+		await updateMatrixKeyData('matrix_profiles', 'dd234', profileId, 'misc', 'dd774', before);
+	}, 60_000);
 
 	test('dd_ontology node structure (root + descriptor + model twin, typology-1 groupers)', async () => {
 		// PHP provision_virtual_sections: <tld>0 root (model 'section'/dd6, is_main,

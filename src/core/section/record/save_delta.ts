@@ -12,7 +12,7 @@
 import { isObjectLike } from '../../concepts/guards.ts';
 import { adoptStoredItemIds } from '../../concepts/item_value.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
-import { LocatorAddressSet } from '../../concepts/locator.ts';
+import { noLongerLinked } from '../../concepts/locator.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { addTimeToDateItem } from '../../media/file_date.ts';
 import type { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
@@ -142,8 +142,7 @@ export function releasedByReplace(
 	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
 	if (isSlot) {
-		const linked = new LocatorAddressSet(after);
-		const unlinked = before.filter((entry) => isObjectLike(entry) && !linked.has(entry));
+		const unlinked = noLongerLinked(before.filter(isObjectLike), after);
 		return unlinked.length === 0 ? [] : [{ targetId: 'replace', removedEntries: unlinked }];
 	}
 	const kept = new Set(after.map(itemIdKey).filter((key) => key !== null));
@@ -172,10 +171,9 @@ export function settledReleases(
 		const alive = new Set(final.map(itemIdKey));
 		return releases.filter((release) => !alive.has(itemIdKey({ id: release.targetId })));
 	}
-	const linked = new LocatorAddressSet(final);
 	return releases.map((release) => ({
 		...release,
-		removedEntries: release.removedEntries.filter((entry) => !linked.has(entry)),
+		removedEntries: noLongerLinked(release.removedEntries, final),
 	}));
 }
 

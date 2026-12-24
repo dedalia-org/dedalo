@@ -41,10 +41,11 @@ import { MATRIX_TABLE_ALLOWLIST, type MatrixJsonbColumn } from '../../db/matrix.
 import { sql } from '../../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { findRecordTable, listSectionNodes } from '../../ontology/resolver.ts';
-import type {
-	ReconcileDefinition,
-	ReconcileReport,
-	ReconcileRunOptions,
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	type ReconcileRunOptions,
+	unjudgedUnits,
 } from '../../reconcile/registry.ts';
 import { type DefaultSpecItem, getSectionDefaultsSpec } from './record_defaults.ts';
 
@@ -195,6 +196,7 @@ async function runMissingDefaults(options: ReconcileRunOptions): Promise<Reconci
 	return {
 		drift: summary.drift,
 		applied: 0,
+		unjudged: unjudgedUnits({ unreadable: summary.unreadable }),
 		detail: summary as unknown as Record<string, unknown>,
 	};
 }

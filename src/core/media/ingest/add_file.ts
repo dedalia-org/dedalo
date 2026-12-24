@@ -29,7 +29,7 @@ import {
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isValidName } from '../../security/name_grammar.ts';
 import { tempSibling } from '../atomic.ts';
-import { moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
+import { managedFileSlots, moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { ensureMediaDir } from '../mounted_tree.ts';
 import {
 	buildMediaLocation,
@@ -295,6 +295,9 @@ function viewableTakenOver(input: AddFileInput, quality: string, extension: stri
  * the previous `.mp4` standing beside the new `.mov`, and every door that looked for "the
  * original" could still build from it. PHP's add_file moved every `<id>.*` away too.
  *
+ * The one the record names in a type no longer accepted counts too (managedFileSlots, RDA-1742):
+ * after this upload the record names the new file, and nothing would find the old one again.
+ *
  * Not for a type whose non-default original coexists with its rendition by rule (pdf, 3d:
  * DERIVATIVE_SOURCE_BY_MODEL), and not for a derivative tier, whose files are companions.
  */
@@ -306,8 +309,9 @@ function supersededMasters(
 	const { spec, identity, pathOpts } = input;
 	if (DERIVATIVE_SOURCE_BY_MODEL[spec.model] !== 'any_upload') return [];
 	if (!spec.masterQualities.includes(quality)) return [];
-	return spec.managedExtensions
-		.map((extension) => buildMediaLocation(spec, identity, quality, extension, pathOpts))
+	return managedFileSlots(spec, pathOpts)
+		.filter(([tier]) => tier === quality)
+		.map(([, extension]) => buildMediaLocation(spec, identity, quality, extension, pathOpts))
 		.map((location) => location.absolutePath)
 		.filter((path) => !replaces.includes(path) && existsSync(path));
 }

@@ -29,14 +29,18 @@
  *  P5 THE REFUSAL OFF THE PAGE: root's APPLY of publication_apis through the widget
  *     door is `request.invalid` — never a `perm.*` code (the client's no-access page)
  *     — and nothing runs, nothing is recorded.
- *  P6 "the two stores agree" only when everything was judged, whatever name or shape the
- *     definition gives the units it could not judge (RDA-1167).
+ *  P6 "the two stores agree" only when everything was judged (the report's `unjudged`), whatever
+ *     name or shape the definition gives the units it could not judge (RDA-1167).
  *  P7 EVERY scoped definition, run dry through the widget with a scope that names nothing:
  *     never "agree", never "Unknown reconcile" (RDA-1167, RDA-1479). Reads the suite DB.
  *  P8 the dry-run advice follows the apply policy (RDA-1002).
+ *  P9 the CLI says the same: who applies each definition in `list`, the reason in place of
+ *     '--apply' where nothing applies, exit 2 with the units printed when a run left some.
+ *  P10 every definition puts what its own detail says it did not judge in `unjudged`.
  */
 
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { __test as reconcileCli } from '../../scripts/reconcile.ts';
 import { runMessage } from '../../src/core/area_maintenance/run_message.ts';
 import {
 	type ReconcileStatusRow,
@@ -50,7 +54,9 @@ import {
 	getReconcile,
 	lastReconcileRun,
 	type ReconcileDefinition,
+	type ReconcileReport,
 	runReconcile,
+	unjudgedUnits,
 	validateDefinition,
 } from '../../src/core/reconcile/registry.ts';
 import { type Principal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
@@ -76,7 +82,7 @@ function definition(facets: Partial<ReconcileDefinition>): ReconcileDefinition {
 		scopeLabel: null,
 		schedule: 'operator',
 		sources: ['src/core/reconcile/registry.ts'],
-		run: async () => ({ drift: 0, applied: 0, detail: {} }),
+		run: async () => ({ drift: 0, applied: 0, unjudged: {}, detail: {} }),
 		...facets,
 	};
 }
@@ -125,7 +131,7 @@ describe('reconcile apply policy', () => {
 		mutable.applyRefused = { reason: REASON };
 		mutable.run = async ({ apply }) => {
 			calls.push(apply);
-			return { drift: 0, applied: 0, detail: {} };
+			return { drift: 0, applied: 0, unjudged: {}, detail: {} };
 		};
 		try {
 			const before = lastReconcileRun('counters_media');
@@ -178,39 +184,37 @@ describe('reconcile apply policy', () => {
 
 describe('P6 the operator sentence never says OK over unresolved items', () => {
 	test('drift 0 with missing files is not "the two stores agree"', () => {
-		const report = { drift: 0, applied: 0, detail: { missing: ['a', 'b'], held: [], failed: [] } };
+		const unjudged = unjudgedUnits({ missing: ['a', 'b'], held: [], failed: [] });
+		const report = { drift: 0, applied: 0, unjudged, detail: {} };
 		const msg = runMessage('rich_text_images', false, report);
 		expect(msg).not.toContain('agree');
 		expect(msg).toContain('missing 2');
 	});
 
-	// RDA-1167: the same fact under every shape the registered definitions write it in.
-	test.each([
-		['a count', { failed: 3 }, 'failed 3'],
-		['a list of unreadable sections', { unreadable: [{ section_tipo: 'test3' }] }, 'unreadable 1'],
-		['a scope entry that was skipped', { skipped: [{ tipo: 'test3' }] }, 'skipped 1'],
-		['a per-tld record', { held: { test: 2 } }, 'held 1'],
-		['a failed VALIDATE', { validation_error: 'lock timeout' }, 'validation_error 1'],
-		['rows kept because the node is held', { kept_held: ['test3'] }, 'kept_held 1'],
-		['nodes without a source record', { sourceless: { test: 4 } }, 'sourceless 1'],
-		['a public table two sections claim', { shared_tables: ['web|t: a, b'] }, 'shared_tables 1'],
-		['a mirror whose law is refused', { sublawRefused: 2 }, 'sublawRefused 2'],
-		['a wiped project with no history', { unrecoverable: 1 }, 'unrecoverable 1'],
-		['a file inside its grace day', { recent: ['a.jpg'] }, 'recent 1'],
-	])('drift 0 with %s is not "agree"', (_label, detail, note) => {
-		const msg = runMessage('x', false, { drift: 0, applied: 0, detail });
-		expect(msg).not.toContain('agree');
-		expect(msg).toContain(note);
+	// RDA-1167: the owner counts the fact whatever shape its report writes it in.
+	test('a count, a list, a record and a reason sentence are all counted; the empty ones left out', () => {
+		expect(
+			unjudgedUnits({
+				failed: 3,
+				unreadable: [{ section_tipo: 'test3' }],
+				held: { test: 2 },
+				validation_error: 'lock timeout',
+				skipped: [],
+				recent: 0,
+				locked: {},
+				refused: '',
+				missing: null,
+			}),
+		).toEqual({ failed: 3, unreadable: 1, held: 1, validation_error: 1 });
 	});
 
 	test('a store that is switched off was not compared', () => {
-		const report = { drift: 0, applied: 0, detail: { enabled: false } };
+		const report = { drift: 0, applied: 0, unjudged: {}, detail: { enabled: false } };
 		expect(runMessage('media_index', false, report)).toContain('nothing was compared');
 	});
 
 	test('nothing left unresolved still reads as agreement', () => {
-		const detail = { failed: 0, skipped: [], held: {}, validation_error: null, refused: '' };
-		expect(runMessage('x', false, { drift: 0, applied: 0, detail })).toBe(
+		expect(runMessage('x', false, { drift: 0, applied: 0, unjudged: {}, detail: {} })).toBe(
 			'OK. x: the two stores agree (drift 0)',
 		);
 	});
@@ -287,7 +291,7 @@ describe('P7 a scope that names nothing never reads as a clean result (RDA-1167,
 });
 
 describe('P8 a dry run invites to apply only where an apply exists (RDA-1002)', () => {
-	const drifted = { drift: 2, applied: 0, detail: {} };
+	const drifted = { drift: 2, applied: 0, unjudged: {}, detail: {} };
 
 	test('every definition: the advice follows its declared policy', async () => {
 		const seen = new Set<string>();
@@ -316,4 +320,111 @@ describe('P8 a dry run invites to apply only where an apply exists (RDA-1002)', 
 			mutable.run = original;
 		}
 	});
+});
+
+/** `scripts/reconcile.ts` with `argv`: its exit code and what it printed. */
+async function cli(...argv: string[]): Promise<{ status: number; out: string }> {
+	const lines: string[] = [];
+	const spied = spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+		lines.push(args.join(' '));
+	});
+	try {
+		return { status: await reconcileCli.main(argv), out: lines.join('\n') };
+	} finally {
+		spied.mockRestore();
+	}
+}
+
+/** Run the CLI over `name` while its definition answers `report`. */
+async function cliOver(
+	name: string,
+	report: ReconcileReport,
+): Promise<{ status: number; out: string }> {
+	const mutable = getReconcile(name) as { run: ReconcileDefinition['run'] };
+	const original = mutable.run;
+	mutable.run = async () => report;
+	try {
+		return await cli('run', name);
+	} finally {
+		mutable.run = original;
+	}
+}
+
+describe('P9 the CLI says who applies, and never exits 0 over something not judged', () => {
+	const clean = { drift: 0, applied: 0, unjudged: {}, detail: {} };
+
+	test('list --json carries the policy and its reason, and the text list a line', async () => {
+		const rows = JSON.parse((await cli('list', '--json')).out);
+		const byName = new Map<string, { apply: string; apply_reason: string | null }>(
+			rows.map((row: { name: string }) => [row.name, row]),
+		);
+		for (const definition of await registerAllReconciles()) {
+			expect(byName.get(definition.name)).toMatchObject({
+				apply: applyPolicyOf(definition),
+				apply_reason: applyPolicyReason(definition),
+			});
+		}
+		const text = (await cli('list')).out;
+		expect(text).toContain('apply: not applied here (');
+		expect(text).toContain('apply: root only in Maintenance (');
+	});
+
+	test('a dry run of a report-only definition gives the reason, not --apply', async () => {
+		const refused = getReconcile('record_missing_defaults') as ReconcileDefinition;
+		const answer = await cliOver(refused.name, { ...clean, drift: 2 });
+		expect(answer.status).toBe(2);
+		expect(answer.out).toContain(String(applyPolicyReason(refused)));
+		expect(answer.out).not.toContain('Re-run with --apply');
+		// the shell IS root: a root-only definition is offered its apply
+		const root = await cliOver('media_copy', { ...clean, drift: 2 });
+		expect(root.out).toContain('Re-run with --apply');
+	});
+
+	test('drift 0 with something not judged exits 2 and names it; a clean run exits 0', async () => {
+		const answer = await cliOver('observer_mirrors', { ...clean, unjudged: { sublawRefused: 2 } });
+		expect(answer.status).toBe(2);
+		expect(answer.out).toContain('NOT JUDGED OR REPAIRED: sublawRefused 2');
+		expect((await cliOver('observer_mirrors', clean)).status).toBe(0);
+	});
+});
+
+/** The detail keys under which a definition names what it did not judge or repair. */
+const OWN_WORDS = [
+	'missing',
+	'held',
+	'kept_held',
+	'failed',
+	'skipped',
+	'suspect',
+	'unreadable',
+	'unreachable',
+	'unjudgeable',
+	'unrecorded',
+	'refused',
+	'validation_error',
+	'locked',
+	'heldOnApply',
+	'recent',
+	'sourceless',
+	'shared_tables',
+	'sublawRefused',
+	'unrecoverable',
+	'project_missing',
+] as const;
+
+describe('P10 every definition declares what it left (dry, over the suite database)', () => {
+	test('a non-empty word of the detail is in unjudged', async () => {
+		let compared = 0;
+		for (const definition of await registerAllReconciles()) {
+			const { report } = await runReconcile(definition.name, { apply: false });
+			const told = OWN_WORDS.filter(
+				(word) => Object.keys(unjudgedUnits({ word: report.detail[word] })).length > 0,
+			);
+			for (const word of told) {
+				expect(Object.keys(report.unjudged), `${definition.name}: ${word}`).toContain(word);
+			}
+			compared++;
+		}
+		expect(compared).toBe((await registerAllReconciles()).length);
+	}, 120_000);
 });

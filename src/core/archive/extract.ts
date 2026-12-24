@@ -67,6 +67,7 @@ import {
 	getSectionDefinitionTipos,
 	getSectionRealTipo,
 } from '../ontology/resolver.ts';
+import { DEDALO_ENGINE_VERSION } from '../update/build_stamp.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import {
 	ARCHIVE_FORMAT,
@@ -474,6 +475,7 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 		format_version: ARCHIVE_FORMAT_VERSION,
 		created_at: new Date().toISOString(),
 		engine_version: formatVersion(DEDALO_DATA_VERSION),
+		engine_release: DEDALO_ENGINE_VERSION,
 		ontology: {
 			file: ONTOLOGY_FILE,
 			sha256: sha256Hex(ontology.text),

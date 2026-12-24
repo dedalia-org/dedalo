@@ -82,8 +82,8 @@ These are the fields a DATE object can carry:
     `time` is the virtual-calendar ordinal (seconds), computed by the server
     and never taken from the client. Every save of a `component_date` field
     recomputes it from the date fields on **every** date object of the item —
-    `period`, `start` and `end`, and the item itself when it carries a root
-    `hour` — and overwrites whatever `time` was sent
+    `period`, `start` and `end`, and the item itself when it carries a date
+    field at its root (`hour`, `year`…) — and overwrites whatever `time` was sent
     (`addTimeToDateItem`, `src/core/concepts/dd_date_time.ts`). The audit
     stamps use `virtualDateNow()` (`src/core/section/record/create_record.ts`),
     and the Time Machine / media call sites listed in

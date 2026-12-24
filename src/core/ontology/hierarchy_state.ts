@@ -86,7 +86,7 @@ import {
 	withTransaction,
 } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
 import { getParentTipo } from '../relations/children.ts';
 import { applyAddNewElement } from '../relations/save.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -2411,6 +2411,9 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 	description:
 		'Check that every ACTIVE hierarchy is provisioned and browsable; apply runs ensure on each broken one (creates the missing root/targets, relinks a dangling root).',
 	scopeLabel: 'hierarchy1 section id',
+	applyInServer: {
+		reason: 'it provisions dd_ontology nodes and hierarchy records, which the ontology caches hold',
+	},
 	schedule: 'operator',
 	sources: ['src/core/ontology/hierarchy_state.ts'],
 	async run({ apply, scope, actorUserId }) {
@@ -2433,10 +2436,12 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 				if (outcome.ok) applied++;
 			}
 		}
+		const missing = missingRecords(states);
 		return {
 			drift: drifted.length,
 			applied,
-			detail: { inspected: states.length, missing: missingRecords(states), drifted, ensured },
+			unjudged: unjudgedUnits({ missing }),
+			detail: { inspected: states.length, missing, drifted, ensured },
 		};
 	},
 };

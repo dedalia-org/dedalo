@@ -772,7 +772,8 @@ async function rebuild3dMaster(
  * removing it now would leave the record with no playable version for the whole encode.
  *
  * Only when an original was there before (now, or deleted earlier): a FIRST original
- * supersedes nothing, and tiers uploaded ahead of it are the operator's.
+ * supersedes nothing, and tiers uploaded ahead of it are the operator's. `pathOpts` states
+ * the PREVIOUS original's type: only the record names one no longer accepted (RDA-1742).
  * Returns the video tiers moved — the ones nothing rebuilds by itself.
  */
 function retireStaleAvTiers(
@@ -781,14 +782,15 @@ function retireStaleAvTiers(
 	pathOpts: MediaPathOptions,
 ): string[] {
 	dropTranscribableAudio(spec, identity, pathOpts);
-	const hadOriginal = spec.managedExtensions.some(
-		(extension) =>
-			listDeletedVersions(spec, identity, spec.originalQuality, extension, pathOpts).length > 0,
+	const hadOriginal = managedFileSlots(spec, pathOpts).some(
+		([quality, extension]) =>
+			quality === spec.originalQuality &&
+			listDeletedVersions(spec, identity, quality, extension, pathOpts).length > 0,
 	);
 	if (!hadOriginal) return [];
 	const kept = new Set([spec.originalQuality, spec.defaultQuality, config.media.thumb.quality]);
 	const retired = new Set<string>();
-	for (const [quality, extension] of managedFileSlots(spec)) {
+	for (const [quality, extension] of managedFileSlots(spec, pathOpts)) {
 		if (kept.has(quality)) continue;
 		const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
 		if (moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot, owner: identity }) !== null) {
@@ -840,16 +842,17 @@ async function reportingFailure(
 /**
  * The clips and copies cut from the version this upload replaces, out of the served tree.
  * Tier by tier: one folder that refuses must not leave the other tiers' clips served as cuts
- * of the new recording.
+ * of the new recording. `pathOpts` states the PREVIOUS original's type, as above (RDA-1742).
  */
 async function retireClips(
 	{ spec, identity }: IngestInput,
 	pathOpts: MediaPathOptions,
-	tiers: ReturnType<typeof clippedTiers>,
+	quality: string | undefined,
+	isOriginal: boolean,
 	derivativeErrors: string[],
 ): Promise<void> {
 	const what = `removing the clips and copies cut from the previous ${buildMediaIdentifier(identity)}`;
-	for (const tier of tiers) {
+	for (const tier of clippedTiers(spec, quality, isOriginal)) {
 		await reportingFailure(`${what} (${tier})`, derivativeErrors, () =>
 			retireTierCompanions(spec, identity, pathOpts, [tier]),
 		);
@@ -1068,9 +1071,9 @@ async function ingestStaged(
 	// In the same step as the move — before any await, so no door can read a tier of the
 	// previous recording as this one's.
 	if (isMaster && spec.model === 'component_av') {
-		invalidateAvDerivatives(spec, identity, pathOpts, derivativeErrors, masterNotices);
+		invalidateAvDerivatives(spec, identity, inputPathOpts, derivativeErrors, masterNotices);
 	}
-	await retireClips(input, pathOpts, clippedTiers(spec, quality, isOriginal), derivativeErrors);
+	await retireClips(input, inputPathOpts, quality, isOriginal, derivativeErrors);
 	await buildUploadedDerivatives(
 		{ spec, identity, pathOpts, quality, extension: added.extension },
 		isMaster,

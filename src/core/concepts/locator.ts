@@ -192,6 +192,17 @@ export class LocatorAddressSet {
 }
 
 /**
+ * The `removed` locators whose address no `kept` one still links. THE release law of a
+ * dataframe slot (RDA-140, RDA-1694): a frame target keeps its data until the last frame
+ * of the slot that links it goes. Every door that turns removed frames into released
+ * targets asks it here.
+ */
+export function noLongerLinked<T>(removed: readonly T[], kept: readonly unknown[]): T[] {
+	const linked = new LocatorAddressSet(kept);
+	return removed.filter((entry) => !linked.has(entry));
+}
+
+/**
  * Compare two locators property by property (PHP locator::compare_locators,
  * class.locator.php:956). Faithful semantics:
  * - `properties` empty (the default) -> compare the UNION of both locators'

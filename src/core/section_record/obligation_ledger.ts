@@ -1023,7 +1023,8 @@ const inFlightDrains = new Set<Promise<unknown>>();
 
 /**
  * The groups THIS process began to drain and left: a cancelled or timed-out job, a
- * page that could not be read, a marker that failed ({@link reportGroupLeft}). Their
+ * page that could not be read, a marker that failed ({@link reportGroupLeft}), a
+ * replay that left a row unsettled ({@link replayListedGroup}, RDA-1633). Their
  * rows still carry this live process's owner stamp, so no peer lists them; the
  * serving sweep takes them from here ({@link adoptOrphanedObligations}, RDA-629).
  * Gone with the process, whose lease then frees the same rows to a peer.
@@ -1252,18 +1253,17 @@ export function replayPendingObligations(
  * background recompute must still converge while the server runs), and it first
  * re-takes this process's own lease when a database restart ended it (RDA-631): a
  * peer's sweep reads a lost lease as a dead process.
+ *
+ * A group leaves the list only when its replay settled every row, or it has no row
+ * left; one whose replay threw, was stopped or left a row unsettled (a claim that
+ * failed on a database error) stays listed for the next sweep (RDA-1633).
  */
 export async function adoptOrphanedObligations(
 	stopping: () => boolean = () => false,
 ): Promise<ObligationReplayOutcome> {
 	await holdProcessLiveness();
 	const left: ReadonlySet<string> = new Set(leftGroups);
-	const outcome = await tracked(
-		replayAll(await store.pendingTaskHighWater(), stopping, { deadOrLeft: left }),
-	);
-	// a group whose replay threw or was stopped stays listed for the next sweep
-	if (!stopping()) for (const group of left) leftGroups.delete(group);
-	return outcome;
+	return tracked(replayAll(await store.pendingTaskHighWater(), stopping, { deadOrLeft: left }));
 }
 
 /** The payload fields a replay LISTS for every row: its group and what it marks. */
@@ -1310,6 +1310,11 @@ function emptyReplayOutcome(): ObligationReplayOutcome {
 	return { replayed: 0, failed: 0, unsettled: 0, unreadable: 0, stopped: 0, skipped: 0 };
 }
 
+/** The groups of {@link leftGroups} a listing asked for: a sweep's, none at boot. */
+function leftGroupsAsked(owners: store.ReplayableOwners): Iterable<string> {
+	return owners === 'not_alive_elsewhere' ? [] : owners.deadOrLeft;
+}
+
 /** {@link replayPendingObligations}' work. */
 async function replayAll(
 	highWater: number,
@@ -1323,15 +1328,30 @@ async function replayAll(
 		REPLAY_LIST_FIELDS,
 		owners,
 	);
-	for (const [key, group] of groupListedRows(rows)) {
+	const groups = groupListedRows(rows);
+	for (const key of leftGroupsAsked(owners)) if (!groups.has(key)) leftGroups.delete(key);
+	for (const [key, group] of groups) {
 		if (stopping()) {
 			outcome.stopped += group.ids.length;
 			continue;
 		}
-		await replayGroup(key, group, outcome, stopping);
+		await replayListedGroup(key, group, outcome, stopping);
 	}
 	if (outcome.replayed > 0) incrementCounter('observers_obligation_replayed', outcome.replayed);
 	return outcome;
+}
+
+/** Replay one listed group; one it leaves unfinished waits in {@link leftGroups} for the next sweep. */
+async function replayListedGroup(
+	key: string,
+	group: ReplayGroupRows,
+	outcome: ObligationReplayOutcome,
+	stopping: () => boolean,
+): Promise<void> {
+	const before = outcome.unsettled + outcome.stopped;
+	await replayGroup(key, group, outcome, stopping);
+	if (outcome.unsettled + outcome.stopped > before) leftGroups.add(key);
+	else leftGroups.delete(key);
 }
 
 /** Decode one page of rows; an unreadable payload is counted and left. */

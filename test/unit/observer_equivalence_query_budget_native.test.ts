@@ -22,7 +22,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { getCounters } from '../../src/core/api/counter_store.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { equivalenceClassOf, type RelatedClassMemo } from '../../src/core/relations/related.ts';
 import { equivalenceClassesMoved } from '../../src/core/section/record/external_laws/inverse_search.ts';
@@ -236,6 +236,58 @@ describe('RCZ-012: a class save is linear in the class', () => {
 		await setHubBag(SMALL_HUB, []);
 		await saveStar(SMALL_HUB, SMALL);
 		expect((getCounters().observers_equivalence_class_moved ?? 0) - movedBefore).toBe(0);
+	}, 60000);
+});
+
+/** Wait until `ready` answers true. */
+async function until(ready: () => Promise<boolean>, what: string): Promise<void> {
+	const deadline = Date.now() + 20_000;
+	while (!(await ready())) {
+		if (Date.now() > deadline) throw new Error(`observer budget gate: ${what} never happened`);
+		await Bun.sleep(20);
+	}
+}
+
+describe('RDA-1743: a class that moves DURING the save is recomputed again', () => {
+	test('a member leaves the class while the loop runs: every stored mirror tells the NEW class', async () => {
+		const members = idsOf(WARM_HUB, SMALL);
+		const lastLeaf = WARM_HUB + SMALL - 1; // the one the class's referencer points at
+		await setHubBag(WARM_HUB, []);
+		await sql.unsafe(
+			`UPDATE ${SCRATCH_TABLE} SET relation = relation - $1
+			  WHERE section_tipo = '${TERM_SECTION}' AND section_id BETWEEN $2 AND $3`,
+			[EQ_MIRROR, WARM_HUB, lastLeaf],
+		);
+		const movedBefore = getCounters().observers_equivalence_class_moved ?? 0;
+		const held = Promise.withResolvers<void>();
+		const edit = Promise.withResolvers<void>();
+		// Another session holds the LAST target's row (targets run in id order) …
+		const other = withTransaction(async () => {
+			await sql.unsafe(
+				`SELECT 1 FROM ${SCRATCH_TABLE} WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
+				[TERM_SECTION, lastLeaf],
+			);
+			held.resolve();
+			await edit.promise;
+			// … and commits a class without that leaf before the save's loop gets to it.
+			await setHubBag(WARM_HUB, leafLocators(WARM_HUB, SMALL - 1));
+		});
+		await held.promise;
+		const save = saveStar(WARM_HUB, SMALL);
+		try {
+			await until(
+				async () => (await mirrorRefs(lastLeaf - 1)).length === 1,
+				'the save writing the mirrors of the class it walked',
+			);
+			expect(await mirrorRefs(WARM_HUB), 'FLOOR: written from the OLD class').toEqual([WARM_REF]);
+		} finally {
+			edit.resolve();
+			await other;
+			await save;
+		}
+		expect((getCounters().observers_equivalence_class_moved ?? 0) - movedBefore).toBe(1);
+		const stored = await Promise.all(members.map(mirrorRefs));
+		expect(stored).toEqual(members.map((id) => (id === lastLeaf ? [WARM_REF] : [])));
 	}, 60000);
 });
 

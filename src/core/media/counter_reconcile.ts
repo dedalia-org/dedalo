@@ -39,7 +39,7 @@ import { isMatrixTable } from '../db/matrix.ts';
 import { counterFloorExpression, counterTableFor } from '../db/matrix_write.ts';
 import { sql } from '../db/postgres.ts';
 import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
 import { deletedVersionOwner } from './file_ops.ts';
 import { webImageRelDir } from './ingest/upload.ts';
 import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR, requireMediaRoot } from './path.ts';
@@ -536,6 +536,11 @@ export const COUNTERS_MEDIA_RECONCILE: ReconcileDefinition = {
 		return {
 			drift: outcome.raises.length + outcome.suspect.length + outcome.skipped.length,
 			applied: outcome.applied,
+			unjudged: unjudgedUnits({
+				skipped: outcome.skipped,
+				suspect: outcome.suspect,
+				failed: outcome.failed,
+			}),
 			detail: outcome,
 		};
 	},

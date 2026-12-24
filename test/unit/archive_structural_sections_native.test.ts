@@ -44,6 +44,8 @@
  *      create while the run is stopped is born above it; a record planted at a
  *      pending id since the plan is refused on resume even with overwrite
  *      consent, untouched; moved away, the resume completes.
+ *   C7 (RDA-1744) a committed record deleted before the resume is written again.
+ *   O1 (RDA-1708) an overwrite records the row it replaces before the restored one.
  *   C6 (RDA-945) the same, born in the window before the counter is raised with
  *      NOTHING committed yet: the marker stays, so every later run refuses it.
  *   M1 (RDA-900) two records under one image_id stem own the same files: the
@@ -146,6 +148,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { restoreSectionRow } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -1071,6 +1074,62 @@ describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
 			for (const id of ids) await deleteRow(id);
 		}
 	}, 120_000);
+
+	test('C7 a committed record deleted before the resume is written again, never counted as done (RDA-1744)', async () => {
+		const [c1, c2, c3, c4] = chunked as [number, number, number, number];
+		const archive = chunkedArchive((line) =>
+			line.section_id === c4 ? withStem(line, stemA) : line,
+		);
+		for (const id of chunked) await deleteRow(id);
+		expect((await refusal(() => restore(archive, 'refuse', 1))).code).toBe('media.stem_in_use');
+		await deleteRow(c1);
+		await deleteRow(c3);
+		const kept = await tmRows(SECTION, c2);
+		// stopped again on the same row: the lost ones are back, the marker did not move
+		expect((await refusal(() => restore(archive, 'refuse', 1))).code).toBe('media.stem_in_use');
+		for (const id of [c1, c2, c3]) expect(await storedString(id), `row ${id}`).not.toBeNull();
+		expect((await markers())[0]?.payload).toMatchObject({ section_index: 0, lines_done: 3 });
+		await deleteRow(c1);
+		await setStem(holder, `${RUN}_moved_c7`);
+		try {
+			const outcome = await restore(archive, 'refuse', 1);
+			expect(outcome.resumed).toEqual({ section_index: 0, lines_done: 3 });
+			// c1 again, then the pending c4 and c5
+			expect(outcome.records).toEqual({ inserted: 3, overwritten: 0 });
+			for (const id of chunked) expect(await storedString(id), `row ${id}`).not.toBeNull();
+			expect(await tmRows(SECTION, c2), 'a present committed row is not written again').toBe(kept);
+			expect(await markers()).toEqual([]);
+		} finally {
+			for (const marker of await markers()) await deletePendingTask(marker.sectionId);
+			if ((await storedString(c4)) !== null) await setStem(c4, `${RUN}_c4`);
+			await setStem(holder, stemA);
+		}
+	}, 120_000);
+
+	test('O1 an overwrite records the row it replaces first, and that row can be put back (RDA-1708)', async () => {
+		const [c1] = chunked as [number];
+		const archive = chunkedArchive();
+		await setStem(c1, `${RUN}_only_here`);
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[SECTION, c1],
+		); // = a value an import left, with no history
+		const live = await storedString(c1);
+		await restore(archive, 'overwrite');
+		expect(await storedString(c1)).not.toBe(live);
+		const rows = (await sql.unsafe(
+			`SELECT id, tipo, data, (data->'string')::text AS string FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND section_id = $2 ORDER BY id`,
+			[SECTION, c1],
+		)) as { id: number; tipo: string; data: unknown; string: string }[];
+		expect(rows.map((row) => [row.tipo, row.string])).toEqual([
+			[SECTION, live],
+			[SECTION, await storedString(c1)],
+		] as never);
+		const before = mustGet(rows[0], 'the replaced row');
+		await restoreSectionRow(before.data, Number(before.id), SECTION, c1, USER_ID);
+		expect(await storedString(c1)).toBe(live);
+	}, 60_000);
 
 	test('C3 verify streams the records file: a ~100 MB file is never held whole', async () => {
 		const archive = chunkedArchive();

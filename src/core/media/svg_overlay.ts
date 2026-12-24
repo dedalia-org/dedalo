@@ -555,7 +555,7 @@ export function identityHasMediaFiles(
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
 ): boolean {
-	return managedFileSlots(spec).some(([quality, extension]) =>
+	return managedFileSlots(spec, pathOpts).some(([quality, extension]) =>
 		existsSync(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath),
 	);
 }

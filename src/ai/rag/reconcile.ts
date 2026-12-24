@@ -23,7 +23,11 @@ import { sql } from '../../core/db/postgres.ts';
 import { isDedaloError } from '../../core/errors/index.ts';
 import { reportDegraded } from '../../core/errors/swallow.ts';
 import { findRecordTable, listSectionNodes } from '../../core/ontology/resolver.ts';
-import type { ReconcileDefinition, ReconcileReport } from '../../core/reconcile/registry.ts';
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	unjudgedUnits,
+} from '../../core/reconcile/registry.ts';
 import { defaultOntologyPort, RagConfig } from './config.ts';
 import type { RagIndexer, ReconcileSectionOutcome } from './indexer.ts';
 import type { RagQueue } from './queue.ts';
@@ -131,15 +135,23 @@ function recordSweep(sweep: Sweep, sectionTipo: string, outcome: SweepOutcome): 
 
 /** The report; a sweep in which NO section could be read throws the store's error. */
 function sweepReport({ perSection, totals, corrections, faults }: Sweep): ReconcileReport {
-	const readable = Object.values(perSection).some((entry) => entry.skipped === undefined);
+	const sections = Object.values(perSection);
+	const readable = sections.some((entry) => entry.skipped === undefined);
 	if (faults.length > 0 && !readable) throw faults[0]?.[1];
+	const unreadable = faults.map(([tipo]) => tipo);
 	const report: ReconcileReport = {
 		drift: totals.missing + totals.orphan,
 		applied: totals.enqueued,
+		unjudged: unjudgedUnits({
+			failed: totals.failed,
+			unreadable,
+			// a section with no matrix table: nothing to compare its vectors with
+			skipped: sections.filter((entry) => entry.skipped !== undefined).length - faults.length,
+		}),
 		detail: {
 			sections: perSection,
 			...totals,
-			unreadable: faults.map(([tipo]) => tipo),
+			unreadable,
 			corrections,
 		},
 	};

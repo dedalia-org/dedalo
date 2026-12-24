@@ -152,3 +152,9 @@ or with its main item (`relations/save.ts` `removeDataframeDataById`). Gate:
 A single-value field whose item is replaced by an `insert` or by `add_new_element` releases that item's frames as a
 remove does (RCZ-092): this policy decides what happens to their targets. Gate: `dataframe_delete_policy_native`,
 the two RCZ-092 legs.
+
+## Addendum 2026-12-24 — "delete data" obeys the kept-frame rule too (RDA-1694)
+
+The RDA-140 rule held for a removed frame and a removed main item, not for the wipe of a virtual section: a frame of
+the hidden main stayed while its target, shared with a wiped frame, was emptied. `applyOwnFramePolicies` now receives
+the frames each slot keeps and releases only what none of them links. Gate: `delete_data_virtual_exclude_native`.

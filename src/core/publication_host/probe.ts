@@ -87,11 +87,12 @@ import {
 	mediaRoot,
 	refusedSegmentMatcher,
 } from '../media/protection.ts';
-import type {
-	ReconcileDefinition,
-	ReconcileReport,
-	ReconcileRunOptions,
-	ReconcileScope,
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	type ReconcileRunOptions,
+	type ReconcileScope,
+	unjudgedUnits,
 } from '../reconcile/registry.ts';
 import {
 	fetchGuardedText,
@@ -943,7 +944,12 @@ async function runProbeReconcile(options: ReconcileRunOptions): Promise<Reconcil
 	}
 	const drift = Object.values(hosts).filter((state) => state !== 'ok').length;
 	// An observation repairs nothing: applied is always 0; `recorded` counts runtime writes.
-	return { drift, applied: 0, detail: { hosts, skipped, recorded, unrecorded } };
+	return {
+		drift,
+		applied: 0,
+		unjudged: unjudgedUnits({ skipped, unrecorded }),
+		detail: { hosts, skipped, recorded, unrecorded },
+	};
 }
 
 export const PUBLICATION_PROBE_RECONCILE: ReconcileDefinition = {

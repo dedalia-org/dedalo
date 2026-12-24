@@ -1,66 +1,25 @@
 /**
  * WHAT ONE RECONCILE RUN MAY BE SAID TO MEAN — the operator sentence of a
  * `ReconcileReport`, for every door that prints one (the reconcile_status widget;
- * the CLI and the post-restore plan are to read the same helpers).
+ * the CLI and the post-restore plan read the same `unjudged` and the same advice).
  *
  * Two laws:
  *  - "The two stores agree" is said ONLY when everything was judged. A run answers
- *    drift 0 also when it could not read a store, could not rank a record, or was
- *    given a scope that names nothing: that is "not judged", never "OK" (RDA-1167).
+ *    drift 0 also when it could not read a store, could not rank a record (the report's
+ *    `unjudged`), or was given a scope that names nothing: that is "not judged", never
+ *    "OK" (RDA-1167).
  *  - A dry run invites to apply ONLY where an apply exists: a report-only definition
  *    answers with its declared reason (which names the real repair), a root-only one
  *    says that root applies it (RDA-1002).
  *
- * Pure: types from the registry, nothing else.
+ * Pure.
  */
 
-import type { ReconcileApplyPolicy, ReconcileReport } from '../reconcile/registry.ts';
-
-/**
- * The report-detail keys under which the registered definitions name what they
- * could not judge or repair. An owner writes a list, a per-key record, a count or
- * one reason sentence; `unitsOf` reads them all. A definition that gives the fact a
- * new name adds it here (gate: reconcile_apply_policy_native P6).
- */
-const UNRESOLVED_KEYS = [
-	'missing',
-	'held',
-	'kept_held',
-	'failed',
-	'skipped',
-	'suspect',
-	'unreadable',
-	'unreachable',
-	'unjudgeable',
-	'unrecorded',
-	'refused',
-	'validation_error',
-	// left out by the comparison itself, under the name their owner gives them
-	'locked',
-	'heldOnApply',
-	'recent',
-	'sourceless',
-	'shared_tables',
-	'sublawRefused',
-	'unrecoverable',
-	'project_missing',
-] as const;
-
-/** How many units one detail value names: list length, record size, count, or one reason. */
-function unitsOf(value: unknown): number {
-	if (typeof value === 'number') return value;
-	if (typeof value === 'string') return value === '' ? 0 : 1;
-	if (value === null || typeof value !== 'object') return 0;
-	return Object.keys(value).length;
-}
-
-/** `failed 2, unreadable 1` — empty when the run judged and repaired everything it met. */
-function unresolvedUnits(report: ReconcileReport): string {
-	return UNRESOLVED_KEYS.map((key) => ({ key, units: unitsOf(report.detail[key]) }))
-		.filter(({ units }) => units > 0)
-		.map(({ key, units }) => `${key} ${units}`)
-		.join(', ');
-}
+import {
+	type ReconcileApplyPolicy,
+	type ReconcileReport,
+	unjudgedNote,
+} from '../reconcile/registry.ts';
 
 /** What the sentence needs beside the report; the defaults are an ordinary, unscoped run. */
 export interface ReconcileVerdictContext {
@@ -71,16 +30,19 @@ export interface ReconcileVerdictContext {
 	unknownScope?: readonly string[];
 }
 
-/** The closing advice of a dry run that found drift, by who may apply it. */
-function dryRunAdvice({ policy, policyReason }: ReconcileVerdictContext): string {
+/** The closing advice of a dry run that found drift, by who may apply it; `how` is the door's own words. */
+export function dryRunAdvice(
+	{ policy, policyReason }: ReconcileVerdictContext,
+	how = 'Run with apply to repair',
+): string {
 	if (policy === 'refused') return `It cannot be applied here: ${policyReason ?? 'report-only'}`;
 	if (policy === 'root') return 'Only the root user can apply it';
-	return 'Run with apply to repair';
+	return how;
 }
 
 /** The part of the sentence that keeps it from reading as a clean result. */
 function unresolvedNote(report: ReconcileReport, unknownScope: readonly string[]): string {
-	const units = unresolvedUnits(report);
+	const units = unjudgedNote(report);
 	const scope =
 		unknownScope.length === 0
 			? ''

@@ -90,6 +90,7 @@ import {
 	type ReconcileRunOptions,
 	registerReconcile,
 	runReconcile,
+	unjudgedUnits,
 } from '../reconcile/registry.ts';
 import { sectionDeclaresComponent } from '../section/record/external_laws/resolvers.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -645,6 +646,7 @@ async function runDeclaredOrder(options: ReconcileRunOptions): Promise<Reconcile
 	return {
 		drift: summary.drift,
 		applied: summary.applied,
+		unjudged: unjudgedUnits({ skipped: summary.skipped, failed: summary.failed }),
 		detail: summary as unknown as Record<string, unknown>,
 	};
 }

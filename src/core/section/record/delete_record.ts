@@ -355,7 +355,7 @@ export async function deleteSectionRecord(
 				//     every dataframe slot in the snapshot applies its delete policy to
 				//     the frame targets its entries addressed. Queued on the commit lane
 				//     by the applier — they run after this row is gone.
-				await applyOwnFramePolicies(snapshot.relation, userId, options.bulkProcessId);
+				await applyOwnFramePolicies(snapshot.relation, {}, userId, options.bulkProcessId);
 
 				// 3. Referential integrity: remove every locator in OTHER records that
 				//    points at this one (PHP remove_all_inverse_references, delete step 3).
@@ -882,6 +882,13 @@ async function unwipedSlotMain(
 	return { tipo, stored: value, newData: value, extraSlots: [slotTipo] };
 }
 
+/** The frames each rewritten slot still holds (applyOwnFramePolicies' `keptBag`). */
+function keptFramesOf(slots: readonly WipedKey[]): Record<string, readonly unknown[]> {
+	return Object.fromEntries(
+		slots.map((slot) => [slot.tipo, Array.isArray(slot.newData) ? slot.newData : []]),
+	);
+}
+
 /**
  * A WIPED RECORD'S FRAMES LEAVE WITH IT — whatever the main's kind, and
  * whether or not the main held a value. The subtree walk empties a slot only
@@ -1271,11 +1278,11 @@ export async function deleteSectionData(
 				// frame's data survives. ONLY the frames the wipe REMOVED: the slots it
 				// emptied, and a main's own frames (wiped or empty) out of a declared
 				// slot outside the subtree (wipeDeclaredSlotsOfMains); any other dd490
-				// bag keeps its key, and a target deleted under a surviving locator is
-				// the state this contract forbids. Queued on the commit lane by the applier; the
-				// grant on the target section is asked here, inside the transaction,
-				// so a refusal rolls the wipe back.
-				await applyOwnFramePolicies(emptiedFrames, userId, options.bulkProcessId);
+				// bag keeps its key, and a target a KEPT frame still links is not released.
+				// Queued on the commit lane by the applier; the grant on the target section
+				// is asked here, inside the transaction, so a refusal rolls the wipe back.
+				const keptFrames = keptFramesOf(stripped);
+				await applyOwnFramePolicies(emptiedFrames, keptFrames, userId, options.bulkProcessId);
 				// Modified stamps (PHP update_modified_section_data 'update_record').
 				await persistModifiedStamp({ table, sectionTipo, sectionId }, { userId, now });
 				// THE ONTOLOGY NODE (ONT-3, PHP parity): an emptied `<tld>0` record

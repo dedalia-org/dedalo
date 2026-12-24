@@ -42,10 +42,11 @@ import {
 	RuntimeStateError,
 } from '../../core/publication_host/runtime.ts';
 import { pairingOf, updateRuntimeOfPairing } from '../../core/publication_host/same_pairing.ts';
-import type {
-	ReconcileReport,
-	ReconcileRunOptions,
-	ReconcileScope,
+import {
+	type ReconcileReport,
+	type ReconcileRunOptions,
+	type ReconcileScope,
+	unjudgedUnits,
 } from '../../core/reconcile/registry.ts';
 import { type CopyPlan, planCopy } from '../targets/mediastore/media_copy.ts';
 import type { CopyApplyReport } from '../targets/mediastore/media_copy_apply.ts';
@@ -304,6 +305,7 @@ export async function runMediaCopyReconcile({
 	return {
 		drift: outcomes.reduce((sum, outcome) => sum + hostDrift(outcome), 0),
 		applied: outcomes.reduce((sum, outcome) => sum + hostApplied(outcome), 0),
+		unjudged: unjudgedUnits({ failed: outcomes.filter(({ error }) => error !== null).length }),
 		detail: { hosts },
 	};
 }

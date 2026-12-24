@@ -80,7 +80,7 @@
 
 **Value:** `array` of `strings`, or `null` — resolved from each citing record/section, not stored as literal text.
 
-**Storage.** None. The component is derived: a read builds a *filter locator* `{type: dd96, section_tipo, section_id}` for the current record, resolves every inverse reference via `findInverseReferenceLocators()` (`src/core/search/search_related.ts`), and maps each raw inverse row into a locator. Bytes an older version left under its `tipo` are not its value.
+**Storage.** None. The component is derived: a read builds a *filter locator* `{type: dd96, section_tipo, section_id}` for the current record, resolves every inverse reference via `findInverseReferenceLocators()` (`src/core/search/search_related.ts`), and maps each raw inverse row into a locator. Bytes an older version left under its `tipo` are not its value, and a save of an item to it is refused (`request.invalid_data`): make the link on the record that points.
 
 The transmitted shape is an array of locator objects. The relation `type` is the indexation type `dd96`; `section_tipo` / `section_id` point at the **citing** record; `from_component_top_tipo` names the component on the citing side that authored the indexation:
 

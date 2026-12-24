@@ -171,7 +171,7 @@ Unauthenticated (`session === null`) `start` returns the **login element context
 - `source`: object (required)
   - `section_tipo`: string (required; `tipo` is accepted as a fallback)
   - `section_id`: int (required unless `sqo` is present)
-  - `delete_mode`: string (optional, default `"delete_data"`) — `"delete_data"` empties every component and keeps the row; `"delete_record"` removes the row (TM snapshot first).
+  - `delete_mode`: string (optional, default `"delete_data"`) — `"delete_data"` empties every component and keeps the row; `"delete_record"` removes the row (TM snapshot first). `"delete_data"` is refused on the ontology registry sections (`hierarchy1`, `ontology35`).
 - `sqo`: object (optional) — bulk delete by search; **global-admin only** (a single pinned record is one record, for any writer), and constrained to the gated section. It must state `section_tipo` and `limit` (`null`, `0` or `"all"` = every record found).
 
 `data` is the array of deleted `section_id`s (**ints**). Children that refused to go do not fail the call: they ride as one `record.delete_children_refused` entry in `notices[]`, listing the refused ids. Ontology-main sections cascade (uninstall the TLD) under `delete_record`, global-admin only.

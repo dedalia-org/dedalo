@@ -129,7 +129,9 @@ rewrites), `search_filter_by_list_function`, browser `test_service_autocomplete`
 **A sign inside a text is its text** (RDA-657). With `q_split` and no `q_operator`, a sign standing alone after the
 first word (`Museo Nacional - Sala 3`, `Lote = 5`) was glued to the next word and read as an operator: `-` excluded
 it, so a record was not found by its own title. It is a word now. A sign glued to a word (`-word`), and one at the
-start of the text (`- word`), keep their meaning.
+start of the text (`- word`), keep their meaning. RDA-1589: the same for a quoted word among other words
+(`Moneda 'Roma' plata` asked that the whole value be `Roma`) and a star between blanks (`Tesoro Dinar * RIC 25`
+asked that it begin with `Dinar`); the star asks nothing. A term quoted whole, or ending in a star, is unchanged.
 
 **A star under `!=` is a star** (RDA-667). `!=x*`, `!=*x`, `!=*x*` on an IRI compared the whole address with `x`, and
 on a json field the one-edge forms read "does not contain". They exclude what the same text with `=` finds.

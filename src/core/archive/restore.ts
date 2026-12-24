@@ -90,7 +90,10 @@
  * TIME MACHINE. Each restored record gets ONE whole-record audit row
  * (`tipo = section_tipo`, `lg-nolan`, data = the full column snapshot) — the
  * same shape the delete door stamps — so the restore is visible in the
- * record's history without pretending to be a per-component save.
+ * record's history without pretending to be a per-component save. An
+ * OVERWRITTEN record gets one more just below it: the live row it replaced
+ * (RDA-1708), because a value an import or a migration left may have no other
+ * trace.
  *
  * SHAPE OF THIS MODULE. One orchestrator (`restoreArchive`) over small plan /
  * write steps, each capped at complexity 6 by crap_complexity_ratchet.
@@ -132,8 +135,10 @@ import {
 import { openEpochIfReborn } from '../db/record_generation.ts';
 import { recordTimeMachine } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { DirectoryBarrier, syncCreatedLevels } from '../files/durable.ts';
 import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
+import { emit } from '../log/emit.ts';
 import { writeAtomically } from '../media/atomic.ts';
 import { deriveSectionMediaPaths } from '../media/file_ops.ts';
 import { assertMediaMounted, createMediaDir } from '../media/mounted_tree.ts';
@@ -807,9 +812,12 @@ function skippedReport(
 			};
 		});
 	for (const entry of report) {
-		console.info(
-			`[archive restore] skipped section '${entry.section_tipo}' (${entry.records} record(s), ${entry.table}): ${entry.reason}`,
-		);
+		emit({
+			severity: 'info',
+			subsystem: 'archive_restore',
+			event: 'section_skipped',
+			fields: { ...entry },
+		});
 	}
 	return report;
 }
@@ -1020,6 +1028,30 @@ async function planExistingRecords(
 	return existingBySection;
 }
 
+/**
+ * THE COMMITTED ROWS ARE ASKED TOO (RDA-1744). The marker counts lines, not records: a
+ * row a stopped run committed may have been deleted since, and a resume that trusts the
+ * count alone skips it, copies its media and ends well with the record missing. Per
+ * section, the ids the marker counts as done that the destination no longer holds — the
+ * resumed run writes them again (rewriteLostRows).
+ */
+async function lostCommittedRows(
+	manifest: ArchiveManifest,
+	index: ArchiveIndex,
+	resume: RestoreProgress | null,
+): Promise<Map<string, Set<number>>> {
+	const lost = new Map<string, Set<number>>();
+	if (resume === null) return lost;
+	for (const [sectionIndex, { section_tipo: tipo }] of manifest.sections.entries()) {
+		const ids = index.ordered.get(tipo) ?? [];
+		const done = ids.slice(0, doneLines(resume, sectionIndex, ids.length));
+		const present = await existingInDestination(tipo, done);
+		const gone = done.filter((id) => !present.has(id));
+		if (gone.length > 0) lost.set(tipo, new Set(gone));
+	}
+	return lost;
+}
+
 /** The archived ids of a section not yet committed (a skipped section: none). */
 function pendingIdsOf(
 	index: ArchiveIndex,
@@ -1188,17 +1220,8 @@ async function writeRecordRow(archived: ArchiveRecordLine, ctx: RowWriteContext)
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
-	await recordTimeMachine(
-		{
-			sectionTipo: ctx.sectionTipo,
-			sectionId: line.section_id,
-			componentTipo: ctx.sectionTipo,
-			lang: 'lg-nolan',
-			userId: ctx.userId,
-			data: snapshot,
-		},
-		ctx.timestamp,
-	);
+	if (live !== null) await recordWholeRow(ctx, line.section_id, live);
+	await recordWholeRow(ctx, line.section_id, snapshot);
 	await afterRecordWrite(
 		{ table: ctx.table, sectionTipo: ctx.sectionTipo, sectionId: line.section_id },
 		{
@@ -1207,6 +1230,19 @@ async function writeRecordRow(archived: ArchiveRecordLine, ctx: RowWriteContext)
 			rag: 'index',
 			observed: restoredObservation(snapshot, live, ctx.userId, covered),
 		},
+	);
+}
+
+/** One whole-record Time Machine row of the record: the replaced image, then the restored one. */
+async function recordWholeRow(
+	ctx: RowWriteContext,
+	sectionId: number,
+	data: Record<string, unknown>,
+): Promise<void> {
+	const { sectionTipo, userId } = ctx;
+	await recordTimeMachine(
+		{ sectionTipo, sectionId, componentTipo: sectionTipo, lang: 'lg-nolan', userId, data },
+		ctx.timestamp,
 	);
 }
 
@@ -1455,7 +1491,8 @@ function passwordOf(columns: Record<string, unknown>): string {
  * section are committed. A restore that stops — a refusal inside a chunk (the
  * stem rules, §3l), a crash — leaves the committed chunks and the marker; the
  * SAME archive restored again resumes after them (its own rows are not
- * "existing records"), re-planning everything else — and refusing a pending
+ * "existing records"; one deleted since is written again — lostCommittedRows),
+ * re-planning everything else — and refusing a pending
  * record that exists now but did not when the FIRST run planned (the marker's
  * `existing`, RCZ-245: see reserveArchivedIds). The marker is deleted when
  * the media copy completes. A marker whose writing process is ALIVE (another
@@ -1620,6 +1657,8 @@ interface WriteRun {
 	chunkRows: number;
 	row: Omit<RowWriteContext, 'table' | 'sectionTipo' | 'claims' | 'existing'>;
 	existingBySection: Map<string, Set<number>>;
+	/** Rows a stopped run committed that are gone (lostCommittedRows), per section. */
+	lost: ReadonlyMap<string, ReadonlySet<number>>;
 	/** Rows this run has COMMITTED (a stopped run with none leaves no marker, a foreign record met aside). */
 	committed: number;
 	/**
@@ -1701,6 +1740,58 @@ async function writeSections(manifest: ArchiveManifest, run: WriteRun): Promise<
 		if (SECURITY_TABLES.includes(table)) await writeWholeSection(run, write);
 		else await writeSectionInChunks(run, write);
 	}
+}
+
+/**
+ * Write again the committed rows that are gone, before the pending ones. The marker does
+ * NOT move: it still counts them as done, so a run that stops here finds the ones left the
+ * same way. Their reference drops are in the carried tally already: counted aside.
+ */
+async function rewriteLostRows(manifest: ArchiveManifest, run: WriteRun): Promise<void> {
+	const row = {
+		...run.row,
+		referenceLedger: skippedReferenceLedger(emptySkippedReferenceTally()),
+	};
+	for (const [sectionIndex, section] of manifest.sections.entries()) {
+		const lost = run.lost.get(section.section_tipo);
+		if (lost === undefined) continue;
+		const table = run.tables.get(section.section_tipo) as string;
+		// what the stopped restore had written and is no longer here is written again
+		emit({
+			severity: 'info',
+			subsystem: 'archive_restore',
+			event: 'lost_rows_rewritten',
+			fields: { section_tipo: section.section_tipo, records: lost.size },
+		});
+		const write: SectionWrite = { section, sectionIndex, table, skip: 0 };
+		await writeLostRowsOf({ ...run, row }, write, lost);
+		run.committed += lost.size;
+	}
+}
+
+/** One section's lost rows, in transactions of `chunkRows` (a security section: one). */
+async function writeLostRowsOf(
+	run: WriteRun,
+	write: SectionWrite,
+	lost: ReadonlySet<number>,
+): Promise<void> {
+	const size = SECURITY_TABLES.includes(write.table) ? lost.size : run.chunkRows;
+	const commit = (lines: readonly ArchiveRecordLine[]): Promise<void> =>
+		withTransaction(async () => {
+			const claims: UsernameClaim[] = [];
+			const context = rowContext(run, write, claims);
+			for (const line of lines) await writeRecordRow(line, context);
+			await assertFinalUsernamesFree(claims);
+		});
+	let chunk: ArchiveRecordLine[] = [];
+	for await (const line of archiveRecordLines(run.archiveDir, write.section, 0)) {
+		if (!lost.has(line.section_id)) continue;
+		chunk.push(line);
+		if (chunk.length < size) continue;
+		await commit(chunk);
+		chunk = [];
+	}
+	if (chunk.length > 0) await commit(chunk);
 }
 
 /** A security section: every row, the §3l final-image judgment and the marker, ONE transaction. */
@@ -1961,6 +2052,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 		resumed,
 		options.onExistingRecord,
 	);
+	const lost = await lostCommittedRows(manifest, index, resume);
 	const outcome = initialOutcome(manifest, ontologyPlan, media.unchanged, locators, resume);
 	outcome.skipped = skippedReport(manifest, skipped);
 	// RCZ-260: the drops of the rows a stopped run committed are this run's report too.
@@ -2000,18 +2092,28 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 			referenceLedger: skippedReferenceLedger(outcome.skipped_references),
 		},
 		existingBySection,
+		lost,
 		committed: 0,
 		committedDrops: structuredClone(outcome.skipped_references),
 		skipped,
 	};
 	await reserveArchivedIds(manifest, run, index)
+		.then(() => rewriteLostRows(manifest, run))
 		.then(() => writeSections(manifest, run))
 		.catch((error: unknown) => settleStoppedRun(run, error));
 	await clearOntologyDerivedCaches();
 	logDroppedReferences(outcome.skipped_references);
 
 	// ── write: media, after the rows; the marker goes with the last file ──
-	await copyMedia(media.copies, outcome, options.mediaRoot);
+	await copyMedia(media.copies, outcome, options.mediaRoot).catch((error: unknown) => {
+		// every record is written and the resume marker stays: the SAME restore copies the files left
+		reportDegraded('archive_restore', 'media_copy_stopped', error, {
+			marker: `dd1604/${run.marker.taskId}`,
+			kind: ARCHIVE_RESTORE_KIND,
+			next: 'fix the cause and run the SAME restore again to copy the files left',
+		});
+		throw error;
+	});
 	await deletePendingTask(run.marker.taskId);
 	return outcome;
 }

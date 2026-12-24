@@ -632,29 +632,25 @@ describe('expandTuplesByHostSections', () => {
 		expect(out.map((t) => t.hostSection)).toEqual(['real1', 'virtual1']);
 	});
 
-	test('a law (c) without equivalents and refused tuples are NOT fanned out by declaration', async () => {
+	test('a law (c) without equivalents is fanned out too (RDA-1640); a refused tuple is NOT', async () => {
 		const asked: string[] = [];
+		const refused = {
+			kind: 'refused',
+			observerTipo: 'rf',
+			reason: 'both_sublaws',
+			detail: '',
+			counters: [],
+		} as const;
+		const plain = tuple();
 		const out = await expandTuplesByHostSections(
-			[
-				tuple(),
-				tuple({
-					observerTipo: 'rf',
-					law: {
-						kind: 'refused',
-						observerTipo: 'rf',
-						reason: 'both_sublaws',
-						detail: '',
-						counters: [],
-					},
-				}),
-			],
+			[plain, tuple({ observerTipo: 'rf', law: refused })],
 			async (observerTipo) => {
 				asked.push(observerTipo);
 				return ['elsewhere'];
 			},
 		);
-		expect(asked).toEqual([]);
-		expect(out.length).toBe(2);
+		expect(asked).toEqual([plain.observerTipo]);
+		expect(out.slice(2)).toEqual([{ ...plain, hostSection: 'elsewhere' }]);
 	});
 });
 

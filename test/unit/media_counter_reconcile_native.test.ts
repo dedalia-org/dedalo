@@ -568,13 +568,13 @@ describe('RCX-097 review: post-restore held covers every apply step that left dr
 	test('media_index with drift 3, applied 1 → held; drift 2, applied 2 → not held', async () => {
 		const spy = spyOn(MEDIA_INDEX_RECONCILE, 'run');
 		try {
-			spy.mockImplementation(async () => ({ drift: 3, applied: 1, detail: {} }));
+			spy.mockImplementation(async () => ({ drift: 3, applied: 1, unjudged: {}, detail: {} }));
 			const held = await runPostRestore({
 				plan: [{ name: 'media_index', apply: true, why: 'gate' }],
 			});
 			expect(held.failed).toEqual([]);
 			expect(held.held).toEqual(['media_index']);
-			spy.mockImplementation(async () => ({ drift: 2, applied: 2, detail: {} }));
+			spy.mockImplementation(async () => ({ drift: 2, applied: 2, unjudged: {}, detail: {} }));
 			const clean = await runPostRestore({
 				plan: [{ name: 'media_index', apply: true, why: 'gate' }],
 			});
