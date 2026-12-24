@@ -32,3 +32,16 @@ locators. A cluster's consensus compared each member with the first. A profile c
 RDA-807/808, `client_identify_value_names` RDA-830.
 
 **Fixture interaction (DEC-14b):** none.
+
+## Addendum 2026-12-24 — a date is searched in the form it is stored (RDA-1654)
+
+**Before.** The candidate search asked every date field for a `start`, so a `date_overlap` criterion on a
+`period` field was refused by the search or found nothing, and on a `range` field missed a span that began
+before the seed's and covered it.
+
+**After.** The question follows the field's `date_mode`: `range` by overlap, `period` by its duration in
+years, `date` and `time` by their start. `find_matches`, proposals and clusters return the records they
+missed. Gate: `identify_scope_native` RDA-1654 (each mode, required and not).
+
+Also (RDA-935): the values compared are charged to the request budget, and a cluster run cancelled while
+it reads what its groups agree on answers `stopped: true` with the groups found.

@@ -47,6 +47,7 @@
 import { buildLocatorLookupKey, type Locator } from '../concepts/locator.ts';
 import type { SqoFilterNode } from '../concepts/sqo.ts';
 import { runWithRecordMemo } from '../db/record_memo.ts';
+import { leafDateMode } from '../search/conform.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildSearchSql } from '../search/sql_assembler.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
@@ -69,6 +70,7 @@ import type {
 	MatchResult,
 	ValueLocator,
 } from './types.ts';
+import { anyOverlap, chargeComparison, nearestPairs } from './value_windows.ts';
 
 /** Default ceiling on candidates scored in one call. */
 export const DEFAULT_POOL_CAP = 500;
@@ -285,6 +287,7 @@ function compareValues(
 	seedValue: CriterionValue | null,
 	candidateValue: CriterionValue | null,
 ): { agreed: boolean | null; detail: string } {
+	chargeComparison(seedValue, candidateValue);
 	if (seedValue === null || candidateValue === null) {
 		return { agreed: null, detail: 'not recorded on one side' };
 	}
@@ -327,24 +330,7 @@ function compareValues(
 			if (seedValue.values.length === 0 || candidate.values.length === 0) {
 				return { agreed: null, detail: 'not recorded on one side' };
 			}
-			const tolerance = toleranceOf(criterion);
-			for (const seedNumber of seedValue.values) {
-				for (const candidateNumber of candidate.values) {
-					const delta = roundToOperands(
-						Math.abs(seedNumber - candidateNumber),
-						seedNumber,
-						candidateNumber,
-						tolerance,
-					);
-					if (delta <= tolerance) {
-						return {
-							agreed: true,
-							detail: delta === 0 ? 'identical' : `differs by ${delta} (within ${tolerance})`,
-						};
-					}
-				}
-			}
-			return { agreed: false, detail: `outside tolerance ${tolerance}` };
+			return compareNumbers(toleranceOf(criterion), seedValue.values, candidate.values);
 		}
 		case 'date': {
 			const candidate = candidateValue as Extract<CriterionValue, { kind: 'date' }>;
@@ -356,6 +342,23 @@ function compareValues(
 	}
 }
 
+/** Measurements agree when their CLOSEST pair does; the detail names that pair's difference. */
+function compareNumbers(
+	tolerance: number,
+	seedNumbers: readonly number[],
+	candidateNumbers: readonly number[],
+): { agreed: boolean; detail: string } {
+	let closest = Number.POSITIVE_INFINITY;
+	for (const [seed, candidate] of nearestPairs(seedNumbers, candidateNumbers)) {
+		const delta = roundToOperands(Math.abs(seed - candidate), seed, candidate, tolerance);
+		if (delta < closest) closest = delta;
+	}
+	if (closest === 0) return { agreed: true, detail: 'identical' };
+	return closest <= tolerance
+		? { agreed: true, detail: `differs by ${closest} (within ${tolerance})` }
+		: { agreed: false, detail: `outside tolerance ${tolerance}` };
+}
+
 type DateRange = Extract<CriterionValue, { kind: 'date' }>['ranges'][number];
 
 /** Dated ranges: a true overlap, or a gap no wider than the criterion's tolerance in years. */
@@ -364,22 +367,31 @@ function compareDates(
 	seedRanges: readonly DateRange[],
 	candidateRanges: readonly DateRange[],
 ): { agreed: boolean; detail: string } {
-	const pairs = seedRanges.flatMap((seed) =>
-		candidateRanges.map((other) => [seed, other] as const),
-	);
-	if (pairs.some(([seed, other]) => seed.from <= other.to && other.from <= seed.to)) {
+	if (anyOverlap(seedRanges, candidateRanges)) {
 		return { agreed: true, detail: 'ranges overlap' };
 	}
 	const years = Math.trunc(toleranceOf(criterion));
-	if (years > 0 && pairs.some(([seed, other]) => withinYears(criterion, seed, other))) {
+	if (years > 0 && withinYears(criterion, seedRanges, candidateRanges)) {
 		return { agreed: true, detail: `no overlap, but within ${years} year(s)` };
 	}
 	return { agreed: false, detail: 'no overlap' };
 }
 
-function withinYears(criterion: Criterion, seed: DateRange, other: DateRange): boolean {
-	const [from, through] = yearWindow(seed, criterion);
-	return secondsToYear(other.from) <= through && secondsToYear(other.to) >= from;
+/** Some candidate range touches a year the criterion's window around some seed range reaches. */
+function withinYears(
+	criterion: Criterion,
+	seedRanges: readonly DateRange[],
+	candidateRanges: readonly DateRange[],
+): boolean {
+	const windows = seedRanges.map((seed) => {
+		const [from, to] = yearWindow(seed, criterion);
+		return { from, to };
+	});
+	const years = candidateRanges.map((other) => ({
+		from: secondsToYear(other.from),
+		to: secondsToYear(other.to),
+	}));
+	return anyOverlap(windows, years);
 }
 
 /** Exact-set identity: the die-study test. Same values, no extras either way. */
@@ -415,6 +427,19 @@ function identifyingCriteria(profile: IdentificationProfile): Criterion[] {
 	return profile.criteria.filter((criterion) => criterion.role === 'identifying');
 }
 
+/** The date_mode of the component each `date_overlap` criterion ends in, by criterion id. */
+async function dateModesOf(
+	profile: IdentificationProfile,
+): Promise<ReadonlyMap<string, string | undefined>> {
+	const modes = new Map<string, string | undefined>();
+	for (const { id, mode, path } of profile.criteria) {
+		const leaf = path.at(-1);
+		if (mode !== 'date_overlap' || leaf === undefined) continue;
+		modes.set(id, await leafDateMode('component_date', leaf.component_tipo));
+	}
+	return modes;
+}
+
 /**
  * Build the candidate pool with ONE query: everything the required criteria
  * demand, plus at least one identifying agreement. Without the second half a
@@ -427,17 +452,20 @@ async function findPool(
 	principal: Principal,
 ): Promise<CandidateRecord[]> {
 	const required = profile.criteria.filter((criterion) => criterion.required);
+	const dateModes = await dateModesOf(profile);
 	const anyOf: SqoFilterNode[] = identifyingCriteria(profile)
 		.map((criterion) => {
 			const value = seedValues.get(criterion.id);
-			return value === undefined || value === null ? null : criterionToSqoLeaf(criterion, value);
+			return value === undefined || value === null
+				? null
+				: criterionToSqoLeaf(criterion, value, dateModes.get(criterion.id));
 		})
 		.filter((leaf): leaf is SqoFilterNode => leaf !== null);
 
 	// Nothing to search on: the seed records none of its identifying features.
 	if (anyOf.length === 0) return [];
 
-	const requiredFilter = criteriaToFilter(required, seedValues);
+	const requiredFilter = criteriaToFilter(required, seedValues, dateModes);
 	const filter: SqoFilterNode =
 		requiredFilter === null ? { $or: anyOf } : { $and: [requiredFilter, { $or: anyOf }] };
 

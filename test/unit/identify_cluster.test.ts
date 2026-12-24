@@ -38,6 +38,7 @@ import {
 	clusterRecords,
 	type NeighbourHit,
 } from '../../src/ai/identify/cluster.ts';
+import { sharedValue } from '../../src/ai/identify/consensus.ts';
 import type { AccessFilter } from '../../src/core/identify/match.ts';
 import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import type { CriterionValue, IdentificationProfile } from '../../src/core/identify/types.ts';
@@ -685,6 +686,57 @@ describe('clusterRecords — the consensus a curator reads', () => {
 		expect(await weights(0.1, 5.0, 4.9, 5.1)).toEqual(['differs', '']);
 		expect(await weights(0.1, 4.9, 5.0, 5.1)).toEqual(['differs', '']);
 		expect(await weights(0.2, 5.0, 4.9, 5.1)).toEqual(['agreed', '4.9 – 5.1']);
+	});
+
+	test('a big group with many values each is judged in the time of its values, not their square (RDA-935)', () => {
+		const measured = (member: number, last: number): CriterionValue => ({
+			kind: 'number',
+			values: [...Array.from({ length: 500 }, (_, index) => index * 200 + member), last],
+		});
+		const criterion = { ...DEITY, mode: 'numeric_tolerance', tolerance: 0 } as never;
+		const members = Array.from({ length: 100 }, (_, member) => member);
+		const startedAt = performance.now();
+		// nothing shared; then one value they all hold, the last of each
+		expect(
+			sharedValue(
+				criterion,
+				members.map((m) => measured(m, 1e6 + m)),
+			),
+		).toBeNull();
+		expect(
+			sharedValue(
+				criterion,
+				members.map((m) => measured(m, 1e6)),
+			),
+		).toEqual({
+			value: '1000000',
+		});
+		expect(performance.now() - startedAt).toBeLessThan(1500);
+	});
+
+	test('a run cancelled while it reads what the groups agree on stops there, marked (RDA-935)', async () => {
+		const controller = new AbortController();
+		let reads = 0;
+		const report = await clusterRecords({
+			sectionTipos: ['test3'],
+			principal: ADMIN,
+			records: [rec(1), rec(2), rec(3), rec(4)],
+			imageThreshold: 0.9,
+			ports: portsFor({ '1-2': 0.95, '3-4': 0.95 }),
+			filterAccessible: denyNone,
+			loadProfile: async () =>
+				profileWith({ criteria: [DEITY, { ...DEITY, id: 'second', label: 'Second' }] }),
+			componentGrant: async () => 1,
+			readValues: async () => {
+				reads++;
+				controller.abort();
+				return athena;
+			},
+			signal: controller.signal,
+		});
+		expect(report.clusters).toHaveLength(2); // the groups found stand
+		expect(reads).toBe(2); // one criterion of one group, not four
+		expect(report.stopped).toBe(true);
 	});
 
 	test('dates agree on a time all of them cover, shown as years (RDA-811)', async () => {

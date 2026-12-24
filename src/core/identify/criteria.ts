@@ -171,6 +171,35 @@ function locatorLeaf(locator: ValueLocator, path: CriterionPathStep[]): SqoFilte
 }
 
 /**
+ * The candidates dated inside a window of whole YEARS (the unit `tolerance` is measured
+ * in), in the container the component's date_mode compares (builders/builder_date.ts).
+ * An object q keeps a negative year intact; the plain-text branch would read a leading
+ * '-' as an operator.
+ *
+ * - 'range' stores spans: a typed start + end asks for the spans that OVERLAP them.
+ * - 'period' stores a duration, under `period`; every other mode one date, under
+ *   `start`: two bounds on it. The upper one is '<' the year AFTER the last, so the
+ *   whole last year is inside.
+ */
+function yearWindowFilter(
+	[from, through]: [from: number, through: number],
+	path: readonly CriterionPathStep[],
+	dateMode: string | undefined,
+): CriterionFilter {
+	if (dateMode === 'range') {
+		const q = { start: { year: from }, end: { year: through } };
+		return { q, path: sqoPath(path) } as SqoFilterLeaf;
+	}
+	const container = dateMode === 'period' ? 'period' : 'start';
+	const bound = (year: number, operator: string) => ({
+		q: { [container]: { year } },
+		q_operator: operator,
+		path: sqoPath(path),
+	});
+	return { $and: [bound(from, '>='), bound(through + 1, '<')] } as SqoFilterNode;
+}
+
+/**
  * Compile ONE criterion + the seed's value at its path into the SQO filter that
  * finds other records agreeing on it.
  *
@@ -179,8 +208,16 @@ function locatorLeaf(locator: ValueLocator, path: CriterionPathStep[]): SqoFilte
  * `numeric_tolerance` criterion pointed at a text component). Neither reaches here from
  * a stored profile: `validateProfilePaths` refuses both when the profile loads
  * (RDA-807, RDA-808).
+ *
+ * `dateMode` is the `date_mode` of the component a `date_overlap` path ends in
+ * (search/conform.ts leafDateMode; undefined = the default 'date'): the date builder
+ * reads one container per mode and refuses a value in another (RDA-1654).
  */
-export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue): object | null {
+export function criterionToSqoLeaf(
+	criterion: Criterion,
+	value: CriterionValue,
+	dateMode?: string,
+): object | null {
 	const path = criterion.path;
 	if (path.length === 0) return null;
 
@@ -263,27 +300,7 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 			if (value.kind !== 'date') return null;
 			const leaves: CriterionFilter[] = [];
 			for (const range of value.ranges) {
-				// The ordinary-table date builder compares ONE jsonpath predicate,
-				// `@.start.time <op> t`, where t is derived from a Y[/M/D] q
-				// (builders/builder_date.ts:304-314) — so a window is TWO leaves, and
-				// its granularity is the YEAR (which is also what `tolerance` is
-				// measured in). Object q keeps negative years intact; the plain-text
-				// branch would read a leading '-' as an operator.
-				//
-				// HONEST NARROWING: this is "the candidate's START falls inside the
-				// seed's window", not true interval overlap — the builder has no
-				// handle on `end.time` (its range/period date_mode handlers are
-				// unported, ledgered in the builder's own header). A candidate whose
-				// span brackets the seed but starts earlier is missed. Widening
-				// `tolerance` is the curator's lever until those handlers land.
-				const [fromYear, throughYear] = yearWindow(range, criterion);
-				leaves.push({
-					$and: [
-						{ q: { start: { year: fromYear } }, q_operator: '>=', path: sqoPath(path) },
-						// '<' the year AFTER the last one, so the whole upper year is inside.
-						{ q: { start: { year: throughYear + 1 } }, q_operator: '<', path: sqoPath(path) },
-					],
-				} as SqoFilterNode);
+				leaves.push(yearWindowFilter(yearWindow(range, criterion), path, dateMode));
 			}
 			return anyOf(leaves);
 		}
@@ -322,13 +339,14 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 export function criteriaToFilter(
 	criteria: readonly Criterion[],
 	values: ReadonlyMap<string, CriterionValue | null>,
+	dateModes: ReadonlyMap<string, string | undefined> = new Map(),
 ): SqoFilterNode | null {
 	const items: CriterionFilter[] = [];
 	for (const criterion of criteria) {
 		if (!criterion.required || criterion.role === 'ignored') continue;
 		const value = values.get(criterion.id);
 		if (value === undefined || value === null) continue;
-		const compiled = criterionToSqoLeaf(criterion, value);
+		const compiled = criterionToSqoLeaf(criterion, value, dateModes.get(criterion.id));
 		if (compiled === null) continue;
 		items.push(compiled as CriterionFilter);
 	}

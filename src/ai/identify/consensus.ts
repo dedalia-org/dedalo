@@ -14,6 +14,7 @@ import { roundToOperands, secondsToYear, toleranceOf } from '../../core/identify
 import { normalizeText } from '../../core/identify/match.ts';
 import { IDENTITY_LOCATOR_PROPERTIES } from '../../core/identify/path_read.ts';
 import type { Criterion, CriterionValue, ValueLocator } from '../../core/identify/types.ts';
+import { firstCommonPoint, type Interval } from '../../core/identify/value_windows.ts';
 
 /** The shared value as a curator reads it; `locators` lets a panel name the linked records. */
 export interface SharedValue {
@@ -24,9 +25,7 @@ export interface SharedValue {
 type ValueOf<K extends CriterionValue['kind']> = Extract<CriterionValue, { kind: K }>;
 
 /** One member's possible values as windows on a line, with the bounds shown for each. */
-interface Window {
-	from: number;
-	to: number;
+interface Window extends Interval {
 	low: number;
 	high: number;
 }
@@ -49,15 +48,12 @@ function intersection<T>(lists: readonly T[][], keyOf: (item: T) => string): T[]
 
 /** The span of the values that meet at one point, one per member; null when no point has them all. */
 function meeting(members: readonly Window[][]): [low: number, high: number] | null {
-	for (const { from: point } of members.flat()) {
-		const chosen = members.map((windows) =>
-			windows.find((window) => window.from <= point && point <= window.to),
-		);
-		const held = chosen.filter((window) => window !== undefined);
-		if (held.length < members.length) continue;
-		return [Math.min(...held.map((w) => w.low)), Math.max(...held.map((w) => w.high))];
-	}
-	return null;
+	const point = firstCommonPoint(members);
+	if (point === null) return null;
+	const held = members.flatMap(
+		(windows) => windows.find((window) => window.from <= point && point <= window.to) ?? [],
+	);
+	return [Math.min(...held.map((w) => w.low)), Math.max(...held.map((w) => w.high))];
 }
 
 const spanText = (span: [number, number] | null, dash: string): SharedValue | null =>

@@ -120,6 +120,7 @@ import type {
 	MatchResult,
 	ValueLocator,
 } from '../../core/identify/types.ts';
+import { chargeComparison } from '../../core/identify/value_windows.ts';
 import { hydrationBytesLeft } from '../../core/resolve/emission_budget.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
@@ -769,33 +770,13 @@ async function clusterWithinRun(input: ClusterInput): Promise<ClusterReport> {
 
 	// 4. THE GROUPS (pure), then what each group agrees on.
 	const grouped = buildClusterGroups(nodes, links, { minClusterSize });
-	const clusters: RecordCluster[] = [];
-	let consensusCounter = 0;
-	for (const cluster of grouped.clusters) {
-		consensusCounter++;
-		publish({
-			phase: 'consensus',
-			counter: consensusCounter,
-			total: grouped.clusters.length,
-			msg: `Reading what cluster ${consensusCounter} of ${grouped.clusters.length} agrees on`,
-		});
-		const profile = profiles.get(cluster.representative.sectionTipo) ?? null;
-		const consensus =
-			profile === null
-				? []
-				: await readConsensus({
-						profile,
-						members: cluster.members,
-						principal,
-						readValues,
-						componentGrant,
-					});
-		clusters.push({
-			...cluster,
-			consensus,
-			agreedOn: consensus.filter((entry) => entry.state === 'agreed').map((entry) => entry.label),
-		});
-	}
+	const clusters = await describeGroups(grouped.clusters, profiles, publish, {
+		principal,
+		readValues,
+		componentGrant,
+		signal: input.signal,
+	});
+	if (input.signal?.aborted === true) stopped = true;
 
 	// The criteria floor(s) this run applied. One distinct value collapses to the
 	// scalar every reader already expects; several do NOT collapse — they become a
@@ -831,6 +812,33 @@ async function clusterWithinRun(input: ClusterInput): Promise<ClusterReport> {
 		notes,
 		stopped,
 	};
+}
+
+/** What the members of each group agree on, by the profile of its representative's section. */
+async function describeGroups(
+	groups: ReturnType<typeof buildClusterGroups>['clusters'],
+	profiles: ReadonlyMap<string, IdentificationProfile | null>,
+	publish: NonNullable<ClusterInput['onProgress']>,
+	reader: Omit<Parameters<typeof readConsensus>[0], 'profile' | 'members'>,
+): Promise<RecordCluster[]> {
+	const clusters: RecordCluster[] = [];
+	for (const [index, cluster] of groups.entries()) {
+		publish({
+			phase: 'consensus',
+			counter: index + 1,
+			total: groups.length,
+			msg: `Reading what cluster ${index + 1} of ${groups.length} agrees on`,
+		});
+		const profile = profiles.get(cluster.representative.sectionTipo) ?? null;
+		const consensus =
+			profile === null ? [] : await readConsensus({ profile, members: cluster.members, ...reader });
+		clusters.push({
+			...cluster,
+			consensus,
+			agreedOn: consensus.filter((entry) => entry.state === 'agreed').map((entry) => entry.label),
+		});
+	}
+	return clusters;
 }
 
 /**
@@ -871,11 +879,14 @@ async function readConsensus(input: {
 	principal: Principal;
 	readValues: ClusterValueReader;
 	componentGrant?: ComponentGrant;
+	signal?: AbortSignal;
 }): Promise<ClusterConsensus[]> {
-	const { profile, members, principal, readValues, componentGrant } = input;
+	const { profile, members, principal, readValues, componentGrant, signal } = input;
 	const out: ClusterConsensus[] = [];
 
 	for (const criterion of profile.criteria) {
+		// Cancelled: the lines read so far stand, the run says it stopped.
+		if (signal?.aborted === true) break;
 		if (criterion.role === 'ignored') continue;
 		let compared = 0;
 		const stated: CriterionValue[] = [];
@@ -897,6 +908,7 @@ async function readConsensus(input: {
 			out.push({ ...base, state: 'unrecorded', value: '' });
 			continue;
 		}
+		chargeComparison(...stated);
 		const shared = sharedValue(criterion, stated);
 		if (shared === null) {
 			out.push({ ...base, state: 'differs', value: '' });
