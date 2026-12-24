@@ -486,6 +486,7 @@ describe('home.root and directories (§5.2)', () => {
     const cases: [string, (w: World) => void, string][] = [
       ['symlink', w => w.host.seedLink(HOME, '/srv/elsewhere', '/srv/elsewhere'), 'symbolic link'],
       ['/home not root', w => Object.assign(w.host.entries.get('/home') as object, { uid: 1000 }), 'not a root-owned directory'],
+      ['/home group-writable', w => Object.assign(w.host.entries.get('/home') as object, { mode: 0o775 }), 'not a root-owned directory'],
       ['/home other-writable', w => Object.assign(w.host.entries.get('/home') as object, { mode: 0o777 }), 'not a root-owned directory'],
       ['nfs4', w => w.host.mounts.push({ mountPoint: '/home', fsType: 'nfs4', readOnly: false, noexec: false, seclabel: false, context: null }), 'network filesystem (nfs4)'],
       ['fuse', w => w.host.mounts.push({ mountPoint: HOME, fsType: 'fuse.sshfs', readOnly: false, noexec: false, seclabel: false, context: null }), 'network filesystem'],

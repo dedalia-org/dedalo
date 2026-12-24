@@ -350,10 +350,7 @@ const dir = (uid = 0, mode = 0o755): PathFacts => ({ type: 'dir', uid, gid: uid,
 /** The second pass on a fresh host: the home is the site user's 0700 home, nothing of ours exists. */
 export function declaredFresh(overrides: Partial<DeclaredFacts> = {}): DeclaredFacts {
   return {
-    paths: new Map([
-      ['/', dir()],
-      ['/home', dir()],
-    ]),
+    paths: new Map(), // a write path that is there; never a parent of the home (observe.ts declaredWritePaths)
     ancestorProblems: new Map(),
     agentTreeDigest: null,
     agentTreeStrangers: [],

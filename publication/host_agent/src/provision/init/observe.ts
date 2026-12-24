@@ -1573,17 +1573,11 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
   for (const path of declaredWritePaths(layout)) {
     const found = fs.lstat(path);
     if (found) paths.set(path, found);
-    // Judged per path (a fresh set): compare names every path a bad ancestor puts at risk.
+    // Judged per path (a fresh set), there or not yet: compare names every path a bad ancestor puts at
+    // risk, and homeCannotBeRoot reads the site home's own (SEC7-174).
     const problems = path === trustRoot ? [] : judgeAncestorsLocal(path, trustRoot, p => fs.lstat(p), rootUid, new Set());
     if (problems.length > 0) ancestorProblems.set(path, Object.freeze(problems));
   }
-  // SEC7-174: also judge site.home's ancestors even if site.home is not yet created.
-  if (layout.site?.home !== undefined && !ancestorProblems.has(layout.site.home)) {
-    const home = layout.site.home;
-    const problems = home === trustRoot ? [] : judgeAncestorsLocal(home, trustRoot, p => fs.lstat(p), rootUid, new Set());
-    if (problems.length > 0) ancestorProblems.set(home, Object.freeze(problems));
-  }
-
   const agentFacts = fs.lstat(layout.agentDir);
   const agentTreeStrangers = agentTreeStrangersOf(fs, layout.agentDir, rootUid);
   const previousTree = fs.lstat(prevPathOf(layout.agentDir));

@@ -975,6 +975,28 @@ describe('live proof before write (child process, scratch private dir, loopback 
 		expect(same.code, same.out).toBe(EXIT.ok);
 		expect(existsSync(file)).toBe(true);
 
+		// ANOTHER agent under the name (RDA-1783): another identity at the same address…
+		tlsAgent.reset(fp(OTHER_TOKEN));
+		const others = tlsFields({ fingerprint: fp(OTHER_TOKEN) });
+		const identity = await runCli(['replace', ...addTlsArgs(NAME, others, otherTokenFile)]);
+		expect(identity.code, identity.out).toBe(EXIT.ok);
+		expect(existsSync(file)).toBe(false);
+		// …or the same identity at another address
+		const moved = startAgent({ tls: pki }, fp(OTHER_TOKEN));
+		try {
+			observed();
+			const url = `https://127.0.0.1:${moved.port}${AGENT_BASE_PATH}`;
+			const address = await runCli([
+				'replace',
+				...addTlsArgs(NAME, { ...others, url }, otherTokenFile),
+			]);
+			expect(address.code, address.out).toBe(EXIT.ok);
+			expect(existsSync(file)).toBe(false);
+		} finally {
+			moved.stop();
+		}
+		observed();
+
 		// a dry run writes nothing
 		expect((await runCli(['remove', NAME, '--dry-run'])).code).toBe(EXIT.ok);
 		expect(existsSync(file)).toBe(true);

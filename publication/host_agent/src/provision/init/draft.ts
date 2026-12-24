@@ -513,21 +513,9 @@ export function homeCannotBeRoot(
   if (own !== null && own.type === 'symlink') reasons.push(`${home} is a symlink${own.target === undefined ? '' : ` (to ${own.target})`}`);
   else if (own !== null && own.type !== 'dir') reasons.push(`${home} exists and is not a directory`);
   if (declared !== null && declared !== undefined) {
-    // SEC7-174: read declared.ancestorProblems.get(home) (where observeDeclared records
-    // ancestor trust verdicts) instead of declared.paths (which only holds declared writes).
-    const problems = declared.ancestorProblems.get(home) ?? [];
-    for (const p of problems) {
-      reasons.push(`${p.dir} (an ancestor of ${home}): ${p.text}`);
-    }
-    for (let at = dirname(home); ; at = dirname(at)) {
-      const row = declared.paths.get(at);
-      if (row !== undefined) {
-        if (row.type === 'symlink') reasons.push(`${at} (an ancestor of ${home}) is a symlink`);
-        else if (row.uid !== 0) reasons.push(`${at} (an ancestor of ${home}) is not root-owned (uid ${row.uid})`);
-        else if ((row.mode & 0o022) !== 0) reasons.push(`${at} (an ancestor of ${home}) is group- or other-writable (${modeText(row.mode)})`);
-      }
-      if (at === '/') break;
-    }
+    // SEC7-174: where observeDeclared puts its verdicts. `declared.paths` holds only what is written,
+    // never a parent of the home.
+    for (const p of declared.ancestorProblems.get(home) ?? []) reasons.push(`${p.dir} (an ancestor of ${home}): ${p.text}`);
   }
   const mount = mountOf(home, facts.mounts);
   if (mount !== null && isNetworkFs(mount.fsType)) {

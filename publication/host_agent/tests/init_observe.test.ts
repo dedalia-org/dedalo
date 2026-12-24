@@ -17,7 +17,7 @@ import { provisionExec } from '../src/exec';
 import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
 import { compare } from '../src/provision/init/compare';
 import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
-import { completeDraft } from '../src/provision/init/draft';
+import { completeDraft, homeCannotBeRoot } from '../src/provision/init/draft';
 import { initHostIo } from '../src/provision/init/host_io';
 import { hasControl } from '../src/provision/init/item_rules';
 import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
@@ -1415,6 +1415,25 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
     expect(result.ancestorProblems.has(layout.configBase)).toBe(false);
     expect(declaredWritePaths(layout)).toContain('/etc/opt/remi/php82/php-fpm.d');
     expect(declaredWritePaths(layout)).toContain('/var/lib/dedalo_publication_host/museum_org');
+  });
+
+  // SEC7-174, COMPOSED (observe → homeCannotBeRoot): whoever writes the directory ABOVE the home can put
+  // another in its place after home.root. `declared.paths` never holds a parent, so rows forged there prove nothing.
+  test('observe → homeCannotBeRoot: a parent of the home others can write, or not root’s, is a reason — the home there or not yet', () => {
+    const reasonsWith = (parent: ReturnType<typeof DIR> | null, homeThere: boolean) => {
+      const other = declaredHost();
+      if (parent !== null) other.host.entries.set('/home', parent);
+      if (!homeThere) {
+        for (const path of [...other.host.entries.keys()]) if (path === '/home/museum.org' || path.startsWith('/home/museum.org/')) other.host.entries.delete(path);
+      }
+      const seenFacts = observeHostWide(EL_DRAFT, ports(other.host));
+      return homeCannotBeRoot('/home/museum.org', seenFacts, null, observeDeclared(other.layout, seenFacts, other.declared)).filter(reason => reason.startsWith('/home (an ancestor'));
+    };
+    for (const homeThere of [true, false]) {
+      expect(reasonsWith(null, homeThere)).toEqual([]);
+      expect(reasonsWith(DIR(0, 0o775), homeThere)[0]).toMatch(/group- or world-writable/);
+      expect(reasonsWith(DIR(1000), homeThere)[0]).toMatch(/uid 1000, not root/);
+    }
   });
 
   test('the pinned Bun does not run while its ancestry is untrusted', () => {

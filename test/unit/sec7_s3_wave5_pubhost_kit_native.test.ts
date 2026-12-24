@@ -4,11 +4,19 @@
  *   SEC7-189: secrets.ts removeHostSecrets secretsRootPresent()
  *   SEC7-190: media_copy_apply.ts hostTakesCopy() network-only fallback (probe.ts takesCopy() and
  *             its 24 h limit: publication_host_probe_native)
+ *   SEC7-174: a home whose parent others can write is not given to root
+ * The other ids of that wave are held in publication/host_agent/tests: SEC7-063 provision_lock and
+ * provision_host_io, SEC7-170 provision_layout and provision_render_units, SEC7-172 init_act,
+ * SEC7-174 composed with what is observed, init_observe.
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homeCannotBeRoot } from '../../publication/host_agent/src/provision/init/draft.ts';
+import {
+	debianHost,
+	declaredFresh,
+} from '../../publication/host_agent/tests/fixtures/init_drafts.ts';
 import {
 	isSecretPath,
 	isShippedSecretName,
@@ -147,16 +155,15 @@ describe('SEC7-190: hostTakesCopy() fails closed on non-network errors', () => {
 	});
 });
 
-describe('SEC7-063/169/170/171/172/173/174: publication host kit hardening checks', () => {
-	test('temp dir smoke (unused import guard)', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'sec7-w5-'));
-		try {
-			mkdirSync(join(dir, 'a'));
-			writeFileSync(join(dir, 'a', 'f'), 'x');
-			symlinkSync(join(dir, 'a'), join(dir, 'b'));
-			expect(readFileSync(join(dir, 'b', 'f'), 'utf8')).toBe('x');
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+describe('SEC7-174: the publication host never gives root a home another account can swap', () => {
+	test('a parent of the site home that others can write is a reason', () => {
+		const host = debianHost();
+		const declared = {
+			...declaredFresh(),
+			ancestorProblems: new Map([['/home/example.org', [{ dir: '/home', text: 'zz writable' }]]]),
+		};
+		expect(homeCannotBeRoot('/home/example.org', host, null, declared)).toEqual([
+			'/home (an ancestor of /home/example.org): zz writable',
+		]);
 	});
 });

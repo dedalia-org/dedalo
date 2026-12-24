@@ -274,9 +274,8 @@ describe('completeDraft: layout', () => {
     const fresh = declaredFresh();
     expect(reasons(base, { ...fresh, home: { ...fresh.home, facts: { type: 'symlink', uid: 1002, gid: 1002, mode: 0o777, target: '/data/site' } } })[0]).toMatch(/symlink.*\/data\/site/);
     expect(reasons(base, { ...fresh, home: { ...fresh.home, facts: { type: 'file', uid: 0, gid: 0, mode: 0o644 } } })[0]).toMatch(/not a directory/);
-    expect(reasons(base, { ...fresh, paths: new Map([['/home', { type: 'dir', uid: 1000, gid: 0, mode: 0o755 }]]) })[0]).toMatch(/\/home .*not root-owned/);
-    expect(reasons(base, { ...fresh, paths: new Map([['/home', { type: 'dir', uid: 0, gid: 0, mode: 0o775 }]]) })[0]).toMatch(/group- or other-writable/);
-    expect(reasons(base, { ...fresh, paths: new Map([['/home', { type: 'symlink', uid: 0, gid: 0, mode: 0o777 }]]) })[0]).toMatch(/\/home .*symlink/);
+    // What observeDeclared answers for a bad parent (init_observe.test.ts drives the two together).
+    expect(reasons(base, { ...fresh, ancestorProblems: new Map([[HOME, [{ dir: '/home', text: 'is group- or world-writable (mode 775)' }]]]) })).toEqual([`/home (an ancestor of ${HOME}): is group- or world-writable (mode 775)`]);
   });
 
   test('the declared pass settles relocations: foreign .bun / host_agent / a foreign state root', () => {
