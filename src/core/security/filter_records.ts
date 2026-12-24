@@ -92,9 +92,10 @@ function collectEntry(allowed: Map<string, number[]>, entry: FilterRecordsEntry)
 	if (typeof tipo !== 'string' || tipo === '') return;
 	const ids = validIds(entry.value);
 	if (ids.length === 0) return; // see the header, divergence 3
-	// Two entries for the SAME section (only reachable from legacy/hand-edited
-	// data — the editor keys its rows by tipo): both id sets were authored as
-	// allowed, so they union rather than one silently winning.
+	// Two entries for the SAME section: legacy, hand-edited or imported data, or an
+	// explicit `insert` (an `update` leaves one entry for its section, save_delta.ts
+	// replacedSectionEntry). Both id sets were authored as allowed, so they union
+	// rather than one silently winning.
 	const previous = allowed.get(tipo);
 	allowed.set(tipo, previous === undefined ? ids : [...new Set([...previous, ...ids])]);
 }

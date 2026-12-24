@@ -30,6 +30,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import type { DataItem } from '../../src/core/resolve/component_data.ts';
 import { searchStatementText } from '../../src/core/search/search_statement.ts';
 import { buildSearchSql as buildSearchStatement } from '../../src/core/search/sql_assembler.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	clearUserFilterRecordsCache,
 	getUserFilterRecords,
@@ -46,6 +47,8 @@ const FILTER_RECORDS = 'dd478';
 const SCRATCH_USER_ID = 930101;
 /** A user with NO dd478 datum: the normal case must stay unfiltered. */
 const UNFILTERED_USER_ID = 930102;
+/** A user whose dd478 the save door edits. */
+const EDITED_USER_ID = 930103;
 /** Two real sections of the suite DB — the allow-list names only the first. */
 const GATED_SECTION = 'test3';
 const OTHER_SECTION = 'dd128';
@@ -66,10 +69,13 @@ function principalFor(userId: number): Principal {
 }
 
 async function deleteScratchUsers(): Promise<void> {
-	await sql.unsafe('DELETE FROM matrix_users WHERE section_tipo = $1 AND section_id IN ($2, $3)', [
+	await sql.unsafe(
+		'DELETE FROM matrix_users WHERE section_tipo = $1 AND section_id IN ($2, $3, $4)',
+		[USERS_SECTION, SCRATCH_USER_ID, UNFILTERED_USER_ID, EDITED_USER_ID],
+	);
+	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2', [
 		USERS_SECTION,
-		SCRATCH_USER_ID,
-		UNFILTERED_USER_ID,
+		EDITED_USER_ID,
 	]);
 }
 
@@ -79,10 +85,10 @@ beforeAll(async () => {
 		'INSERT INTO matrix_users ("section_tipo", "section_id", "misc") VALUES ($1, $2, $3::text::jsonb)',
 		[USERS_SECTION, SCRATCH_USER_ID, encodeForJsonb({ [FILTER_RECORDS]: STORED_ENTRIES })],
 	);
-	await sql.unsafe('INSERT INTO matrix_users ("section_tipo", "section_id") VALUES ($1, $2)', [
-		USERS_SECTION,
-		UNFILTERED_USER_ID,
-	]);
+	await sql.unsafe(
+		'INSERT INTO matrix_users ("section_tipo", "section_id") VALUES ($1, $2), ($1, $3)',
+		[USERS_SECTION, UNFILTERED_USER_ID, EDITED_USER_ID],
+	);
 	clearUserFilterRecordsCache();
 });
 
@@ -105,6 +111,85 @@ describe('component_filter_records — the stored allow-list', () => {
 		// (and must NOT be read through its nested {tipo,value} payload).
 		expect(allowed.has(seed('rsc', 167))).toBe(false);
 		expect(allowed.size).toBe(2);
+	});
+
+	test('an id-less update of a section that has an entry REPLACES it, whatever the batch (RDA-901)', async () => {
+		const save = (values: { tipo: string; value: number[] }[]) =>
+			saveComponentData({
+				componentTipo: FILTER_RECORDS,
+				sectionTipo: USERS_SECTION,
+				sectionId: EDITED_USER_ID,
+				lang: 'lg-nolan',
+				changedData: values.map((value) => ({ action: 'update', id: null, value })),
+				userId: SUPERUSER_ID,
+			});
+		const entries = async () =>
+			(
+				(await sql.unsafe(
+					'SELECT misc->$3 AS entries FROM matrix_users WHERE section_tipo = $1 AND section_id = $2',
+					[USERS_SECTION, EDITED_USER_ID, FILTER_RECORDS],
+				)) as { entries: { id: number; tipo: string; value: number[] }[] }[]
+			)[0]?.entries;
+		// Two rows of the same section in ONE save, then a later save narrowing it.
+		await save([
+			{ tipo: GATED_SECTION, value: [10, 27, 30] },
+			{ tipo: 'test6099', value: [3] },
+			{ tipo: GATED_SECTION, value: [10, 27] },
+		]);
+		const first = await entries();
+		expect(first?.map(({ tipo, value }) => [tipo, value])).toEqual([
+			[GATED_SECTION, [10, 27]],
+			['test6099', [3]],
+		]);
+		await save([{ tipo: GATED_SECTION, value: [10] }]);
+		const second = await entries();
+		expect(second?.map((entry) => entry.id)).toEqual(first?.map((entry) => entry.id));
+		expect((await getUserFilterRecords(EDITED_USER_ID)).get(GATED_SECTION)).toEqual([10]);
+	});
+
+	test('two entries already stored for one section: editing the shown one drops the other, removing it takes both (RDA-901)', async () => {
+		const change = (action: 'update' | 'remove', id: unknown, value: number[] | null) =>
+			saveComponentData({
+				componentTipo: FILTER_RECORDS,
+				sectionTipo: USERS_SECTION,
+				sectionId: EDITED_USER_ID,
+				lang: 'lg-nolan',
+				changedData: [{ action, id, value: value && { tipo: GATED_SECTION, value } }] as Parameters<
+					typeof saveComponentData
+				>[0]['changedData'],
+				userId: SUPERUSER_ID,
+			});
+		const storeTwice = async () => {
+			await sql.unsafe(
+				'UPDATE matrix_users SET misc = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2',
+				[
+					USERS_SECTION,
+					EDITED_USER_ID,
+					encodeForJsonb({
+						[FILTER_RECORDS]: [
+							{ id: 1, tipo: GATED_SECTION, value: [10, 27] },
+							{ id: 2, tipo: 'test6099', value: [3] },
+							{ id: 3, tipo: GATED_SECTION, value: [10, 27, 30] },
+						],
+					}),
+				],
+			);
+			clearUserFilterRecordsCache();
+		};
+		// The id the form sends (it shows the first entry), a stale one, and '' ("no id").
+		for (const id of [1, 99, '']) {
+			await storeTwice();
+			const outcome = await change('update', id, [10]);
+			expect(outcome.ok, String(id)).toBe(true);
+			const allowed = await getUserFilterRecords(EDITED_USER_ID);
+			expect(allowed.get(GATED_SECTION), String(id)).toEqual([10]);
+			expect(allowed.get('test6099')).toEqual([3]);
+		}
+		await storeTwice();
+		await change('remove', 1, null);
+		const allowed = await getUserFilterRecords(EDITED_USER_ID);
+		expect(allowed.has(GATED_SECTION)).toBe(false);
+		expect(allowed.get('test6099')).toEqual([3]);
 	});
 
 	test('a user with no datum has no restriction at all', async () => {

@@ -504,7 +504,7 @@ function applyRemoveChange(unit: SaveUnit, change: ChangedDataItem): StepOutcome
 	unit.hasRemovals = true;
 	const targetId = resolveRemoveTargetId(change, unitCoordinates(unit));
 	const { kept, removed } = splitByItemId(unit.items, targetId);
-	unit.items = kept;
+	unit.items = withoutRemovedSections(unit, kept, removed);
 	if (removed.length === 0) {
 		return { ok: false, message: `remove: no item with id ${targetId}` };
 	}
@@ -589,6 +589,61 @@ async function applyInsertChange(
 	return null;
 }
 
+/** One entry of a user's Records filter (component_filter_records). */
+type SectionEntry = { id?: unknown; tipo?: unknown } | null | undefined;
+
+/** Whether `unit` is a Records filter: the component that holds ONE entry per section. */
+function holdsOneEntryPerSection(unit: SaveUnit): boolean {
+	return unit.model === 'component_filter_records';
+}
+
+/** The entry an update is about: the one its id names, else the first one of its section; -1: none. */
+function sectionEntryPosition(entries: readonly SectionEntry[], change: ChangedDataItem): number {
+	const value = change.value as SectionEntry;
+	const id = change.id ?? value?.id;
+	const named = isNullishId(id) ? -1 : entries.findIndex((entry) => hasItemId(entry, Number(id)));
+	return named === -1 ? entries.findIndex((entry) => entry?.tipo === value?.tipo) : named;
+}
+
+/**
+ * An update of a user's Records filter REPLACES the entry of its section, keeping its id,
+ * and drops any other entry stored for that section. A second one was enforced TOGETHER
+ * with the first while the form shows only the first, so the list a curator narrowed kept
+ * the ids just taken out (RDA-901). Null: not that case.
+ */
+function replacedSectionEntry(unit: SaveUnit, change: ChangedDataItem): unknown[] | null {
+	const value = change.value as SectionEntry;
+	if (!holdsOneEntryPerSection(unit) || typeof value?.tipo !== 'string') return null;
+	const entries = unit.items as SectionEntry[];
+	const at = sectionEntryPosition(entries, change);
+	if (at === -1) return null;
+	const settled = entries.map((entry, position) =>
+		position === at ? { ...value, id: entries[at]?.id } : entry,
+	);
+	return settled.filter((entry, position) => position === at || entry?.tipo !== value.tipo);
+}
+
+/** A remove from a user's Records filter takes every entry of the section it removes (RDA-901). */
+function withoutRemovedSections(
+	unit: SaveUnit,
+	kept: unknown[],
+	removed: readonly unknown[],
+): unknown[] {
+	if (!holdsOneEntryPerSection(unit)) return kept;
+	const sections = new Set((removed as SectionEntry[]).map((entry) => entry?.tipo));
+	return (kept as SectionEntry[]).filter((entry) => !sections.has(entry?.tipo));
+}
+
+function updatedItems(unit: SaveUnit, change: ChangedDataItem, ports: DeltaPorts): unknown[] {
+	return ports.applyUpdate(
+		unit.items,
+		change,
+		unit.laneSliced ? unit.lane.effectiveLang : null,
+		ports.isMonovalueModel(unit.model),
+		ports.isItemLaneKey(unit.model, unit.lane.translatable),
+	);
+}
+
 async function applyUpdateChange(
 	unit: SaveUnit,
 	change: ChangedDataItem,
@@ -602,13 +657,8 @@ async function applyUpdateChange(
 		effectiveChange = { ...change, value: validated };
 	}
 	const before = unit.items;
-	unit.items = ports.applyUpdate(
-		before,
-		effectiveChange,
-		unit.laneSliced ? unit.lane.effectiveLang : null,
-		ports.isMonovalueModel(unit.model),
-		ports.isItemLaneKey(unit.model, unit.lane.translatable),
-	);
+	unit.items =
+		replacedSectionEntry(unit, effectiveChange) ?? updatedItems(unit, effectiveChange, ports);
 	// A frame re-pointed at another record unlinks its old target, as a remove does
 	// (a main's own update is settled by id in finalizeDeltaState).
 	if (unit.model === 'component_dataframe') {
