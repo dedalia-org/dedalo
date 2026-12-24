@@ -46,6 +46,7 @@ import {
 	CLIENT_MAX_LOCATOR_PINS,
 	isSingleRecordPin,
 	mergeSessionSqo,
+	type Sqo,
 	sanitizeClientSqo,
 } from '../concepts/sqo.ts';
 import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
@@ -4284,6 +4285,16 @@ export async function readSectionRows(
 	return (await readSectionRowsEmission(rqo, principal)).items;
 }
 
+/**
+ * A read answers ROWS (RDA-1433): `full_count` turns a search into its count
+ * statement, one row with no record in it, so a client that sent it got a page
+ * with no records. The total is the `count` action's, which sets the flag itself.
+ */
+function rowReadSqo(sqo: Sqo): Sqo {
+	if (sqo.full_count === true) sqo.full_count = false;
+	return sqo;
+}
+
 /** What a section read's DATA half produced (readSectionRowsEmission). */
 export interface SectionRowsEmission {
 	readonly items: (SectionsEnvelope | DataItem)[];
@@ -4474,7 +4485,7 @@ export async function readSectionRowsEmission(
 				configNotices,
 			)
 		: {};
-	const sqo = sanitizeClientSqo(structuredClone(rqo.sqo) as Record<string, unknown>);
+	const sqo = rowReadSqo(sanitizeClientSqo(structuredClone(rqo.sqo) as Record<string, unknown>));
 	if (mode === 'edit') {
 		if (clientLimitMissing) {
 			// Mode default: one record (client section.js:827 defers to the server).

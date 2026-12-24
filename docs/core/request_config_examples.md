@@ -101,7 +101,7 @@ This document does **not** re-explain the architecture or the wire format — se
 - `ddo_map` — the columns to display (publication, number, mint, date). Each entry is a DDO.
 - `section_tipo: "self"` / `parent: "self"` — placeholders resolved server-side: `self` section_tipo → the current section's tipo, `self` parent → the element's own tipo.
 - `view: "line"` on the first ddo controls its row rendering variant.
-- `sqo_config` — display-side SQO tuning. `full_count: true` makes the server return the total (for the pager); `operator: "$or"` is the default for section lists.
+- `sqo_config` — display-side SQO tuning. `full_count` does not bring the total: a read answers records, and the pager asks for the total with a [`count`](../api/classes/dd_core_api.md#count) request of its own; `operator: "$or"` is the default for section lists.
 
 *See properties:* [`sqo`](../api/rqo.md#sqo-object-optional), [`show.ddo_map` / `sqo_config`](../api/rqo.md#show-object-optional), [pagination defaults](request_config.md#default-limits).
 
@@ -1254,7 +1254,7 @@ The smallest valid config — one column, defaults for everything else:
 }
 ```
 
-`full_count: false` skips the expensive total-count query — use it when the UI does not need an exact record count.
+`full_count` does not decide whether the total is counted: a read never counts. The pager asks for the total with its own `count` request.
 
 ### `fixed_filter` and `filter_by_list` always read live data
 
