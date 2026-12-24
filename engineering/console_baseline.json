@@ -15,7 +15,7 @@
 		"src/ai/rag/multimodal_config.ts": 1,
 		"src/ai/rag/queue.ts": 1,
 		"src/boot_refusal.ts": 1,
-		"src/config/config.ts": 4,
+		"src/config/config.ts": 3,
 		"src/config/env_retired_rename.ts": 3,
 		"src/config/instance_color.ts": 1,
 		"src/config/legacy_dir_default.ts": 2,
@@ -27,7 +27,7 @@
 		"src/core/api/map_tile.ts": 2,
 		"src/core/api/process_health.ts": 1,
 		"src/core/api/raw_view.ts": 2,
-		"src/core/archive/restore.ts": 4,
+		"src/core/archive/restore.ts": 3,
 		"src/core/area/read.ts": 1,
 		"src/core/area_maintenance/backup.ts": 22,
 		"src/core/area_maintenance/restore_door.ts": 2,
@@ -96,7 +96,7 @@
 		"src/core/media/ingest/ingest_event.ts": 1,
 		"src/core/media/ingest/staged_name_record.ts": 3,
 		"src/core/media/ingest/staged_thumbnail.ts": 1,
-		"src/core/media/ingest/staging_gc.ts": 4,
+		"src/core/media/ingest/staging_gc.ts": 2,
 		"src/core/media/ingest/staging_quota.ts": 1,
 		"src/core/media/ingest/upload.ts": 6,
 		"src/core/media/jobs.ts": 13,
@@ -254,7 +254,7 @@
 	},
 	"summary": {
 		"files": 249,
-		"total": 743
+		"total": 739
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -277,7 +277,7 @@
 		"src/ai/rag/multimodal_config.ts": ["a2f9371c415d"],
 		"src/ai/rag/queue.ts": ["ad7a631c0a11"],
 		"src/boot_refusal.ts": ["441dd32fe57f"],
-		"src/config/config.ts": ["00c29e551af8", "322a70ea80d5", "326e75f2b65e", "813aa56cbb13"],
+		"src/config/config.ts": ["00c29e551af8", "322a70ea80d5", "813aa56cbb13"],
 		"src/config/env_retired_rename.ts": ["2d07b605e227", "86d0d96a5355", "addc62e8dee0"],
 		"src/config/instance_color.ts": ["c52ef6befd3a"],
 		"src/config/legacy_dir_default.ts": ["b62e7efc26f8", "bdffcc3636b9"],
@@ -286,7 +286,7 @@
 			"3e257a937f7f",
 			"3ef08ecc9dd2",
 			"67c3cd67edb5",
-			"81312a61c9fc",
+			"6801083d4ad0",
 			"834bdd9a0766",
 			"88766ec58033",
 			"a57adca1029b",
@@ -307,7 +307,7 @@
 		"src/core/api/map_tile.ts": ["2a63f1c67c9e", "9db93b106e3c"],
 		"src/core/api/process_health.ts": ["61aea2cfb776"],
 		"src/core/api/raw_view.ts": ["3162bdb8861a", "3293dcf834b7"],
-		"src/core/archive/restore.ts": ["4c4a2df972c2", "523d5c6a963b", "a4b1dc4a8ee9", "f03498f3dfbb"],
+		"src/core/archive/restore.ts": ["4c4a2df972c2", "523d5c6a963b", "a4b1dc4a8ee9"],
 		"src/core/area/read.ts": ["b370e4935843"],
 		"src/core/area_maintenance/backup.ts": [
 			"2afb8cc54d86",
@@ -496,12 +496,7 @@
 		"src/core/media/ingest/ingest_event.ts": ["b14e99364518"],
 		"src/core/media/ingest/staged_name_record.ts": ["076c655f4d58", "4e47e902cc1d", "724065349d5a"],
 		"src/core/media/ingest/staged_thumbnail.ts": ["4ddc3be219d1"],
-		"src/core/media/ingest/staging_gc.ts": [
-			"594faa36e311",
-			"6c637b78e591",
-			"86e9ee5239d2",
-			"dfbb7b836d98"
-		],
+		"src/core/media/ingest/staging_gc.ts": ["86e9ee5239d2", "dfbb7b836d98"],
 		"src/core/media/ingest/staging_quota.ts": ["ab0a7972eaa8"],
 		"src/core/media/ingest/upload.ts": [
 			"104ca4825a4b",
@@ -1035,6 +1030,10 @@
 		{
 			"files": ["src/config/readers.ts"],
 			"reason": "readers.ts falls from 19 to 17 sites; two existing lines were reworded, so their fingerprints are new; no new console site"
+		},
+		{
+			"files": ["src/config/readers.ts"],
+			"reason": "src/config/readers.ts keeps 17 console calls; one existing startup line now names a number key that is no number (RAG answer keys, owner ruling OQ-1), and src/config may not import the logger in src/core"
 		}
 	]
 }

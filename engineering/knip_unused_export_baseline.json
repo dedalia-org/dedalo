@@ -703,7 +703,7 @@
 		"src/core/tools/paths.ts": 2,
 		"src/core/tools/rdf_graph.ts": 7,
 		"src/core/tools/rdf_xml.ts": 2,
-		"src/core/tools/reason_keys.ts": 3,
+		"src/core/tools/reason_keys.ts": 2,
 		"src/core/tools/register.ts": 7,
 		"src/core/tools/register_schema.ts": 1,
 		"src/core/tools/registry.ts": 3,
@@ -908,7 +908,7 @@
 	},
 	"summary": {
 		"files": 903,
-		"total": 3859
+		"total": 3858
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -4816,11 +4816,7 @@
 			"types:RdfTriple"
 		],
 		"src/core/tools/rdf_xml.ts": ["exports:parseXmlAttributes", "types:RdfProperty"],
-		"src/core/tools/reason_keys.ts": [
-			"exports:PUBLIC_MESSAGE_MAX",
-			"exports:toolErrorBody",
-			"exports:unguarded"
-		],
+		"src/core/tools/reason_keys.ts": ["exports:PUBLIC_MESSAGE_MAX", "exports:unguarded"],
 		"src/core/tools/register.ts": [
 			"exports:applyActiveOverride",
 			"exports:convertAuthoringToV7",

@@ -75,7 +75,7 @@
 		"src/core/components/component_external/value.ts": 6,
 		"src/core/components/component_filter_records/emit.ts": 3,
 		"src/core/components/component_info/emit.ts": 3,
-		"src/core/components/component_info/widgets/dd/user_activity.ts": 4,
+		"src/core/components/component_info/widgets/dd/user_activity.ts": 3,
 		"src/core/components/component_info/widgets/grid.ts": 5,
 		"src/core/components/component_info/widgets/mdcat/sum_dates.ts": 2,
 		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": 2,
@@ -213,7 +213,7 @@
 		"src/core/test_data/test_tld_materialize.ts": 1,
 		"src/core/tm_record/frame_as_of.ts": 6,
 		"src/core/tools/import_code_lookup.ts": 16,
-		"src/core/tools/import_conform.ts": 6,
+		"src/core/tools/import_conform.ts": 5,
 		"src/core/tools/import_execute.ts": 1,
 		"src/core/tools/import_field_refusal.ts": 2,
 		"src/core/tools/loader.ts": 1,
@@ -258,7 +258,7 @@
 	},
 	"summary": {
 		"files": 253,
-		"total": 1315
+		"total": 1313
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -737,8 +737,7 @@
 		"src/core/components/component_info/widgets/dd/user_activity.ts": [
 			"07b732e1adbb",
 			"0a806846c212",
-			"36033372f27b",
-			"91352cf66998"
+			"36033372f27b"
 		],
 		"src/core/components/component_info/widgets/grid.ts": [
 			"08b3d4545fd7",
@@ -1589,7 +1588,6 @@
 			"3f910e26a138",
 			"53976f065061",
 			"96662d6828e7",
-			"d9152c651af9",
 			"fd9627b14a05"
 		],
 		"src/core/tools/import_execute.ts": ["3ee27749fd4d"],
