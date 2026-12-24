@@ -21,7 +21,7 @@
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {ui} from '../../../core/common/js/ui.js'
-	import {is_relation_model, column_key} from './render_box_tool_print.js'
+	import {is_relation_model, column_key, ensure_portal_meta} from './render_box_tool_print.js'
 	import {section_list} from './column_sections.js'
 	import {make_editor_ctx, layout_flow} from './flow_engine.js'
 
@@ -190,11 +190,31 @@ export const new_spacer_row = function(self, height_mm) {
 * `component_ref.label_snapshot` captures the label at drop-time so the editor
 * can display a readable name even before the template is saved/reloaded.
 * `render.lang:'inherit'` defers language resolution to the outer render context.
+*
+* A field reached by drilling through a relation (a path of two steps or more) has
+* no value of its own in the printed record: a block is always a field of the
+* record itself, so the block is that RELATION, showing the field as its column
+* (RDA-906). The record's id never addresses a record of another section.
 * @param {Object} parsed - drop payload: { ddo, path? }; ddo must have .tipo and .section_tipo
 * @returns {Object} component block descriptor
 */
 export const component_block = function(parsed) {
-	const ddo = parsed.ddo
+	const path = Array.isArray(parsed.path) ? parsed.path : []
+	return path.length>1
+		? { ...field_block(step_ddo(path[0]), [path[0]]), table_columns: [column_from_path(path)] }
+		: field_block(parsed.ddo, parsed.path)
+}//end component_block
+
+/** A step of a palette path ({section_tipo, component_tipo, model, name}) as a ddo. */
+const step_ddo = (step) => ({
+	tipo			: step.component_tipo,
+	section_tipo	: step.section_tipo,
+	model			: step.model,
+	label			: step.name || step.component_tipo
+})
+
+/** The block of one field of the printed record. */
+const field_block = function(ddo, path) {
 	return {
 		type			: 'component',
 		component_ref	: {
@@ -204,12 +224,75 @@ export const component_block = function(parsed) {
 			view			: ddo.view || 'default',
 			label_snapshot	: ddo.label || ddo.tipo
 		},
-		path			: parsed.path || null,
+		path			: path || null,
 		show_label		: true,
 		render			: { value_view: 'default', lang: 'inherit', multivalue: { mode: 'list' } },
 		style			: {}
 	}
-}//end component_block
+}//end field_block
+
+
+
+/**
+* COLUMN_FROM_PATH
+* The table column a drill path means on the relation it starts at. The steps after
+* the first are the column's resolution chain: one = a field of the related record,
+* more = a field reached through further relations.
+* @param {Array<Object>} path - two steps or more, from the printed record's relation
+* @returns {Object} column descriptor
+*/
+const column_from_path = function(path) {
+	const chain	= path.slice(1).map(step_ddo)
+	const leaf	= chain[chain.length-1]
+	const column = {
+		type			: 'component',
+		label			: chain.map(step => step.label).filter(Boolean).join(' › '),
+		tipo			: leaf.tipo,
+		section_tipo	: leaf.section_tipo,
+		model			: leaf.model
+	}
+	return chain.length===1 ? column : { ...column, path: chain }
+}//end column_from_path
+
+
+
+/**
+* REPAIR_BLOCK
+* A block of a SAVED template, as the editor makes it today: one saved with the
+* field of a related section as if it were the record's own (RDA-906) becomes the
+* relation it was reached through. The columns and the presentation it was given
+* are kept.
+* @param {Object} block - stored cell block
+* @returns {Object} the same block, or its repaired copy
+*/
+export const repair_block = function(block) {
+	const path = block?.type==='component' && Array.isArray(block.path) ? block.path : []
+	if (path.length<2) {
+		return block
+	}
+	const table_columns = Array.isArray(block.table_columns)
+		? block.table_columns.filter(col => col.type!=='id').map(col => column_beyond(path, col))
+		: []
+	const repaired = component_block({ path })
+	return {
+		...block,
+		component_ref	: repaired.component_ref,
+		path			: repaired.path,
+		table_columns	: table_columns.length ? table_columns : repaired.table_columns
+	}
+}//end repair_block
+
+/** A column of the relation a path ends at, seen from the relation it starts at. */
+const column_beyond = function(path, col) {
+	const own	= Array.isArray(col.path) && col.path.length ? col.path : [col]
+	const steps	= own.map(step => ({
+		section_tipo	: section_list(step.section_tipo)[0],
+		component_tipo	: step.tipo,
+		model			: step.model,
+		name			: step.label
+	}))
+	return { ...col, ...column_from_path([...path, ...steps]) }
+}//end column_beyond
 
 
 
@@ -547,16 +630,59 @@ export const set_zoom = function(self, zoom) {
 * `box.available_columns` (the default columns populated by the renderer when
 * the block was first rendered for a portal/relation component).
 *
-* Returns an empty array when neither property exists (box not yet rendered or
-* not a relation-type block).
+* An EMPTY table_columns is not a choice of none: the table then prints its default
+* columns (render_relation_table), so those are the current ones.
+*
+* Returns an empty array when neither property says anything (the default columns are
+* not resolved yet: add_table_column resolves them first).
 * @param {Object} box - cell block descriptor (type:'component', relation model)
 * @returns {Array} column descriptor array (never null)
 */
 const current_columns = function(box) {
-	return Array.isArray(box.table_columns)
+	return Array.isArray(box.table_columns) && box.table_columns.length
 		? box.table_columns
 		: (Array.isArray(box.available_columns) ? box.available_columns.slice() : [])
 }//end current_columns
+
+/**
+* KNOWS_COLUMNS
+* Resolves the columns the table shows now, when nothing has done it yet (a template
+* just loaded with the record preview off, RDA-1382).
+* @returns {Promise<boolean>} false: they could not be read
+*/
+const knows_columns = async (self, box) => current_columns(box).length>0 || await ensure_portal_meta(self, box)
+
+/** The sections the relation points at, read when nothing has done it yet; [] = unknown. */
+const known_targets = async function(self, box) {
+	if (!box.related_section_tipos?.length) await ensure_portal_meta(self, box)
+	return box.related_section_tipos || []
+}//end known_targets
+
+/** The drop is refused aloud: what the table shows now could not be read. */
+const say_columns_unknown = function(self) {
+	window.alert(self.get_tool_label?.('columns_unknown') || 'The columns of this table could not be read, so the field was not added. Open Print from a record and try again.')
+	return true
+}//end say_columns_unknown
+
+/** Does this drill chain start at this relation and go beyond it? */
+const starts_at = (box, path) => Array.isArray(path) && path.length>=2 && path[0]?.component_tipo===box.component_ref.tipo
+
+/**
+* DROPPED_COLUMN
+* The column a dragged field is on this relation. By PATH when its drill chain starts at
+* THIS relation (one step after it = direct, more = deep); else a field of a section the
+* relation points at.
+* @returns {Promise<Object|null|undefined>} null: no column of this relation;
+*   undefined: its sections could not be read, so nobody knows
+*/
+const dropped_column = async function(self, box, ddo, path) {
+	if (starts_at(box, path)) return column_from_path(path)
+	const targets = await known_targets(self, box)
+	if (!targets.length) return undefined
+	return section_list(ddo.section_tipo).some(st => targets.includes(st))
+		? { type:'component', label: ddo.label || ddo.tipo, tipo: ddo.tipo, section_tipo: ddo.section_tipo, model: ddo.model }
+		: null
+}//end dropped_column
 
 
 
@@ -600,35 +726,21 @@ const apply_columns = function(self, box, cols) {
 * @param {Object} box - cell block descriptor (must be type:'component' with a relation model)
 * @param {Object} ddo - dragged leaf component descriptor: { tipo, section_tipo, model, label }
 * @param {Array} [path] - the full drill path (section → … → leaf); enables deep columns
-* @returns {boolean} true if the column was added or was already present; false if ignored
+* The columns the table shows now are kept: when they cannot be read the field is NOT
+* added, and the user is told — a one-field list would replace them all.
+* @returns {Promise<boolean>} true when the drop was handled; false when it is no column of
+*   this table (the caller replaces the cell)
 */
-export const add_table_column = function(self, box, ddo, path) {
+export const add_table_column = async function(self, box, ddo, path) {
 
 	if (!box.component_ref || !is_relation_model(box.component_ref.model)) return false
 
-	let col = null
-
-	// PATH form: the drag carried its drill chain. When it starts at THIS portal,
-	// the segments after it are the column's resolution chain (1 = direct, >1 = deep).
-	if (Array.isArray(path) && path.length>=2 && path[0] && path[0].component_tipo===box.component_ref.tipo) {
-		const chain = path.slice(1).map(seg => ({
-			tipo			: seg.component_tipo,
-			section_tipo	: seg.section_tipo,
-			model			: seg.model,
-			label			: (seg.name || seg.component_tipo)
-		}))
-		const leaf = chain[chain.length-1]
-		col = (chain.length===1)
-			? { type:'component', label: leaf.label, tipo: leaf.tipo, section_tipo: leaf.section_tipo, model: leaf.model }
-			: { type:'component', label: chain.map(c => c.label).filter(Boolean).join(' › '),
-				tipo: leaf.tipo, section_tipo: leaf.section_tipo, model: leaf.model, path: chain }
-	}
-	// legacy/direct form (no path): only a field of a section the portal points at
-	else if (!box.related_section_tipos?.length || section_list(ddo.section_tipo).some(st => box.related_section_tipos.includes(st))) {
-		col = { type:'component', label: ddo.label || ddo.tipo, tipo: ddo.tipo, section_tipo: ddo.section_tipo, model: ddo.model }
-	}
-
-	if (!col) return false   // not a column of this portal → caller replaces the cell instead
+	const layout	= self.layout
+	const col		= await dropped_column(self, box, ddo, path)
+	if (col===null) return false   // not a column of this portal → caller replaces the cell instead
+	const known		= col && await knows_columns(self, box)
+	if (self.layout!==layout) return true // another template was opened meanwhile
+	if (!known) return say_columns_unknown(self)
 
 	const current = current_columns(box)
 	if (current.some(c => column_key(c)===column_key(col))) return true // already present
@@ -1267,7 +1379,7 @@ export const decorate_editor = function(self) {
 		cell_node.addEventListener('dragenter', (e) => e.preventDefault())
 		cell_node.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; cell_node.classList.add('cell_drop') })
 		cell_node.addEventListener('dragleave', (e) => { if (e.target===cell_node) cell_node.classList.remove('cell_drop') })
-		cell_node.addEventListener('drop', (e) => {
+		cell_node.addEventListener('drop', async (e) => {
 			cell_node.classList.remove('cell_drop')
 			const raw = e.dataTransfer.getData('text/plain') || ''
 			if (raw.startsWith('row:')) return
@@ -1280,7 +1392,7 @@ export const decorate_editor = function(self) {
 			const cell	= find_cell(self, row_id, cell_id)
 			const b		= cell && cell.block
 			const is_table = !!(b && b.type==='component' && b.component_ref && is_relation_model(b.component_ref.model))
-			if (is_table && add_table_column(self, b, parsed.ddo, parsed.path)) return
+			if (is_table && await add_table_column(self, b, parsed.ddo, parsed.path)) return
 			set_cell_block(self, row_id, cell_id, component_block(parsed))
 		})
 		if (!cell_node.querySelector('.cell_remove')) {

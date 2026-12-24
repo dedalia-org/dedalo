@@ -136,7 +136,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "1.0.0"
+        "value": "1.0.1"
       }
     ],
     "dd1328": [
@@ -342,7 +342,17 @@
           { "lang": "lg-deu", "name": "add_spacer",       "value": "Abstandhalter hinzufügen" },
           { "lang": "lg-ita", "name": "add_spacer",       "value": "Aggiungi spaziatore" },
           { "lang": "lg-ell", "name": "add_spacer",       "value": "Προσθήκη διαχωριστικού" },
-          { "lang": "lg-nep", "name": "add_spacer",       "value": "स्पेसर थप्नुहोस्" }
+          { "lang": "lg-nep", "name": "add_spacer",       "value": "स्पेसर थप्नुहोस्" },
+          { "lang": "lg-cat", "name": "columns_unknown",  "value": "No s’han pogut llegir les columnes d’aquesta taula, així que el camp no s’ha afegit. Obriu Imprimir des d’un registre i torneu-ho a provar." },
+          { "lang": "lg-deu", "name": "columns_unknown",  "value": "Die Spalten dieser Tabelle konnten nicht gelesen werden, daher wurde das Feld nicht hinzugefügt. Öffnen Sie Drucken von einem Datensatz aus und versuchen Sie es erneut." },
+          { "lang": "lg-ell", "name": "columns_unknown",  "value": "Δεν ήταν δυνατή η ανάγνωση των στηλών αυτού του πίνακα, επομένως το πεδίο δεν προστέθηκε. Ανοίξτε την Εκτύπωση από μια εγγραφή και δοκιμάστε ξανά." },
+          { "lang": "lg-eng", "name": "columns_unknown",  "value": "The columns of this table could not be read, so the field was not added. Open Print from a record and try again." },
+          { "lang": "lg-eus", "name": "columns_unknown",  "value": "Ezin izan dira taula honetako zutabeak irakurri, eta eremua ez da gehitu. Ireki Inprimatu erregistro batetik eta saiatu berriro." },
+          { "lang": "lg-fra", "name": "columns_unknown",  "value": "Les colonnes de ce tableau n’ont pas pu être lues : le champ n’a pas été ajouté. Ouvrez Imprimer depuis une fiche et réessayez." },
+          { "lang": "lg-ita", "name": "columns_unknown",  "value": "Non è stato possibile leggere le colonne di questa tabella, quindi il campo non è stato aggiunto. Apri Stampa da un record e riprova." },
+          { "lang": "lg-nep", "name": "columns_unknown",  "value": "यो तालिकाका स्तम्भहरू पढ्न सकिएन, त्यसैले फिल्ड थपिएन। अभिलेखबाट प्रिन्ट खोलेर फेरि प्रयास गर्नुहोस्।" },
+          { "lang": "lg-por", "name": "columns_unknown",  "value": "Não foi possível ler as colunas desta tabela, por isso o campo não foi adicionado. Abra Imprimir a partir de um registo e tente novamente." },
+          { "lang": "lg-spa", "name": "columns_unknown",  "value": "No se han podido leer las columnas de esta tabla, así que el campo no se ha añadido. Abra Imprimir desde un registro e inténtelo de nuevo." }
         ]
       }
     ]

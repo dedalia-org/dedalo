@@ -24,7 +24,7 @@ Concrete scenario: a numismatics catalogue. The editor opens *Cecas* record 2, p
 
 **Server.** `tools/tool_print/` ships **no `server/` package** — confirmed: there is no `tools/tool_print/server/` directory. All persistence rides the generic **core data API** (`dd_core_api.save`/`read` on sections `dd25`/`dd625`) — the same path `tool_export` presets use — so there is no bespoke tool endpoint, no bespoke table, and no PDF-generation server action on this engine.
 
-**Storage (ontology).** Templates are records of section **`dd25`**, with the whole layout blob stored in a **`dd625` `component_json`**. The blob *itself* carries the template metadata (`name`, `target_section_tipo`, `owner_user_id`, `visibility`) — the tool does **not** rely on separate name/user/public components (only `dd625` is required to be a child of `dd25`). The picker reads every `dd25` record's blob and filters client-side by target section + owner/public.
+**Storage (ontology).** Templates are records of section **`dd25`**, with the whole layout blob stored in a **`dd625` `component_json`**. The blob *itself* carries the template metadata (`name`, `target_section_tipo`, `owner_user_id`, `visibility`) — the tool does **not** rely on separate name/user/public components (only `dd625` is required to be a child of `dd25`). The server serves a non-admin only the `dd25` rows they created (or one whose `dd640` says public); the picker then filters the blobs by target section and `owner_user_id`. The tool has **no control to share a template**: it always writes `visibility: "user"` and never writes `dd640`, so a template is private to its author.
 
 **Caller context (`js/tool_print.js`).** `init()` captures the calling section's `source` / `sqo` / `target_section_tipo` / `mode` and a `preview_section_id` (the record to fill boxes with). `get_record_ids()` resolves what to print: the single edit record, or the records matching the list filter SQO (respecting limit/offset).
 
@@ -34,7 +34,7 @@ Concrete scenario: a numismatics catalogue. The editor opens *Cecas* record 2, p
 - when a row doesn't fit, `splittable_container()` decides: a **table** (`<tbody>` rows) or a long **text** block (paragraphs) is split at its unit boundaries via `split_long_row()` — tables repeat the header, text continues on the next page; anything else moves whole to a fresh page;
 - the `ctx` injects the unit conversion (editor = `mm·PX_PER_MM·zoom` in px; print = physical `mm`) and a `measure(node)` function, so the page breaks are computed in the right units in either mode.
 
-**The editor (`js/canvas_tool_print.js` + `js/render_tool_print.js`).** `render_canvas()` runs `layout_flow` then `decorate_editor()` adds the editor chrome to the generated pages: per-row **grip / ▲▼ reorder / ＋cell / ✕**, an **insert row / spacer** bar, per-cell **✕** and **drag-to-resize dividers**, selection, and the **Delete key** removing the selected cell/row. The left **palette** is the section's component list with a **replace-and-breadcrumb** drill-down for relations; dropping a component **into a cell** fills it, **onto a table cell** adds a related field as a **column** (a non-matching field replaces the cell), and **onto the page** appends a new row. The right **inspector** edits the selected row/cell: cell width %, row gap, font / alignment / **text color** / border, show-label, show-table-header, and the per-table **column manager** (drag-reorder, width, header rename/hide). The toolbar carries the **template picker + name field**, New / **Guardar** / Guardar como… / Delete, Add row / Add text / Add spacer, snap, preview-with-record, zoom and **Print**.
+**The editor (`js/canvas_tool_print.js` + `js/render_tool_print.js`).** `render_canvas()` runs `layout_flow` then `decorate_editor()` adds the editor chrome to the generated pages: per-row **grip / ▲▼ reorder / ＋cell / ✕**, an **insert row / spacer** bar, per-cell **✕** and **drag-to-resize dividers**, selection, and the **Delete key** removing the selected cell/row. The left **palette** is the section's component list with a **replace-and-breadcrumb** drill-down for relations; dropping a component **into a cell** fills it, **onto a table cell** adds a related field as a **column** (a non-matching field replaces the cell; when the table's default columns cannot be read the drop is refused with a message, never written as the only column), and **onto the page** appends a new row. A block is always a field of the printed record: a field reached by drilling through a relation becomes that **relation** with the field as its column (`component_block`), and a template saved otherwise is repaired when it is loaded (`repair_block`). The right **inspector** edits the selected row/cell: cell width %, row gap, font / alignment / **text color** / border, show-label, show-table-header, and the per-table **column manager** (drag-reorder, width, header rename/hide). The toolbar carries the **template picker + name field**, New / **Guardar** / Guardar como… / Delete, Add row / Add text / Add spacer, snap, preview-with-record, zoom and **Print**.
 
 **Printing.** `do_print()` resolves the record ids, runs the *same* `layout_flow` in **mm**, injects an `@page` size, hides the editor and calls `window.print()`. Because editor and print share one engine, paper output matches the on-screen preview page-for-page.
 
@@ -55,7 +55,7 @@ Concrete scenario: a numismatics catalogue. The editor opens *Cecas* record 2, p
               type: "component"|"static_text"|"empty",
               component_ref: { tipo, section_tipo, model, view, label_snapshot }, path,
               render: { value_view, lang, multivalue },
-              show_label, table_columns, show_table_header, style: { … }, static: { text }
+              show_label, table_columns, show_table_header, style: { … }, static: { text, plain: true } // plain text; without `plain`: older markup
             } } ] },
       { id, kind: "spacer", height_mm }       // deliberate whitespace
     ]
@@ -77,7 +77,7 @@ There is no server-side PDF-generation action on this engine — printing happen
 
 ## Usage notes & limitations
 
-- **Per-section template:** the design applies to every record of the `target_section_tipo`; the current record's data fills it at print time. Templates are per-user with a `public` flag.
+- **Per-section template:** the design applies to every record of the `target_section_tipo`; the current record's data fills it at print time. Templates are private to their author.
 - **Full text:** `component_text_area` is truncated to ~220 chars in list mode, so text areas render in **edit mode** for the full value (and split across pages for long transcriptions).
 - **Cell colors are paper colors:** the page is white, so component values and editor chrome on the page use fixed/inherited colors, never theme tokens (which would turn light-gray on the white page in dark mode).
 - **Not migrated:** schema_version 2 is the document-flow model; older test blobs are not migrated.

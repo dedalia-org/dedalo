@@ -72,7 +72,8 @@
 		select_cell,
 		find_row,
 		find_cell,
-		reseat_ids
+		reseat_ids,
+		repair_block
 	} from './canvas_tool_print.js'
 	import {make_print_ctx, layout_flow} from './flow_engine.js'
 	import {render_box_content, is_relation_model, column_key, ensure_portal_meta} from './render_box_tool_print.js'
@@ -491,7 +492,7 @@ const render_toolbar = async function(self, container) {
 		})
 		add_group_label(view_group, L('layout','Layout'))
 		make_button(view_group, L('add_row','Add row'), 'btn_add_row', () => add_row(self))
-		make_button(view_group, L('add_text','Add text'), 'btn_add_text', () => add_row(self, { type:'static_text', static:{ text:'Text…' }, style:{} }))
+		make_button(view_group, L('add_text','Add text'), 'btn_add_text', () => add_row(self, { type:'static_text', static:{ text:'Text…', plain:true }, style:{} }))
 		make_button(view_group, L('add_spacer','Add spacer'), 'btn_add_spacer', () => add_spacer(self))
 
 		// snap toggle
@@ -1096,7 +1097,8 @@ const render_table_columns_ui = function(self, box) {
 	container.classList.remove('hide')
 	container.replaceChildren()
 
-	const current = Array.isArray(box.table_columns) ? box.table_columns : available.slice()
+	// none chosen: the table prints its default columns
+	const current = Array.isArray(box.table_columns) && box.table_columns.length ? box.table_columns : available.slice()
 
 	ui.create_dom_element({
 		element_type	: 'h3',
@@ -1565,9 +1567,14 @@ const normalize_blob = function(self, blob) {
 		page_defaults	: raw_page_defaults,
 		grid			: { ...def.grid, ...(blob.grid || {}) },
 		style_defaults	: { ...def.style_defaults, ...(blob.style_defaults || {}) },
-		flow			: is_v2 ? { rows: blob.flow.rows } : def.flow
+		flow			: is_v2 ? { rows: blob.flow.rows.map(repair_row) } : def.flow
 	}
 }//end normalize_blob
+
+/** A stored row with its cells' blocks as the editor makes them today (repair_block). */
+const repair_row = (row) => Array.isArray(row?.cells)
+	? { ...row, cells: row.cells.map(cell => ({ ...cell, block: repair_block(cell?.block) })) }
+	: row
 
 
 

@@ -30,7 +30,7 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
 
 1. Open a record (edit mode) or filter the section list (list mode), then press **Print**.
 2. From the left **palette** — the section's component list — drag a component **into a cell** to fill it. Drop a component **onto the page** to append a new row, or **onto a table cell** to add that field as a **column** of the table.
-3. For a relation, drill into it in the palette (a breadcrumb lets you step back) to reach the related fields you want to place.
+3. For a relation, drill into it in the palette (a breadcrumb lets you step back) to reach the related fields you want to place. Dropped into a cell or onto the page, a related field brings its relation: a table of the related records with that field as its column.
 4. Use the row controls to reorder rows (▲▼), add a cell (＋), or remove a row (✕). Use the insert bar to add a new row or a spacer.
 5. Select a cell or row to open the **inspector** on the right: cell width, row gap, font, alignment, text colour, border, show-label, show-table-header, and a per-table column manager (reorder, width, rename or hide headers).
 6. Name the template and press **Guardar** (Save), or **Guardar como…** to save a copy.
@@ -40,7 +40,7 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
 
 | Control | What it does |
 | --- | --- |
-| Template picker + name | Load, name, save, save-as or delete a template. Templates are per user, with a public flag to share them. |
+| Template picker + name | Load, name, save, save-as or delete a template. A template is private: only the user who made it finds it in the list. |
 | Page defaults | Page size (A4 / A3 / Letter), orientation and margins. |
 | Cell width | The fraction of the content column a cell occupies within its row. |
 | Row gap / spacer | Vertical space after a row, or a dedicated whitespace row. |

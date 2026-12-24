@@ -20,7 +20,7 @@
 
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 import {load_style, tool_css_url} from '../../../core/common/js/utils/index.js'
-import {remove_cell} from '../../../tools/tool_print/js/canvas_tool_print.js'
+import {remove_cell, render_canvas} from '../../../tools/tool_print/js/canvas_tool_print.js'
 import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
 import {get_default_columns, render_box_content} from '../../../tools/tool_print/js/render_box_tool_print.js'
 import {create_feedback, do_print, render_print_document} from '../../../tools/tool_print/js/render_tool_print.js'
@@ -226,6 +226,41 @@ describe('TOOL_PRINT document: no line is left under a page edge', function() {
 		root.remove()
 		return seen.sort()
 	}
+
+	it('a field drilled through a relation, dropped on a cell or on the page, prints that relation (RDA-906)', async function() {
+		const self = print_tool([row_of('r1', [{id: 'c1', width: 1, block: {type: 'empty'}}])])
+		self.fill_mode = false
+		const painted = async (selector) => {
+			for (let i = 0; i < 100; i++) {
+				const node = host.querySelector(selector)
+				if (node) return node
+				await new Promise(resolve => setTimeout(resolve, 20))
+			}
+			throw new Error('not painted: ' + selector)
+		}
+		const drop_on = (node) => {
+			const dataTransfer = new DataTransfer()
+			dataTransfer.setData('text/plain', JSON.stringify({
+				drag_type	: 'add',
+				ddo			: {tipo: FIELD, section_tipo: 'test65', model: 'component_input_text', label: 'Name'},
+				path		: [
+					{section_tipo: SECTION, component_tipo: PORTAL, model: 'component_portal', name: 'Mint'},
+					{section_tipo: 'test65', component_tipo: FIELD, model: 'component_input_text', name: 'Name'}
+				]
+			}))
+			node.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer}))
+		}
+		render_canvas(self, host)
+		// the chrome of the editor is on the cell once it listens
+		drop_on((await painted('.flow_cell .cell_remove')).closest('.flow_cell'))
+		await painted('.flow_cell .cell_remove')
+		drop_on(await painted('.flow_column'))
+		const blocks = self.layout.flow.rows.flatMap(row => row.cells).map(cell => cell.block)
+		assert.deepEqual(
+			blocks.map(block => [block.component_ref.section_tipo, block.component_ref.tipo, block.table_columns.map(col => col.tipo)]),
+			[[SECTION, PORTAL, [FIELD]], [SECTION, PORTAL, [FIELD]]]
+		)
+	})
 
 	it('two cells taller than a page go on side by side, each line once (RDA-756)', async function() {
 		const [left, right] = [lines('A', 150), lines('B', 90)]

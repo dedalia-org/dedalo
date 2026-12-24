@@ -436,13 +436,13 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 
 	// a portal with no user-configured columns falls back to its default column set
 	// (available_columns). The datum fast path skips the build that resolves it, so
-	// resolve it here on demand; the trailing `|| []` keeps cols always iterable.
+	// resolve it here on demand.
 	if (!(Array.isArray(box.table_columns) && box.table_columns.length) && !Array.isArray(box.available_columns)) {
 		await ensure_portal_meta(self, box)
 	}
 	const cols = (Array.isArray(box.table_columns) && box.table_columns.length)
 		? box.table_columns
-		: (box.available_columns || [])
+		: (box.available_columns || [{ type:'id', label:'Id' }]) // not readable: the rows are still listed
 
 	// PERFORMANCE: ONE bulk read per related section for ALL its related records ×
 	// columns, so each cell builds with build(false) (no per-cell API). Replaces
@@ -539,11 +539,14 @@ export const ensure_portal_meta = async function(self, box, section_id_override)
 			section_id: section_id, lang: page_globals.dedalo_data_lang, mode: 'edit',
 			permissions: 1, view: ref.view || 'default', id_variant: 'tp_meta_' + box.id, caller: self
 		})
-		await meta.build(true)
-		box.available_columns		= get_default_columns(meta)
-		box.related_section_tipos	= related_sections(meta)
+		// a failed read answers false, it does not throw: its columns are unknown, not 'the Id alone'
+		const known = await meta.build(true)!==false && !!meta.context
+		if (known) {
+			box.available_columns		= get_default_columns(meta)
+			box.related_section_tipos	= related_sections(meta)
+		}
 		try { meta.destroy(true, true, true) } catch (e) { /* noop */ }
-		return Array.isArray(box.available_columns)
+		return known
 	} catch (e) {
 		console.warn('tool_print: ensure_portal_meta failed', ref.tipo, e)
 		return false
@@ -1130,18 +1133,18 @@ export const render_box_content = async function(self, box) {
 
 /**
 * STATIC_TEXT_PLAIN
-* The text of a static_text box as the editor shows it. A box saved since the
-* plain-text rule holds text already; one saved before it holds the editor's
-* innerHTML (typing produced <div>/<br> line breaks, maybe <b>): its markup is
+* The text of a static_text box as the editor shows it. A box that says `plain`
+* holds the text itself, '<sic>' and '&amp;' included (RDA-1339). One without the
+* mark was saved before it and may hold the editor's innerHTML (typing produced <div>/<br> line breaks, maybe <b>): its markup is
 * read in an INERT document (DOMParser: no script runs, no resource loads) and
 * only the text comes out, block ends and <br> as line breaks. Never a parse
 * into the live page.
-* @param {string|null|undefined} text - box.static.text
+* @param {{text?:string|null, plain?:boolean}} stored - box.static
 * @returns {string}
 */
-export const static_text_plain = function(text) {
-	const raw = (text === null || text === undefined) ? '' : String(text)
-	if (!/[<&]/.test(raw)) {
+export const static_text_plain = function(stored) {
+	const raw = String(stored.text ?? '')
+	if (stored.plain === true || !/[<&]/.test(raw)) {
 		return raw
 	}
 	const with_breaks = raw
@@ -1157,8 +1160,8 @@ export const static_text_plain = function(text) {
 * RENDER_STATIC_TEXT
 * Renders a static_text box as an in-place contenteditable editor so the user
 * can type free text (headings, captions such as "Report of …") that no
-* component provides. The content is PLAIN TEXT: box.static.text holds the
-* editor's innerText (line breaks as '\n', shown by the editor's
+* component provides. The content is PLAIN TEXT, marked so (`plain`): box.static.text
+* holds the editor's innerText (line breaks as '\n', shown by the editor's
 * white-space:pre-wrap) and is persisted via self.mark_dirty() on every input
 * event. Formatting is the box's style (font, align, colour), never markup: a
 * template is a stored record, so its text reaches the DOM as a text node
@@ -1181,7 +1184,7 @@ const render_static_text = function(self, box) {
 	const editor = ui.create_dom_element({
 		element_type	: 'div',
 		class_name		: 'static_text_edit',
-		text_content	: static_text_plain(box.static.text),
+		text_content	: static_text_plain(box.static),
 		parent			: content
 	})
 	editor.contentEditable = 'true'
@@ -1189,7 +1192,7 @@ const render_static_text = function(self, box) {
 	editor.dataset.placeholder = 'Text…'
 
 	editor.addEventListener('input', () => {
-		box.static.text = editor.innerText
+		box.static = { text: editor.innerText, plain: true }
 		self.mark_dirty?.()
 	})
 	// keep typing/clicks inside the editor from starting a box drag
