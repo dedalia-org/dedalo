@@ -54,6 +54,9 @@ imported nothing. v6 (`class.tool_import_marc21.php :21-330`) is.
 - **Literal text:** a transformed text value is conformed as TEXT, never
   JSON-decoded (`MappedField.literal`) and never refused by the CSV-cell
   bracket guard (`'["Cartas"] : selección'` is stored as-is, as PHP did);
+  in a component that stores markup it is written escaped, one paragraph per line
+  or `</p><p>` / `<br>` of the separator (2026-12-24, RDA-942: it was stored as raw
+  markup, and the save's sanitizer cut a note at `<title page>`);
   structured outputs (dates, locators,
   Values items) are JSON and pass the normal conform validation.
 - **Values form:** every non-empty `input_component` field is applied to every

@@ -49,8 +49,10 @@ import {
 } from '../geo/entry_siblings.ts';
 import { getElementTargetSectionTipos } from '../relations/request_config/build.ts';
 import { getLangSectionIdsByCodes } from '../relations/select_lang.ts';
+import { holdsNoneOf } from '../resolve/data_item_emptiness.ts';
 import { PHP_NUMERIC } from '../section/record/value_shape.ts';
 import { countSeparators, type ImportCeiling, splitImportList } from './import_ceiling.ts';
+import { textAsParagraph } from './import_code_lookup.ts';
 import type { ConformFailure, ConformResult, IriLabelIntent } from './import_data.ts';
 import {
 	CappedLines,
@@ -78,7 +80,8 @@ export interface ImportConformContext {
 	/**
 	 * The value is TEXT, not a cell (ConformInput.literal — MARC21): the CSV-cell
 	 * grammar guard (isPlainBracketString) does not apply, so a MARC supplied
-	 * title '["Cartas"] : selección' is stored as-is, as PHP stored it.
+	 * title '["Cartas"] : selección' is stored as-is, as PHP stored it — and an
+	 * HTML component stores it escaped, `<` included (textAsParagraphs).
 	 */
 	literal?: boolean;
 	/**
@@ -477,6 +480,28 @@ const conformDate: ImportConformFn = async (value, json, ctx) => {
 	return validateDateItems(items, ctx, value);
 };
 
+/** Where a date item holds its value (concepts/dd_date_time.ts addTimeToDateItem; a bare `hour` is the time mode). */
+const DATE_ITEM_FIELDS = ['start', 'end', 'period', 'hour'] as const;
+const DATE_PARTS = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
+
+/** A date bound that is there and says no date: another type, or an object of unknown keys. */
+function isUnreadableBound(bound: unknown): boolean {
+	if (bound === null || bound === undefined) return false;
+	return !isJsonObject(bound) || holdsNoneOf(DATE_PARTS, bound);
+}
+
+/**
+ * An item that says something in no field the component reads: stored, it would
+ * replace the value with nothing and count as an update (RDA-899).
+ */
+function isDatelessItem(item: Record<string, unknown>): boolean {
+	return (
+		holdsNoneOf(DATE_ITEM_FIELDS, item) ||
+		isUnreadableBound(item.start) ||
+		isUnreadableBound(item.end)
+	);
+}
+
 /** The shared validation pass (PHP :1158-1233) — runs on both branches. */
 function validateDateItems(value: unknown, ctx: ImportConformContext, raw: string): ConformResult {
 	if (value === null || value === undefined) return ok(null);
@@ -492,11 +517,12 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 				raw,
 			);
 		}
+		if (isDatelessItem(item)) {
+			return fail(ctx, `IGNORED: malformed data, no date in ${asText(item)}`, raw);
+		}
 		for (const bound of ['start', 'end'] as const) {
 			const date = item[bound];
-			if (date === null || date === undefined) continue;
-			if (!isJsonObject(date)) continue;
-			ddErrors.add(...ddDateErrors(date as DdDate));
+			if (isJsonObject(date)) ddErrors.add(...ddDateErrors(date as DdDate));
 		}
 	}
 	if (ddErrors.total > 0) {
@@ -625,12 +651,14 @@ function castNumericString(text: string): unknown {
  * string (`is_numeric` → set_format_form_type) and dropped a non-numeric one;
  * the save door now REFUSES any string, so the cast lives HERE, at the door that
  * legitimately holds strings — a PHP-era export, a hand-written cell. A value no
- * cast can read is refused for the cell (null when it refuses nothing).
+ * cast can read is refused for the cell (null when it refuses nothing), and so is
+ * an item that says something and no `value` (RDA-899).
  */
 function numberItems(items: unknown[]): { items: unknown[]; bad: unknown } {
 	const out: unknown[] = [];
 	for (const raw of items) {
 		const item = isJsonObject(raw) ? { ...raw } : { value: raw };
+		if (holdsNoneOf(['value'], item)) return { items: [], bad: raw };
 		const cast = castNumberValue(item.value);
 		if (cast === UNREADABLE) return { items: [], bad: item.value };
 		if (cast !== undefined) item.value = cast;
@@ -1059,10 +1087,41 @@ function normalizeInputTextItems(items: unknown[]): unknown[] {
 	});
 }
 
+/** A longer cell is not repeated in the warning that says how to write it. */
+const REPEATED_CELL_MAX = 200;
+
+/**
+ * The warning of a text cell read as a JSON list that holds bare numbers: '[1987]' is
+ * stored as the text 1987, and the brackets a cataloguer writes round a supplied date are
+ * gone (RDA-907). It names the form that keeps the WHOLE cell ('[12, 14]' is one text, not
+ * two). A `dedalo_data` cell is no hand-written text.
+ */
+function numeralWarnings(
+	items: readonly unknown[],
+	cell: string,
+	ctx: ImportConformContext,
+): CellWarnings {
+	const warnings: CellWarnings = new CappedLines();
+	const numbers = items.filter((item) => typeof item === 'number').length;
+	if (ctx.wrapped || numbers === 0) return warnings;
+	const oneText = numbers === items.length && cell.length <= REPEATED_CELL_MAX;
+	const keep = oneText ? `. To keep the cell as one text write ${asText([{ value: cell }])}` : '';
+	warnings.add(
+		issue(
+			ctx,
+			`WARNING: the cell was read as a list, its numbers stored without the brackets${keep}`,
+			cell,
+		),
+	);
+	return warnings;
+}
+
 const conformInputText: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		const decoded = json.decoded;
-		if (Array.isArray(decoded)) return ok(normalizeInputTextItems(decoded));
+		if (Array.isArray(decoded)) {
+			return ok(normalizeInputTextItems(decoded), numeralWarnings(decoded, value, ctx));
+		}
 		if (isLangKeyed(decoded)) {
 			// Stays an OBJECT: the executor saves each lang separately (set_data_lang).
 			const out: Record<string, unknown> = {};
@@ -1102,6 +1161,18 @@ function normalizeTextAreaValue(raw: unknown): string | null {
 	text = text.replace(/(<\/? ?br>)/gi, '</p><p>');
 	text = text.replace(/(\r\n|\r|\n)/g, '</p><p>');
 	return text;
+}
+
+/** A paragraph or line break: a newline, or the break a mapping's separator writes ('</p><p>', '<br>'). */
+const LITERAL_BREAK = /\r\n|\r|\n|<\/p>\s*<p>|<br\s*\/?>/gi;
+
+/**
+ * TEXT (ctx.literal) as the markup text_area stores: escaped, one paragraph per
+ * line. Unescaped, '<title page>' was cut out by the save's sanitizer with
+ * everything after it, and '<http://…>' was stored and never shown (RDA-942).
+ */
+function textAsParagraphs(text: string): string {
+	return textAsParagraph(text.replace(LITERAL_BREAK, '\n')).replaceAll('\n', '</p><p>');
 }
 
 function normalizeTextAreaItems(items: unknown[]): unknown[] {
@@ -1149,7 +1220,9 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 		const decoded = json.decoded;
 		const unreadable = unreadableTextRefusal(decoded);
 		if (unreadable !== null) return fail(ctx, unreadable, value);
-		if (Array.isArray(decoded)) return ok(normalizeMixed(decoded));
+		if (Array.isArray(decoded)) {
+			return ok(normalizeMixed(decoded), numeralWarnings(decoded, value, ctx));
+		}
 		if (isLangKeyed(decoded)) {
 			const out: Record<string, unknown> = {};
 			for (const [lang, langValue] of Object.entries(decoded)) {
@@ -1165,6 +1238,7 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 		return fail(ctx, `IGNORED: malformed data ${asText(value)}`, value);
 	}
 	if (value === '') return ok(null);
+	if (ctx.literal === true) return ok([{ value: textAsParagraphs(value) }]);
 	return ok(normalizeTextAreaItems([value]));
 };
 

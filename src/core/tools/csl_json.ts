@@ -117,17 +117,57 @@ export function cslScalar(value: unknown): string | null {
 	return null;
 }
 
+/** The text parts of a CSL name, in display order (CSL 1.0.2, names). */
+const CSL_NAME_PARTS = [
+	'given',
+	'dropping-particle',
+	'non-dropping-particle',
+	'family',
+	'suffix',
+] as const;
+/** Every key of a CSL name the reader knows: its texts, and how they are formatted or sorted. */
+const CSL_NAME_KEYS: ReadonlySet<string> = new Set([
+	...CSL_NAME_PARTS,
+	'literal',
+	'comma-suffix',
+	'static-ordering',
+	'parse-names',
+]);
+
+/** One more part of a name: "d'" and "al-" touch what follows, every other part takes a space. */
+function appendNamePart(name: string, part: string): string {
+	if (name === '' || part === '') return name + part;
+	return /['’-]$/.test(name) ? name + part : `${name} ${part}`;
+}
+
 /**
- * ONE CSL name as display text (PHP zotero_name_to_name): `literal` (an
- * institution), else "given family" — trimmed, so a name with one part does not
- * keep PHP's stray space. A name with neither is null (nothing to store).
+ * ONE CSL name as display text: `literal` (an institution), else its parts in
+ * order — "Vincent van Gogh", "Martin Luther King Jr." (", Jr." when the source
+ * says `comma-suffix`). Zotero writes a particle and a suffix apart from the
+ * family name; PHP's zotero_name_to_name read `given` and `family` alone and
+ * stored another name (RDA-910). Each part is trimmed, so a name with one part
+ * keeps no stray space. A name with none is null (nothing to store).
  */
 function cslName(name: unknown): string | null {
 	if (!isJsonObject(name)) return null;
 	const literal = namePart(name.literal);
 	if (literal !== '') return literal;
-	const full = `${namePart(name.given)} ${namePart(name.family)}`.trim();
-	return full === '' ? null : full;
+	const suffix = namePart(name.suffix);
+	const main = CSL_NAME_PARTS.filter((part) => part !== 'suffix')
+		.map((part) => namePart(name[part]))
+		.reduce(appendNamePart, '');
+	if (main === '') return null;
+	if (suffix === '') return main;
+	return name['comma-suffix'] === true ? `${main}, ${suffix}` : `${main} ${suffix}`;
+}
+
+/** The keys of a name list that hold a text the reader does not know: reported, never lost in silence. */
+export function cslUnreadNameParts(value: unknown): string[] {
+	const names = Array.isArray(value) ? value.filter(isJsonObject) : [];
+	const unread = names.flatMap((name) =>
+		Object.keys(name).filter((key) => !CSL_NAME_KEYS.has(key) && namePart(name[key]) !== ''),
+	);
+	return [...new Set(unread)];
 }
 
 /** One name part as trimmed text ('' when absent or not a scalar). */

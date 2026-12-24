@@ -39,6 +39,7 @@ import {
 	writeTemporalScratch,
 } from '../../src/core/section/record/temporal_store.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { paragraphAsText } from '../../src/core/tools/import_code_lookup.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
 import {
@@ -903,7 +904,52 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		);
 		expect(report.failed).toEqual([]);
 		expect(await valuesOf('g9b', TITLE)).toEqual(['["Cartas"] : selección']);
-		expect(await valuesOf('g9b', NOTE)).toEqual(['<p>[Carta a "La Barraca"]</p>']);
+		expect(await valuesOf('g9b', NOTE)).toEqual(['<p>[Carta a &quot;La Barraca&quot;]</p>']);
+	});
+
+	test('G9c: a note is TEXT in a formatted-text field too — what is in angle brackets is kept and shown (RDA-942)', async () => {
+		const notes = [
+			'Imperfect: lacks <title page> & plates; bound with two pamphlets',
+			'Text at <http://ld.test/x> and Smith <smith@x.test> end',
+			'<p>AT&amp;T</p>',
+		];
+		stage('g9c.mrc', [
+			rec('g9c', ...notes.map((note) => ({ tag: '500', subfields: [['a', note]] }) as FieldSpec)),
+		]);
+		const report = await run(
+			configWith({
+				info: 'Notes',
+				field: ['500'],
+				field_multiple: true,
+				row_separator: '</p><p>',
+				tipo: NOTE,
+			}),
+			'g9c.mrc',
+		);
+		expect(report.failed).toEqual([]);
+		const [stored] = (await valuesOf('g9c', NOTE)) as [string];
+		// the mapping's separator is a paragraph; each paragraph reads back as its note
+		expect(
+			stored
+				.split('</p><p>')
+				.map((part) => paragraphAsText(`<p>${part.replace(/^<p>|<\/p>$/g, '')}</p>`)),
+		).toEqual(notes);
+	});
+
+	test('G9d: an identifier holding & in a formatted-text field finds its record again (RDA-942)', async () => {
+		stage('g9d.mrc', [rec('g9d&co')]);
+		const cfg = {
+			main,
+			map: [
+				{ ...idEntry, tipo: NOTE, ddo_map: [{ tipo: NOTE, section_tipo: SECTION }] },
+				{ info: 'Code', field: '907', subfield: 'a', tipo: CODE },
+			],
+		};
+		expect((await run(cfg, 'g9d.mrc')).created).toBe(1);
+		stage('g9d.mrc', [rec('g9d&co')]);
+		const again = await run(cfg, 'g9d.mrc');
+		expect([again.created, again.updated]).toEqual([0, 1]);
+		await theRecord('g9d&co');
 	});
 
 	test('G5b: a value the strip empties yields nothing — no clear of a twice-bound tipo, no dd_action', async () => {

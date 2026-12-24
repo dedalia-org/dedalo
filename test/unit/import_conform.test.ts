@@ -201,12 +201,63 @@ describe('RDA-061: what a cell holds and the component cannot store is refused o
 			'{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[null,41]}}]}',
 		],
 		['a list entry that is no text', 'component_text_area', '["one",true]'],
+		// RDA-899: an item that says something in no field the component reads
+		['a date under an unknown key', 'component_date', '[{"value":"1990"}]'],
+		['a date with a misspelt bound', 'component_date', '[{"strat":{"year":1990}}]'],
+		['a date with misspelt parts', 'component_date', '[{"start":{"yaer":1990}}]'],
+		['a date bound that is a text', 'component_date', '[{"start":"1990"}]'],
+		['a date of bare parts', 'component_date', '{"year":1990}'],
+		['a number under an unknown key', 'component_number', '[{"number":5}]'],
+		['a number item among good ones', 'component_number', '[{"value":1},{"number":5}]'],
+		['a number language with no value', 'component_number', '{"lg-spa":[{"number":5}]}'],
 		['a number among the iris', 'component_iri', '[{"iri":"https://a.test/1"},7]'],
 	];
 	test.each(REFUSED)('%s refuses the cell', async (_what, model, cell) => {
 		const out = await conform(model, cell);
 		expect(out.result).toBeNull();
 		expect(out.errors).toHaveLength(1);
+	});
+
+	test('an item with its value field, or with nothing but its identity, is still read (RDA-899)', async () => {
+		const cells: [string, string][] = [
+			['component_date', '[{"id":2,"start":null}]'],
+			['component_date', '[{"id":2}]'],
+			['component_date', '[{"end":{"year":1990}}]'],
+			['component_date', '[{"period":{"year":3}}]'],
+			['component_date', '[{"hour":10,"minute":5}]'],
+			['component_number', '[{"id":2,"value":null}]'],
+			['component_number', '[{"id":2}]'],
+		];
+		for (const [model, cell] of cells) {
+			const out = await conform(model, cell);
+			expect(out.errors, cell).toEqual([]);
+			expect(out.result, cell).toEqual(JSON.parse(cell));
+		}
+	});
+
+	test('digits in brackets are read as a list, and the report says so (RDA-907)', async () => {
+		for (const [model, stored] of [
+			['component_input_text', ['12', '14']],
+			['component_text_area', ['<p>12</p>', '<p>14</p>']],
+		] as const) {
+			const out = await conform(model, '[12, 14]');
+			expect(out.result).toEqual(stored.map((value) => ({ value })));
+			expect(out.warnings).toHaveLength(1);
+			// what the warning says to write keeps the whole cell, in silence
+			const advice = /write (\[.*\])$/.exec(out.warnings[0]?.msg ?? '')?.[1] as string;
+			const kept = await conform(model, advice);
+			expect(kept.warnings).toEqual([]);
+			const [item] = kept.result as { value: string }[];
+			expect(item?.value.replace(/<\/?p>/g, '')).toBe('[12, 14]');
+			// numbers among texts: said, with no form that would join them
+			const mixed = await conform(model, '["one", 12]');
+			expect(mixed.warnings.map((warning) => warning.msg)).toEqual([
+				expect.not.stringContaining('To keep'),
+			]);
+			// a list of texts, and a Dédalo export, are what they say
+			expect((await conform(model, '["12"]')).warnings).toEqual([]);
+			expect((await conform(model, '[12]', { wrapped: true })).warnings).toEqual([]);
+		}
 	});
 
 	test('one filled language of a model that has none is read, whichever it is', async () => {

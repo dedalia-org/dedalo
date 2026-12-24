@@ -306,6 +306,10 @@ In both cases every language present in the import value replaces that language 
 
     The import process assumes the Dédalo data lang defined by the user in the menu and saves into this lang, or, if the component is non-translatable, uses `lg-nolan`. Each string is automatically wrapped into a v7 object with a `value` property.
 
+    !!! warning "Digits in brackets are a list, not a text"
+
+        A cell that holds only numbers in brackets is read as this format: `[1987]` is stored as `1987`, and `[12, 14]` as the two values `12` and `14`. The report has a warning for the cell, with the form that keeps it as one text. To keep the brackets (a supplied date, unnumbered leaves), write the value as an object: `[{"value":"[1987]"}]`, `[{"value":"[12, 14]"}]`. A cell that is not a valid list, such as `[1987?]` or `[ca. 1987]`, keeps its brackets as they are.
+
 3. Multi-language object with plain strings
 
     ```json
@@ -553,6 +557,8 @@ section_id;numisdata133
 1;"[{""value"":104},{""value"":-75.35}]"
 ```
 
+An item that holds other properties but no `value`, such as `[{"number":5}]`, is **rejected** and the stored value is kept.
+
 #### Alternative formats to import numbers
 
 1. Plain number (the simplest)
@@ -644,6 +650,8 @@ Encoded in CSV format as:
 section_id;tch56
 1;"[{""start"":{""year"":1238,""month"":10,""day"":9}}]"
 ```
+
+An item with no `start`, `end` or `period`, such as `[{"value":"1990"}]`, or one whose date has none of the parts `year`, `month`, `day`, `hour`, `minute`, `second`, is **rejected** and the stored date is kept.
 
 #### Alternative formats to import dates
 

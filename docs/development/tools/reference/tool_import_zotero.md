@@ -22,7 +22,7 @@ Use it for bulk ingest and re-ingest of references curated in Zotero. For Dédal
     - `type` → the `typology` entry's locators; an unknown type is a refused field.
     - `ISBN` / `ISSN` → the number, plus the `standard_type` locators into `main.field_standard_number`; both present → both kept.
     - a **link** entry (its second ddo is a child of the first: `container-title` → Series) → a link the executor resolves.
-    - CSL **name** variables (author, editor, translator, container-author…) → one item per name (`literal`, else "given family").
+    - CSL **name** variables (author, editor, translator, container-author…) → one item per name (`literal`, else its parts in order: given, dropping particle, non-dropping particle, family, suffix: "Vincent van Gogh", "Martin Luther King Jr."). A text part the reader does not know is a notice.
     - CSL **date** variables (issued, accessed, original-date…) → `{start, end?}`: the end kept only for a `date_mode: range` component, a clock-time `season` as the time; a text date (`raw`/`literal`, no `date-parts`) is refused, never stored empty.
     - `DOI` → `https://www.doi.org/<doi>` unless already a URL; any other variable → its text in the component's shape (an IRI component gets `{iri}`, an HTML one a paragraph).
     - `archive` → the attachment request (never a field).

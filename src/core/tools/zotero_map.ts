@@ -41,6 +41,7 @@ import {
 	cslDoiIri,
 	cslNames,
 	cslScalar,
+	cslUnreadNameParts,
 	cslZoteroIdentity,
 } from './csl_json.ts';
 import { type ImportCodeTarget, textAsParagraph } from './import_code_lookup.ts';
@@ -462,8 +463,14 @@ function mapLink(scope: ItemScope, entry: ZoteroMapEntry, value: unknown): void 
 /** A CSL name variable → one item per name. */
 function mapNames(scope: ItemScope, entry: ZoteroMapEntry, value: unknown): void {
 	const names = cslNames(value);
-	if ('refusal' in names) scope.fields.refuse(entry.tipo, value, names.refusal);
-	else if (names.length > 0) addTexts(scope, entry.tipo, names, value);
+	if ('refusal' in names) {
+		scope.fields.refuse(entry.tipo, value, names.refusal);
+		return;
+	}
+	for (const part of cslUnreadNameParts(value)) {
+		scope.record.notices.push(`${entry.name}: the name part '${part}' was not imported`);
+	}
+	if (names.length > 0) addTexts(scope, entry.tipo, names, value);
 }
 
 /** A CSL date variable → the date component's stored item. */

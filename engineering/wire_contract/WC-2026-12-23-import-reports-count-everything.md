@@ -62,3 +62,17 @@
   uses. A cut list adds one line that says how many are omitted.
 - **Shape before:** every line of a run was in the answer and in the job's stored frame.
 - **Gate:** `test/unit/import_mapped_row_verdict_native.test.ts` (RDA-713). No fixture change.
+
+## Addendum 2026-12-24 (RDA-899, RDA-907, RDA-910) — a value held in no field, digits in brackets, name parts
+
+- **RDA-899:** refused, every importer and `validate_import` — a JSON date item that holds something but no
+  `start` / `end` / `period` (nor a bare `hour`), a date bound that is no object or has none of the date
+  parts, a JSON number item that holds something but no `value`. They replaced the stored value with an item
+  that says nothing and were counted as updated. An item with a null value, or only its `id` / `lang`, is
+  read as before.
+- **RDA-907:** warned — one line for an unwrapped JSON list with bare numbers in a text cell (`[1987]` in
+  `component_input_text` / `component_text_area`): it is stored as before (`1987`,
+  WC-2026-10-03-save-refuses-malformed-value-shape), and the line says how to keep a cell of numbers as one text.
+- **RDA-910:** Zotero names are written with their particles and suffix (`Vincent van Gogh`, was
+  `Vincent Gogh`, as PHP wrote it); a text part the reader does not know adds a notice.
+- **Gate reconciliation:** `import_conform.test.ts`, `csl_json.test.ts`. No fixture change.

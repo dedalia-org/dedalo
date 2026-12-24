@@ -93,9 +93,17 @@ const ITEM_IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'lang']);
  * or carries only its identity is a genuine empty and is NOT this.
  */
 export function isFieldlessValueItem(rule: DataItemEmptinessRule, item: unknown): boolean {
+	return holdsNoneOf(RULE_VALUE_FIELDS[rule], item);
+}
+
+/**
+ * The same question over a named field list, for a model that is not
+ * class-translatable and so declares no rule (number, date — RDA-899).
+ */
+export function holdsNoneOf(fields: readonly string[], item: unknown): boolean {
 	if (item === null || item === undefined) return false;
 	if (typeof item !== 'object' || Array.isArray(item)) return !isBlankScalar(item);
-	if (RULE_VALUE_FIELDS[rule].some((field) => Object.hasOwn(item, field))) return false;
+	if (fields.some((field) => Object.hasOwn(item, field))) return false;
 	return Object.entries(item).some(
 		([key, value]) => !ITEM_IDENTITY_KEYS.has(key) && !isBlankScalar(value),
 	);

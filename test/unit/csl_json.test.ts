@@ -15,6 +15,7 @@ import {
 	cslDate,
 	cslDoiIri,
 	cslNames,
+	cslUnreadNameParts,
 	cslZoteroIdentity,
 	cslZoteroKey,
 	parseCslJson,
@@ -54,6 +55,28 @@ describe('cslNames', () => {
 				{ given: 'Only' },
 			]),
 		).toEqual(['Museo Nacional', 'Jane Smith', 'Solo', 'Only']);
+	});
+
+	test('the particle and the suffix Zotero writes apart are part of the name (RDA-910)', () => {
+		const cases: [Record<string, unknown>, string][] = [
+			[{ given: 'Vincent', 'non-dropping-particle': 'van', family: 'Gogh' }, 'Vincent van Gogh'],
+			[{ given: 'Simone', 'dropping-particle': 'de', family: 'Beauvoir' }, 'Simone de Beauvoir'],
+			[
+				{ given: 'A', 'dropping-particle': 'de', 'non-dropping-particle': 'la', family: 'B' },
+				'A de la B',
+			],
+			[{ given: 'Jean', 'dropping-particle': "d'", family: 'Alembert' }, "Jean d'Alembert"],
+			[{ given: 'Martin Luther', family: 'King', suffix: 'Jr.' }, 'Martin Luther King Jr.'],
+			[{ given: 'A', family: 'B', suffix: 'Jr.', 'comma-suffix': true }, 'A B, Jr.'],
+		];
+		for (const [name, text] of cases) {
+			expect(cslNames([name])).toEqual([text]);
+			expect(cslUnreadNameParts([name])).toEqual([]);
+		}
+		expect(cslUnreadNameParts([{ family: 'B', 'zz-title': 'Sir', multi: {}, blank: '' }])).toEqual([
+			'zz-title',
+		]);
+		expect(cslNames([{ suffix: 'Jr.' }])).toHaveProperty('refusal');
 	});
 
 	test('a name with no part, and a non-list, are refused', () => {
