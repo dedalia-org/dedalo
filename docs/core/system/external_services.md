@@ -224,8 +224,8 @@ An external field never goes silently blank. If it cannot show the remote
 values it shows a small marker saying why, and a tooltip with the service name,
 when the shown data was fetched, and how many values were withheld.
 
-A field that is working shows **no marker at all** — the marker means something
-is wrong, so it must never appear on the healthy path:
+A field that is working and shows all its values has **no marker at all** — the
+marker means something is wrong, so it must never appear on the healthy path:
 
 | Marker | What it means | Worth retrying |
 | --- | --- | --- |
@@ -236,11 +236,14 @@ is wrong, so it must never appear on the healthy path:
 | circuit open | The service stopped answering (timeouts, server errors) repeatedly and is being left alone for a cooldown. A rejected or missing record never causes this | yes |
 | disabled | An operator has turned this service, or all of them, off | no |
 | misconfigured | The connection, the mapping or the allowlist is wrong | no — fix the configuration |
+| Some values from the external source were not shown | The service answered well and the values shown are real, but the list is **incomplete**; the tooltip says how many are missing. Either there are more values than [`DEDALO_EXTERNAL_MAX_ENTRIES`](../../administration/configuration/config.md#defining-the-external-entry-count-ceiling) (50 by default), or a value is longer than [`DEDALO_EXTERNAL_MAX_ENTRY_CHARS`](../../administration/configuration/config.md#defining-the-external-entry-length-ceiling) (8192 by default; it is left out whole, never cut), or the mapped remote field is not text and its mapping gives no `format` that can write it | no — raise the limit or fix the mapping |
 
 !!! warning "Empty with no marker means empty"
     A field showing nothing **and** no marker really has no value in the remote
-    record. A field showing a marker could not be derived. Do not catalogue
-    around the second case as if the remote record were blank.
+    record. A field showing a marker is either not derived (nothing beside the
+    marker), an older copy (*stale*), or an incomplete list (*some values … were
+    not shown*). Never catalogue around a marker as if the remote record were blank
+    or complete.
 
 !!! note "The marker is compact in dense views"
     In the `text`, `line` and `mini` views several external fields of one

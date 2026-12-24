@@ -152,9 +152,9 @@ flowchart TD
     DEC --> CTX["build ApiRequestContext<br/>(session from cookie, csrfCandidate, clientIp)"]
     CTX --> DISP["dispatchRqo(rqo, context)"]
     DISP --> G1{"(dd_api, action)<br/>registered?"}
-    G1 -->|no| ERR["denied(400)"]
+    G1 -->|no| ERR["request.unknown_action (400)"]
     G1 -->|yes| G2{"session?<br/>(or NO_LOGIN_ACTIONS)"}
-    G2 -->|no| ERR2["denied(401)"]
+    G2 -->|no| ERR2["auth.not_logged (401)"]
     G2 -->|yes| G3{"CSRF ok?<br/>(or CSRF_EXEMPT_ACTIONS)"}
     G3 -->|no| ERR3["403 + csrf_failed + fresh token"]
     G3 -->|yes| LANG["runWithRequestLangs(session langs)"]
@@ -166,10 +166,16 @@ flowchart TD
 
 A JSON POST reaches `src/server.ts` on the unix socket. The server matches the API
 path, parses the body, validates it into one `Rqo`, resolves the session from the
-cookie, and builds an `ApiRequestContext` (request id, client IP from
-`X-Forwarded-For`, the session, the raw session token, and the CSRF candidate —
+cookie, and builds an `ApiRequestContext` (request id, client IP, the session, the raw session token, and the CSRF candidate —
 the `X-Dedalo-Csrf-Token` header, falling back to the RQO's own `csrf_token` key).
 It then calls `dispatchRqo()`.
+
+The client IP comes from `clientIpFromRequest()`. `X-Forwarded-For` is a header, so
+anyone can write it: it is read only on a connection where a proxy is declared
+(`TRUSTED_PROXY_TRANSPORT`), and the entry taken is the one `TRUSTED_PROXY_HOPS`
+places from the **right**, the one the outermost trusted proxy wrote. The leftmost
+entry is the caller's own text. Without a trusted proxy the answer is the address of
+the connection.
 
 Inside the dispatcher the RQO passes the gates **in order** — the `(dd_api,
 action)` registry allowlist, the login check (with a small `NO_LOGIN_ACTIONS`
@@ -305,7 +311,7 @@ if (!parsedRqo.success) return edgeFailureResponse(                    // → th
 
 const apiContext: ApiRequestContext = {
     requestId: context.requestId,
-    clientIp: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local',
+    clientIp: clientIpFromRequest(request, context), // never the leftmost X-Forwarded-For entry
     session: sessionToken !== undefined ? getSession(sessionToken) : null,
     sessionToken: sessionToken ?? null,
     csrfCandidate: request.headers.get('x-dedalo-csrf-token') ?? parsedRqo.data.csrf_token ?? null,
@@ -370,8 +376,8 @@ const ACTION_REGISTRY: Record<string, Record<string, ActionHandler>> = {
 };
 ```
 
-Without the registry entry, `dispatchRqo()` rejects the call with
-`denied(400, 'Undefined or unauthorized method (action)')`.
+Without the registry entry, `dispatchRqo()` refuses the call with
+`request.unknown_action` (HTTP 400).
 
 ## Related
 

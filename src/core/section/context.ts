@@ -51,7 +51,7 @@ async function stampOwnColor(entry: StructureContextEntry, tipo: string): Promis
  * - config.relation_list_tipo (the inverse-references inspector trigger, per principal);
  * - config.time_machine_list (the inspector history trigger, per principal);
  * - buttons (the section's permission-gated button_* children);
- * - tools (admin path — the section toolbar).
+ * - tools (the section toolbar, from the user's own tool list; not in a `simple` build).
  */
 export async function stampSectionContext(
 	entry: StructureContextEntry,

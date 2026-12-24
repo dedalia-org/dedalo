@@ -8,9 +8,8 @@ The **user-activity audit trail**: one structured row per state-changing action,
 appended to `matrix_activity`. It is what answers "who changed what, and when".
 
 `src/core/api/handlers/activity_log.ts` is the whole subsystem — one function, one
-sink. There is no logging facade, no severity scale and no pluggable-backend
-registry: diagnostic output is plain `console` logging, and the audit trail is a
-matrix write.
+sink: a matrix write. It is not the service log: what the engine prints about its own
+errors goes through another module (see [Diagnostics](#diagnostics)).
 
 ## Role
 
@@ -29,8 +28,8 @@ An activity record is an **ordinary matrix record**, not a parallel storage path
   section itself (see [the self-log guard](#the-self-log-guard)).
 - **History-free sections** — refuse to audit an action on a section that keeps
   no Time Machine history (see [the self-log guard](#the-self-log-guard)).
-- **Never break the action** — the write is wrapped in `try`/`catch` and swallows
-  its own errors to `console.error`. An audit write must never fail the user's
+- **Never break the action** — the write is wrapped in `try`/`catch`; a failure is
+  counted and written to the service log (see [Diagnostics](#diagnostics)). An audit write must never fail the user's
   save.
 
 !!! warning "A silent skip is a real outcome"
@@ -117,12 +116,16 @@ is no deferred queue and no shutdown flush.
 | `DELETE FILE` | `tools/tool_media_versions/server/media_versions.ts` (`delete_quality`, `delete_version`) and the posterframe deletes in `dd_component_av_api.ts` / `dd_component_3d_api.ts` |
 | `RECOVER SECTION` / `RECOVER COMPONENT` | `tools/tool_time_machine/server/` — `apply_value`, and one row per reverted component in `bulk_revert.ts` |
 
-Emitters live at the **door** — the API handler or tool action — not inside the
-engine that does the work. A door knows both the acting user and the client
-host; `createSectionRecord`, `deletePosterframe` and their peers know neither,
-and several of them are reached from more than one door.
+Where an emitter lives depends on how many doors reach the work:
 
-The password conversion is the one emitter that takes its actor as an argument:
+- A record's **birth** (`NEW`) and **deletion** (`DELETE`) are written by the engine, once,
+  whatever the door: `create_record.ts`, `duplicate_record.ts` and `delete_door.ts` get the
+  acting user from their caller; the client address comes from the request. A door that creates, duplicates or
+  deletes records must **not** write its own entry: there would be two.
+- Most of the others are written at the **door**, the API handler or tool action, which knows
+  the acting user and the client host (the table names each emitter). `deletePosterframe` and its peers know neither.
+
+The password conversion also takes its actor as an argument:
 its door has two callers — a maintenance panel and a command line — and a caller
 cannot run it without naming who it is. The command line has no session, so its
 entry names `root` from host `cli` and adds the operating-system account
@@ -217,12 +220,24 @@ The activity rows are read back by two consumers:
 
 ## Diagnostics
 
-Diagnostic output is plain `console` logging. There is no severity scale, no
-verbosity threshold and no per-user debug gate.
+The service log has one structured writer, `emit()` (`src/core/log/emit.ts`). Each line
+has a severity, a subsystem, an event and fields; every value a request can influence is
+escaped, so one event is always one line.
+[`DEDALO_LOG_FORMAT`](../../administration/configuration/config.md#choosing-the-log-line-format)
+chooses `text` or `json`. Each event is also counted (`/api/v1/counters`). There is no
+verbosity threshold and no per-user debug gate. `engineering/PRODUCTION.md` covers the log
+in operation.
+
+An audit entry that cannot be written goes through `reportDegraded()`
+(`src/core/errors/swallow.ts`):
 
 ```ts
-console.error('activity log write failed (swallowed):', error);
+reportDegraded('activity', 'log_write_failed', error);
 ```
+
+The log then shows `[activity] degraded what=log_write_failed` with the error, and the
+counters `degraded_total` and `degraded_activity_log_write_failed` rise. Watch the second
+one: each unit is an action with no audit entry.
 
 ## Example
 

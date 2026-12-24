@@ -26,9 +26,9 @@ Request identity lives in an explicit object that is passed down as an argument,
 `src/server.ts` is a thin host. Per boot and per request it:
 
 - **Boots once** — build the frozen typed config (`src/config/config.ts`, which
-  reads `../private/.env`), register the RAG save/delete hook
-  (`initRagHooks()`, a no-op when RAG is off), remove any stale unix-socket file,
-  and start `Bun.serve` (`startServer()`).
+  reads `../private/.env`), then run `startServer()`: the boot refusals, the
+  database migrations, the hooks, the background services and, last, the unix
+  socket. The full order is in [Bootstrap](../core/system/base.md#role).
 - **Creates a request context per request** — `createRequestContext()` mints a
   `requestId` (`crypto.randomUUID()`) and a `startedAt` timestamp. This object is
   passed explicitly into `handleRequest()`; it never lives at module level.
@@ -47,23 +47,21 @@ Request identity lives in an explicit object that is passed down as an argument,
 
 ## The entry point
 
-`src/server.ts` is intentionally small — all business logic lives downstream in
-`core/api/dispatch.ts` and the resolvers. Its shape:
+`src/server.ts` holds the process and the HTTP edge; the business logic lives downstream
+in `core/api/dispatch.ts` and the resolvers. The essence of the start:
 
 ```ts
-export function startServer() {
-    initRagHooks();                       // once: register the RAG index-queue hook
-    const socketPath = config.server.unixSocketPath;
-    if (existsSync(socketPath)) unlinkSync(socketPath); // drop a stale socket
-    const server = Bun.serve({
-        unix: socketPath,
-        fetch(request) {
-            return handleRequest(request, createRequestContext()); // one ctx per request
-        },
-    });
+export async function startServer() {
+    refuseBootWhenNotInstalled();           // each refusal: exit 78, nothing listens
+    refuseBootOutsideWritableRoots();
+    await refuseBootOnNonUtf8Database();
+    await warmCoreModuleGraph();            // a graph that does not load: exit 1
+    await runBootSchemaPreamble(/* … */);   // the boot migrations
+    await registerWriteProcessHooks();      // RAG, diffusion, media index, account runs
+    // … sweepers, schedulers, media folders, the published client copy
+    const server = await bindSocketListener(socketPath, handleRequest);
     // Optional TCP dev listener (SERVER_TCP_PORT) so a browser can reach the
     // client + API directly during local development.
-    return server;
 }
 ```
 
@@ -130,7 +128,8 @@ export interface RequestContext {
 
 Downstream, the API layer builds an `ApiRequestContext`
 (`src/core/api/dispatch.ts`) that adds the resolved `session`, the raw
-`sessionToken`, the `clientIp` (from the proxy's `X-Forwarded-For`), and the CSRF
+`sessionToken`, the `clientIp` (`clientIpFromRequest()`: from `X-Forwarded-For` only behind a
+declared proxy), and the CSRF
 candidate header. Both objects are **passed explicitly**; neither is ever stored
 in a module-level variable.
 

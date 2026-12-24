@@ -460,8 +460,11 @@ cache key — see [The module family](#the-module-family) above.
 
 ### Permissions
 
-Access is enforced with an integer ladder (`0` none, `1` read, `2` edit, higher
-for create/delete), resolved by `getSectionPermissions()`
+Access is enforced with an integer ladder: `0` none, `1` read, `2` read and write,
+which includes creating, duplicating and deleting records, `3` full control, which
+only the superuser holds everywhere (see
+[how permissions are enforced](../system/security.md#how-permissions-are-enforced)).
+The level is resolved by `getSectionPermissions()`
 (`src/core/security/permissions.ts`) against the pair
 `(sectionTipo, sectionTipo)`. A `CONSULTATION_ONLY_SECTIONS` section
 (`src/core/concepts/section.ts`, = {`dd15`, `dd542`} — Time Machine and
