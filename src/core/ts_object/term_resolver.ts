@@ -72,6 +72,7 @@ import { createDataCache } from '../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import { hierarchyTldEqualsSql } from '../ontology/ontology_tipos.ts';
 import {
+	findRecordTable,
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
@@ -292,10 +293,14 @@ async function codeFromLangLocator(langSectionId: number): Promise<string | null
 // term reads.
 // ---------------------------------------------------------------------------
 
-/** A locator's row. Only an ADDRESS has one: '05' is never Number()-ed into record 5 (RDA-582). */
+/**
+ * A locator's row. Only an ADDRESS has one: '05' is never Number()-ed into record 5 (RDA-582).
+ * A LINKED record is described, not opened: a section whose table this version does not hold has
+ * no row here, so one such link never fails the whole form, batch or grid (RDA-1568).
+ */
 async function readTermRecord(sectionTipo: string, sectionId: number | string) {
 	const address = canonicalizeStoredSectionId(sectionId);
-	const table = isSectionId(address) ? await getMatrixTableFromTipo(sectionTipo) : null;
+	const table = isSectionId(address) ? await findRecordTable(sectionTipo) : null;
 	return table === null ? null : readMatrixRecord(table, sectionTipo, address as SectionId);
 }
 

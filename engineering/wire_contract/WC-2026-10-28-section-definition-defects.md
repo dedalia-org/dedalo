@@ -48,3 +48,15 @@ portal: one target section with a wrong table made the whole list or edit form a
 search hop, the indexation grid, the picker labels, the record scope and the prefetch. The wrong section reads as one
 without records (no rows, blank labels, no public-list access) and the rest of the form is served. A door that opens
 the wrong section itself still refuses with `ontology.invalid_node`. Gate: `section_definition_defects_native`.
+
+## Addendum 2026-12-24 — a linked record is read by a reader that classifies too (RDA-1568)
+
+The classifying law covers a reader that follows a STORED LINK: one link to a section with a wrong table made the
+whole form, list, term or index page answer 503. These now ask `findRecordTable` and read such a link as a record
+that is gone (blank): the people and index tags of a text area (`tags_persons.ts`, `tags_info.ts`), the graph and tree
+label (`term_resolver.ts`), the related-component walk (`component_data_walk.ts`), the information widgets
+(`widgets/grid.ts`, `widget_common.ts`, `get_coins_by_period.ts`), and the top records of the indexation grid (its
+part of the 2026-12-23 addendum was not done). An export cell shows such a term blank as well. A publication still
+refuses: it reads the linked record itself before its term (`resolver.ts` `loadRecords`), so the term is not published
+blank; a published information widget computes without the records of the wrong section. A section named by a widget's
+own configuration still refuses. Gate: `section_definition_defects_native` ("a speaker, an index tag, …").

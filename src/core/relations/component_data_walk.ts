@@ -36,7 +36,7 @@
  */
 
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
 import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { principalCanAccessRecord } from '../security/record_scope.ts';
@@ -164,7 +164,7 @@ export async function readStoredComponentData(
 ): Promise<unknown[]> {
 	const model = await getModelByTipo(tipo);
 	if (model === null) return [];
-	const table = await getMatrixTableFromTipo(address.section_tipo);
+	const table = await findRecordTable(address.section_tipo);
 	if (table === null) return [];
 	const record = await memoizedReadMatrixRecord(
 		table,

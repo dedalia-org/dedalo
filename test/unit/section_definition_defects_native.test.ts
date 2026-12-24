@@ -27,9 +27,15 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { listSections } from '../../src/ai/mcp/tools/discovery.ts';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { buildPortalGridValue } from '../../src/core/components/component_info/widgets/grid.ts';
+import { readWidgetRecord } from '../../src/core/components/component_info/widgets/widget_common.ts';
+import { buildTagsInfo } from '../../src/core/components/component_text_area/tags_info.ts';
+import { getTagPersonLabel } from '../../src/core/components/component_text_area/tags_persons.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	findRecordTable,
@@ -38,12 +44,14 @@ import {
 	getSectionTableVerdict,
 } from '../../src/core/ontology/resolver.ts';
 import { sweepRelationChildrenOrphans } from '../../src/core/relations/children_orphan_sweep.ts';
+import { readStoredComponentData } from '../../src/core/relations/component_data_walk.ts';
 import { equivalenceClassOf, memoizedGraphIO } from '../../src/core/relations/related.ts';
 import { buildImplicitComponentListConfig } from '../../src/core/relations/request_config/implicit.ts';
 import { buildDdInfoChain } from '../../src/core/resolve/dd_info.ts';
 import { buildRelationList, resolveCellValue } from '../../src/core/resolve/relation_list.ts';
 import { countSectionRecords } from '../../src/core/search/count.ts';
 import { buildSearchSql } from '../../src/core/search/sql_assembler.ts';
+import { prefetchGridRecords } from '../../src/core/section/indexation_grid.ts';
 import { readSection } from '../../src/core/section/read.ts';
 import { scanMissingDefaults } from '../../src/core/section/record/missing_default_check.ts';
 import { defaultReconcileIO } from '../../src/core/section/record/observer_reconcile.ts';
@@ -186,6 +194,19 @@ const HOST = situation({
 		{ tipo: 'zzbth1', parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
 		{ tipo: 'zzbth2', parent: 'zzbth1', model: 'component_input_text' },
 		{
+			tipo: 'zzbth4',
+			parent: 'zzbth1',
+			model: 'component_text_area',
+			properties: { tags_index: { tipo: 'zzbth5' } },
+		},
+		{ tipo: 'zzbth5', parent: 'zzbth1', model: 'component_portal' },
+		{
+			tipo: 'zzbth6',
+			parent: 'zzbth1',
+			model: 'section_map',
+			properties: { thesaurus: { term: 'zzbth2' } },
+		},
+		{
 			tipo: 'zzbth3',
 			parent: 'zzbth1',
 			model: 'component_portal',
@@ -217,6 +238,15 @@ const HOST = situation({
 							from_component_tipo: 'zzbth3',
 						},
 					],
+					// an index tag on such a record, and one on a healthy record
+					zzbth5: ['zzbti3', 'zzbth1'].map((section_tipo, index) => ({
+						id: index + 1,
+						type: 'dd96',
+						tag_id: String(index + 1),
+						section_tipo,
+						section_id: 1,
+						from_component_tipo: 'zzbth5',
+					})),
 				},
 			},
 		},
@@ -242,6 +272,20 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 				relations: [{ tipo: LEGACY_TABLE_NODE }],
 			},
 			{ tipo: 'zzbti2', parent: 'zzbti1', model: 'component_input_text' },
+			// the same defect in a section that names its term (the label readers' other arm)
+			{
+				tipo: 'zzbti3',
+				parent: 'test1',
+				model: 'section',
+				relations: [{ tipo: LEGACY_TABLE_NODE }],
+			},
+			{ tipo: 'zzbti4', parent: 'zzbti3', model: 'component_input_text' },
+			{
+				tipo: 'zzbti5',
+				parent: 'zzbti3',
+				model: 'section_map',
+				properties: { thesaurus: { term: 'zzbti4' } },
+			},
 		]) {
 			await upsertDdOntologyNode({ ...node, tld: 'zzbti', term: { 'lg-eng': node.tipo } });
 		}
@@ -317,6 +361,60 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 		}
 	});
 
+	test('a speaker, an index tag, a graph label, a grid row and a widget cell of such a record are empty (RDA-1568)', async () => {
+		const speaker = (section_tipo: string) =>
+			getTagPersonLabel({ section_tipo, section_id: 1, component_tipo: 'zzbth3' });
+		const linked = (section_tipo: string) => ({ section_tipo, section_id: 1 });
+		const graph = await dispatchRqo(
+			{
+				action: 'get_section_terms',
+				dd_api: 'dd_core_api',
+				locators: [linked('zzbti3'), linked('zzbth1')],
+				scope: null,
+				lang: 'lg-nolan',
+			} as never,
+			{
+				requestId: 'rda-1568',
+				clientIp: '127.0.0.1',
+				session: { userId: -1, username: 'root', isGlobalAdmin: true, csrfToken: 'tok' },
+				csrfCandidate: 'tok',
+				principal: { userId: -1, isGlobalAdmin: true, isDeveloper: true },
+			} as never,
+		);
+		const gridRows = new Map<string, null | MatrixRecord>();
+		await prefetchGridRecords(gridRows, [
+			{ section_tipo: 'zzbti1', section_id: '1' },
+			{ section_tipo: 'zzbth1', section_id: '1' },
+		]);
+		const { tags_info } = await buildTagsInfo(
+			['index'],
+			{ tipo: 'zzbth4', section_tipo: 'zzbth1', section_id: 1 },
+			'lg-nolan',
+			undefined,
+		);
+		const widget = await buildPortalGridValue('zzbth3', 'zzbth1', 1, 'lg-nolan', {});
+		expect({
+			legacy_name: (await speaker('zzbti1')).full_name,
+			term_name: (await speaker('zzbti3')).full_name,
+			graph: [graph.status, (graph.body as { data?: unknown }).data],
+			// the healthy row beside it is still served
+			grid: [gridRows.get('zzbti1_1'), gridRows.get('zzbth1_1')?.section_id],
+			tags: tags_info.tags_index?.map((tag) => tag.label),
+			widget_rows: widget.rows.length,
+			widget_record: await readWidgetRecord('zzbti1', 1),
+			walk: await readStoredComponentData('zzbti2', linked('zzbti1')),
+		}).toEqual({
+			legacy_name: '',
+			term_name: '',
+			graph: [200, { zzbti3_1: '', zzbth1_1: 'host text' }],
+			grid: [null, 1],
+			tags: ['', 'host text'],
+			widget_rows: 1,
+			widget_record: null,
+			walk: [],
+		});
+	});
+
 	test('a link hop, a breadcrumb and a cell of such a record are empty, never a refusal (RDA-634)', async () => {
 		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 		expect({
@@ -363,6 +461,13 @@ const CLASSIFYING_DOORS: readonly string[] = [
 	'src/core/section/record/missing_default_check.ts',
 	'src/core/section/record/observer_reconcile.ts',
 	'src/core/section/record/wiped_filter_reconcile.ts',
+	// a label or cell of a LINKED record: tags, speakers, indexing rows, info widgets (RDA-1568)
+	'src/core/components/component_info/widgets/grid.ts',
+	'src/core/components/component_info/widgets/widget_common.ts',
+	'src/core/components/component_text_area/tags_info.ts',
+	'src/core/components/component_text_area/tags_persons.ts',
+	'src/core/relations/component_data_walk.ts',
+	'src/core/section/indexation_grid.ts',
 ];
 
 const CLASSIFYING_READS = new Set(['findRecordTable', 'getSectionTableVerdict']);

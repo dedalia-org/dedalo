@@ -35,7 +35,7 @@ import { compareLocators, type Locator, locatorAddressKey } from '../../../../co
 import { int4RowIds } from '../../../../concepts/section_id.ts';
 import { sql } from '../../../../db/postgres.ts';
 import { DedaloError } from '../../../../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
+import { findRecordTable, getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
 import type { Principal } from '../../../../security/permissions.ts';
 import {
 	filterLocatorsInScope,
@@ -249,7 +249,7 @@ async function readSourceCoins(
 async function loadThesaurusRows(targetSections: readonly string[]): Promise<ThesaurusRow[]> {
 	const tsRows: ThesaurusRow[] = [];
 	for (const tsSection of targetSections) {
-		const table = await getMatrixTableFromTipo(tsSection);
+		const table = await findRecordTable(tsSection);
 		if (table === null) continue;
 		// section_id is the INT record address (emitted as such, WC-2026-08-10);
 		// the matching below is the locator law, so string locators still match.
@@ -701,7 +701,7 @@ async function readSectionTermLabels(
 	lang: string,
 ): Promise<Map<number, string | null>> {
 	const labels = new Map<number, string | null>();
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null || ids.length === 0) return labels;
 	const termComponents = await termComponentsOf(sectionTipo);
 	const rows = (await sql.unsafe(
