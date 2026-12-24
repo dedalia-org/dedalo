@@ -39,7 +39,7 @@ by a hosted one (`tier_wiring_tripwire` leg B).
 
 | Workflow | Trigger | Runner | Runs |
 |---|---|---|---|
-| `.github/workflows/ci.yml` | pull_request + push master/v7 | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) |
+| `.github/workflows/ci.yml` | pull_request + push master/v7 | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) and `docker_stack` (`scripts/docker_stack_gate.sh`, on the bare runner: it has Docker, a container job has none) — pulls the stack files' pinned nginx image and runs `install_stack_nginx_native` whole; a skipped case is RED there |
 | `.github/workflows/db.yml` | pull_request + push master/v7 + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db` (`scripts/ci/db_tier.sh`: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then, in this order, the DB-backed tripwires → the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
 | `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `full_gate` (environment `gitdedalo-nightly`): fetches **gitdedalo/master** with a read-only deploy key + pinned host key and runs the FULL gate on it — `bun run ci:local --docker --hermetic --db --instance --ref <sha>` — see *The nightly full gate*; `report` keeps one `ci-nightly` issue open/updated/closed (a red full gate is a problem naming the gitdedalo sha and each red stage; absent secrets are a warning) |
 | `.github/workflows/ci-image.yml` | push master/v7 touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
@@ -792,7 +792,10 @@ vendor tripwire's tree-only legs (`DEDALO_VENDOR_DATED_CHECKS=0`). `nightly.yml`
 the whole thing daily, forced, network-required, calendar ON; its red is the run's red,
 and the `report` job — the ONE job holding `issues: write`, running no repository code
 — keeps a single `ci-nightly` issue: opened/updated when red or when a window closes
-within 21 days (warning), closed when green. Rule 17 holds the pair: a deferral with no
+within 21 days (warning), closed when green. A job that ended neither green nor red
+(cancelled at its time cap, skipped) is reported as *not measured*, a problem: it hides
+no other job's red and closes nothing; only a run whose four jobs were all cancelled
+reports nothing. Rule 17 holds the pair: a deferral with no
 nightly home that can fail and report is red. The ratchet itself (DEC-12) is unchanged.
 
 ### The nightly full gate — gitdedalo/master on GitHub (2026-10-10)
@@ -807,7 +810,7 @@ forced). Its rc is the run's verdict; `report` puts a red in the `ci-nightly` is
 the gitdedalo sha, each red stage and the reproduce command. Rule 20 of
 `ci_workflow_tripwire` pairs the hook's downgrade with this job (gate flags, rc carried,
 no `if:` / continue-on-error, report needs it, pinned host key) and EXECUTES the fetch
-step with stubbed git.
+step with stubbed git and the report step with a stubbed `gh`.
 
 **Without its secrets it skips LOUDLY**: an error annotation on the run and a WARNING in
 the `ci-nightly` issue naming the missing secrets — never a quiet green. A refused fetch

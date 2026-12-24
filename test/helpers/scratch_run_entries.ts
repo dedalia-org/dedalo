@@ -7,7 +7,8 @@
  * publication_host_bundle_twin_tripwire (the files the agent's reader extracted from an
  * engine-written bundle into the gate's own mkdtemp dir), image_update_script_native and
  * operator_image_pin_tripwire (the scratch stack dir a script ran in), client_publish_native (the
- * published-client tree), install_sh_image_source (the scratch stack dir) and
+ * published-client tree), stack_ops_policy_tripwire (the scratch /backups a stack's loop
+ * wrote), install_sh_image_source (the scratch stack dir) and
  * raw_roundtrip_native (the archive tree it writes, walked for its modes, and a
  * restored media directory's leftover temp siblings).
  *

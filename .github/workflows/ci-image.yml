@@ -161,9 +161,21 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          # SEC7-212: capture the pushed digest so merge references immutable digests instead of mutable tags.
-          docker push "$REF"
-          d="$(docker buildx imagetools inspect "$REF" --format '{{ json .Manifest }}' | jq -r .digest)"
+          # SEC7-212: the merge references immutable digests, never tags. The digest is the
+          # PUSH's own answer, not what the mutable tag says afterwards (RDA-1007): a tag
+          # that answers another one was moved by somebody else, and is refused.
+          push_out="$(docker push "$REF" 2>&1)" || { printf '%s\n' "$push_out"; exit 1; }
+          printf '%s\n' "$push_out"
+          d="$(printf '%s\n' "$push_out" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n 1)"
+          if [ -z "$d" ]; then
+            echo "::error::docker push named no digest for $REF"
+            exit 1
+          fi
+          tagged="$(docker buildx imagetools inspect "$REF" --format '{{ json .Manifest }}' | jq -r .digest)"
+          if [ "$tagged" != "$d" ]; then
+            echo "::error::$REF answers $tagged, not the pushed $d — another writer moved the tag"
+            exit 1
+          fi
           echo "${ARCH}_digest=$d" >> "$GITHUB_OUTPUT"
 
   merge:
@@ -196,7 +208,11 @@ jobs:
           # SEC7-212: assemble strictly from smoke-tested digests and capture the created index digest.
           create_out="$(docker buildx imagetools create \
             -t "$IMAGE:fp-$FP" -t "$IMAGE:$day" -t "$IMAGE:latest" \
-            "$IMAGE@$AMD64_DIGEST" "$IMAGE@$ARM64_DIGEST" 2>&1)"
+            "$IMAGE@$AMD64_DIGEST" "$IMAGE@$ARM64_DIGEST" 2>&1)" || {
+            printf '%s\n' "$create_out"
+            echo "::error::imagetools create failed: the registry's answer is above"
+            exit 1
+          }
           printf '%s\n' "$create_out"
           digest="$(printf '%s\n' "$create_out" | grep -oE 'sha256:[0-9a-f]{64}' | tail -n 1 || true)"
           if [ -z "$digest" ]; then

@@ -158,7 +158,15 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
@@ -3838,6 +3846,246 @@ describe('CI workflow tripwire', () => {
 			expect(refused.code).toBe(1);
 			expect(refused.outputs).toContain('state=failed');
 			expect(existsSync(join(runnerTemp, 'gitdedalo-ssh'))).toBe(false);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	/** Run a workflow step's own script in `scratch`, the programs of `stubs` first on PATH. */
+	function runStep(
+		scratch: string,
+		script: string,
+		stubs: Record<string, string>,
+		env: Record<string, string>,
+	) {
+		const bin = join(scratch, 'bin');
+		mkdirSync(bin, { recursive: true });
+		for (const [name, body] of Object.entries(stubs))
+			writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+		const run = Bun.spawnSync(['bash', '-c', script], {
+			cwd: scratch,
+			env: { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, ...env },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		return { code: run.exitCode, said: `${run.stdout}${run.stderr}` };
+	}
+
+	/** The `run:` script of a job's step, by the step's name (YAML-read: as GitHub hands it to bash). */
+	function namedStep(workflow: string, job: string, name: string): string {
+		const steps = (
+			Bun.YAML.parse(read(`.github/workflows/${workflow}`)) as {
+				jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+			}
+		).jobs[job]?.steps;
+		const run = steps?.find((step) => step.name === name)?.run;
+		if (run === undefined) throw new Error(`${workflow} ${job}: no step named '${name}'`);
+		return run;
+	}
+
+	test('the nightly report: every job not green is reported, and only four greens close the issue (rule 20, RDA-1692)', () => {
+		const script = namedStep('nightly.yml', 'report', 'Open, update or close the ci-nightly issue');
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_nightly_report_'));
+		/** What `gh` was asked to do to the open issue 7, over the four jobs' results. */
+		const report = (check: string, pin: string, cosign: string, full: string) => {
+			const log = join(scratch, 'gh.log');
+			writeFileSync(log, '');
+			rmSync(join(scratch, 'issue.md'), { force: true });
+			const stubs = {
+				gh: `printf '%s\\n' "$1 $2 $3" >> '${log}'; [ "$1 $2" = "issue list" ] && echo 7; exit 0`,
+			};
+			const ran = runStep(scratch, script, stubs, {
+				CHECK_RESULT: check,
+				PIN_RESULT: pin,
+				COSIGN_RESULT: cosign,
+				FULL_RESULT: full,
+				FULL_STATE: 'ran',
+				FULL_SHA: 'abc123',
+				FULL_REDS: full === 'failure' ? '["db tier"]' : '',
+				SUMMARY:
+					check === 'cancelled' ? '' : '{"verdict":"green","problems":[],"warnings":[],"notes":[]}',
+				RUN_URL: 'https://ci.example/run',
+				RUNNER_TEMP: scratch,
+			});
+			expect(ran.code, ran.said).toBe(0);
+			const calls = readFileSync(log, 'utf8');
+			const body = join(scratch, 'issue.md');
+			return {
+				closed: calls.includes('issue close 7'),
+				written: calls.includes('issue edit 7') || calls.includes('issue comment 7'),
+				body: existsSync(body) ? readFileSync(body, 'utf8') : '',
+				calls,
+			};
+		};
+		try {
+			const [ok, red, cut] = ['success', 'failure', 'cancelled'];
+			expect(report(ok, ok, ok, ok).closed).toBe(true);
+			// a red full gate is not lost with a check cut at its time cap
+			const lost = report(cut, ok, ok, red);
+			expect(lost.closed).toBe(false);
+			expect(lost.written, lost.calls).toBe(true);
+			expect(lost.body).toContain('abc123');
+			expect(lost.body).toContain('db tier');
+			// each job that never finished keeps the issue open and is named
+			for (const [results, named] of [
+				[[cut, ok, ok, ok], 'audit was NOT MEASURED'],
+				[[ok, cut, ok, ok], 'CI image pin was NOT MEASURED'],
+				[[ok, ok, 'skipped', ok], 'cosign pin was NOT MEASURED'],
+				[[ok, ok, ok, cut], 'FULL GATE'],
+			] as [string[], string][]) {
+				const seen = report(...(results as [string, string, string, string]));
+				expect({ results, closed: seen.closed, written: seen.written }).toEqual({
+					results,
+					closed: false,
+					written: true,
+				});
+				expect(seen.body).toContain(named);
+			}
+			expect(report(cut, cut, cut, cut).calls).toBe('');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('the docker leg of the stacks is red when it measured nothing (RDA-1514)', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_docker_stack_'));
+		const log = join(scratch, 'calls.log');
+		const run = (totals: string, docker = 0) => {
+			writeFileSync(log, '');
+			const step = "The stack's nginx, in its pinned image (a skip is red)";
+			const run = namedStep('ci.yml', 'docker_stack', step);
+			const script = `cd '${repoRoot}'\n${run}`;
+			const stubs = {
+				docker: `echo "docker $*" >> '${log}'; exit ${docker}`,
+				bun: `echo "bun $*" >> '${log}'
+for a in "$@"; do case "$a" in --reporter-outfile=*) echo '${totals}' > "\${a#*=}" ;; esac; done`,
+			};
+			const ran = runStep(scratch, script, stubs, { TMPDIR: scratch });
+			return { code: ran.code, said: ran.said, calls: readFileSync(log, 'utf8') };
+		};
+		const suites = (tests: number, skipped: number) =>
+			`<testsuites name="bun test" tests="${tests}" assertions="9" failures="0" skipped="${skipped}" time="1">`;
+		try {
+			const whole = run(suites(40, 0));
+			expect(whole.code, whole.said).toBe(0);
+			const pin = read('docker-compose.yml').match(/image: (nginx:\S+)/)?.[1] as string;
+			expect(whole.calls).toContain(`docker pull ${pin}`);
+			expect(whole.calls).toContain(
+				'bun test --timeout=30000 test/unit/install_stack_nginx_native.test.ts',
+			);
+			for (const blind of [suites(40, 1), suites(0, 0), '<empty/>']) {
+				const ran = run(blind);
+				expect({ blind, code: ran.code }).toEqual({ blind, code: 1 });
+				expect(ran.said).toContain('NOT MEASURED');
+			}
+			const refused = run(suites(40, 0), 1);
+			expect(refused.code).not.toBe(0);
+			expect(refused.calls).not.toContain('bun test');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('the CI image is assembled from the digests the PUSH answered, and a refusal shows the registry’s words (RDA-1007)', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_ci_image_steps_'));
+		const pushed = `sha256:${'a'.repeat(64)}`;
+		const moved = `sha256:${'b'.repeat(64)}`;
+		const index = `sha256:${'c'.repeat(64)}`;
+		const output = join(scratch, 'output');
+		const step = (
+			script: string,
+			docker: { push?: string; tag?: string; create?: string; code?: number },
+		) => {
+			writeFileSync(output, '');
+			const code = docker.code ?? 0;
+			return runStep(
+				scratch,
+				script,
+				{
+					docker: `case "$1 $3" in
+"push "*) echo '${docker.push ?? ''}'; exit ${code} ;;
+"buildx inspect") echo '{"digest":"${docker.tag ?? pushed}"}' ;;
+"buildx create") echo '${docker.create ?? ''}' >&2; exit ${code} ;;
+esac`,
+				},
+				{
+					REF: 'ghcr.io/x/ci:fp-1-amd64',
+					ARCH: 'amd64',
+					IMAGE: 'ghcr.io/x/ci',
+					FP: '1',
+					AMD64_DIGEST: pushed,
+					ARM64_DIGEST: moved,
+					GITHUB_OUTPUT: output,
+					GITHUB_STEP_SUMMARY: output,
+				},
+			);
+		};
+		try {
+			const push = namedStep('ci-image.yml', 'build', 'Push the smoke-tested bytes');
+			const line = `fp-1-amd64: digest: ${pushed} size: 1234`;
+			expect(step(push, { push: line }).code).toBe(0);
+			expect(readFileSync(output, 'utf8')).toBe(`amd64_digest=${pushed}\n`);
+			for (const refused of [{ push: line, tag: moved }, { push: 'Pushed' }]) {
+				const run = step(push, refused);
+				expect(run.code, run.said).toBe(1);
+				expect(readFileSync(output, 'utf8')).toBe('');
+			}
+			expect(step(push, { push: 'denied: no token', code: 1 }).said).toContain('denied: no token');
+
+			const merge = namedStep('ci-image.yml', 'merge', 'Publish the multi-arch manifest list');
+			expect(step(merge, { create: `pushing ${index}` }).code).toBe(0);
+			expect(readFileSync(output, 'utf8')).toContain(`ghcr.io/x/ci@${index}`);
+			const failed = step(merge, { create: 'unexpected status: 503', code: 1 });
+			expect(failed.code).not.toBe(0);
+			expect(failed.said).toContain('unexpected status: 503');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('the secret scan is silenced only by the base branch’s .gitleaks.toml (SEC7-211, RDA-944)', () => {
+		// the tree itself: neither of gitleaks' in-tree switches (spelled in two halves, or
+		// this line would be the marker it looks for)
+		const marker = ['gitleaks', 'allow'].join(':');
+		const grep = Bun.spawnSync(['git', 'grep', '-lI', marker], { cwd: repoRoot });
+		expect(grep.stdout.toString()).toBe('');
+		const listed = Bun.spawnSync(['git', 'ls-files', '*.gitleaksignore'], { cwd: repoRoot });
+		expect(listed.stdout.toString()).toBe('');
+
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_secret_scan_'));
+		const log = join(scratch, 'docker.log');
+		writeFileSync(join(scratch, '.gitleaks.toml'), 'from the pull request');
+		const stubs = {
+			git: `[ "$1" = show ] && echo 'from the base branch'; exit 0`,
+			docker: `echo "$*" >> '${log}'
+for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> '${log}' ;; esac; done`,
+		};
+		const scan = (name: string, event: string) => {
+			writeFileSync(log, '');
+			const env = { EVENT_NAME: event, BASE_REF: event === 'pull_request' ? 'master' : '' };
+			const run = runStep(scratch, namedStep('security.yml', 'secrets', name), stubs, {
+				...env,
+				GITLEAKS_IMAGE: 'gitleaks',
+				PWD: scratch,
+			});
+			return { code: run.code, asked: readFileSync(log, 'utf8') };
+		};
+		const TREE = 'Working-tree scan (every run)';
+		const HISTORY = 'Full-history scan (scheduled / manual)';
+		try {
+			for (const [name, event] of [
+				[TREE, 'pull_request'],
+				[TREE, 'push'],
+				[HISTORY, 'schedule'],
+			] as const) {
+				const run = scan(name, event);
+				expect({ name, event, code: run.code }).toEqual({ name, event, code: 0 });
+				expect(run.asked, name).toContain('--ignore-gitleaks-allow');
+				if (event === 'pull_request') expect(run.asked).toContain('from the base branch');
+			}
+			writeFileSync(join(scratch, '.gitleaksignore'), 'fingerprint');
+			for (const name of [TREE, HISTORY])
+				expect(scan(name, 'pull_request')).toEqual({ code: 1, asked: '' });
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}

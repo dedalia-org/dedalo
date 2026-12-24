@@ -137,3 +137,23 @@ jobs:
           path: ci-logs/hermetic
           if-no-files-found: warn
           retention-days: 14
+
+  # THE DOCKER LEG of the shipped stacks (RDA-1514): the pinned nginx image runs the
+  # stack's own command, and compose reads the trial stack. NOT in the CI image, on
+  # purpose: a container job has no Docker, and there these cases skip — a green run that
+  # measured nothing. On this bare runner Docker answers, and A SKIP IS RED: no Docker,
+  # no image and a renamed test file all end the job (scripts/docker_stack_gate.sh).
+  docker_stack:
+    needs: dedupe
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Install the dependencies (no install scripts)
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: The stack's nginx, in its pinned image (a skip is red)
+        run: bash scripts/docker_stack_gate.sh

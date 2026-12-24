@@ -63,7 +63,16 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          # SEC7-211: on pull_request, load .gitleaks.toml from the base branch so a PR cannot self-suppress.
+          # A hit is silenced in ONE place, the reviewed .gitleaks.toml, and on a pull request
+          # that file is the BASE branch's (SEC7-211). gitleaks has two more switches, both
+          # inside the scanned tree (RDA-944): a .gitleaksignore of fingerprints, refused here,
+          # and an inline allow comment, not honoured (--ignore-gitleaks-allow). This stops a
+          # suppression passing unseen; it cannot stop a pull request that edits this very
+          # workflow — that is what review and GitHub's push protection are for.
+          if [ -e .gitleaksignore ]; then
+            echo "::error::.gitleaksignore silences this scan. Remove it; a false positive goes into .gitleaks.toml with its reason."
+            exit 1
+          fi
           cfg_dir="$(mktemp -d)"
           trap 'rm -rf "$cfg_dir"' EXIT
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
@@ -73,16 +82,20 @@ jobs:
             cp .gitleaks.toml "$cfg_dir/gitleaks.toml"
           fi
           docker run --rm -v "$PWD:/repo" -v "$cfg_dir:/cfg:ro" "$GITLEAKS_IMAGE" \
-            dir /repo --config /cfg/gitleaks.toml --redact --no-banner --exit-code 1
+            dir /repo --config /cfg/gitleaks.toml --ignore-gitleaks-allow --redact --no-banner --exit-code 1
 
       # Full history is minutes, not seconds — worth it weekly, wasteful per PR.
       - name: Full-history scan (scheduled / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
+          if [ -e .gitleaksignore ]; then
+            echo "::error::.gitleaksignore silences this scan. Remove it; a false positive goes into .gitleaks.toml with its reason."
+            exit 1
+          fi
           # git refuses to read a repo owned by another uid ("dubious ownership"): the
           # runner checkout is uid 1001, the container is root. Marking it safe INSIDE
           # the container is the narrow fix; the alternative (chown -R) rewrites the
           # working tree the next step would scan.
           docker run --rm -v "$PWD:/repo" --entrypoint sh "$GITLEAKS_IMAGE" -c \
             'git config --global --add safe.directory /repo && \
-             gitleaks git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1'
+             gitleaks git /repo --config /repo/.gitleaks.toml --ignore-gitleaks-allow --redact --no-banner --exit-code 1'

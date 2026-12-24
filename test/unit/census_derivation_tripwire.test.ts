@@ -363,7 +363,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/census_derivation_tripwire.test.ts':
 		'ROOTS: `.` ×2 — this gate: `git ls-files` for the tracked-directory set every written root is checked against.',
 	'test/unit/ci_workflow_tripwire.test.ts':
-		'ROOTS: `.`; `.github/workflows`; `.github/workflows-selfhosted`; `scripts` `test`; `scripts/ci` — `git ls-files` over the whole index is rule 20 (a gitleaks allowlist path must match <=1 tracked file); `scripts/ci` is the exec-bit leg (`git ls-files -s -- scripts/ci/*.sh`, the index modes).',
+		'ROOTS: `.` ×2; `.github/workflows`; `.github/workflows-selfhosted`; `scripts` `test`; `scripts/ci` — `git ls-files` over the whole index is rule 20 (a gitleaks allowlist path must match <=1 tracked file) and the secret-scan leg (no tracked `.gitleaksignore`); `scripts/ci` is the exec-bit leg (`git ls-files -s -- scripts/ci/*.sh`, the index modes).',
 	'test/unit/client_caller_chain_tripwire.test.ts': 'ROOTS: `client/dedalo/core` `tools`.',
 	'test/unit/client_error_contract_tripwire.test.ts':
 		"ROOTS: `client/dedalo` `tools` ×3; `src` — browser JS: the corpus scan and the `git ls-files` totality check are both fed the census SCAN_ROOTS (whole trees, `**/*.js` — the retired `*/js/**` sub-path left nine tracked tool files outside, GATE-31); the third site is the shared lister's own scan reached through them; `src` is the stray-browser-JS detector.",
@@ -375,7 +375,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'NO-ROOT: [opaque: 1] readdirSync lists a scratch media directory the test itself created.',
 	'test/unit/coex_tag_tripwire.test.ts': 'ROOTS: `src` `tools` — one brace glob.',
 	'test/unit/comment_doc_path_tripwire.test.ts':
-		'ROOTS: `client` `scripts` `tools` — the three trees whose comments are scanned; the ROOTS constant there is where a cited path may EXIST, not what is walked.',
+		'ROOTS: `.` `deploy`; `client` `scripts` `tools` — the operator files (the compose files and the Dockerfile at the root, deploy/) and the three code trees whose comments are scanned; the ROOTS constant there is where a cited path may EXIST, not what is walked.',
 	'test/unit/component_teardown_tripwire.test.ts':
 		'ROOTS: `client` `tools` — through `git ls-files`, tracked browser JS only.',
 	'test/unit/compose_invocation_tripwire.test.ts': 'ROOTS: `deploy`; `docs/install`.',
@@ -554,6 +554,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		roots: [['changes'], ['changes'], ['engineering/wire_contract']],
 		scope:
 			'the change log sources — changes/ and each release directory under it (two sites: the top level, then every fragment and release.json per directory), and the wire-contract ledger ids read from engineering/wire_contract/ (the release snapshot and the floor check). Read by scripts/changelog.ts and change_log_tripwire.',
+	},
+	'scripts/lib/doc_tipo_census.ts': {
+		roots: [['engineering']],
+		scope:
+			'the engineering specs, whose node examples are judged with the manual pages (those come from scripts/lib/docs_paths.ts). Read by doc_example_tipo_tripwire.',
 	},
 	'scripts/lib/docs_paths.ts': {
 		roots: [['docs']],
