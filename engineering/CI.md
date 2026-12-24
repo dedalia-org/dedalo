@@ -1126,7 +1126,8 @@ as unavailable. Gate: `image_registries_tripwire`.
   (`security-events: write`). `write-all` and `contents: write` are red;
   `pull_request_target`/`workflow_run` are forbidden.
 - **No expression in a `run:` script** (rule 7d): inputs, `github.event.*`, secrets and
-  job/step outputs reach a script through `env:`.
+  job/step outputs reach a script through `env:`, read there as the shell variable `$X`,
+  never as `${{ env.X }}` or `${{ matrix.X }}`: GitHub puts those into the script text too.
 - **No secret in `.github/workflows/`** (rule 11): a fork PR must find nothing. The
   runs that need a token use the run's own `github.token`. ONE carve-out: the `publish`
   job of `image-release.yml` may map the registry secrets `engineering/image_registries.json`
@@ -1153,7 +1154,8 @@ as unavailable. Gate: `image_registries_tripwire`.
   trailing comment; Dependabot (`github-actions`) proposes bumps. It scans only
   `.github/workflows/` — bump `workflows-selfhosted/` by hand in the same change
   (rule: one action, one SHA across both tiers).
-- **Pinned images** (rule 12): every `image:` and `container:` is digest-pinned.
+- **Pinned images** (rule 12): every `image:`, `container:` and `uses: docker://…` is
+  digest-pinned, read from the parsed YAML.
 - **CodeQL init and analyze move TOGETHER** (rule 9): one SHA. Dependabot models them as
   two and WILL propose the split (it did, PR #77); take the version, bump both.
 - **The secret scanner keeps its default ruleset**: `.gitleaks.toml` sets

@@ -69,6 +69,35 @@ export function valuesOfKey(node: unknown, key: string): string[] {
 	);
 }
 
+/** A `container:` / one `services:` entry, as an image reference; `''` = none that can be read. */
+function declaredImage(container: unknown): string {
+	const image = isYamlMap(container) ? container.image : container;
+	return typeof image === 'string' ? image : '';
+}
+
+/** One job's `container:` and `services:` images. */
+function jobImages(job: unknown): string[] {
+	if (!isYamlMap(job)) return [];
+	const services = isYamlMap(job.services) ? Object.values(job.services) : [job.services];
+	return [job.container, ...services].filter((value) => value !== undefined).map(declaredImage);
+}
+
+/**
+ * Every container image the runner pulls for a workflow, in whatever spelling GitHub honours:
+ * `jobs.<id>.container` (a string or its `.image`), `jobs.<id>.services.<name>.image`, a step
+ * `uses: docker://<image>`, and any other `image:` input. A container or service whose image is
+ * not a readable string (absent, null, an expression in place of the whole mapping) is returned
+ * as `''` or as written, so a rule "every image is pinned" is red on it, never blind to it.
+ */
+export function containerImages(src: string): string[] {
+	const doc = parseWorkflow(src);
+	const declared = Object.values(isYamlMap(doc.jobs) ? doc.jobs : {}).flatMap(jobImages);
+	const steps = valuesOfKey(doc, 'uses')
+		.filter((value) => /^docker:\/\//i.test(value))
+		.map((value) => value.slice('docker://'.length));
+	return [...new Set([...declared, ...valuesOfKey(doc, 'image'), ...steps])];
+}
+
 /** Every string leaf of a YAML value. */
 function stringLeaves(value: unknown): string[] {
 	if (typeof value === 'string') return [value];

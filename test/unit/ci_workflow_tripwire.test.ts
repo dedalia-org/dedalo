@@ -97,8 +97,7 @@
  *      .github/workflows/nightly.yml runs them unconditionally: scheduled, forced,
  *      network-required, its red carried to the run's verdict, reported by the ONE
  *      job holding `issues: write` — a job that runs no repository code. Rule 7d
- *      widened with it (job/step outputs, the `- run:` spelling), and rule 12 now
- *      reads the inline `container:` spelling the tiers are moving to.
+ *      widened with it (job/step outputs, the `- run:` spelling).
  *  18. THE AUDIT'S SKIP BASE COVERS THE WHOLE PUSH (2026-09-26) — the deferral
  *      in rule 17 is honest only if "the push changed no audit input" is judged
  *      over EVERY commit the push carries. hermetic.sh's `audit_reference` is
@@ -203,6 +202,7 @@ import {
 	loadImageRegistries,
 } from '../../src/core/update/image_registries.ts';
 import {
+	containerImages,
 	expressions,
 	jobEnvironment,
 	jobRunnerLabels,
@@ -554,12 +554,14 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map(
 /**
  * Rule 7d's matcher: every expression of every `run:` SCRIPT (read from the parsed workflow,
  * so a quoted key, a flow-form step and an expression over several lines are seen too) that
- * names an input, `github.event`, a secret, or a job/step output — anywhere in it, in any
- * case, by dot or by bracket. A job/step's own result word is GitHub's, not an output.
+ * names an input, `github.event`, a secret, a job/step output, or a value that can CARRY one
+ * of them (`env.*`, `matrix.*`: GitHub substitutes `${{ env.T }}` into the script text just as
+ * it does the title `T` was set from) — anywhere in it, in any case, by dot or by bracket. A job/step's own result word is GitHub's, not an output.
  */
 function runInterpolations(src: string): string[] {
 	const result = /\b(?:needs|steps)\.[\w-]+\.(?:result|outcome|conclusion)\b/gi;
-	const untrusted = /\b(?:inputs|secrets|needs|steps)\b|\bgithub\b(?!\.(?!event\b|head_ref\b)\w)/i;
+	const untrusted =
+		/\b(?:inputs|secrets|needs|steps|matrix)\b|(?<![\w.-])env\b|\bgithub\b(?!\.(?!event\b|head_ref\b)\w)/i;
 	return valuesOfKey(parseWorkflow(src), 'run')
 		.flatMap(expressions)
 		.filter((expression) => untrusted.test(expression.replace(result, '')))
@@ -1485,7 +1487,12 @@ describe('CI workflow tripwire', () => {
 	//     text nobody in this repo wrote. It reaches the `report` script through `env:`.
 	//   - the LIST-ITEM spelling `- run: …` was invisible: the matcher anchored `run:`
 	//     at line start, so `      - run: echo ${{ inputs.x }}` passed. Controls below.
-	test('no run: line interpolates an input, a secret or a job/step output', () => {
+	//
+	// WIDENED 2026-12-24 (RDA-1224): the HOP. `env: {T: ${{ github.event… }}}` is the
+	// sanctioned shape only when the script reads `$T`; `run: echo ${{ env.T }}` puts the
+	// same text back into the script. The shell variable is always there, so no `env.` (nor a
+	// `matrix.` value, which `fromJSON(needs…)` can fill) belongs in a script's text.
+	test('no run: line interpolates an input, a secret, a job/step output or a value carrying one', () => {
 		const steps = (text: string) => `on: push\njobs:\n  a:\n    steps:\n${text}\n`;
 		const controls = [
 			'      - run: echo ${{ inputs.x }}',
@@ -1500,6 +1507,10 @@ describe('CI workflow tripwire', () => {
 			"      - run: echo ${{ needs['a'].outputs.x }}",
 			"      - run: echo ${{ github['event'].issue.title }}",
 			'      - run: echo ${{ toJSON(steps) }}',
+			'      - env: {T: "${{ github.event.pull_request.title }}"}\n        run: echo ${{ env.T }}',
+			"      - run: echo ${{ env['T'] }}",
+			'      - run: echo ${{ toJSON(env) }}',
+			'      - run: echo ${{ matrix.title }}',
 		];
 		for (const control of controls) {
 			expect(
@@ -1904,8 +1915,9 @@ describe('CI workflow tripwire', () => {
 		for (const { rel, src } of allWorkflows) {
 			for (const value of valuesOfKey(parseWorkflow(src), 'uses')) {
 				seen++;
-				// Local (`./…`) and container (`docker://…`) references are not fetched from
-				// a third-party repo at run time; everything else is `owner/repo@ref`.
+				// Local (`./…`) references are this commit's own files; a container
+				// (`docker://…`) is an IMAGE, pinned by digest under rule 12. Everything else
+				// is `owner/repo@ref`.
 				if (value.startsWith('./') || value.startsWith('docker://')) continue;
 				const at = value.lastIndexOf('@');
 				const pin = at === -1 ? '' : value.slice(at + 1);
@@ -2090,25 +2102,32 @@ describe('CI workflow tripwire', () => {
 	// gitleaks image by hand for exactly this stated reason; this makes the
 	// convention a gate. Binds both tiers, like rule 8.
 	//
-	// The INLINE `container: <ref>` spelling (2026-09-26) is the same image under the
-	// other key GitHub accepts, and the tiers are moving into the CI image: a
-	// `container: ghcr.io/dedalia-org/dedalo-ci:latest` would have passed a scan that
-	// only read `image:` lines. The mapping form (`container:` + `image:` below it) is
-	// already covered by the image: scan.
-	test('every workflow image: (and inline container:) is pinned by digest, never a tag', () => {
-		const imageRefs = (src: string): string[] => [
-			...[...src.matchAll(/^\s*image:\s*(\S+)/gm)].map((m) => m[1] as string),
-			...[...src.matchAll(/^\s*container:[ \t]*([^\s#]+)/gm)].map((m) => m[1] as string),
-		];
-		// Controls: the inline tag is seen, the mapping form defers to its image: line.
-		expect(imageRefs('    container: ghcr.io/x/y:latest\n')).toEqual(['ghcr.io/x/y:latest']);
-		expect(imageRefs(`    container:\n      image: a@sha256:${'0'.repeat(64)}\n`)).toHaveLength(1);
-		const offenders: string[] = [];
-		for (const { rel, src } of allWorkflows) {
-			for (const image of imageRefs(src)) {
-				if (!/@sha256:[0-9a-f]{64}$/.test(image)) offenders.push(`${rel}: image: ${image}`);
-			}
+	// Read from the PARSED workflow (RDA-1224; workflow_yaml.ts `containerImages`): the two
+	// line regexes this replaced saw neither a quoted key, `image :`, a flow mapping nor a
+	// step's `uses: docker://…`, which rule 8 skips — an unpinned container beside the
+	// checkout was judged by no rule at all.
+	test('every image a workflow pulls (container, service, docker:// step) is pinned by digest, never a tag', () => {
+		const unpinned = (src: string): string[] =>
+			containerImages(src).filter((image) => !/@sha256:[0-9a-f]{64}$/.test(image));
+		const job = (body: string) => `on: push\njobs:\n  a:\n    ${body}\n`;
+		const digest = `@sha256:${'0'.repeat(64)}`;
+		for (const [spelling, tag] of [
+			['container: IMAGE', 'x/y:latest'],
+			['"container": IMAGE', 'postgres:latest'],
+			['container:\n      image: IMAGE', 'x/y:latest'],
+			['services:\n      pg:\n        "image": IMAGE', 'postgres:latest'],
+			['services:\n      pg:\n        image : IMAGE', 'postgres:latest'],
+			['services: {pg: {image: "IMAGE"}}', 'postgres:latest'],
+			['steps:\n      - uses: docker://IMAGE', 'alpine:latest'],
+			['steps: [{"uses": "docker://IMAGE"}]', 'alpine'],
+		] as const) {
+			expect(unpinned(job(spelling.replace('IMAGE', tag))), spelling).toEqual([tag]);
+			expect(unpinned(job(spelling.replace('IMAGE', `${tag}${digest}`))), spelling).toEqual([]);
 		}
+		expect(allWorkflows.flatMap(({ src }) => containerImages(src)).length).toBeGreaterThan(0);
+		const offenders = allWorkflows.flatMap(({ rel, src }) =>
+			unpinned(src).map((image) => `${rel}: image: ${image || '(unreadable)'}`),
+		);
 		expect(
 			offenders,
 			'A workflow image referenced by tag runs whatever its publisher points that tag at TODAY, on the same runner as the checkout. Pin the digest and keep the human-readable version in a trailing comment — the security.yml gitleaks precedent:',
@@ -2123,15 +2142,20 @@ describe('CI workflow tripwire', () => {
 	// it, that PR is red until the workflow pins move in the same PR. Measured on the
 	// digest (the bytes), never the tag spelling; binds both workflow tiers.
 	test('every pgvector image in the workflows equals ci/compose.yml’s digest (one Postgres, two tiers)', () => {
-		const PGVECTOR =
-			/^\s*(?:image|container):\s*pgvector\/pgvector[^\s@#]*@sha256:([0-9a-f]{64})/gm;
-		const digestsIn = (src: string) => [...src.matchAll(PGVECTOR)].map((m) => m[1] as string);
+		const PGVECTOR = /(?:^|\/)pgvector\/pgvector[^\s@]*@sha256:([0-9a-f]{64})$/;
+		const digestsIn = (src: string) =>
+			containerImages(src).flatMap((image) => PGVECTOR.exec(image)?.[1] ?? []);
 		// Controls: both spellings (compose's `name:tag@digest`, the workflows' bare
 		// `name@digest`) yield the digest; an unrelated image yields nothing.
 		const d = 'a'.repeat(64);
 		expect(digestsIn(`    image: pgvector/pgvector:pg18@sha256:${d}\n`)).toEqual([d]);
 		expect(digestsIn(`    image: pgvector/pgvector@sha256:${d} # pg18\n`)).toEqual([d]);
 		expect(digestsIn(`    image: postgres@sha256:${d}\n`)).toEqual([]);
+		expect(
+			digestsIn(
+				`jobs: {a: {services: {pg: {"image": "docker.io/pgvector/pgvector@sha256:${d}"}}}}`,
+			),
+		).toEqual([d]);
 
 		const composeDigests = digestsIn(read('ci/compose.yml'));
 		// Guards the guard: the compose service renamed or re-spelled would leave
@@ -2646,7 +2670,7 @@ describe('CI workflow tripwire', () => {
 			'.github/workflows/db.yml: no services: block — the tier needs its own Postgres; without one the DB gates die at connect and the run is noise, not a gate',
 		).toBe(true);
 		expect(
-			[...src.matchAll(/^\s*image:\s*(\S+)/gm)].length,
+			containerImages(src).length,
 			'.github/workflows/db.yml: the services: block declares no image:, so the digest-pin rule would pass over nothing',
 		).toBeGreaterThan(0);
 	});
