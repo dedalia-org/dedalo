@@ -22,6 +22,11 @@
  * a `startsWith` precondition, a `TMPDIR:` env value) builds no path and is not
  * counted.
  *
+ * THE SHELL SCRIPTS (RDA-1226) are read too, every tracked one (shell_corpus.ts), as
+ * LINES: a name under `/tmp`, `$TMPDIR` or `${TMPDIR:-…}` outside a comment, unless it is
+ * the template of a `mktemp` on that line (`…XXXXXX`). A literal counts there: a script
+ * opens the path it spells.
+ *
  * HONEST LIMITS. Static: a temp root reaching a join through a function
  * parameter or a non-`const` variable is invisible; a string literal `'/tmp/x'`
  * with no interpolation is NOT counted (the tree uses those as fake paths in
@@ -33,6 +38,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from '@babel/parser';
 import { Glob } from 'bun';
+import { trackedShellScripts } from './shell_corpus.ts';
 
 /** The trees the census measures (repo-relative globs). */
 export const PREDICTABLE_TMP_SCAN_GLOBS: readonly string[] = [
@@ -295,9 +301,24 @@ export function predictableTmpFindings(file: string, source: string): Predictabl
 	return findings.sort((a, b) => a.line - b.line);
 }
 
+/** A path under the shared temp directory, as a shell script spells it. */
+const SHELL_TMP_PATH = /(?:\$\{TMPDIR[^}]*\}|\$TMPDIR|(?<![\w/.}])\/tmp)\/[^\s"'`;)|&]+/g;
+const SHELL_COMMENT = /(?:^|\s)#.*$/;
+
+/** Every fixed temp path a shell source spells, line by line. */
+export function shellTmpFindings(file: string, source: string): PredictableTmpFinding[] {
+	return source.split('\n').flatMap((raw, index) => {
+		const code = raw.replace(SHELL_COMMENT, '');
+		return (code.match(SHELL_TMP_PATH) ?? [])
+			.filter((path) => !(path.endsWith('XXXXXX') && /\bmktemp\b/.test(code)))
+			.map(() => ({ file, line: index + 1, snippet: raw.trim().slice(0, 160) }));
+	});
+}
+
 /** Census every measured file under `repoRoot`. */
 export function predictableTmpCensus(repoRoot: string): {
 	readonly scanned: number;
+	readonly shellScanned: number;
 	readonly findings: PredictableTmpFinding[];
 } {
 	const files = new Set<string>();
@@ -311,5 +332,8 @@ export function predictableTmpCensus(repoRoot: string): {
 	for (const rel of [...files].sort()) {
 		findings.push(...predictableTmpFindings(rel, readFileSync(join(repoRoot, rel), 'utf8')));
 	}
-	return { scanned: files.size, findings };
+	const shell = trackedShellScripts(repoRoot).filter(({ path }) => !path.includes('/fixtures/'));
+	for (const { path } of shell)
+		findings.push(...shellTmpFindings(path, readFileSync(join(repoRoot, path), 'utf8')));
+	return { scanned: files.size, shellScanned: shell.length, findings };
 }

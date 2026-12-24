@@ -59,7 +59,9 @@ socket="${socket:-/tmp/dedalo_ts_${name}.sock}"
 
 # --isolated implies an own session store; an explicit -d does too.
 if [ "$isolated" = "true" ] && [ -z "$session_db" ]; then
-	session_db="/tmp/dedalo_ts_sessions_${name}.sqlite"
+	# In ../private (0700), never a fixed name in the shared /tmp: whoever plants the
+	# file there first owns the logins of this instance (RDA-1226).
+	session_db="$(cd "$(dirname "$0")/../../private" && pwd)/dedalo_ts_sessions_${name}.sqlite"
 fi
 
 export SERVER_UNIX_SOCKET="$socket"

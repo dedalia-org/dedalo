@@ -756,7 +756,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 	'scripts/lib/predictable_tmp_census.ts': {
 		roots: [['client/dedalo/test', 'publication', 'scripts', 'test']],
 		scope:
-			'the gate/script/probe trees whose temp-path construction predictable_tmp_tripwire measures — PREDICTABLE_TMP_SCAN_GLOBS: test/**, scripts/**, publication/**/tests/** and publication/**/deploy/probes/**, client/dedalo/test/** (deploy/probes/** is globbed too and is absent today), node_modules and fixtures/ excluded',
+			'the gate/script/probe trees whose temp-path construction predictable_tmp_tripwire measures — PREDICTABLE_TMP_SCAN_GLOBS: test/**, scripts/**, publication/**/tests/** and publication/**/deploy/probes/**, client/dedalo/test/** (deploy/probes/** is globbed too and is absent today), node_modules and fixtures/ excluded; plus every tracked shell script, through shell_corpus.ts',
 	},
 	'scripts/lib/tld_census.ts': {
 		roots: [

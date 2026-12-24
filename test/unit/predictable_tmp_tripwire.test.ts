@@ -46,6 +46,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -62,6 +63,7 @@ import {
 	predictableTmpCensus,
 	predictableTmpFindings,
 	SCRATCH_HELPER,
+	shellTmpFindings,
 } from '../../scripts/lib/predictable_tmp_census.ts';
 import { verifiedPrivateDir } from '../helpers/private_tmp_dir.ts';
 import {
@@ -123,6 +125,21 @@ const EXEMPTIONS: Readonly<Record<string, Exemption>> = {
 		reason:
 			'plays the ATTACKER: computes the pre-fix predictable seed-restore name (frozen clock) and plants a trap there to prove restoreSeed never writes, truncates or removes it',
 	},
+	'scripts/dev_instance.sh': {
+		count: 1,
+		reason:
+			'the second instance’s SOCKET, derivable so a client can name it; it holds no data, and the server refuses to start on a path another process serves (server.ts probes it)',
+	},
+	'scripts/ops/container_watchdog.sh': {
+		count: 1,
+		reason:
+			'runs inside the product container, whose /tmp no other user shares: the state must be found again by the next healthcheck, a separate process',
+	},
+	'publication/site_builder/deploy/probes/lead1b_pid1_probe.sh': {
+		count: 9,
+		reason:
+			'a root probe an operator runs by hand on a disposable host, its names keyed by its own pid; the files carry the output of the turns it starts',
+	},
 };
 
 describe('predictable tmp — the census matches the exemptions exactly', () => {
@@ -138,6 +155,7 @@ describe('predictable tmp — the census matches the exemptions exactly', () => 
 		expect(PREDICTABLE_TMP_SCAN_GLOBS).toContain('test/**/*.{ts,js,mjs}');
 		expect(PREDICTABLE_TMP_SCAN_GLOBS).toContain('scripts/**/*.{ts,js,mjs}');
 		expect(census.scanned).toBeGreaterThan(1500);
+		expect(census.shellScanned).toBeGreaterThan(25);
 	});
 
 	test('no file outside EXEMPTIONS builds a named temp path', () => {
@@ -203,6 +221,42 @@ describe('predictable tmp — the matcher, both directions (positive controls)',
 		expect(
 			count(`${OS}// const R = \`\${tmpdir()}/dedalo_x_\${process.pid}\`;\nconst y = 1;`),
 		).toBe(0);
+	});
+
+	test('a shell script that names its own temp path is convicted, a mktemp template is not (RDA-1226)', () => {
+		const shell = (line: string): number => shellTmpFindings('scripts/x.sh', line).length;
+		expect(shell('session_db="/tmp/dedalo_ts_sessions_${name}.sqlite"')).toBe(1);
+		expect(shell('exec 3>/tmp/dedalo.$$')).toBe(1);
+		expect(shell('log="${TMPDIR:-/tmp}/dedalo.log"')).toBe(1);
+		expect(shell('cp "$TMPDIR/a" "$TMPDIR/b"')).toBe(2);
+		expect(shell('mktemp /tmp/dedalo.fixed')).toBe(1);
+		expect(shell('d="$(mktemp -d "${TMPDIR:-/tmp}/dedalo.XXXXXX")"')).toBe(0);
+		expect(shell('# writes /tmp/dedalo.log')).toBe(0);
+		expect(shell('ls "$ROOT/tmp/x"')).toBe(0);
+	});
+
+	test('dev_instance.sh --isolated opens its session store in the private directory', () => {
+		const root = scratchDir('dev_instance');
+		const bin = join(root, 'bin');
+		for (const dir of ['private', 'repo/scripts', 'bin'])
+			mkdirSync(join(root, dir), { recursive: true });
+		copyFileSync(
+			join(REPO_ROOT, 'scripts/dev_instance.sh'),
+			join(root, 'repo/scripts/dev_instance.sh'),
+		);
+		for (const [name, body] of [
+			['bun', 'echo "STORE=$DEDALO_SESSION_DB_PATH"'],
+			['git', `echo '${join(root, 'repo')}'`],
+		] as const)
+			writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+		const run = Bun.spawnSync(
+			['bash', join(root, 'repo/scripts/dev_instance.sh'), '--isolated', '-n', 'beta'],
+			{ env: { PATH: `${bin}:/usr/bin:/bin` }, stdout: 'pipe', stderr: 'pipe' },
+		);
+		expect(run.stdout.toString(), run.stderr.toString()).toContain(
+			`STORE=${join(root, 'private/dedalo_ts_sessions_beta.sqlite')}`,
+		);
+		removeScratchDir(root);
 	});
 
 	test('the safe and the inert shapes are acquitted', () => {
