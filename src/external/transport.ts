@@ -32,6 +32,8 @@
  *      public-destination door uses (`fetchPinnedHop`, and the pinned
  *      `fetchGuardedText` built on it), so the name is never resolved a second
  *      time at connect (the DNS-rebinding window).
+ *      An address the guard refuses → `blocked_host`; a name that does not
+ *      resolve → `transport`: the service is out of reach, nothing was judged.
  *   5. attach the credential — ONLY NOW. Attaching it before 3/4 would let an
  *      ontology edit point the request at an attacker's host and exfiltrate it.
  *   6. fetch: redirect:'error' (a redirect re-chooses the target), ONE
@@ -79,6 +81,7 @@ import type { LimiterRelease } from '../core/harvest/origin_limiter.ts';
 import type { PinnedFetchInit, SafeUrlResult } from '../core/security/ssrf_guard.ts';
 import {
 	assertPublicUrl,
+	isUnresolvedRefusal,
 	parseRetryAfterMs,
 	pinToVettedAddress,
 	readBytesCapped,
@@ -515,12 +518,23 @@ async function attemptWithin(
 	} catch (error) {
 		throw (
 			deadline.timedOut(coordinates, error) ??
-			new ExternalServiceError({
-				...coordinates,
-				kind: 'blocked_host',
-				detail: 'refused by the SSRF guard',
-				cause: error,
-			})
+			// A name that did not resolve is the service out of reach NOW, not a verdict on its
+			// address: retried, counted by the breaker, and an outage to a publication (C49).
+			new ExternalServiceError(
+				isUnresolvedRefusal(error)
+					? {
+							...coordinates,
+							kind: 'transport',
+							detail: 'the host name did not resolve',
+							cause: error,
+						}
+					: {
+							...coordinates,
+							kind: 'blocked_host',
+							detail: 'refused by the SSRF guard',
+							cause: error,
+						},
+			)
 		);
 	}
 

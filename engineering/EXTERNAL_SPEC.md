@@ -481,7 +481,7 @@ leak something:
 | 1 | master switch + per-service kill switch | `disabled` | no |
 | 2 | circuit breaker for (service, origin) | `circuit_open` | no |
 | 3 | HOST ALLOWLIST, before any DNS lookup | `blocked_host` | no, and no resolver traffic |
-| 4 | `assertPublicUrl` → vet every address, PIN the socket to a vetted one, SNI kept at the real host | `blocked_host` | — |
+| 4 | `assertPublicUrl` → vet every address, PIN the socket to a vetted one, SNI kept at the real host | `blocked_host` (an address is refused); `transport` (the name did not resolve: an outage, step 7 retries it) | — |
 | 5 | attach the credential — ONLY NOW; when one is set, `https:` on port 443 only (SEC7-119) | `bad_config` (the credential's declaration), `blocked_host` (the target's scheme or port) | no |
 | 6 | fetch: `redirect:'error'`, AbortSignal at the timeout, STREAMED byte ceiling | `timeout`/`transport`/`http_status`/`too_large` | yes |
 | 7 | retry ONLY on a SERVICE failure (timeout/transport/408/429/5xx), full jitter, `Retry-After` honoured | — | maybe |
