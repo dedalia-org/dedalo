@@ -183,16 +183,20 @@ export const render_delete_record_dialog = function (options) {
 					footer.classList.add('loading')
 
 					// capture caller before delete: delete_term destroys self
-					// (nulls self.caller in the process)
-					const caller = self.caller
+					// (nulls self.caller in the process). A ROOT's caller is the area:
+					// the node goes with its instance, there is no parent term to redraw
+					const caller = self.is_root_node===true ? null : self.caller
 
 					// delete the record and pointers to it
-					const deleted = await self.delete_term({
-						section_tipo	: section_tipo,
-						section_id		: section_id
-					})
-
-					footer.classList.remove('loading')
+					let deleted = false
+					try {
+						deleted = await self.delete_term({
+							section_tipo	: section_tipo,
+							section_id		: section_id
+						})
+					} finally {
+						footer.classList.remove('loading')
+					}
 
 					if (!deleted) {
 						return

@@ -185,7 +185,7 @@ export const render_id_column = function(self) {
 
 						// children reload + state (ts_object.reload_children_after_add):
 						// the same refresh the automatic settle of a lost add runs
-							const updated = await self.reload_children_after_add()
+							const updated = await self.reload_children_after_add(new_section_id)
 
 						// Open editor in new window
 						// Only open the record editor when the update succeeded;

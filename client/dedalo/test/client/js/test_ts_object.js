@@ -1322,7 +1322,7 @@ describe('TS_OBJECT add_child: the automatic settle of a lost answer refreshes t
 
 	this.timeout(15000)
 
-	it('reload_children_after_add: a held page restarts at 0 with its size (by value), a CUT level asks the door\'s page, no answer updates nothing', async function() {
+	it('reload_children_after_add: the positions held are read again from 0 (by value), a CUT level asks the door\'s page, no answer updates nothing', async function() {
 		const make = (pagination, answer) => {
 			const node = Object.create(ts_object.prototype)
 			node.children_data = pagination ? { pagination } : null
@@ -1335,7 +1335,7 @@ describe('TS_OBJECT add_child: the automatic settle of a lost answer refreshes t
 		const held = { total: 900, limit: 50, offset: 100 }
 		const paged = make(held, { ar_children_data: [] })
 		assert.isTrue(await paged.reload_children_after_add())
-		assert.deepEqual(paged.asked[0].pagination, { limit: 50, offset: 0 })
+		assert.deepEqual(paged.asked[0].pagination, { limit: 150, offset: 0 }, 'every position loaded, not page 1 (RDA-1220)')
 		assert.strictEqual(paged.asked[0].cache, false, 'a fresh read')
 		assert.deepEqual(held, { total: 900, limit: 50, offset: 100 }, 'the cached page is never mutated')
 		assert.isTrue(paged.updated[0].render && paged.updated[0].show_children)

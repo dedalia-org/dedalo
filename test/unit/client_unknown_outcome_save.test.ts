@@ -685,7 +685,7 @@ describe('a door showing its creation in place refreshes when the settle finds i
 			// the door's options object follows its key: a FUNCTION, never null
 			const options = source.slice(at, at + 800);
 			expect(source.lastIndexOf('request_once(', at)).toBeGreaterThan(at - 200);
-			expect(options).toMatch(/\bon_settled\s*:\s*\(\)\s*=>/);
+			expect(options).toMatch(/\bon_settled\s*:\s*\(\w*\)\s*=>/);
 		});
 	}
 });

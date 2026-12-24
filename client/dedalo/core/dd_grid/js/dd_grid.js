@@ -134,11 +134,16 @@ dd_grid.prototype.init = async function(options) {
 *   `self.rqo` and stores the response in `self.data`. When false (default), the
 *   method only updates the status flags — useful when data was passed directly via
 *   `options.data` in `init()`.
-* @returns {Promise<boolean>} Always resolves to true.
+* @returns {Promise<boolean>} false when the read failed: its ApiError is on
+*   `self.build_error` and the status goes back, so that render draws the failure
+*   (common.render) and a grid already on screen keeps its last rows.
 */
 dd_grid.prototype.build	= async function(autoload=false) {
 
 	const self = this
+
+	// a grid on screen being refreshed: what a failed read goes back to
+		const live = self.status==='rendered' && self.node?.isConnected===true
 
 	// status update
 		self.status = 'building'
@@ -148,6 +153,11 @@ dd_grid.prototype.build	= async function(autoload=false) {
 			const api_response = await data_manager.request({
 				body : self.rqo
 			})
+			self.build_error = request_failed(api_response) ? api_response.error : null
+			if (self.build_error) {
+				self.status = live ? 'rendered' : 'initialized'
+				return false
+			}
 			self.data = response_data(api_response) || null
 		}
 
