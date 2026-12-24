@@ -36,9 +36,9 @@ the admin flag. The split is:
 
 - **Authenticate** a username/password pair (`login()` in `auth.ts`), running the
   gate: maintenance-mode gate (refuses all but root) → throttle check → user lookup →
-  Argon2id verification → session issuance.
-- **Throttle** brute-force / credential-stuffing attempts, keyed by
-  `namespace|lower(username)|source` (the canonical client address, see
+  Argon2id verification → active-account check → session issuance.
+- **Throttle** brute-force / credential-stuffing attempts, by
+  username and canonical client address (the keys are in
   [Brute-force throttle](#brute-force-throttle-sec-019)), persisted in the sqlite
   store and shared across processes.
 - **Build the authenticated session** (`createSession()`): issue a fresh random
@@ -160,6 +160,7 @@ There is no bespoke `users` table. A user is a record in the section `dd128`, an
 | --- | --- | --- | --- |
 | Login name | `dd132` | `component_input_text` | `findUserByUsername()` |
 | Password | `dd133` | `component_password` | `login()` (Argon2id verify) |
+| Active account | `dd131` | relation | `login()` (refuses every user but root when it is present and is not *Yes*) |
 | Global-admin flag | `dd244` | relation | `resolvePrincipal()` ([security](security.md)) |
 | Developer flag | `dd515` | relation | `resolvePrincipal()` |
 | Projects (filter master) | `dd170` | `component_filter_master` | `getUserProjects()` |
@@ -260,10 +261,14 @@ locks the key when that many attempts fall inside one window, for the whole
 lockout counted from the attempt that reached the limit; attempts no single window
 holds enough of never lock. A locked login
 returns the same **ambiguous** failure message *before* touching the user
-lookup, so lockout never confirms the account exists. Only genuine
-credential-guess signals feed the counter (wrong password, unknown user, empty
-stored password, legacy hash). A confirmed success clears the counter
-(`clearAttempts()`).
+lookup, so lockout never confirms the account exists.
+
+Every attempt that reaches the user lookup is counted. A login that passes both the
+password and the active-account check clears its two account counters
+(`clearAttempts()`) and gives its own attempt back to the source counter. Every other
+answer keeps the attempt counted: a wrong password, an unknown user, an empty,
+malformed or legacy stored password, and also the **right** password of an account
+that is not active.
 
 !!! note "Shared across processes, per node"
     The throttle state is a single sqlite file, so every worker on a node shares
@@ -317,8 +322,9 @@ outcomes, and the `quit` action appends a `LOG OUT` row before it destroys the
 session. The WHERE tipo is the fixed `dd229`.
 
 A denial records why — `wrong password`, `User does not exist`, `Legacy
-(pre-Argon2) password hash`, `Too many failed attempts (throttled)` or `Server
-under maintenance` — together with the attempted username, under the WHO
+(pre-Argon2) password hash`, `Too many failed attempts (throttled)`, `Server
+under maintenance`, `Account is not active (dd131)`, `Username held by more than one
+account`, `Malformed stored password hash` or `Account revoked during login` — together with the attempted username, under the WHO
 `ANONYMOUS_USER_ID` (`-666`), because no principal exists yet.
 
 A **lock** is one row, not one per refused try: the first login a full bucket
@@ -382,7 +388,7 @@ and verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `login(username, password, clientIp)` | The credential gate. Runs throttle → `findUserByUsername()` → Argon2id verify (`verifyStoredPassword`) → maintenance-mode gate → `createSession()`. Returns `{ ok, message, sessionToken?, userId? }`. Every deny path returns the same ambiguous `LOGIN_FAILED_MESSAGE`; the failing signals feed the throttle. |
+| `login(username, password, clientIp)` | The credential gate. Runs maintenance-mode gate → throttle → `findUserByUsername()` → Argon2id verify (`verifyStoredPassword`) → active-account check → `createSession()`. Returns `{ ok, message, sessionToken?, userId? }`. Every refusal returns the same ambiguous `LOGIN_FAILED_MESSAGE`, except the maintenance one, which says so. |
 | `LOGIN_FAILED_MESSAGE` | The single ambiguous message ("User does not exist or password is invalid") — never reveals whether the account exists. |
 
 ### Sessions & throttle (`session_store.ts`)
@@ -394,7 +400,7 @@ and verified against the source.
 | `destroySession(rawToken)` | Delete the session row (logout). |
 | `verifyCsrf(session, candidate)` | Constant-time CSRF comparison (`crypto.timingSafeEqual`); `false` on empty/length-mismatch. |
 | `setSessionLangs(rawToken, {applicationLang?, dataLang?})` | Persist the user's per-session language choice (the `change_lang` handler). |
-| `buildThrottleKey(namespace, username, ip)` | The `namespace|lower(username)|source` throttle key (SEC-019 shape; source = `throttleSource(ip)`). |
+| `buildThrottleKey(namespace, username, ip)` | The per-account-and-source throttle key; its format is in [Brute-force throttle](#brute-force-throttle-sec-019). |
 | `isThrottled(key)` / `recordFailedAttempt(key)` / `clearAttempts(key)` | The sliding-window throttle: test lockout, record a failure, clear on success. |
 | `pruneExpiredSessions()` | Delete sessions idle past the TTL. |
 | `SESSION_COOKIE` | The cookie name constant, `dedalo_ts_session`. |
@@ -467,9 +473,13 @@ Gates: `test/unit/change_lang.test.ts`.
   `core/login/js/login.js`.
 - **The dispatch gates.** `dispatchRqo()` runs three gates per request:
   (1) the action must be in the `ACTION_REGISTRY` allowlist; (2) a session is
-  required unless the action is in `NO_LOGIN_ACTIONS` (`login`,
-  `get_environment`, `start`, `get_login_context`, `change_lang` — the login
-  panel's own language selector, see below); (3) CSRF is verified
+  required unless the action is in `NO_LOGIN_ACTIONS`: `login`,
+  `get_environment`, `start`, `get_login_context`, `change_lang` (the login
+  panel's own language selector, see below), the password recovery pair
+  `request_password_reset` and `confirm_password_reset`, and the three doors other
+  installations ask, `get_server_ready_status`, `get_ontology_update_info` and
+  `get_code_update_info`, which refuse unless this installation is an ontology
+  server or a code server; (3) CSRF is verified
   (`verifyCsrf`) for every authenticated, non-exempt action — read and count are
   **not** exempt. A CSRF failure (`auth.csrf_failed`) carries the session's
   current token and, beside it, its owner `session_user_id` (every token on the

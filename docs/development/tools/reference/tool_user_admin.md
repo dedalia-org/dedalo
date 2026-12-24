@@ -21,6 +21,8 @@ The behaviour that lets a low-privilege user edit their own data regardless of t
 | Components | Forced level | Why |
 | --- | --- | --- |
 | `dd452` name, `dd134` email, `dd133` password, `dd522` image, `dd1206` UI preferences | 2 (write) | the self-service edit — most profiles grant 0 on `dd128` |
+| `dd133` password, on **root's** own record | 1 (read) | no application door writes root's password: it is changed on the server with `bun run root:password` |
+| `dd1537` user activity | 1 (read) | a person's own statistics, computed, never written |
 | `dd1725` profile, `dd515` developer, `dd132` username, `dd330` section id | 1 (read) for non-global-admins | anti self-elevation: each is an authorization input the engine enforces |
 | `dd478` record allow-list, `dd692`–`dd695` AI spend limits | 1 (read), global admins included | a restriction set on an account is not lifted by that account. Another administrator changes them |
 | `dd244` security administrator | 1 (read), global admins included | anti self-elevation |
@@ -41,11 +43,12 @@ Every door onto these components consults the rule: the `read` action's source g
   | `dd132` | `component_input_text` | username — read-only |
   | `dd1725` | `component_select` | user profile — read-only |
   | `dd452` | `component_input_text` | full user name — editable |
-  | `dd133` | `component_password` | password — editable |
+  | `dd133` | `component_password` | password — editable; read-only for root |
   | `dd134` | `component_email` | email — editable; a change asks the current password (see above) |
-  | `dd522` | `component_image` | user image — editable (upload tool enabled via `show_interface.tools: true`) |
+  | `dd522` | `component_image` | user image — editable (upload tool enabled via `show_interface.tools: true`); read-only and without tools for root, whose record number (`-1`) cannot name a media file |
+  | `dd1537` | `component_info` | user activity statistics — read-only |
 
-  All non-image components set `show_interface.tools: false` to hide inline tooling; the image keeps `tools: true` so the upload tool is available. These declarations are applied by the client, not the server (see [`properties.show_interface` on a client-sent ddo](../../../api/dd_object.md#propertiesshow_interface-on-a-client-sent-ddo)). (A `dd170` projects/filter ddo is present but commented out.)
+  All non-image components set `show_interface.tools: false` to hide inline tooling; the image keeps `tools: true` (except for root) so the upload tool is available. These declarations are applied by the client, not the server (see [`properties.show_interface` on a client-sent ddo](../../../api/dd_object.md#propertiesshow_interface-on-a-client-sent-ddo)). (A `dd170` projects/filter ddo is present but commented out.)
 - **Rendering.** `render_tool_user_admin.js::edit` builds a standard tool wrapper (`ui.tool.build_wrapper_edit`); `get_content_data` lays out one `component_column` per ddo inside a CSS grid `components_container`, resolving each ddo to a live instance via `self.get_component(ddo)` (which itself fixes `section_id = page_globals.user_id`, `section_tipo = 'dd128'`, `lang = page_globals.dedalo_data_lang`) and rendering them in parallel.
 - **Active field style switcher.** Below the components, `render_active_style_switcher` draws one radio per entry of the style registry `ACTIVE_STYLES` (`client/dedalo/core/page/js/active_style.js`: `default`, `frame`, `lift`, `margin`; the default look is the tinted **Background**). A change calls `save_active_style(id)`, which applies `data-active_style` on `<html>` (each non-default style is one stylesheet, `client/dedalo/core/page/css/active_styles/<id>.less`), then writes `{ active_style }` into the user's own `dd1206` *User interface preferences* (`component_json`) through the normal component save, keeping any other keys. The page reads it back on every load from `page_globals.ui_preferences` (`resolveUserUiPreferences`, `src/core/security/user_identity.ts`; `engineering/wire_contract/WC-2026-11-02-ui-preferences.md`); `localStorage` `dedalo_active_style` is only the first-paint cache read by `head-init.js`. Adding a style: a registry entry, its `.less` file imported at the end of `main.less`, and its label — gate `test/unit/active_style_registry.test.ts`.
 - **Demo guard.** `build()` throws (and the panel surfaces an error instead of editable fields) when `page_globals.dedalo_entity === 'dedalo_demo'` and `page_globals.username === 'dedalo'`, so the demo's shared account cannot be mutated; the comment notes the server security controls already enforce this independently.

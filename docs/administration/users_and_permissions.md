@@ -37,7 +37,7 @@ A permission is a single integer; a higher level always includes the lower ones.
 | --- | --- | --- |
 | `0` | no access | the element is not returned and may not be read |
 | `1` | read only | read, but every write is refused |
-| `2` | read / write | read and save |
+| `2` | read / write | read and save; on a section, also create, duplicate and delete its records |
 | `3` | admin | full control (structure edits, debug) |
 
 The absence of a stored row means level `0`. Rows whose value is `0` are **never
@@ -334,7 +334,7 @@ The root user password is established during the initial installation process an
 
 Ordinary users do not need this procedure: an administrator sets a new password by editing the user record in the Users section (the write engine hashes it with Argon2id on save — `src/core/section/record/save_component.ts` via `src/core/security/password_hash.ts`), and users can recover a forgotten password themselves from the login screen — see [Password recovery](password_recovery.md).
 
-The root user is different. Its record never appears in the Users section, it is excluded from the self-service recovery flow, and **the application never changes its password**: no save, import, tool or Time Machine restore writes it, whoever is logged in — root included. In root's own account panel the password field is read-only (root still edits its own name, email and image), and a Time Machine restore of root's record restores every other field and keeps the password as it is. Root's password is changed on the server, by the installation's operator.
+The root user is different. Its record never appears in the Users section, it is excluded from the self-service recovery flow, and **the application never changes its password**: no save, import, tool or Time Machine restore writes it, whoever is logged in — root included. In root's own account panel the password field is read-only (root still edits its own name and email; its image is read-only too), and a Time Machine restore of root's record restores every other field and keeps the password as it is. Root's password is changed on the server, by the installation's operator.
 
 #### With the operator command (the procedure)
 

@@ -4,7 +4,7 @@ Keeps the runtime ontology (`dd_ontology`) consistent with its editable source (
 
 ## What it does / why & when to use it
 
-`dd_ontology` is a **derived runtime projection** of the editable `matrix_ontology` records — one node per record, produced by the parser. Normal edits keep the two in sync per-save, but bulk imports, restores, failed partial writes and direct DB edits can leave them out of step. `tool_ontology_parser` is the developer's instrument for seeing and fixing that drift.
+`dd_ontology` is a **derived runtime projection** of the editable `matrix_ontology` records — one node per record, produced by the parser. Saving a field of an ontology record changes the **source record only**: the node is updated when [tool_ontology](tool_ontology.md) processes the record, or when this tool rebuilds the TLD. The exceptions are a deleted record, whose node goes with it, and a deleted record that is restored, whose node comes back. So every edit not yet processed, and every bulk import, restore or direct DB edit, leaves the two out of step. `tool_ontology_parser` is the developer's instrument for seeing and fixing that drift.
 
 Use it when you have edited ontology records in bulk, imported an ontology from another Dédalo installation, or suspect the runtime tree does not match the source — and when you want to publish the ontology as files.
 
@@ -145,6 +145,6 @@ That English fallback is also what makes a missing translation invisible, so it 
 ## Related
 
 - [ontology (build layer)](../../../core/ontology/ontology_write.md) — the write drivers this tool gates, and `ontology_state.ts` seen from the ontology side.
-- [tool_ontology](tool_ontology.md) — the per-record parse/sync used from single-edit and batch modes (the incremental path the normal edit flow takes).
+- [tool_ontology](tool_ontology.md) — the per-record parse/sync used from single-edit and batch modes (the **Process** step after a normal edit).
 - [Creating new tools](../creating_tools.md) · [Server contract](../server_contract.md).
 - Source: `tools/tool_ontology_parser/server/{index,tool_ontology_parser}.ts`, `tools/tool_ontology_parser/js/{tool_ontology_parser,render_tool_ontology_parser}.js`; core: `src/core/ontology/ontology_state.ts` (`inspectOntology`, `rebuildOntology`), `src/core/ontology/data_io.ts` (the export pipeline).

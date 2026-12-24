@@ -29,7 +29,7 @@ every operation on it is a plain function:
 | create / duplicate / delete | `src/core/section/record/create_record.ts`, `duplicate_record.ts`, `delete_record.ts` |
 | per-component save | `src/core/section/record/save_component.ts` (`saveComponentData`) |
 | counters | `src/core/db/matrix_write.ts` (`allocateComponentItemId`, `absorbComponentItemIds`, `insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`) |
-| Time Machine audit | `src/core/db/time_machine.ts` (`recordTimeMachine`, `nowDbTimestamp`, `readTimeMachineHistory`) |
+| Time Machine audit | `src/core/db/time_machine.ts` (`recordTimeMachine`, `readTimeMachineHistory`); its timestamps come from `dbTimestamp()` (`src/core/db/db_timestamp.ts`) |
 | Time Machine record materializer (`dd15`) | `src/core/tm_record/` (`buildTmSectionRecord`) |
 
 Bun's Postgres driver parses `jsonb` natively, so a record is read once and
@@ -117,7 +117,7 @@ Every writer that persists component keys **must** route through
 
 | operation | function | DB op |
 | --- | --- | --- |
-| whole-column write | `persistRecordColumns(target, columns, audit, derived)` | `updateMatrixRecord` — replaces the given columns wholesale; fires the save event **and** the RAG `'index'` seam. |
+| whole-column write | `persistRecordColumns(target, columns, audit, derived, door?)` | `updateMatrixRecord` — replaces the given columns wholesale; fires the save event **and** the RAG `'index'` seam. `derived` is the write's derivation input (`{ actor }`, as in the example below). `door` is asked under the row lock with every component whose stored value the write changes, and a throw rolls the write back: this function authorizes nothing by itself, so a caller that writes for a user passes one. |
 | one or more `{column, key}` writes, value + modified-audit stamp in ONE update | `persistRecordKeys(target, savePath, audit, derived)` | `updateMatrixKeysData` — `value: null` removes the key (removing the last key leaves `'{}'`; a `NULL` column stays `NULL`); fires the save event. |
 | modified-audit stamp only, no data write | `persistModifiedStamp(target, audit)` | Same underlying write, savePath built purely from the audit stamp. |
 | the per-component entry point a save request calls | `saveComponentData(request)` — `src/core/section/record/save_component.ts` | Refuses a component the record's section does not store (`assertSectionStoresTipo`, `section/record/stored_members.ts`: the real section's definitions walk — hidden-box components included — its composed `request_config`, the section-info fields, a member's dataframe slot; `request.invalid_data`, nothing written, whatever the caller's level). Then reads the component's current items, applies the changed-data ops, writes the full updated array back via `persistRecordKeys`, and appends a Time Machine audit row. |
@@ -222,8 +222,10 @@ Records carry created/modified by-user and date, stored as fixed private tipos
 after every persist and invalidates the dependent caches: the tools
 register/config/profile sections (`dd1324`/`dd996`/`dd234`, via
 `invalidateAllToolCaches()`) and the Ontology section
-(`clearOntologyDerivedCaches()`). The request-config presets (`dd1244`) are read
-uncached, so there is nothing to invalidate for them.
+(`clearOntologyDerivedCaches()`). The list of active request-config presets
+(`dd1244`) is cached too, and a save or delete in that section drops it. A row
+changed with SQL fires no event: the engine shows it after the next save in the
+section, or after a restart.
 
 ---
 
@@ -238,7 +240,7 @@ uncached, so there is nothing to invalidate for them.
 | `injectComponentData(record, tipo, model, items)` | same | Route items into the model's mapped column, keyed by tipo (`null` removes the key). |
 | `injectColumnData(record, column, value)` | same | Replace one whole column. |
 | `persistRecordKeys(target, savePath, audit, derived)` | `section_record/record_write.ts` | Persist `{column,key}` writes + modified-audit stamp in one update. |
-| `persistRecordColumns(target, columns, audit, derived)` | same | Persist whole columns + audit merge; fires the RAG index seam. |
+| `persistRecordColumns(target, columns, audit, derived, door?)` | same | Persist whole columns + audit merge; fires the RAG index seam. |
 | `persistModifiedStamp(target, audit)` | same | Persist only the modified-audit stamp. |
 | `buildModifiedAuditWrites(sectionTipo, audit)` | same | The audit savePath items (pure, no I/O). |
 | `fireSaveEvent(sectionTipo)` | `section_record/save_event.ts` | Post-write cache invalidation. |
@@ -293,10 +295,10 @@ const newSectionId = await duplicateSectionRecord('oh1', 5, principal.userId);
 ```ts
 import { deleteSectionRecord } from '../section/record/delete_record.ts';
 
-// (1) Time Machine snapshot + verify, (2) delete row,
-// (3) strip inverse refs + move media, (4) diffusion unpublish
+// one transaction: (1) snapshot the row, (2) Time Machine row, (3) remove the inverse
+// references, (4) delete the row; after commit: (5) move the media, (6) unpublish
 const { deleted, removed } = await deleteSectionRecord('oh1', 5, principal.userId);
-// deleted → ['5'], removed → true. Refuses section_id < 1 (throws).
+// deleted → [5], removed → true. Refuses section_id < 1 (throws).
 ```
 
 ---

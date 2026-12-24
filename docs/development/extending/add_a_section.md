@@ -40,8 +40,9 @@ Ontology). Each step below is one node or one field on a node.
 
 ### 1. Create the section node
 
-Create a child record under the area (or TLD root) that will contain the
-section, and set:
+Create a child record under the area that will contain the section, and set
+(the area is also what puts the section in the menu, see
+[step 6](#6-check-the-menu-and-grant-access)):
 
 | field | value |
 | --- | --- |
@@ -172,11 +173,22 @@ an edit config lays out the same children for the record form. With no
 `request_config` the section still works with sensible defaults — add it to
 control ordering, hidden fields, pagination and views.
 
-### 6. Wire the section into a menu
+### 6. Check the menu and grant access
 
-A section that no menu links to is reachable only by direct tipo. Add it to the
-ontology **menu tree** (model `menu`) under the relevant area so it appears in
-the UI navigation, exactly as existing sections are wired.
+**The menu.** There is no menu node to create. The menu is built from the ontology:
+it starts at the root areas and goes down by `parent` through the nodes of model
+`area`, `section` and `section_tool`. So the section appears by itself when its
+`parent` chain, from step 1, reaches a root area through such nodes. A section
+placed elsewhere, directly under the TLD root for example, is not in the menu and is
+reached only by its tipo. An installation can also hide it: see the areas and menu
+settings in [Add an area](add_an_area.md#3-wire-it-into-the-menu-roster).
+
+**The access.** A new section starts with no access for anybody but root: the profiles do not
+know it. In each profile that needs it, open the *security access* field
+(`dd774`) and give the section **and its components** a level: `1` to read,
+`2` to edit. Without it the section is neither in the user's menu nor open to
+them. See [Users and permissions](../../administration/users_and_permissions.md).
+Do this after step 7: the section is not listed there until it is compiled.
 
 ### 7. Regenerate (compile) so the edit goes live
 
@@ -218,7 +230,7 @@ authored). This mirrors the full
 
 A saved record then lives in `matrix` as `(section_tipo = "rsc197", section_id = N)`
 with the `rsc85`/`rsc86` values in its `string` column and the portal's locators
-in `relation`, under `rsc1435` — no other wiring. Regenerate, add it to a menu, and the section is
+in `relation`, under `rsc1435` — no other wiring. Regenerate, grant it in the profiles, and the section is
 fully usable: list, edit, search and the relations all come from the generic
 section-read engine.
 

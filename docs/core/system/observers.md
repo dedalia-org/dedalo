@@ -456,8 +456,8 @@ back to another.
 > The observer's value becomes every record referencing the target record — **or
 > any equivalent of the target** — through `source.component_to_search`, limited
 > to `source.section_to_search`. Existing entries keep their stored order; new
-> references are appended with the next item id. The search is uncapped and
-> ordered by `section_tipo`, `section_id`.
+> references are appended with the next item id. The search ignores any
+> declared limit (see [the freeze](#the-2000-reference-freeze)) and is ordered by `section_tipo`, `section_id`.
 
 The running example is **numisdata77** (`component_portal` — *Coins*, in section
 `numisdata3`, *Type*): "which coins are of this type". Its
@@ -560,15 +560,16 @@ seed to the stored bag — loudly, and counted as
     referencing you", and the merge removes by omission. Measured: `numisdata250`
     on record 162 of section `tchi1` stores 1,023 locators against its own
     declared limit of 200 — honouring the cap would destroy 823 of them at the
-    next save on that record. The recompute always searches
-    uncapped, and a finite non-zero limit is refused outright and counted as
+    next save on that record. The recompute never applies that
+    limit (its only bound is the freeze below), and a finite non-zero limit is refused outright and counted as
     `observers_references_limit_refused`, never applied. The divergence is
     recorded in the wire-contract ledger under `engineering/wire_contract/`.
 
 ### The 2,000-reference freeze
 
-A recompute whose search returns more than 2,000 referencing records computes
-the diff for honest reporting but **refuses to persist it**, logged and counted
+A recompute whose search finds more than 2,000 referencing records **writes
+nothing**: during a save the search stops at 2,001 results, no value is built and
+the stored one stays. It is logged and counted
 as `observers_big_result_refused` — a retained safeguard against very expensive
 saves. It is reachable here: the widest real case holds 4,547 referencers.
 
@@ -713,16 +714,21 @@ The rules:
   alphabetically. Within one text, **the order the tags appear in**. A locator
   already listed is not listed again. The result does not depend on who saved
   the text, or in which language they were working.
+- **Which sections.** Only tags that point at a section the mirror declares as a
+  target. Any other tag is left out, and a locator of that kind already stored in
+  the mirror is removed at the next recompute. The log names the mirror and the
+  section, and `observers_observed_data_off_target` counts it. A mirror that
+  declares no target keeps every tag.
 - **Deleted records.** A tag that points at a record that no longer exists
   adds nothing. Deleting a coin removes it from the legend's mirror, and it
   stays removed when the text is saved again, even though the tag is still in
-  the text. A tag pointing at a section that has no table means the mirror
-  cannot be answered (see below).
+  the text. A tag pointing at a declared target section that has no table means the
+  mirror cannot be answered (see below).
 - **No function.** An entry with no `perform` copies the named component's
   value as it is — allowed only when that component stores locators. No shipped
   node uses it.
 - **Cannot be answered.** The text's ontology node is missing, it stores the
-  wrong kind of data, or a tag points at a section that has no table → drops withheld, counted
+  wrong kind of data, or a tag points at a declared target section that has no table → drops withheld, counted
   `observers_observed_data_unanswerable`. An empty text simply gives an empty
   mirror.
 
@@ -1051,7 +1057,8 @@ Work the list top-down.
    refusals:
    `observers_shrink_refused_degraded_seed`, `observers_big_result_refused`,
    `observers_references_limit_refused`,
-   `observers_observed_data_unanswerable`, the `observers_source_overwrite_*`
+   `observers_observed_data_unanswerable`, `observers_observed_data_off_target` (a
+   text tag into a section the mirror does not target), the `observers_source_overwrite_*`
    family and the `observers_cascade_*` family. The update button:
    `observers_external_refresh_done`, `…_withheld`, `…_refused`, `…_failed`,
    `…_busy`.

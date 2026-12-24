@@ -12,7 +12,7 @@ It surfaces three things in one modal:
 2. a **sync/regenerate** area that compares the qualities recorded in the database (`files_info_db`) against the qualities actually present on disk (`files_info_disk`) and flags a mismatch, and
 3. a **versions grid**: one row per quality, showing the real file (name, size, existence) with per-quality buttons to open, (re)build, rotate, delete, or — for AV — conform headers.
 
-Concrete heritage scenario: an archivist uploads a high-resolution TIFF master for a museum object. The streaming/web qualities (`default`, `404`, `thumb`) are generated automatically on upload, but the archivist notices the web preview is sideways. They open **Media versions** on the image component and **rotate** the affected quality: only that quality is rewritten, the others stay as they are. The `original` has no rotate button: it is never changed, and the server refuses it (`media.unsupported_operation`). Later, a colleague manually deleted a couple of derived files on the server; the record now shows "Files info data is unsync". The archivist opens the tool, sees the disk/DB mismatch in the **Show data** panel, optionally ticks **Delete normalized files**, and presses **Regenerate** to rebuild the missing qualities and write a correct `files_info` back to the record. For an AV file that won't seek properly in the browser, they use **Conform headers** to rewrite the moov atom / headers of a quality.
+Concrete heritage scenario: an archivist uploads a high-resolution TIFF master for a museum object. The web qualities (`1.5MB`, the shipped default, and `thumb`) are generated automatically on upload, but the archivist notices the web preview is sideways. They open **Media versions** on the image component and **rotate** the affected quality: only that quality is rewritten, the others stay as they are. The `original` has no rotate button: it is never changed, and the server refuses it (`media.unsupported_operation`). Later, a colleague manually deleted a couple of derived files on the server; the record now shows "Files info data is unsync". The archivist opens the tool, sees the disk/DB mismatch in the **Show data** panel, optionally ticks **Delete normalized files**, and presses **Regenerate** to rebuild the missing qualities and write a correct `files_info` back to the record. For an AV file that won't seek properly in the browser, they use **Conform headers** to rewrite the moov atom / headers of a quality.
 
 Use it when: derived media qualities are missing, broken, rotated, un-seekable, or out of sync with the record. Do not use it to *upload* a new master (that is the upload flow / `tool_upload` / `tool_import_files`) — this tool operates on the files of an already-existing media component.
 
@@ -89,16 +89,16 @@ const rqo = {
     action : 'tool_request',
     source : create_source(self, 'get_files_info'), // → tool_media_versions::get_files_info
     options : {
-        tipo         : self.main_element.tipo,         // e.g. 'rsc176' (the image component tipo)
-        section_tipo : self.main_element.section_tipo,  // e.g. 'rsc167'
+        tipo         : self.main_element.tipo,         // e.g. 'rsc29' (the image component tipo)
+        section_tipo : self.main_element.section_tipo,  // e.g. 'rsc170'
         section_id   : self.main_element.section_id      // e.g. 25
     }
 }
 const response = await data_manager.request({ body: rqo, use_worker: true })
-// response_data(response).files_info → [{ quality:'original', file_exist:true, file_name:'rsc167_rsc176_25.tif', file_size: 1234567, ... }, ...]
+// response_data(response).files_info → [{ quality:'original', file_exist:true, file_name:'rsc29_rsc170_25.tif', file_size: 1234567, ... }, ...]
 ```
 
-Rotate the `default` quality 90° (write action, long timeout, confirm-gated client-side):
+Rotate the `1.5MB` quality 90° (`quality` is a tier name from the installation's own list; there is no tier called `default`) (write action, long timeout, confirm-gated client-side):
 
 ```js
 const rqo = {
@@ -109,7 +109,7 @@ const rqo = {
         tipo         : self.main_element.tipo,
         section_tipo : self.main_element.section_tipo,
         section_id   : self.main_element.section_id,
-        quality      : 'default',
+        quality      : '1.5MB',
         degrees      : 90
     }
 }
