@@ -681,6 +681,29 @@ describe('a reviewer password a web server could not check, or need not', () => 
     expect(existsSync(refused.htpasswd)).toBe(false);
   });
 
+  // RDA-1780: one more line break, an inner one, a tab, a byte-order mark: hashed, the password as typed never matched.
+  test.each(['pw\n', 'pw\r\n', 'a\nb', 'p\tw', '\ufeffpw'])('%j holds what nobody can type: refused, naming the file and never the password', (written) => {
+    const { report, file, layout } = applyWith(written);
+    const failed = report.outcomes.filter(outcome => outcome.status === 'failed');
+    expect(failed.length).toBe(1);
+    expect(failed[0]?.detail).toContain(`'${file}'`);
+    expect(failed[0]?.detail).toContain('nobody can type');
+    expect(failed[0]?.detail).not.toContain(JSON.stringify(written).slice(1, -1));
+    expect(existsSync(layout.htpasswd)).toBe(false);
+  });
+
+  test('the hash written is the one of the password as typed: blanks around it are its own, the file’s one line break is not', () => {
+    for (const typed of [' two words ', 'contraseña']) {
+      const instance = makeInstance();
+      const hashed: string[] = [];
+      const io = makeIo(instance);
+      placeCredentials(instance, io);
+      plant(io, instance.layout.serving.preprod.auth!.users![0]!.password_file, `${typed}\r\n`, 'root', 'root', 0o600);
+      provision(instance, { ...io, hashPassword: password => (hashed.push(password), io.hashPassword(password)) });
+      expect(hashed).toContain(typed);
+    }
+  });
+
   test('an empty password file is refused, never hashed: no reviewer login without a password', () => {
     // As written (`applyWith` adds the newline): nothing, blanks, a second line break.
     for (const nothing of ['', '  ', '\n', '\r']) {

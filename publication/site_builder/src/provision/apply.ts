@@ -945,6 +945,13 @@ function materialize(action: FileAction, io: ProvisionIo): { readonly body: stri
  */
 const BCRYPT_MAX_BYTES = 72;
 
+/**
+ * What no login prompt can send (RDA-1780): a line break or another control character, and the byte-order
+ * mark some editors put first. Hashed with the password, they make a login that always answers 401.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters ARE the refusal
+const UNTYPABLE = /[\u0000-\u001f\u007f]|^\ufeff/;
+
 function htpasswdBody(users: readonly HtpasswdUser[], io: ProvisionIo): { readonly body: string } | { readonly refused: string } {
   const lines: string[] = [];
   for (const user of users) {
@@ -966,6 +973,14 @@ function htpasswdBody(users: readonly HtpasswdUser[], io: ProvisionIo): { readon
         refused:
           `the password in '${user.passwordFile}' of reviewer '${user.name}' is longer than ${BCRYPT_MAX_BYTES} bytes, ` +
           `the most a web server's password check reads: that reviewer could not log in. Write a shorter one and apply again`,
+      };
+    }
+    if (UNTYPABLE.test(password)) {
+      return {
+        refused:
+          `the password file '${user.passwordFile}' of reviewer '${user.name}' holds more than one line of plain text (a blank ` +
+          `line at its end, a control character or a byte-order mark), which nobody can type: that reviewer could not log ` +
+          `in. Write the password alone, on one line, and apply again`,
       };
     }
     lines.push(`${user.name}:${io.hashPassword(password)}`);

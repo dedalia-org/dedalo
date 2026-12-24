@@ -276,8 +276,10 @@ so they are not in a core dump of a build child, not in `systemctl show`, and no
 anything an agent turn can read.
 
 A reviewer's password (`password_file`) may be at most 72 bytes long: the web server checks no
-more than that. `apply` refuses a longer one and names the file. An empty
-password file is refused: that login would ask for nothing.
+more than that. `apply` refuses a longer one and names the file. The file holds the password
+alone, on one line. One line break at its end is not part of the password. A second one, an
+empty line, a tab or a byte-order mark is refused: nobody can type it, so the reviewer could
+never log in. An empty password file is refused: that login would ask for nothing.
 
 To **replace a credential**, write the new value into the same file and run `provision apply`: it
 restarts the daemon, or writes the preview password file again. `check` reports the pending step.
