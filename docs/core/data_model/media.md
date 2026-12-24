@@ -143,10 +143,10 @@ path passes through before it is used.
 
 | segment | source | default / example |
 | --- | --- | --- |
-| `folder` | `get_folder()` (per media model) | `/image`, `/av`, `/pdf`, `/3d`, `/svg` |
+| `folder` | the media model's type folder | `/image`, `/av`, `/pdf`, `/3d`, `/svg` |
 | `initial_media_path` | section property `initial_media_path[{component_tipo}]` | empty unless configured |
 | `quality` | the version being addressed | `thumb`, `1.5MB`, `original`, … |
-| `additional_path` | `get_additional_path()` | folder bucketing — see below |
+| `additional_path` | section property, else `additionalPath()` | folder bucketing — see below |
 | `{id}` | the flat locator | `rsc29_rsc170_1` |
 | `{extension}` | per-quality extension | `jpg`, `tif`, `psd`, … |
 

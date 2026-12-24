@@ -211,9 +211,9 @@ See [component_security_access](../components/component_security_access.md).
 
 ### `component_inverse` — resolved backlinks
 
-Displays the backlinks of a record (which records point at me). It **stores
-nothing** — its `save()` is a deliberate no-op — and `get_data()` computes the
-inverse-reference locators at request time:
+Displays the backlinks of a record (which records point at me). Its value
+is never read from storage: the inverse-reference locators are computed at request
+time:
 
 ```json
 [
@@ -392,8 +392,8 @@ See the [search subsystem](../../api/sqo.md) for the SQO → WHERE machinery.
   descriptor's `column: 'misc'` is a routing declaration only. Treat it as
   "may use this column", not "stores here".
 - **`meta` minting hardened.** The id counter moved from a non-atomic in-memory
-  increment to the advisory-locked `allocate_component_ids()` so per-item ids stay
-  unique under concurrent edits in persistent workers; the column shape
+  increment to `allocateComponentItemId()` (`src/core/db/matrix_write.ts`), one atomic
+  `UPDATE` under the row's lock, so per-item ids stay unique under concurrent edits; the column shape
   (`{tipo:[{count}]}`) is fixed by the SQL the allocator runs.
 - **`relation_search` stays narrow.** It exists purely as a search optimisation
   for `component_autocomplete_hi`; it is not a general-purpose denormalisation
