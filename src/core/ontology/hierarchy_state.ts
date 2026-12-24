@@ -77,6 +77,7 @@ import { isObjectLike } from '../concepts/guards.ts';
 
 import { compareLocators } from '../concepts/locator.ts';
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
+import { assertMatrixTable, MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { counterTableFor, updateMatrixKeyData } from '../db/matrix_write.ts';
 import {
 	isInTransaction,
@@ -95,6 +96,7 @@ import {
 	resolvePrincipal,
 } from '../security/permissions.ts';
 import { type BoundRows, rowScopeFor } from '../security/record_scope.ts';
+import { SUPERUSER_ID } from '../security/superuser.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
 import { requireReconcileActor } from './apply_actor.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -1223,17 +1225,29 @@ export interface HierarchyActionVerdict {
 const ADMITTED: HierarchyActionVerdict = { allowed: true, reason: null };
 const REQUIRES_ADMIN: HierarchyActionVerdict = { allowed: false, reason: 'requires_admin' };
 
-/** Does the engine already hold ANY ontology of this tld (node, `<tld>0` record, ontology35 row)? */
-async function tldHoldsOntology(tld: string): Promise<boolean> {
-	const { parents, recordIds } = await readStoredProjection(tld);
-	if (parents.size > 0 || recordIds.length > 0) return true;
-	return (await getOntologyMainFromTld(tld)) !== null;
+/**
+ * Does ANY record table hold a row of this section — whether or not the ontology still
+ * defines it? Deleting a hierarchy removes its ontology and keeps its terms, and without
+ * the node nothing says which table they are in (RDA-1767).
+ */
+async function sectionHasStoredRows(sectionTipo: string): Promise<boolean> {
+	for (const table of MATRIX_TABLE_ALLOWLIST) {
+		assertMatrixTable(table);
+		const rows = (await sql.unsafe(`SELECT 1 FROM "${table}" WHERE section_tipo = $1 LIMIT 1`, [
+			sectionTipo,
+		])) as unknown[];
+		if (rows.length > 0) return true;
+	}
+	return false;
 }
 
-/** May `principal` write in both sections a tld's provisioning owns? (An absent one asks nothing.) */
+/**
+ * May `principal` write in both sections a tld's provisioning owns? A section with no
+ * ontology node AND no stored record asks nothing: there is nothing in it to protect.
+ */
 async function writesOwnSections(principal: Principal, tld: string): Promise<boolean> {
 	for (const tipo of [`${tld}1`, `${tld}2`]) {
-		if ((await getModelByTipo(tipo)) === null) continue;
+		if ((await getModelByTipo(tipo)) === null && !(await sectionHasStoredRows(tipo))) continue;
 		if ((await getSectionPermissions(principal, tipo)) < 2) return false;
 	}
 	return true;
@@ -1244,9 +1258,12 @@ async function writesOwnSections(principal: Principal, tld: string): Promise<boo
  * mints and names roots as the SYSTEM in `<tld>1`/`<tld>2`, on the strength of
  * hierarchy6 — an editable literal. A global admin always may. Anybody else:
  *   - never on a tld the hierarchy does not own (classifyHierarchyRebuild);
- *   - on a tld that holds NO ontology yet: yes — this run provisions it;
- *   - on one that does: only with write level on the sections themselves. A row
- *     declaring the tld is no evidence that it was ever provisioned from there.
+ *   - on a tld whose two sections do not exist and hold no record: yes — this run
+ *     provisions it;
+ *   - otherwise only with write level on the sections themselves: provisioning GRANTS
+ *     the caller's profile level 2 on them, so terms that outlived their ontology
+ *     (RDA-1767) count like a living one. A row declaring the tld is no evidence that
+ *     it was ever provisioned from there.
  * `invalid_source` is let through: ensure refuses that record itself, before any
  * write, and names the field to correct.
  */
@@ -1256,7 +1273,6 @@ async function judgeRepair(
 ): Promise<HierarchyActionVerdict> {
 	if (principal.isGlobalAdmin || verdict.reason === 'invalid_source') return ADMITTED;
 	if (!verdict.allowed || verdict.tld === null) return REQUIRES_ADMIN;
-	if (!(await tldHoldsOntology(verdict.tld))) return ADMITTED;
 	return (await writesOwnSections(principal, verdict.tld)) ? ADMITTED : REQUIRES_ADMIN;
 }
 
@@ -1297,7 +1313,7 @@ async function admitRepair(
 	if ((await inspectHierarchy(sectionId, principal)).usable) return 'settled';
 	throw new DedaloError('perm.denied', {
 		coordinates: { section_tipo: HIERARCHY_SECTION, section_id: sectionId },
-		message: `hierarchy ${sectionId}: activate / repair here requires a global admin — the TLD already has an ontology this caller may not write`,
+		message: `hierarchy ${sectionId}: activate / repair here requires a global admin — the TLD already has an ontology or stored terms this caller may not write`,
 	});
 }
 
@@ -2039,6 +2055,14 @@ export async function ensureHierarchy(
 
 const NOTHING_TO_DO = 'Already consistent — nothing to do';
 
+/** What a provisioning reports. Root is given no grant (RDA-929), so nobody else sees the sections yet. */
+const provisionedLines = (tld: string, userId: number): string[] => [
+	`provisioned the ontology (${tld}0, ${tld}1, ${tld}2)`,
+	...(userId === SUPERUSER_ID
+		? [`no user profile was given access to ${tld}1 and ${tld}2: set it in Profiles`]
+		: []),
+];
+
 /**
  * The "active in thesaurus" flag: what the caller asked for, else what is stored, else Yes.
  * Written when it differs or its locator is bare. Returns what changed.
@@ -2119,9 +2143,8 @@ async function convergeHierarchy(
 	}
 	applied.push(...(await convergeThesaurusFlag(sectionId, row, options.activeInThesaurus)));
 
-	// 3. the ontology. generateVirtualSection re-reads the record, so the flags above
-	// must already be visible to it — they are: it joins this transaction, and
-	// updateMatrixKeyData wrote them on the same connection.
+	// 3. the ontology. generateVirtualSection re-reads the record and sees the flags
+	// above: it joins this transaction, on the connection that wrote them.
 	// Asked about the sections the row DECLARES (unset → the `<tld>1`/`<tld>2`
 	// convention, which is what provisioning is about to create anyway). A ROOT-ONLY
 	// (case 2) hierarchy is NEVER provisioned: it has no `<tld>0/1/2` of its own, its
@@ -2136,7 +2159,8 @@ async function convergeHierarchy(
 		if (!provision.ok) {
 			return fail(await provisionFailureMessage(sectionId, tld, ontology.detail, provision));
 		}
-		applied.push(`provisioned the ontology (${tld}0, ${tld}1, ${tld}2)`);
+		applied.push(...provisionedLines(tld, userId));
+		warnings.push(...provision.errors); // the profile grant: non-fatal, never silent (RDA-1602)
 	}
 
 	// 4. the target sections — defaulted when unset, never overwritten (see

@@ -87,9 +87,9 @@ interface NodeShape {
 /**
  * SCRATCH GRANTEE — provisioning now grants the creating user's PROFILE level 2
  * over the two new virtual sections (PHP set_section_permissions). The grant is
- * written to a REAL profile record, so this file must NOT provision as a real
- * user: user -1 resolves to profile dd234/2, a live production record with
- * thousands of grants. Instead we create a throwaway profile + a throwaway user
+ * written to a REAL profile record, and ROOT gets none (RDA-929: root needs no grant,
+ * and its profile is a shared one — hierarchy_rebuild_scope_native G14), so this file
+ * does not provision as a real user. Instead we create a throwaway profile + a throwaway user
  * pointing at it (dd1725), provision as that user, assert the grant landed on
  * the throwaway, and delete both in the purge.
  */

@@ -123,3 +123,18 @@ delete: no re-harvest.
 - Closes, for non-administrators, the residual "a TLD is claimed by the first row that declares it".
 
 Gate: `sec7_wave2_tm_ontology_acl_native`; client `test_tool_hierarchy` (`paint_repair_policy`).
+
+## Addendum 2026-12-24 — kept terms, root's grant, a failed grant (RDA-1767, RDA-929, RDA-1602)
+
+- **Repair rule, completed.** Deleting a hierarchy removes its ontology and keeps its terms, so "no ontology
+  yet" is not "nothing there". `repair` is allowed to a non-administrator when `<tld>1` and `<tld>2` neither
+  exist in the ontology nor hold a record in any table; otherwise only with level 2 on them. The former rule
+  gave the caller's profile level 2 on the kept terms, over a stored level 0.
+- **Provisioning by root grants no profile.** It used to write level 2 on the new sections to the profile
+  root's user record points at — in a fresh installation the stock *User* profile, shared by ordinary users.
+  Root needs no grant. `applied` carries one more line: `no user profile was given access to <tld>1 and
+  <tld>2: set it in Profiles`. Any other user's grant is unchanged.
+- **A failed grant is reported.** It is still non-fatal (`ok: true`), and `ensureHierarchy` returns it in
+  `warnings`; before, the message was dropped. The installer and *Install hierarchies* print those warnings.
+
+Gate: `sec7_wave2_tm_ontology_acl_native` (RDA-1767), `hierarchy_rebuild_scope_native` G12 and G14.

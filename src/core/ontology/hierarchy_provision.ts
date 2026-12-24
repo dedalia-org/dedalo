@@ -33,6 +33,9 @@
  *    element inside them, so the new hierarchy is visible to them immediately.
  *    Still NON-FATAL by PHP contract — a failed grant collects an error and
  *    provisioning continues rather than rolling back.
+ *    ROOT gets none (a deliberate divergence from PHP, RDA-929): it is answered
+ *    before any profile is read, and the profile its user record points at is a
+ *    SHARED one (the seed's stock 'User'), so the grant only ever widened others.
  *  - createThesaurusGeneralTerm seeds the portal element (target record + link
  *    locator); it does NOT rename the new term after the hierarchy (PHP
  *    set_term_value) — deferred/ledgered; the seed itself is what the tree needs.
@@ -49,6 +52,7 @@ import {
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { setSectionPermissions } from '../security/section_permissions.ts';
+import { SUPERUSER_ID } from '../security/superuser.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { loggedFailureSentence } from './failure_sentence.ts';
 import {
@@ -388,6 +392,26 @@ interface ProvisionArgs {
 	response: GenerateVirtualSectionResponse;
 }
 
+/**
+ * Give the user who created the hierarchy level 2 over its two sections and everything
+ * in them. NON-FATAL by PHP contract: a failure is collected in `errors` (ensureHierarchy
+ * serves it as a warning). Under its own SAVEPOINT, so a SQL error inside the grant does
+ * not abort the provisioning transaction it is reported non-fatal in.
+ */
+async function grantCreator(tld: string, userId: number, errors: string[]): Promise<void> {
+	if (userId === SUPERUSER_ID) return;
+	const sentence = (cause: string): string =>
+		`Error setting permissions for current user on ${tld}1 and ${tld}2: ${cause}. Set them in Profiles.`;
+	try {
+		const granted = await withRollbackScope('hierarchy_provision_grant', () =>
+			setSectionPermissions({ sectionTipos: [`${tld}1`, `${tld}2`], userId, permissions: 2 }),
+		);
+		if (granted.ok !== true) errors.push(sentence(granted.error ?? 'refused'));
+	} catch (error) {
+		errors.push(sentence(loggedFailureSentence('hierarchy_provision grant', error)));
+	}
+}
+
 /** Write phase of generate_virtual_section (PHP provision_virtual_sections). */
 async function provisionVirtualSections(args: ProvisionArgs): Promise<void> {
 	const {
@@ -550,28 +574,9 @@ async function provisionVirtualSections(args: ProvisionArgs): Promise<void> {
 	// --- user permission grant (PHP class.hierarchy.php:745-761) ---
 	// Allow the user who just created the hierarchy to actually SEE it: grant
 	// their profile level 2 over the two new virtual sections and everything in
-	// them. NON-FATAL by PHP contract — a failed grant does not roll the
-	// provisioning back (the sections are valid; an admin can re-grant), so the
-	// error is collected and we continue. A THROW would roll back the whole
-	// transaction, hence the catch.
-	try {
-		// Under its own SAVEPOINT: a SQL error inside the grant must not abort the
-		// provisioning transaction it is reported non-fatal in.
-		const granted = await withRollbackScope('hierarchy_provision_grant', () =>
-			setSectionPermissions({
-				sectionTipos: [`${tld2}1`, `${tld2}2`],
-				userId,
-				permissions: 2,
-			}),
-		);
-		if (granted.ok !== true) {
-			response.errors.push(`Error setting permissions for current user: ${granted.error}`);
-		}
-	} catch (error) {
-		response.errors.push(
-			`Error setting permissions for current user: ${loggedFailureSentence('hierarchy_provision grant', error)}`,
-		);
-	}
+	// them. A failed grant does not roll the provisioning back (the sections are
+	// valid; an admin can re-grant).
+	await grantCreator(tld2, userId, response.errors);
 
 	// --- target-section pointers written back on the registry record ---
 	// PHP saves the hierarchy53/58 components ON $section_tipo (class.hierarchy.php

@@ -80,6 +80,7 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import {
 	insertMatrixRecordWithCounter,
 	insertMatrixRecordWithExplicitId,
+	updateMatrixKeyData,
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -99,13 +100,16 @@ import {
 	insertDdOntologyRecord,
 } from '../../src/core/ontology/ontology_write.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
 	getPermissions,
+	getSectionPermissions,
 	type Principal,
 	resolvePrincipal,
+	resolveProfileId,
 } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
 import {
@@ -170,6 +174,7 @@ const TLD = {
 	sqlFault: 'zzrsg',
 	provisionFault: 'zzrsh',
 	grantFault: 'zzrsw',
+	rootGrant: 'zzrsgrant',
 	multiOwned: 'zzrse',
 	multiShared: 'zzrsk',
 	inspect: 'zzrsj',
@@ -695,7 +700,7 @@ async function sweepTld(tld: string): Promise<void> {
 	]);
 }
 
-/** Drop the dd774 grants provisioning added for `zzrs*` sections to a profile. */
+/** Drop any dd774 grant on a `zzrs*` section (a killed run's: G12/G14 roll theirs back). */
 async function sweepProfileGrants(): Promise<void> {
 	await sql.unsafe(
 		`UPDATE matrix_profiles
@@ -1285,35 +1290,97 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		});
 	});
 
-	test('G12 SQL fault in the NON-FATAL permission grant: its savepoint keeps provisioning going — the hierarchy ends usable, the grant absent', async () => {
+	/** Grants any profile holds on a tld's two sections. */
+	async function grantsOn(tld: string): Promise<number> {
+		const rows = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM matrix_profiles, jsonb_array_elements(misc->'dd774') entry
+			  WHERE section_tipo = 'dd234' AND jsonb_typeof(misc->'dd774') = 'array'
+			    AND entry->>'section_tipo' = ANY(string_to_array($1, ','))`,
+			[`${tld}1,${tld}2`],
+		)) as { n: number }[];
+		return rows[0]?.n ?? -1;
+	}
+
+	/** A user (never root) of the given profile, or of a new one. Call inside rolledBack. */
+	async function userOfProfile(profile?: number): Promise<number> {
+		const profileId = profile ?? (await createSectionRecord('dd234', ROOT));
+		const userId = await createSectionRecord('dd128', ROOT);
+		await updateMatrixKeyData('matrix_users', 'dd128', userId, 'relation', 'dd1725', [
+			{
+				id: 1,
+				type: 'dd151',
+				section_tipo: 'dd234',
+				section_id: profileId,
+				from_component_tipo: 'dd1725',
+			},
+		]);
+		clearPrincipalCache();
+		clearPermissionsCache();
+		return userId;
+	}
+
+	test('G12 SQL fault in the NON-FATAL permission grant: the hierarchy ends usable and the answer NAMES the missing grant (RDA-1602)', async () => {
 		const tld = TLD.grantFault;
-		let outcome: Awaited<ReturnType<typeof ensureHierarchy>> | null = null;
-		let granted = -1;
-		await rolledBack(async () => {
-			const row = await createRegistryRow(tld);
-			await injectFault('grant', 'matrix_profiles', 'UPDATE', 'true');
-			outcome = await ensureHierarchy(row, ROOT);
-			const rows = (await sql.unsafe(
-				`SELECT count(*)::int AS n FROM matrix_profiles, jsonb_array_elements(misc->'dd774') entry
-				  WHERE section_tipo = 'dd234' AND jsonb_typeof(misc->'dd774') = 'array'
-				    AND entry->>'section_tipo' = ANY(string_to_array($1, ','))`,
-				[`${tld}1,${tld}2`],
-			)) as { n: number }[];
-			granted = rows[0]?.n ?? -1;
-		});
-		const result = outcome as unknown as { ok: boolean; errors: string[] } | null;
-		expect({
-			ok: result?.ok,
-			errors: result?.errors,
-			granted,
-			faultObjects: await faultObjects(),
-		}).toEqual({
+		const run = async (fault: boolean) => {
+			const seen: unknown[] = [];
+			await rolledBack(async () => {
+				const row = await createRegistryRow(tld);
+				const userId = await userOfProfile();
+				if (fault) await injectFault('grant', 'matrix_profiles', 'UPDATE', 'true');
+				const { ok, errors, warnings } = await ensureHierarchy(row, userId);
+				seen.push({ ok, errors, warnings, granted: (await grantsOn(tld)) > 0 });
+			});
+			return seen[0];
+		};
+		// CONTROL: the same user, no fault — granted, and nothing to report.
+		expect(await run(false)).toEqual({ ok: true, errors: [], warnings: [], granted: true });
+		// "see the server log" is said only of a THROWN grant: the fault was reached.
+		expect(await run(true)).toEqual({
 			ok: true,
 			errors: [],
-			granted: 0,
-			faultObjects: { triggers: 0, functions: 0 },
+			warnings: [
+				expect.stringMatching(
+					new RegExp(`permissions .* on ${tld}1 and ${tld}2: .*see the server log.* in Profiles`),
+				),
+			],
+			granted: false,
 		});
+		expect(await faultObjects()).toEqual({ triggers: 0, functions: 0 });
 		expect(await nodeTipos(tld)).toEqual([]);
+	});
+
+	test('G14 a hierarchy provisioned by ROOT gives no profile access: the shared profile of root is byte-equal and its other users resolve 0 (RDA-929)', async () => {
+		const tld = TLD.rootGrant;
+		const shared = await resolveProfileId(ROOT);
+		if (shared === null) throw new Error('setup: root has no profile');
+		const grants = async () =>
+			(
+				(await sql.unsafe(
+					`SELECT (misc->'dd774')::text AS v FROM matrix_profiles
+					  WHERE section_tipo = 'dd234' AND section_id = $1`,
+					[shared],
+				)) as { v: string | null }[]
+			)[0]?.v;
+		const seen: unknown[] = [];
+		await rolledBack(async () => {
+			const row = await createRegistryRow(tld);
+			const other = await userOfProfile(shared);
+			const before = await grants();
+			const outcome = await ensureHierarchy(row, ROOT);
+			await clearOntologyDerivedCaches();
+			clearPermissionsCache();
+			const principal = await resolvePrincipal(other);
+			seen.push(
+				outcome.ok,
+				await nodeTipos(tld),
+				(await grants()) === before,
+				await getSectionPermissions(principal, `${tld}1`),
+				await getSectionPermissions(principal, `${tld}2`),
+				outcome.applied.filter((line) => line.includes('Profiles')).length,
+				outcome.warnings,
+			);
+		});
+		expect(seen).toEqual([true, [`${tld}0`, `${tld}1`, `${tld}2`], true, 0, 0, 1, []]);
 	});
 
 	test('G13 inspect_hierarchy serves rebuild {allowed, reason}: allowed for the sole owner, not_sole_declarer once a twin declares the tld', async () => {
