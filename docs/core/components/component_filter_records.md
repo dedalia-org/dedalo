@@ -203,7 +203,10 @@ that section, plus the standard counter-assigned `id`:
 - `value` — array of integer `section_id`s the user may access in that section. The
   editor accepts only **positive integers separated by commas** and removes duplicates; any
   other text is refused whole; search mode keeps the raw
-  comma split until saved.
+  comma split until saved. The save refuses it too, whoever sends it (form, import, API):
+  an entry without a `tipo`, or whose `value` is not a non-empty array of positive
+  integers, answers `request.invalid_data` and nothing is written. To lift a restriction,
+  take the entry out: empty the field, or send `remove`.
 
 In the JSON-API datum the array is delivered under the `data` item's **`entries`** property,
 and in `edit` and `search` modes the resolved list of authorized sections is attached as
@@ -218,7 +221,9 @@ because every id it returns reaches SQL as an integer literal:
 - an entry with no `tipo` names no section and contributes nothing (legacy data does carry
   these, with a nested `{tipo, value}` payload under `value`);
 - ids are coerced to integers and kept only when positive; anything else is dropped;
-- an entry whose id list ends up **empty** is skipped — it is *no restriction*, not a lockout;
+- an entry whose id list ends up **empty** is skipped — it is *no restriction*, not a lockout
+  (no save stores one any more, but older data can hold one, and a Time Machine restore
+  puts an old value back as it was);
 - two entries for the same section are **unioned**. The editor keeps one entry per section; two
   can come from a hand-edited or imported value, or from an explicit `insert`. An `update`
   replaces the entry of its section, also when it is sent without the stored `id`, and drops

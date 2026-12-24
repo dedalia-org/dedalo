@@ -87,7 +87,7 @@ const ITEM_IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'lang']);
  * input_text / text_area, a `{value}` item sent to a component_iri. The rule
  * above judges such an item empty — so a save of it would collapse to absent
  * and answer ok with nothing written; the save door REFUSES it instead
- * (save_component.ts fieldlessValueRefusal). "Carries something" = a
+ * (item_content_law.ts fieldlessValueRefusal). "Carries something" = a
  * non-scalar-blank field beyond the item's identity (`id`, `lang`), or a
  * non-blank bare scalar. An item that names a value field — even null / '' —
  * or carries only its identity is a genuine empty and is NOT this.

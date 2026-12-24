@@ -6,4 +6,4 @@ date: 2026-12-24
 breaking: false
 wc: WC-2026-08-12-filter-records-enforced
 ---
-In a user's record, a text such as `#12, #15` or `oh12` in the *Records filter* was saved as an empty list, which means *no restriction*: the user could then see every record of that section, and nothing said so. Such a text is now refused: the row is marked in red and the saved list stays. **Check the users whose rows you find empty and did not empty yourself.**
+In a user's record, a text such as `#12, #15` or `oh12` in the *Records filter* was saved as an empty list, which means *no restriction*: the user could then see every record of that section, and nothing said so. Such a text is now refused: the row is marked in red and the saved list stays. An import or an API call that sends a list with no valid number is refused too: a restriction is lifted only by emptying the field. **Check the users whose rows you find empty and did not empty yourself.**

@@ -192,6 +192,43 @@ describe('component_filter_records — the stored allow-list', () => {
 		expect(allowed.get('test6099')).toEqual([3]);
 	});
 
+	test('an entry that would restrict nothing is refused; only taking it out lifts a restriction (RDA-1379)', async () => {
+		const save = (change: { action: string; id?: number; value: unknown }) =>
+			saveComponentData({
+				componentTipo: FILTER_RECORDS,
+				sectionTipo: USERS_SECTION,
+				sectionId: EDITED_USER_ID,
+				lang: 'lg-nolan',
+				changedData: [change],
+				userId: SUPERUSER_ID,
+			});
+		const listed = async () => (await getUserFilterRecords(EDITED_USER_ID)).get(GATED_SECTION);
+		await save({ action: 'set_data', value: [{ id: 1, tipo: GATED_SECTION, value: [10] }] });
+		const useless: unknown[] = [
+			...[[], undefined, null, 10, '10', ['abc12'], [10, 'x'], ['10'], [0], [-2], [1.5]].map(
+				(value) => ({ id: 1, tipo: GATED_SECTION, value }),
+			),
+			{ id: 1, value: [10] },
+			{ id: 1, value: { tipo: GATED_SECTION, value: [10] } },
+		];
+		for (const item of useless) {
+			for (const change of [
+				{ action: 'update', id: 1, value: item },
+				{ action: 'insert', value: item },
+				{ action: 'set_data', value: [{ id: 2, tipo: 'test6099', value: [3] }, item] },
+			]) {
+				const outcome = await save(change).then(
+					() => 'stored',
+					(error: { code?: string }) => error.code,
+				);
+				expect([change, outcome]).toEqual([change, 'request.invalid_data']);
+				expect(await listed()).toEqual([10]);
+			}
+		}
+		await save({ action: 'remove', id: 1, value: null });
+		expect(await listed()).toBeUndefined();
+	});
+
 	test('a user with no datum has no restriction at all', async () => {
 		expect((await getUserFilterRecords(UNFILTERED_USER_ID)).size).toBe(0);
 	});

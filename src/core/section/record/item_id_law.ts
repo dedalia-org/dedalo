@@ -100,7 +100,9 @@ export function namedItemsOf(changedData: readonly ChangedDataItem[]): unknown[]
  * address — a stored item it names nothing new, one it does not name fails as
  * it always did.
  */
-export function clientItemIdRefusal(changedData: readonly ChangedDataItem[]): string | null {
+export function clientItemIdRefusal(
+	changedData: readonly Pick<ChangedDataItem, 'action' | 'value'>[],
+): string | null {
 	for (const change of changedData) {
 		for (const item of itemsOfChange(change)) {
 			const why = itemIdRefusalOf(idOfItem(item));

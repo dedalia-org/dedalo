@@ -99,13 +99,7 @@ import {
 	validateRelationInsert,
 	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
-import {
-	DATE_ITEM_FIELDS,
-	dataItemEmptinessOf,
-	holdsNoneOf,
-	isEmptyComponentData,
-	isFieldlessValueItem,
-} from '../../resolve/data_item_emptiness.ts';
+import { isEmptyComponentData } from '../../resolve/data_item_emptiness.ts';
 import {
 	assertAddedLocatorTargetsLive,
 	lockLocatorTargets,
@@ -125,8 +119,8 @@ import {
 	resolveAppendedIdMap,
 } from './append_merge.ts';
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
-import { itemsOfChange } from './change_items.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
+import { contentRefusal } from './item_content_law.ts';
 import { applyItemGate } from './item_gates.ts';
 import { clientItemIdRefusal, introducedDuplicateIds, namedItemsOf } from './item_id_law.ts';
 import {
@@ -925,49 +919,6 @@ function siblingIdsByPosition(
  * positions.
  */
 /**
- * The value fields of the models that declare no emptiness rule: `[{"number":5}]` in a
- * number and `[{"value":"1990"}]` in a date were stored as items that say nothing (RDA-899).
- */
-const UNSLICED_VALUE_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<
-	string,
-	readonly string[]
->([
-	['component_number', ['value']],
-	['component_date', DATE_ITEM_FIELDS],
-]);
-
-/** "Does this item hold its content in no field `model` stores?", or null for a model that has no such law. */
-function fieldlessTestOf(model: string): ((item: unknown) => boolean) | null {
-	if (isLangSlicedModel(model)) {
-		const rule = dataItemEmptinessOf(model);
-		return (item) => isFieldlessValueItem(rule, item);
-	}
-	const fields = UNSLICED_VALUE_FIELDS.get(model);
-	return fields === undefined ? null : (item) => holdsNoneOf(fields, item);
-}
-
-/**
- * THE NO-FIELD REFUSAL (B3 review M2, owner ruling 2026-11-21): a value-carrying
- * change to a literal whose item holds its content in NONE of the model's value
- * fields (fieldlessTestOf) is refused, never collapsed or stored as an item that
- * says nothing.
- */
-function fieldlessValueRefusal(
-	model: string | null,
-	changedData: readonly ChangedDataItem[],
-): string | null {
-	const isFieldless = model === null ? null : fieldlessTestOf(model);
-	if (isFieldless === null) return null;
-	for (const [index, change] of changedData.entries()) {
-		const position = itemsOfChange(change).findIndex(isFieldless);
-		if (position !== -1) {
-			return `changed_data[${index}] (${change.action}) item ${position}: holds no field ${model} stores its value in`;
-		}
-	}
-	return null;
-}
-
-/**
  * THE ID-LESS UPDATE THAT NAMES A STORED ITEM (item-id law, RCX-155 follow-up):
  * an `update` with no target id whose VALUE carries the id of an item already
  * stored in `candidates` addresses that item.
@@ -1278,14 +1229,14 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 	// it. Same pre-transaction reasoning: a property of the incoming changes alone.
 	assertClientItemIds(effectiveRequest, dataModel);
 
-	// THE NO-FIELD REFUSAL (fieldlessValueRefusal above; B3 review M2). Same
-	// pre-transaction reasoning, AFTER the shape law (items are objects by then):
-	// nothing written, no counter raised, no Time Machine row.
-	const fieldless = fieldlessValueRefusal(dataModel, effectiveRequest.changedData);
-	if (fieldless !== null) {
+	// THE NO-FIELD AND THE ALLOW-LIST REFUSALS (item_content_law.ts; B3 review M2,
+	// RDA-1379). Same pre-transaction reasoning, AFTER the shape law (items are
+	// objects by then): nothing written, no counter raised, no Time Machine row.
+	const unread = contentRefusal(dataModel, effectiveRequest.changedData);
+	if (unread !== null) {
 		throw new DedaloError('request.invalid_data', {
-			message: `saveComponentData: no value field for ${dataModel ?? 'unknown model'} '${effectiveRequest.componentTipo}' — ${fieldless}`,
-			publicMessage: fieldless,
+			message: `saveComponentData: no usable value for ${dataModel ?? 'unknown model'} '${effectiveRequest.componentTipo}' — ${unread}`,
+			publicMessage: unread,
 			coordinates: {
 				tipo: effectiveRequest.componentTipo,
 				model: dataModel ?? 'unknown',

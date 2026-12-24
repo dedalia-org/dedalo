@@ -28,11 +28,14 @@
  *    (class.component_filter_records.php:73-79), which is what the editor UI,
  *    the stored shape and the client all describe.
  * 3. AN EMPTY LIST IS NOT A LOCKOUT. `{tipo, value: []}` is skipped (no
- *    restriction): the editor never writes it — emptying the input sends
- *    action 'remove' (component_filter_records.js change_handler) — so it can
- *    only come from hand-edited or legacy data, and reading it as "sees
- *    nothing" would blank a section for that user with no UI affordance
- *    showing why. PHP would emit `IN ( )` there: a SQL syntax error.
+ *    restriction). No save stores one: emptying the input sends 'remove', and
+ *    the save door refuses an entry without a section and at least one valid
+ *    id (item_content_law.ts allowListRefusal). STORED DATA CAN HOLD ONE: until
+ *    2026-12-24 the editor saved a mistyped text ('oh12') as [] (RDA-1379);
+ *    legacy or hand-edited data can too, and a Time Machine restore puts it
+ *    back. Reading it as "sees nothing" would blank a section for that user
+ *    with no UI affordance showing why. PHP would emit `IN ( )` there: a SQL
+ *    syntax error.
  *
  * NOT a substitute for the projects filter (search/sql_assembler.ts
  * buildProjectsFilter): both AND together, each narrowing the other.

@@ -252,3 +252,20 @@ unions with the first. Duplicates already stored collapse on the next edit of th
 `update` drops the other entries of its `tipo`, a `remove` takes them all. An explicit `insert`
 and a `set_data` still store what they are sent. Gate:
 `test/unit/filter_records_native.test.ts`.
+
+## Addendum 2026-12-24 — a save never stores an entry that restricts nothing (RDA-1379)
+
+- **Before:** the save door stored any object as a `component_filter_records` item. An entry with no
+  usable id (`{tipo, value: []}`, `['oh12']`), or with no section `tipo`, is read as *no restriction*,
+  so storing one opened the section whole and answered ok.
+- **After:** an `insert`, `update` or `set_data` item must be `{tipo, value}` with a section tipo and a
+  non-empty array of positive integers; anything else answers `request.invalid_data` and nothing is
+  written. A restriction is lifted with `remove`, `clear`, or a `set_data` without the entry. The
+  enforcement of what is already stored does not change. A stored list in another shape (an id
+  written as text, an entry with an empty list) is refused too when a save re-sends it (an import of
+  an exported cell, the propagate tool). A Time Machine restore is no save: it puts the old value
+  back as it was, such an entry included.
+- The log-only text of this refusal and of the no-field one is now `no usable value for <model>`
+  (`WC-2026-11-21-empty-literal-stored-absent` quotes `no value field for`).
+- **Gate:** `filter_records_native` (RDA-1379); the assistant's plan validation asks the same law
+  (`agent_change_plan`).
