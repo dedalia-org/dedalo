@@ -56,8 +56,8 @@ Use it when you need to:
 
 Do **not** use it to hold editable data. Any value the user could type only matters in
 search mode (to build the filter); in edit/list/tm it is a read-only mirror of the row
-id. Writing through this component is an intentional no-op — an attempt to persist is
-ignored and logged.
+id. A `save` that names this component is refused with `record.save_failed`: nothing is
+stored. Leave it out when you save every field of a record in a loop.
 
 !!! note "Virtual component"
     Because the id is owned by the section row, `component_section_id` is never the
@@ -245,8 +245,9 @@ to its `value` (or `section_id`) before resolution.
 
 ## Notes
 
-- **Read-only by design.** A write through this component succeeds without storing
-  anything, and a save logs an ignored-save notice. There is no Time Machine
+- **Read-only by design.** A save through this component is refused
+  (`record.save_failed`, HTTP 500) and stores nothing: the model has no data column to
+  write to. There is no Time Machine
   write for this component; in `tm` mode it only *reads* the historical id.
 - **No tools.** The model exposes no tools, so `default_tools` is empty
   and no tool sections are loaded for this component (it has no editable data to act on).

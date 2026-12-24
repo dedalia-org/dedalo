@@ -234,7 +234,7 @@ It also accepts a v7 item array (`[{"value":"x"}]`), a single object item (`{"va
 
 ## Notes
 
-- **Observers / observables.** `events_subscription.js` ships with no active subscriptions for this component (the handlers are commented-out examples). Observer/observable wiring, when needed, is configured in the ontology `properties` like any other component (see the index page *Observers and observables* section); the copied client, not the TS server, drives observer dispatch.
+- **Observers / observables.** `events_subscription.js` ships with no active subscriptions for this component (the handlers are commented-out examples). Observer/observable wiring, when needed, is configured in the ontology `properties` like any other component (see the index page *Observers and observables* section). An observer whose `observe` entry has a `server` block is recomputed by the engine after every write; one with only a `client` block reacts in the browser. See [Observers](../system/observers.md).
 - **Default tools.** A translatable instance exposes `tool_lang`, `tool_lang_multi`, `tool_propagate_component_data` and `tool_time_machine` in `context.tools`; the set narrows for non-translatable instances. Tools are read-only context.
 - **Security.** Saves are refused in `search` / `tm` modes and short-circuited when `save_to_database === false` (`src/core/section/record/save_component.ts`). `component_input_text` stores plain strings and is not rendered as HTML, which limits stored-XSS exposure.
 - **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`; same 0 none / 1 read / 2 read+write / 3 admin scale). Read users (level 1) get the read-only `content_value`; defaults and saves require level >= 2.
