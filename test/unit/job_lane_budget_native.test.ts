@@ -40,7 +40,7 @@
  * budgets and deadlines it needs. No ambient state, no database, no install TLD.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { readNumber } from '../../src/config/readers.ts';
 import { collectOpsCounters } from '../../src/core/api/counters.ts';
@@ -228,6 +228,40 @@ describe('per-job deadlines actually fire (PERF-11)', () => {
 		// having never run — punished for another job's length.
 		expect(ran).toBe(true);
 		expect(manager.status(waiter.id)?.status).toBe('done');
+	});
+
+	test('a deadline past the timer range does not stop the job as it starts (RDA-1356)', async () => {
+		// 30 days: setTimeout answers a longer delay than 2^31-1 ms by firing at once
+		const month = 30 * 24 * 3600 * 1000;
+		const manager = new MediaJobManager({ budgets: { rag: 1 }, deadlinesMs: { rag: month } });
+		const delays: number[] = [];
+		const steps: (() => void)[] = [];
+		const armed = spyOn(globalThis, 'setTimeout').mockImplementation(((
+			run: () => void,
+			ms: number,
+		) => {
+			delays.push(ms);
+			steps.push(run);
+			return 0;
+		}) as unknown as typeof setTimeout);
+		let release = (): void => {};
+		let record: ReturnType<typeof manager.submit>;
+		try {
+			record = manager.submit(
+				'index_group',
+				() => new Promise<null>((resolve) => (release = () => resolve(null))),
+				{ lane: 'rag' },
+			);
+			for (let i = 0; i < 100 && steps.length === 0; i++) await Promise.resolve();
+			steps[0]?.(); // the first step ends: the rest of the month is armed
+			expect(delays.slice(0, 2)).toEqual([2 ** 31 - 1, month - (2 ** 31 - 1)]);
+			expect(manager.status(record.id)?.status).toBe('running');
+			steps[1]?.(); // the whole month has passed
+			expect(manager.status(record.id)?.status).toBe('stopped');
+		} finally {
+			armed.mockRestore();
+			release();
+		}
 	});
 
 	test('a deadline does NOT hand the lane slot back while the worker still runs', async () => {

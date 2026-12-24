@@ -359,6 +359,9 @@ const LANE_DEADLINES: Record<JobLane, LaneDeadline> = {
 	export_file: laneDeadline('DEDALO_JOB_DEADLINE_EXPORT_FILE_S'),
 };
 
+/** setTimeout's largest delay (a signed 32-bit millisecond count, ~24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
+
 /** One lane's deadline in ms (0 = none): as shipped, and as this installation set it. */
 interface LaneDeadline {
 	readonly shipped: number;
@@ -2607,10 +2610,22 @@ export class MediaJobManager {
 			unrefTimer(grace);
 			this.deadlineTimers.set(`${record.id}::grace`, grace);
 		};
-		const timer = setTimeout(expire, record.deadline_ms);
-		unrefTimer(timer);
-		this.deadlineTimers.set(record.id, timer);
+		this.armDeadlineTimer(record.id, record.deadline_ms, expire);
 		this.deadlineExpiries.set(record.id, expire);
+	}
+
+	/**
+	 * Run `expire` after `leftMs`. A delay past setTimeout's range fires AT ONCE, so a deadline
+	 * of 25 days or more stopped every job as it started (RDA-1356): it is walked in steps.
+	 */
+	private armDeadlineTimer(id: string, leftMs: number, expire: () => void): void {
+		const step = Math.min(leftMs, MAX_TIMER_MS);
+		const timer = setTimeout(
+			step < leftMs ? () => this.armDeadlineTimer(id, leftMs - step, expire) : expire,
+			step,
+		);
+		unrefTimer(timer);
+		this.deadlineTimers.set(id, timer);
 	}
 
 	/**
