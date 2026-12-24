@@ -11,6 +11,7 @@ import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {open_css_frame} from './css_fixture_frame.js'
 import {set_before_unload} from '../../../core/common/js/events.js'
+import {assert_saved} from './save_outcome.js'
 import {
 	MATCH_LIMIT,
 	FILTER_DEBOUNCE_MS,
@@ -370,7 +371,7 @@ describe(`COMPONENT_SECURITY_ACCESS DATA OPERATIONS`, function() {
 			}finally{
 				window.fetch = native_fetch
 			}
-			assert.isOk(result, 'save_changes expected to succeed')
+			assert_saved(result, 'save_changes')
 			assert.isAbove(save_bodies.length, 0, 'no save request captured')
 			for (const body of save_bodies) {
 				assert.notProperty(JSON.parse(body).data || {}, 'datalist', 'the save request uploaded the datalist')

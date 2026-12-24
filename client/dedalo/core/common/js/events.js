@@ -99,7 +99,8 @@ if (typeof window!=='undefined' && typeof window.unsaved_data==='undefined') {
 // text was dropped with no prompt — the exact data loss this registry exists to
 // prevent. Keyed by the DOM node (identity), armed by the document-level 'input'
 // listener in events_init and retired on 'change'/'focusout' (by then the
-// component either registered itself as dirty or the value was back at db_data).
+// component either registered itself as dirty or the value was back at db_data) —
+// unless the component REFUSED the value: then the field is its only copy.
 	const uncommitted_nodes = new Set()
 
 // orphaned_unsaved_set. Component instances that still hold an unsaved change
@@ -469,12 +470,35 @@ export const events_init = function() {
 			if (node.closest('.wrapper_service_autocomplete')!==null) {
 				return false
 			}
+			// The 3D viewer's own panel (viewer.add_GUI) sets how the model is SHOWN:
+			// nothing typed there is stored.
+			if (node.closest('.gui-wrapper')!==null) {
+				return false
+			}
 			const wrapper = node.closest('.wrapper_component')
 			return wrapper!==null && wrapper.classList.contains('edit')
 		}
 		const input_handler = (e) => {
 			if (is_guarded_edit_field(e.target)) {
 				register_uncommitted_input(e.target)
+			}
+		}
+		// is_refused_field. The component did not take the field's value (an address
+		// without http://, a text that is no number) and marked the field, its group
+		// or its wrapper: no instance holds that text, only the field does.
+		const is_refused_field = (node) => {
+			return is_guarded_edit_field(node)
+				&& node.closest('.wrapper_component').contains(node.closest('.error'))
+		}
+		// BUBBLE phase: runs after the view's own 'change' handler gave its verdict
+		const refused_handler = (e) => {
+			if (is_refused_field(e.target)) {
+				register_uncommitted_input(e.target)
+			}
+		}
+		const focusout_handler = (e) => {
+			if (!is_refused_field(e.target)) {
+				commit_handler(e)
 			}
 		}
 		const commit_handler = (e) => {
@@ -485,7 +509,8 @@ export const events_init = function() {
 		}
 		document.addEventListener('input', input_handler, {capture: true})
 		document.addEventListener('change', commit_handler, {capture: true})
-		document.addEventListener('focusout', commit_handler, {capture: true})
+		document.addEventListener('change', refused_handler)
+		document.addEventListener('focusout', focusout_handler, {capture: true})
 
 	// save
 		const save_handler = (result) => {

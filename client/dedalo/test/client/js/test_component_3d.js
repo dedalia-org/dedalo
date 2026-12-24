@@ -9,7 +9,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {response_data} from '../../../core/common/js/api_error.js'
+import { assert_same_items, assert_saved, saved_entries, stored_entries } from './save_outcome.js'
 
 
 
@@ -291,14 +291,11 @@ describe(`COMPONENT_3D DATA OPERATIONS`, function() {
 			refresh			: false
 		})
 
-		assert.isOk(response, 'change_value expected response')
-		const saved = response_data(response)
-		if (saved) {
-			assert.isOk(saved, 'change_value payload expected ok')
-		}
-
-		// verify data was updated
-		assert.isOk(instance.data, 'data expected after change_value')
+		assert_saved(response, 'set_data')
+		assert_same_items(saved_entries(response, instance.tipo), new_value, 'the server echo')
+		const stored = await stored_entries(instance)
+		assert.isAbove(stored.length, 0, 'the server holds the new item')
+		assert_same_items(stored, new_value, 'the stored record')
 	});
 
 
@@ -324,7 +321,12 @@ describe(`COMPONENT_3D DATA OPERATIONS`, function() {
 			refresh			: false
 		})
 
-		assert.isOk(response, 'change_value update expected response')
+		assert_saved(response, 'update')
+		assert.strictEqual(
+			(await stored_entries(instance))[0]?.original_file_name,
+			'updated_test_file.glb',
+			'the stored record holds the updated name'
+		)
 		assert.equal(
 			(instance.data.entries || [])[0]?.original_file_name,
 			'updated_test_file.glb',
@@ -355,7 +357,11 @@ describe(`COMPONENT_3D DATA OPERATIONS`, function() {
 			remove_dialog 	: () => true
 		})
 
-		assert.isOk(response, 'change_value remove expected response')
+		assert_saved(response, 'remove')
+		assert.isFalse(
+			(await stored_entries(instance)).some(el => el.id===entry_to_remove.id),
+			'the stored record no longer holds the removed entry'
+		)
 		assert.equal(
 			(instance.data.entries || []).length,
 			count_before - 1,

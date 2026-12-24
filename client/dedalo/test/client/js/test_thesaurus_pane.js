@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, afterEach, assert, get_label */
+/*global it, describe, afterEach, assert, get_label, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -43,6 +43,7 @@
 	import {component_portal} from '../../../core/component_portal/js/component_portal.js'
 	import {buttons} from '../../../core/component_portal/js/buttons.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
+	import {get_instance} from '../../../core/common/js/instances.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {ApiError} from '../../../core/common/js/api_error.js'
 	import {PICKER_LINK_CHANNEL_PREFIX} from '../../../core/area_thesaurus/js/thesaurus_picker.js'
@@ -283,33 +284,74 @@ describe('THESAURUS PANE (the inline picker surface)', function() {
 	// ─────────────────────────────────────────────────────────────────────────
 	describe('the pane closes with the component blur, but a pick does not blur it', function() {
 
-		it('deactivate_component for THIS component closes the pane', async function() {
+		// A portal through the REAL init: the blur handler under test is the one the
+		// product subscribes there, never a copy of it (RDA-1599).
+		const open_real_portal = async function() {
+			const portal = await get_instance({
+				model			: 'component_portal',
+				tipo			: 'test111',
+				section_tipo	: 'test3',
+				section_id		: 1,
+				lang			: 'lg-nolan',
+				mode			: 'edit',
+				id_variant		: `pane_blur_${Math.random()}`
+			})
+			made_portals.push(portal)
+			portal.data		= { entries: [] }
+			portal.context	= { properties: {} }
+			portal.node		= document.createElement('div')
+			document.body.appendChild(portal.node)
+
+			await portal.toggle_thesaurus_pane()
+			assert.isFalse(pane_of(portal).classList.contains('hide'), 'setup: the pane is open')
+
+			return portal
+		}
+
+		// what ui.component.activate does: the previous component is told it lost the
+		// focus BEFORE the new one is noted as the active one
+		const activate_instead_of = async function(portal, node) {
+			const active_before = page_globals.component_active
+			try {
+				event_manager.publish('deactivate_component', portal)
+				page_globals.component_active = { id: 'the_next_component', node }
+				await new Promise(resolve => setTimeout(resolve, 20))
+			} finally {
+				page_globals.component_active = active_before
+			}
+		}
+
+		it('activating a component OUTSIDE the pane closes it', async function() {
 			// The pane is a picker FOR the component; an open picker on a component the
 			// operator has left is a stale surface over the rest of the form.
-			const portal = make_portal({ id:'pane_closes_on_blur' })
-			// the real init wires this subscription; the fixture wires only the piece
-			// under test, from the same handler shape
-			portal.events_tokens = []
-			const handler = (component) => {
-				if (component.id===portal.id && portal.thesaurus_pane
-					&& !portal.thesaurus_pane.classList.contains('hide')) {
-					// mirrors init(): close through the one close path
-					portal.toggle_thesaurus_pane()
-				}
-			}
-			const token = event_manager.subscribe('deactivate_component', handler)
+			const portal	= await open_real_portal()
+			const other		= document.createElement('div')
+			document.body.appendChild(other)
 			try {
-				await portal.toggle_thesaurus_pane()
-				assert.equal(pane_of(portal).classList.contains('hide'), false)
-
-				event_manager.publish('deactivate_component', { id: portal.id })
-				await new Promise(resolve => setTimeout(resolve, 0))
-
-				assert.equal(pane_of(portal).classList.contains('hide'), true,
-					'the component blurred; its picker must go with it')
+				await activate_instead_of(portal, other)
 			} finally {
-				event_manager.unsubscribe(token)
+				other.remove()
 			}
+
+			assert.isTrue(pane_of(portal).classList.contains('hide'),
+				'the component blurred; its picker must go with it')
+		})
+
+		it('activating a component INSIDE the pane (its search field) leaves it open', async function() {
+			const portal	= await open_real_portal()
+			const inner		= document.createElement('div')
+			pane_of(portal).appendChild(inner)
+			await activate_instead_of(portal, inner)
+
+			assert.isFalse(pane_of(portal).classList.contains('hide'),
+				'the picker closed on the click that started a search in it')
+		})
+
+		it('the blur of ANOTHER component leaves the pane open', async function() {
+			const portal = await open_real_portal()
+			await activate_instead_of({ id: 'some_other_component' }, portal.node)
+
+			assert.isFalse(pane_of(portal).classList.contains('hide'))
 		})
 
 		it('a mousedown INSIDE the pane never reaches the page (so it cannot blur the caller)', async function() {

@@ -20,11 +20,14 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	NOT_A_SUITE,
 	NOT_A_SUITE_COUNT,
 	REGISTRY_PATH,
 	registeredSuiteNames,
+	SUITE_DIR,
+	stripComments,
 	suiteFiles,
 } from '../helpers/client_suite_census.ts';
 
@@ -69,6 +72,69 @@ describe('every client test file is registered', () => {
 		for (const [name, reason] of Object.entries(NOT_A_SUITE)) {
 			expect(reason.length, `${name}: an exemption needs a real reason`).toBeGreaterThan(40);
 			expect(files, `${name} no longer exists — DELETE its exemption`).toContain(name);
+		}
+	});
+});
+
+/**
+ * A SAVE IS NOT PROVED BY ITS ANSWER EXISTING (RDA-1649). The write doors of a
+ * component always resolve to an envelope, a refusal included, so these asserts were
+ * green over a refused save. The outcome is asserted by save_outcome.js `assert_saved`.
+ */
+const WRITE_ANSWER =
+	/(\w+)\s*=\s*await\s+(?:\w+\.)+(?:change_value|save|save_changes|sort_data)\(/g;
+
+/** The assertions over a write's answer that hold for a refusal too, as `name: text`. */
+function presenceOnlyAsserts(source: string): string[] {
+	const code = stripComments(source);
+	const answers = new Set([...code.matchAll(WRITE_ANSWER)].map((m) => m[1] as string));
+	return [...answers].flatMap((name) => {
+		const presence = new RegExp(
+			`assert\\.(?:isOk|ok|exists|isNotNull|isDefined|isObject)\\(\\s*${name}\\s*[,)]` +
+				`|assert\\.(?:notEqual|notStrictEqual)\\(\\s*${name}\\s*,\\s*(?:null|undefined)\\b`,
+			'g',
+		);
+		return [...code.matchAll(presence)].map((m) => m[0]);
+	});
+}
+
+describe('a client test never takes the presence of an answer for a save', () => {
+	test('no suite asserts only that a write answered', () => {
+		const sources = suiteFiles().map((name) => ({
+			name,
+			source: readFileSync(join(SUITE_DIR, `${name}.js`), 'utf8'),
+		}));
+		// anti-vacuity: the suites that write are seen
+		const writers = sources.filter(({ source }) => source.match(WRITE_ANSWER) !== null);
+		expect(writers.length).toBeGreaterThan(8);
+		const offenders = sources.flatMap(({ name, source }) =>
+			presenceOnlyAsserts(source).map((text) => `${name}: ${text}`),
+		);
+		expect(
+			offenders,
+			'A write door answers an envelope for a refusal too: use assert_saved (save_outcome.js) ' +
+				`and compare what the server holds.\n  ${offenders.join('\n  ')}`,
+		).toEqual([]);
+	});
+
+	test('the matcher sees every spelling and leaves an outcome assert alone', () => {
+		const write = 'const response = await instance.change_value({})\n';
+		for (const planted of [
+			"assert.isOk(response, 'x')",
+			'assert.ok(response)',
+			'assert.notEqual( response, null )',
+			"assert.notStrictEqual(response, undefined, 'x')",
+		]) {
+			expect(presenceOnlyAsserts(write + planted), planted).toHaveLength(1);
+			expect(presenceOnlyAsserts(planted), `no write: ${planted}`).toEqual([]);
+		}
+		for (const legal of [
+			"assert_saved(response, 'x')",
+			'assert.isTrue(request_failed(response))',
+			"assert.notEqual(response.ok, false, 'x')",
+			"// assert.isOk(response, 'x')",
+		]) {
+			expect(presenceOnlyAsserts(write + legal), legal).toEqual([]);
 		}
 	});
 });

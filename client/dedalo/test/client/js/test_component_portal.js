@@ -2,7 +2,7 @@
 /*global it, describe, assert, page_globals, DD_TIPOS */
 /*eslint no-undef: "error"*/
 
-import {response_data} from '../../../core/common/js/api_error.js'
+import {assert_saved, stored_entries} from './save_outcome.js'
 import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
@@ -919,8 +919,11 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 			})
 
 			// asserts
-			assert.notEqual(api_response, null, 'api_response must not be null')
-			assert.notEqual(response_data(api_response), null, 'the api_response payload must not be null')
+			assert_saved(api_response, 'insert')
+			assert.isTrue(
+				(await stored_entries(instance)).some(el => String(el.section_id)===locator.section_id && el.section_tipo===locator.section_tipo),
+				'the stored record holds the inserted locator'
+			)
 
 			await instance.destroy(true, true, true)
 		})
@@ -953,23 +956,27 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 			// find the locator
 			const entries = instance.data?.entries || []
 			const target = entries.find(el => String(el.section_id) === '9030')
-			if (target) {
-				// remove using change_value
-				const changed_data = [Object.freeze({
-					action	: 'remove',
-					id		: target.id,
-					value	: null
-				})]
+			assert.isOk(target, 'setup: the linked locator must be there to remove')
 
-				const api_response = await instance.change_value({
-					changed_data	: changed_data,
-					refresh		: false,
-					label		: target.section_id,
-					remove_dialog	: () => true
-				})
+			// remove using change_value
+			const changed_data = [Object.freeze({
+				action	: 'remove',
+				id		: target.id,
+				value	: null
+			})]
 
-				assert.notEqual(api_response, null, 'api_response must not be null on remove')
-			}
+			const api_response = await instance.change_value({
+				changed_data	: changed_data,
+				refresh		: false,
+				label		: target.section_id,
+				remove_dialog	: () => true
+			})
+
+			assert_saved(api_response, 'remove')
+			assert.isFalse(
+				(await stored_entries(instance)).some(el => String(el.section_id)==='9030'),
+				'the stored record no longer holds the removed locator'
+			)
 
 			await instance.destroy(true, true, true)
 		})
@@ -986,17 +993,33 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 			const instance = await get_portal_instance('edit', 'default', portal_section_id)
 			await instance.render()
 
-			const entries = instance.data?.entries || []
-			if (entries.length >= 2) {
-				// swap first two entries
-				const result = await instance.sort_data({
-					value		: entries,
-					source_key	: 0,
-					target_key	: 1
-				})
-
-				assert.notEqual(result, null, 'sort_data result must not be null')
+			// two locators of its own: the case never waits for a record that has them
+			const clear_resp = await instance.change_value({
+				changed_data	: [Object.freeze({action:'set_data', id:null, value:null})],
+				refresh			: false
+			})
+			await instance.refresh({
+				build_autoload		: true,
+				tmp_api_response	: clear_resp
+			})
+			for (const id of [9040, 9041]) {
+				assert.equal(await instance.link_record(make_locator(id)), true, `setup: link_record ${id}`)
 			}
+
+			// what a drag sends: the moved locator, its position and the new one
+			const moved		= instance.data.entries[0]
+			const result	= await instance.sort_data({
+				value		: moved,
+				source_key	: 0,
+				target_key	: 1
+			})
+
+			assert_saved(result, 'sort_data')
+			assert.deepEqual(
+				(await stored_entries(instance)).map(el => String(el.section_id)),
+				['9041', '9040'],
+				'the stored record holds the new order'
+			)
 
 			await instance.destroy(true, true, true)
 		})

@@ -482,9 +482,104 @@ describe('UPDATE_CODE WIDGET', function () {
 			}
 		});
 
-		it('the ticked box is what the wire body carries', async () => {
-			// The model layer is the wire: a checkbox the server never hears
-			// about is decoration. Both states, through the real method.
+		// The modal itself, from the box to the request (RDA-1615). `fresh_state` is
+		// what the re-check of the submit reads from the server.
+		const open_submittable = (backup_state) => {
+			const self = build_self(backup_state, '73');
+			self.fresh_state = backup_state;
+			self.get_value = async () => {
+				const value = structuredClone(self.value);
+				value.consumer.checks.find((el) => el.id === 'backup_fresh').state = self.fresh_state;
+				return value;
+			};
+			self.sent = [];
+			// refused, so the modal stays open for the next click
+			self.update_code = async (options) => {
+				self.sent.push(options);
+				return {
+					ok: false,
+					request_id: 't',
+					error: { code: 'internal.unexpected', status: 500, message: 'the test stops here' },
+				};
+			};
+			const opened = open_modal(self);
+			opened.self = self;
+			const radio = opened.modal.querySelector('input[type="radio"]');
+			radio.checked = true;
+			radio.dispatchEvent(new Event('change'));
+			opened.button = opened.modal.querySelector('.update_gate').parentElement.querySelector('button.success');
+			return opened;
+		};
+		const until = async (test, what) => {
+			const end = Date.now() + 5000;
+			while (!test() && Date.now() < end) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.isOk(test(), what);
+		};
+
+		it('Update sends the STATE of the box: untouched false, ticked true', async () => {
+			const original_confirm = ui.confirm;
+			const notes = [];
+			ui.confirm = async (options) => {
+				notes.push(options.note);
+				return true;
+			};
+			const opened = open_submittable('warn');
+			try {
+				const box = opened.modal.querySelector('.waive_backup_row input.waive_backup_check');
+				assert.ok(box, 'a stale backup offers the box');
+
+				opened.button.click();
+				await until(() => opened.self.sent.length === 1, 'the first request');
+				assert.strictEqual(opened.self.sent[0].waive_backup, false, 'an untouched box waives nothing');
+
+				await until(() => !opened.button.classList.contains('hide'), 'Update offered again');
+				box.checked = true;
+				opened.button.click();
+				await until(() => opened.self.sent.length === 2, 'the second request');
+				assert.strictEqual(opened.self.sent[1].waive_backup, true, 'a ticked box travels as true');
+				assert.strictEqual(opened.self.sent[1].file_active, versions_info.files[0], 'with the chosen version');
+
+				// the last gate restates the waiver, and only the waiver
+				const restated =
+					get_label.update_code_waive_backup_confirm || 'without a recent database backup';
+				assert.notInclude(notes[0], restated);
+				assert.include(notes[1], restated);
+			} finally {
+				ui.confirm = original_confirm;
+				close(opened);
+			}
+		});
+
+		it('a backup that goes stale while the modal is open stops the SUBMIT and offers the waiver', async () => {
+			const original_confirm = ui.confirm;
+			let confirmed = 0;
+			ui.confirm = async () => {
+				confirmed++;
+				return true;
+			};
+			const opened = open_submittable('ok');
+			try {
+				assert.strictEqual(opened.modal.querySelector('.waive_backup_row'), null, 'fresh: no waiver');
+				opened.self.fresh_state = 'warn'; // the deadline falls
+				opened.button.click();
+				await until(() => opened.modal.querySelector('.waive_backup_row'), 'the waiver is mounted');
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				assert.strictEqual(opened.self.sent.length, 0, 'nothing the server can only refuse was sent');
+				assert.strictEqual(confirmed, 0, 'no confirm for a submit that stopped');
+
+				opened.modal.querySelector('.waive_backup_check').checked = true;
+				opened.button.click();
+				await until(() => opened.self.sent.length === 1, 'the request after the waiver');
+				assert.strictEqual(opened.self.sent[0].waive_backup, true);
+			} finally {
+				ui.confirm = original_confirm;
+				close(opened);
+			}
+		});
+
+		it('the model sends waive_backup as true or false, never absent', async () => {
 			const self = build_self('warn', '73');
 			const sent = [];
 			const original = window.fetch;
@@ -506,11 +601,11 @@ describe('UPDATE_CODE WIDGET', function () {
 				});
 				await self.update_code({ info: versions_info.info, file_active: versions_info.files[0] });
 				assert.isAtLeast(sent.length, 2, 'both calls reached the transport');
-				assert.strictEqual(sent[0].options.waive_backup, true, 'a ticked box travels as true');
+				assert.strictEqual(sent[0].options.waive_backup, true, 'a given waiver travels as true');
 				assert.strictEqual(
 					sent[sent.length - 1].options.waive_backup,
 					false,
-					'an untouched box travels as false, never absent',
+					'no waiver travels as false, never absent',
 				);
 			} finally {
 				window.fetch = original;
@@ -2180,7 +2275,10 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 			events_tokens: [],
 			value: {
 				current_ontology: {},
-				active_ontology_tlds: ['zza'],
+				active_ontology_tlds: ['zza', 'zzw'],
+				// an ontology server: `zzw` is written here, no provider lists it (RDA-1090)
+				default_ontology_tlds: ['zza'],
+				default_from_providers: true,
 				installed_tlds: [],
 				backup: { id: 'backup_fresh', state: backup_state, detail: '73' },
 				servers: [
@@ -2288,6 +2386,7 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 		const original_confirm = ui.confirm;
 		const native_confirms = [];
 		const confirms = [];
+		window.localStorage.removeItem('dedalo.update_ontology.selection');
 		window.fetch = manifest_fetch;
 		window.confirm = (text) => {
 			native_confirms.push(text);
@@ -2306,6 +2405,12 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 			await render_update_ontology.prototype.list.call(self, { render_level: 'content' });
 			assert.ok(self.form, 'the real form rendered');
 			const tlds_input = self.form.querySelector('input[name="active_ontology_tlds"]');
+			assert.strictEqual(tlds_input.value, 'zza', 'the panel opens with the served default');
+			const default_button = self.form.querySelector('.tld_default');
+			tlds_input.value = '';
+			default_button.dispatchEvent(new Event('click'));
+			assert.strictEqual(tlds_input.value, 'zza', 'the button restores the served default');
+			window.localStorage.removeItem('dedalo.update_ontology.selection');
 			tlds_input.value = 'matrix_dd,zza';
 			self.value.servers[0].active = true;
 			await run(self, confirms);

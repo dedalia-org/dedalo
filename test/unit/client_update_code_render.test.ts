@@ -686,7 +686,8 @@ describe('update_code waive-backup control', () => {
 		// restorable. The last gate must say so, and via ui.confirm (never a
 		// native dialog — see the blocking-dialogs test above).
 		expect(render_src).toContain('update_code_waive_backup_confirm');
-		expect(/waive_backup\s*:\s*waive_backup/.test(render_src)).toBe(true);
+		// that the box's STATE travels is driven in the browser: test_update_code.js,
+		// 'Update sends the STATE of the box'
 	});
 
 	test('the modal reads a FRESH panel value, not the one build() seeded', () => {

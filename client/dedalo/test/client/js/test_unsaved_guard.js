@@ -92,8 +92,6 @@ const assert_refused = (answer, reason) => {
 		component_external			: 'value set through the external-service dialog',
 		component_info				: 'read-only computed display',
 		component_inverse			: 'read-only inverse listing',
-		component_iri				: 'value set through its own dialog/tool',
-		component_json				: 'value rendered read-only; edited through a tool',
 		component_portal			: 'record links only — its typable box is the NESTED search-mode autocomplete, which is not record data',
 		component_relation_children	: 'record links only, no typable field',
 		component_relation_index	: 'built from the text_area tags, no typable field',
@@ -102,14 +100,10 @@ const assert_refused = (answer, reason) => {
 		component_section_id		: 'read-only record id',
 		component_svg				: 'value set through the drawing tool',
 
-		// (c) ASYNC EDITOR. component_text_area builds its editable surface only
-		// after an 'editor_ready' event, so nothing typable exists at render
-		// time and this synchronous sweep cannot reach it. It is ALSO the one
-		// model the defect never touched: it debounces on keystrokes (500ms) and
-		// registers itself without waiting for a blur — which is exactly why the
-		// bug read as "text_area is fine, input_text is not". Its own gate is
-		// test_component_text_area.
-		component_text_area			: 'editable surface built asynchronously (editor_ready); keystroke-debounced, registers itself — see test_component_text_area'
+		// (c) EDITOR ON CLICK. component_text_area shows its text and mounts the
+		// editor when the user clicks into it, so nothing typable exists at render
+		// time. Its own case: 'the text editor' describe below.
+		component_text_area			: 'the editor is mounted on the first click — see "UNSAVED GUARD — the text editor" below'
 	}
 
 // TYPABLE. What a user can type into. Checkboxes/radios/buttons are excluded on
@@ -135,7 +129,8 @@ const assert_refused = (answer, reason) => {
 * Fields a user can type into whose NEAREST component wrapper is this edit-mode
 * wrapper. The nearest-wrapper rule is the guard's own scoping rule: a lookup /
 * autocomplete box nested inside an edit component lives in its own search-mode
-* wrapper and is NOT unsaved record data.
+* wrapper and is NOT unsaved record data. Nor is the display panel of the 3D
+* viewer (its own case in the scoping describe).
 * @param {HTMLElement} wrapper
 * @return {array} HTMLElement[]
 */
@@ -146,9 +141,31 @@ const find_typable_fields = function(wrapper) {
 	return all.filter(node =>
 		node.disabled!==true &&
 		node.readOnly!==true &&
+		node.closest('.gui-wrapper')===null &&
 		node.closest('.wrapper_component')===wrapper
 	)
 }//end find_typable_fields
+
+/**
+* WAIT_FOR_TYPABLE_FIELDS
+* A view may add its fields after render() resolves (component_iri waits for its
+* label frame, component_json for the editor library): none at once is not none.
+* A model declared to have none gets a shorter look, enough to catch a false entry.
+* @param {HTMLElement} wrapper
+* @param {bool} declared_none
+* @return {Promise<array>} HTMLElement[]
+*/
+const wait_for_typable_fields = async function(wrapper, declared_none) {
+
+	const until = performance.now() + (declared_none ? 400 : 10000)
+	let fields = find_typable_fields(wrapper)
+	while (fields.length===0 && performance.now() < until) {
+		await new Promise(resolve => setTimeout(resolve, 25))
+		fields = find_typable_fields(wrapper)
+	}
+
+	return fields
+}//end wait_for_typable_fields
 
 /**
 * TYPE_INTO
@@ -305,6 +322,30 @@ describe('UNSAVED GUARD — scoping (synthetic DOM)', function() {
 		dis.wrapper.remove()
 	})
 
+	it('the display panel of the 3D viewer is not unsaved record data', async function() {
+
+		this.timeout(30000)
+
+		reset_unsaved_data()
+		const {viewer} = await import('../../../core/component_3d/js/viewer/viewer.js')
+		const {wrapper, field} = make_field('wrapper_component component_3d edit')
+		const viewer_3d = await viewer.init({cache : false})
+		await viewer_3d.build(wrapper, {})
+		const control = wrapper.querySelector('.gui-wrapper input[type="text"], .gui-wrapper input[type="number"]')
+		assert.isNotNull(control, 'the panel has a typable control')
+
+		type_into(control, false)
+		assert.strictEqual(window.unsaved_data, false,
+			'a display setting of the viewer armed the record guard: leaving the page would ask about nothing')
+
+		type_into(field, false)
+		assert.strictEqual(window.unsaved_data, true, 'control: a field of the component itself does arm it')
+
+		viewer_3d.destroy()
+		wrapper.remove()
+		reset_unsaved_data()
+	})
+
 	it('a lookup box nested in an edit component is not unsaved record data', function() {
 
 		reset_unsaved_data()
@@ -364,6 +405,7 @@ describe('UNSAVED GUARD — per-model coverage (real components, edit mode)', fu
 			instance.permissions = 2
 			const node = await instance.render()
 			container.appendChild(node)
+			node.scrollIntoView() // some views fill themselves only when in view
 
 			// the guard's scope depends on these two classes being on the wrapper
 			assert.isTrue(node.classList.contains('wrapper_component'),
@@ -371,7 +413,7 @@ describe('UNSAVED GUARD — per-model coverage (real components, edit mode)', fu
 			assert.isTrue(node.classList.contains('edit'),
 				`${model} wrapper lost the 'edit' mode class — the unsaved guard cannot see its fields`)
 
-			const fields = find_typable_fields(node)
+			const fields = await wait_for_typable_fields(node, Object.hasOwn(no_typable_field, model))
 
 			if (fields.length===0) {
 				assert.property(no_typable_field, model,
@@ -398,6 +440,177 @@ describe('UNSAVED GUARD — per-model coverage (real components, edit mode)', fu
 	afterEach(function() {
 		reset_unsaved_data()
 		container.innerHTML = ''
+	})
+})
+
+
+
+// REAL COMPONENTS WITH LOCAL DATA: the views, their handlers and the document
+// listeners are the shipped ones; nothing is read from or saved to the server.
+	const local_instances = []
+
+	const render_local = async function(model, tipo, entries, properties={}) {
+
+		const instance = await get_instance({
+			model			: model,
+			tipo			: tipo,
+			section_tipo	: 'test3',
+			section_id		: 1,
+			lang			: 'lg-nolan',
+			mode			: 'edit',
+			view			: 'default',
+			id_variant		: `unsaved_local_${Math.random()}`,
+			context			: {
+				model, tipo, section_tipo : 'test3', mode : 'edit', lang : 'lg-nolan', type : 'component',
+				label : model, permissions : 2, properties, tools : [], buttons : [], view : 'default', render_class : 'html'
+			},
+			data			: {tipo, section_tipo : 'test3', section_id : 1, entries}
+		})
+		local_instances.push(instance)
+		instance.auto_init_editor = true
+		await instance.build(false)
+		instance.permissions = 2
+		const node = await instance.render()
+		document.getElementById('content').appendChild(node)
+		// the editors load when they come into view, and the growing test report pushes
+		// the content below the fold
+		node.scrollIntoView()
+
+		return {instance, node}
+	}
+
+	const end_local = async function() {
+		// the next activation would deactivate, and so save, a component that is gone
+		if (local_instances.includes(page_globals.component_active)) {
+			page_globals.component_active = null
+		}
+		for (const instance of local_instances.splice(0)) {
+			const node = instance.node
+			await instance.destroy(true, true, true)
+			node?.remove()
+		}
+		reset_unsaved_data()
+	}
+
+	const until = async function(read, what) {
+		const end = performance.now() + 15000
+		let value = read()
+		while (!value && performance.now() < end) {
+			await new Promise(resolve => setTimeout(resolve, 20))
+			value = read()
+		}
+		assert.isOk(value, `${what} never came`)
+		return value
+	}
+
+
+
+describe('UNSAVED GUARD — the text editor', function() {
+
+	this.timeout(40000)
+
+	afterEach(end_local)
+
+	// the archivist types: the editor's own change path (debounced hand-over)
+	const open_and_type = async function() {
+		const {instance}	= await render_local('component_text_area', 'test17', [{id:1, lang:'lg-nolan', value:'<p>stored</p>'}])
+		const service		= await until(() => instance.text_editor?.[0]?.editor && instance.text_editor[0], 'the text editor')
+		// as the user: click in, then type. The focus activates the component, and the
+		// activation saves what is waiting on the page: text typed in the same tick
+		// would be saved there, not left pending
+		await ui.component.activate(instance)
+		service.editor.focus()
+		await new Promise(resolve => setTimeout(resolve, 50))
+		assert.strictEqual(page_globals.component_active, instance, 'control: the component is the active one')
+		reset_unsaved_data()
+		service.editor.model.change(writer => {
+			writer.insertText(' typed', writer.createPositionAt(service.editor.model.document.getRoot().getChild(0), 'end'))
+		})
+		return {instance, service}
+	}
+
+	it('text handed over to the component stays guarded after the editor loses focus', async function() {
+		const {instance, service} = await open_and_type()
+		await until(() => service.is_dirty, 'the hand-over of the text')
+		await until(() => instance.data.changed_data?.length > 0, 'the pending change')
+		document.activeElement?.blur?.()
+		assert.strictEqual(window.unsaved_data, true, 'a reload here drops the text with no prompt')
+	})
+
+	it('text typed less than half a second ago is guarded too, through the blur a reload forces', async function() {
+		const {service} = await open_and_type()
+		document.activeElement?.blur?.()
+		assert.isNotTrue(service.is_dirty, 'control: the editor has not handed the text over yet')
+		assert.strictEqual(window.unsaved_data, true, 'a reload within half a second of the last key drops the text with no prompt')
+	})
+
+	it('text put back as it was leaves no false prompt', async function() {
+		const {service} = await open_and_type()
+		service.editor.execute('undo')
+		await until(() => service.is_dirty, 'the hand-over of the text')
+		await until(() => window.unsaved_data===false, 'the release of the guard')
+		assert.strictEqual(window.unsaved_data, false, 'a reload here must not ask')
+	})
+})
+
+
+
+// A VALUE THE COMPONENT REFUSED (RDA-1641): the view marks the field and saves
+// nothing, so the text is in the field alone. The blur a reload forces must not
+// retire it from the guard.
+describe('UNSAVED GUARD — a refused value', function() {
+
+	this.timeout(40000)
+
+	afterEach(end_local)
+
+	const refused = [
+		{model : 'component_iri',    tipo : 'test140', selector : 'input.url',   entries : [{id:1, iri:'https://dedalo.dev', lang:'lg-nolan'}], bad : 'www.museum.org/x', good : 'https://dedalo.dev'},
+		{model : 'component_email',  tipo : 'test208', selector : 'input',       entries : [{id:1, value:'a@dedalo.dev', lang:'lg-nolan'}],     bad : 'not an address',   good : 'a@dedalo.dev'},
+		{model : 'component_number', tipo : 'test211', selector : 'input',       entries : [{id:1, value:5}],                                   bad : '-',                good : '5'}
+	]
+	for (const {model, tipo, selector, entries, bad, good} of refused) {
+
+		it(`${model}: stays guarded through change and blur, and is released when taken`, async function() {
+
+			const {instance, node} = await render_local(model, tipo, entries, {type : 'float'})
+			// the case is the guard, not the save: a value that is taken goes nowhere
+			const taken = []
+			instance.change_value = async (options) => { taken.push(options); return {ok : true, data : {}} }
+			const field = await until(() => node.querySelector(selector), 'the field')
+
+			// what a real edit fires, in the browser's order
+			const enter = (value) => {
+				field.focus()
+				field.value = value
+				field.dispatchEvent(new Event('input', {bubbles:true}))
+				field.dispatchEvent(new Event('change', {bubbles:true}))
+				field.dispatchEvent(new Event('focusout', {bubbles:true}))
+			}
+
+			reset_unsaved_data()
+			enter(bad)
+			assert.lengthOf(taken, 0, 'control: the component refuses this value')
+			assert.strictEqual(window.unsaved_data, true, 'a reload here drops the refused text with no prompt')
+
+			enter(good)
+			assert.strictEqual(window.unsaved_data, false, 'a valid value left the field guarded: every reload would ask')
+		})
+	}
+
+	it('component_json: text that does not parse stays guarded', async function() {
+
+		const {instance} = await render_local('component_json', 'test18', [{id:1, value:{a:1}}])
+		const editor = await until(() => instance.editors?.[0], 'the JSON editor')
+		const field = await until(() => instance.node.querySelector('[contenteditable="true"]'), 'the text of the editor')
+		reset_unsaved_data()
+
+		field.focus()
+		document.execCommand('insertText', false, '{ not json')
+		await until(() => editor.get().text?.includes('not json'), 'the typed text')
+		field.blur()
+		assert.isUndefined(instance.data.changed_data?.[0], 'control: nothing was handed over')
+		assert.strictEqual(window.unsaved_data, true, 'a reload here drops the text with no prompt')
 	})
 })
 

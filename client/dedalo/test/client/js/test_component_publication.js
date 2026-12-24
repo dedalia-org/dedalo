@@ -5,7 +5,7 @@
 
 import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
+import {assert_saved} from './save_outcome.js'
 
 
 
@@ -426,8 +426,7 @@ describe(`COMPONENT_PUBLICATION DATA OPERATIONS`, async function() {
 			const api_response = await set_publication_state(instance, STATE_PUBLISHED)
 
 			// asserts
-			assert.notEqual(api_response, null, 'api_response must not be null')
-			assert.notEqual(response_data(api_response), null, 'the api_response payload must not be null')
+			assert_saved(api_response, 'publish')
 
 			const entries = get_entries(instance)
 			assert.equal(entries.length, 1, 'publication must hold exactly one locator')
@@ -449,9 +448,10 @@ describe(`COMPONENT_PUBLICATION DATA OPERATIONS`, async function() {
 				index	: 0
 			})
 
-			// asserts. change_handler answers true unconditionally, so the state
-			// it left behind — not its return value — is what proves the save.
+			// asserts. change_handler answers true unconditionally, and it writes the
+			// new state into the instance before it saves: neither proves the save.
 			assert.equal(result, true, 'change_handler must return true')
+			assert.isNull(instance.failed_changed_data, 'no edit is waiting to be sent again')
 
 			const entries_after = get_entries(instance)
 			assert.equal(entries_after.length, 1, 'publication must hold exactly one locator')
@@ -459,6 +459,15 @@ describe(`COMPONENT_PUBLICATION DATA OPERATIONS`, async function() {
 			assert.equal(entries_after.length, Math.max(entries.length, 1), 'a toggle must replace, never accumulate')
 
 			await instance.destroy(true, true, true)
+
+			// what proves the save: a new instance reads the state from the server
+			const check = await get_publication_instance('edit', 'default', publication_section_id)
+			assert.deepEqual(
+				get_entries(check).map(el => [String(el.section_id), el.section_tipo]),
+				[[String(locator.section_id), locator.section_tipo]],
+				'the record holds exactly the unpublished option'
+			)
+			await check.destroy(true, true, true)
 		})
 
 		it(`${publication_model} change_handler in search mode does not save`, async function() {
@@ -526,9 +535,7 @@ describe(`COMPONENT_PUBLICATION DATA OPERATIONS`, async function() {
 			})
 
 			// asserts
-			assert.notEqual(api_response, null, 'api_response must not be null on remove')
-			assert.isFalse(request_skipped(api_response), 'the remove dialog must not have cancelled the remove')
-			assert.isFalse(request_failed(api_response), 'the remove must have been stored')
+			assert_saved(api_response, 'remove')
 			assert.equal(get_entries(instance).length, 0, 'the locator must be gone after remove')
 
 			await instance.destroy(true, true, true)
@@ -590,8 +597,7 @@ describe(`COMPONENT_PUBLICATION DATA OPERATIONS`, async function() {
 			// …then unpublished, through the same update path
 			const api_response = await set_publication_state(instance, STATE_UNPUBLISHED)
 
-			assert.notEqual(api_response, null, 'api_response must not be null on update')
-			assert.notEqual(response_data(api_response), null, 'the api_response payload must not be null on update')
+			assert_saved(api_response, 'unpublish')
 
 			const entries = get_entries(instance)
 			assert.equal(entries.length, 1, 'the binary switch must never hold two locators')
@@ -710,14 +716,13 @@ describe(`COMPONENT_PUBLICATION FULL LIFECYCLE`, async function() {
 		// SET DATA — publish
 			const set_resp = await set_publication_state(instance, STATE_PUBLISHED)
 
-			assert.notEqual(set_resp, null, 'SET: api_response must not be null')
-			assert.notEqual(response_data(set_resp), null, 'SET: the api_response payload must not be null')
+			assert_saved(set_resp, 'SET')
 			assert.equal(get_entries(instance)[0]?.section_id, STATE_PUBLISHED, 'SET: must be published')
 
 		// CHANGE DATA — unpublish
 			const change_resp = await set_publication_state(instance, STATE_UNPUBLISHED)
 
-			assert.notEqual(change_resp, null, 'CHANGE: api_response must not be null')
+			assert_saved(change_resp, 'CHANGE')
 			assert.equal(get_entries(instance).length, 1, 'CHANGE: must hold exactly one locator')
 			assert.equal(get_entries(instance)[0].section_id, STATE_UNPUBLISHED, 'CHANGE: must be unpublished')
 
@@ -737,9 +742,7 @@ describe(`COMPONENT_PUBLICATION FULL LIFECYCLE`, async function() {
 				remove_dialog	: () => true
 			})
 
-			assert.notEqual(remove_resp, null, 'REMOVE: api_response must not be null')
-			assert.isFalse(request_skipped(remove_resp), 'REMOVE: the dialog must not have cancelled the remove')
-			assert.isFalse(request_failed(remove_resp), 'REMOVE: the remove must have been stored')
+			assert_saved(remove_resp, 'REMOVE')
 			assert.equal(get_entries(instance).length, 0, 'REMOVE: no locator must remain')
 
 		// DESTROY
