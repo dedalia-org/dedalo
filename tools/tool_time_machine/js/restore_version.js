@@ -40,29 +40,64 @@ const show_failure_or_notices = (self, response) => {
 * confirms.
 * @param {Object} self - the tool
 * @param {Object} apply_options
-* @returns {Promise<boolean>}
+* @returns {Promise<Object|null>} what the restore overwrites — the dry run's
+*   {changed, lang, restores_value}; null = nothing to confirm
 */
 const would_change = async (self, apply_options) => {
 
 	if (self.button_apply.classList.contains('lock')) {
-		return false
+		return null
 	}
 	self.button_apply.classList.add('lock')
 	const probe = await self.apply_value({...apply_options, dry_run: true, notices: 'caller'})
 	self.button_apply.classList.remove('lock')
 	// another row was picked meanwhile: this probe no longer speaks for the selection
 	if (self.selected_matrix_id !== apply_options.matrix_id) {
-		return false
+		return null
 	}
-	if (response_data(probe)?.changed === true) {
-		return true
+	const target = response_data(probe)
+	if (target?.changed === true) {
+		return target
 	}
 	if (!show_failure_or_notices(self, probe)) {
 		console.warn('apply_value dry_run: unexpected response', probe)
 	}
 
-	return false
+	return null
 }//end would_change
+
+
+
+/**
+* RESTORE_CONFIRM_MSG
+* The sentence the user confirms before a historical version overwrites the live value
+* (DATA-03): it names the component, the record and the lane the SERVER said the picked row
+* restores (dry run) — never the language the field is viewed in: one list mixes the rows of
+* a language with the lg-nolan ones (RDA-1457). A row that carries only dataframes says so.
+* A component with per-language text keeps the languages not named; any other is replaced
+* whole, with its dataframes (WC-2026-08-27-tm-lang-slice-restore-merge).
+* The labels are translated in register.json, tokens in any order; the English text is the
+* fallback for tool data registered before the label.
+* @param {Object} self - the tool
+* @param {Object} target - the dry run's {lang, restores_value}
+* @returns {string}
+*/
+export const restore_confirm_msg = function(self, {lang, restores_value}) {
+
+	const main		= self.main_element
+	const component	= main.label || main.tipo
+	const record	= `${main.section_tipo}/${main.section_id}`
+
+	if (restores_value===false) {
+		return self.get_tool_label('apply_frames_confirm_msg', component, record)
+			|| `The selected historical version holds only the dataframes of "${component}". In record ${record} the current ones will be OVERWRITTEN; its value does not change.\n\nContinue?`
+	}
+
+	return self.get_tool_label('apply_value_confirm_msg', component, lang, record)
+		|| `The current data of "${component}" (language ${lang}) in record ${record} will be OVERWRITTEN with the selected historical version.\n\n`
+		+ `A component with per-language text keeps its other languages: only the one named here is replaced. Any other component (lg-nolan: relations included) is replaced in full, with its dataframes.\n\n`
+		+ `Continue?`
+}//end restore_confirm_msg
 
 
 
@@ -72,12 +107,12 @@ const would_change = async (self, apply_options) => {
 * only after the user confirmed the sentence that names what is overwritten.
 * @param {Object} self - the tool
 * @param {Object} apply_options - {section_id, section_tipo, tipo, lang, matrix_id}
-* @param {string} confirm_msg
 * @returns {Promise<void>}
 */
-export const restore_selected_version = async function(self, apply_options, confirm_msg) {
+export const restore_selected_version = async function(self, apply_options) {
 
-	if (!await would_change(self, apply_options) || !window.confirm(confirm_msg)) {
+	const target = await would_change(self, apply_options)
+	if (!target || !window.confirm(restore_confirm_msg(self, target))) {
 		return
 	}
 

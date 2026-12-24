@@ -298,6 +298,11 @@
           },
           {
             "lang": "lg-cat",
+            "name": "apply_frames_confirm_msg",
+            "value": "La versió històrica seleccionada només conté els dataframes de \"{0}\". Al registre {1} els actuals se SOBREESCRIURAN; el valor del component no canvia.\n\nVoleu continuar?"
+          },
+          {
+            "lang": "lg-cat",
             "name": "apply_value_confirm_msg",
             "value": "Les dades actuals de \"{0}\" (idioma {1}) al registre {2} se SOBREESCRIURAN amb la versió històrica seleccionada.\n\nUn component amb text per idioma conserva els altres idiomes: només se substitueix el que s'indica aquí. Qualsevol altre component (lg-nolan: incloses les relacions) se substitueix completament, amb els seus dataframes.\n\nVoleu continuar?"
           },
@@ -350,6 +355,11 @@
             "lang": "lg-deu",
             "name": "apply_and_save",
             "value": "Bewerben und speichern"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "apply_frames_confirm_msg",
+            "value": "Die ausgewählte historische Version enthält nur die Dataframes von \"{0}\". Im Datensatz {1} werden die aktuellen ÜBERSCHRIEBEN; der Wert der Komponente bleibt unverändert.\n\nFortfahren?"
           },
           {
             "lang": "lg-deu",
@@ -408,6 +418,11 @@
           },
           {
             "lang": "lg-ell",
+            "name": "apply_frames_confirm_msg",
+            "value": "Η επιλεγμένη ιστορική έκδοση περιέχει μόνο τα dataframes του \"{0}\". Στην εγγραφή {1} τα τρέχοντα θα ΑΝΤΙΚΑΤΑΣΤΑΘΟΥΝ· η τιμή του στοιχείου δεν αλλάζει.\n\nΣυνέχεια;"
+          },
+          {
+            "lang": "lg-ell",
             "name": "apply_value_confirm_msg",
             "value": "Τα τρέχοντα δεδομένα του \"{0}\" (γλώσσα {1}) στην εγγραφή {2} θα ΑΝΤΙΚΑΤΑΣΤΑΘΟΥΝ από την επιλεγμένη ιστορική έκδοση.\n\nΈνα στοιχείο με κείμενο ανά γλώσσα διατηρεί τις άλλες γλώσσες του: αντικαθίσταται μόνο αυτή που αναφέρεται εδώ. Κάθε άλλο στοιχείο (lg-nolan: και οι σχέσεις) αντικαθίσταται πλήρως, μαζί με τα dataframes του.\n\nΣυνέχεια;"
           },
@@ -460,6 +475,11 @@
             "lang": "lg-eng",
             "name": "apply_and_save",
             "value": "Apply and save"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "apply_frames_confirm_msg",
+            "value": "The selected historical version holds only the dataframes of \"{0}\". In record {1} the current ones will be OVERWRITTEN; its value does not change.\n\nContinue?"
           },
           {
             "lang": "lg-eng",
@@ -521,6 +541,11 @@
           },
           {
             "lang": "lg-eus",
+            "name": "apply_frames_confirm_msg",
+            "value": "Hautatutako bertsio historikoak \"{0}\" osagaiaren dataframe-ak soilik ditu. {1} erregistroan unekoak GAINIDATZIKO dira; osagaiaren balioa ez da aldatzen.\n\nJarraitu?"
+          },
+          {
+            "lang": "lg-eus",
             "name": "apply_value_confirm_msg",
             "value": "\"{0}\" osagaiaren uneko datuak ({1} hizkuntza) {2} erregistroan hautatutako bertsio historikoarekin GAINIDATZIKO dira.\n\nHizkuntza bakoitzeko testua duen osagai batek beste hizkuntzak mantentzen ditu: hemen adierazitakoa bakarrik ordezkatzen da. Beste edozein osagai (lg-nolan: erlazioak barne) osorik ordezkatzen da, bere dataframe-ekin.\n\nJarraitu?"
           },
@@ -573,6 +598,11 @@
             "lang": "lg-fra",
             "name": "apply_and_save",
             "value": "Postulez et enregistrez"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "apply_frames_confirm_msg",
+            "value": "La version historique sélectionnée ne contient que les dataframes de \"{0}\". Dans la fiche {1}, les dataframes actuels seront ÉCRASÉS ; la valeur du composant ne change pas.\n\nContinuer ?"
           },
           {
             "lang": "lg-fra",
@@ -631,6 +661,11 @@
           },
           {
             "lang": "lg-ita",
+            "name": "apply_frames_confirm_msg",
+            "value": "La versione storica selezionata contiene solo i dataframe di \"{0}\". Nel record {1} quelli attuali verranno SOVRASCRITTI; il valore del componente non cambia.\n\nContinuare?"
+          },
+          {
+            "lang": "lg-ita",
             "name": "apply_value_confirm_msg",
             "value": "I dati attuali di \"{0}\" (lingua {1}) nel record {2} verranno SOVRASCRITTI con la versione storica selezionata.\n\nUn componente con testo per lingua mantiene le altre lingue: viene sostituita solo quella indicata qui. Qualsiasi altro componente (lg-nolan: relazioni comprese) viene sostituito per intero, con i suoi dataframe.\n\nContinuare?"
           },
@@ -683,6 +718,11 @@
             "lang": "lg-nep",
             "name": "apply_and_save",
             "value": "लागू गर्नुहोस् र बचत गर्नुहोस्"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "apply_frames_confirm_msg",
+            "value": "चयन गरिएको ऐतिहासिक संस्करणमा \"{0}\" का डेटाफ्रेमहरू मात्र छन्। रेकर्ड {1} मा रहेका हालका डेटाफ्रेमहरू प्रतिस्थापन गरिनेछन्; कम्पोनेन्टको मान परिवर्तन हुँदैन।\n\nजारी राख्ने?"
           },
           {
             "lang": "lg-nep",
@@ -741,6 +781,11 @@
           },
           {
             "lang": "lg-por",
+            "name": "apply_frames_confirm_msg",
+            "value": "A versão histórica selecionada contém apenas os dataframes de \"{0}\". No registo {1} os atuais serão SUBSTITUÍDOS; o valor do componente não muda.\n\nContinuar?"
+          },
+          {
+            "lang": "lg-por",
             "name": "apply_value_confirm_msg",
             "value": "Os dados atuais de \"{0}\" (idioma {1}) no registo {2} serão SUBSTITUÍDOS pela versão histórica selecionada.\n\nUm componente com texto por idioma mantém os outros idiomas: apenas o indicado aqui é substituído. Qualquer outro componente (lg-nolan: incluindo as relações) é substituído por completo, com os seus dataframes.\n\nContinuar?"
           },
@@ -793,6 +838,11 @@
             "lang": "lg-spa",
             "name": "apply_and_save",
             "value": "Aplicar y salvar"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "apply_frames_confirm_msg",
+            "value": "La versión histórica seleccionada solo contiene los dataframes de \"{0}\". En el registro {1} los actuales se SOBRESCRIBIRÁN; el valor del componente no cambia.\n\n¿Continuar?"
           },
           {
             "lang": "lg-spa",

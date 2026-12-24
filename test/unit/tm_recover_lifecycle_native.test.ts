@@ -158,7 +158,7 @@ async function recoverActivityCount(): Promise<number> {
 }
 
 /** apply_value of one whole-record TM row, as `asSession`'s request. */
-async function recoverAs(asSession: Session, matrixId: number) {
+async function recoverAs(asSession: Session, matrixId: number, extra: object = {}) {
 	return runWithRequestContext(
 		{ session: asSession, requestId: 'tm-recover-lifecycle', clientIp: '127.0.0.1' },
 		async () =>
@@ -171,6 +171,7 @@ async function recoverAs(asSession: Session, matrixId: number) {
 					tipo: SECTION,
 					lang: 'lg-nolan',
 					matrix_id: matrixId,
+					...extra,
 				},
 				background: false,
 			}),
@@ -225,6 +226,26 @@ describe('recover a deleted record through apply_value', () => {
 		});
 	});
 
+	test('RDA-1730: a list left open cannot recover it again over what was edited since', async () => {
+		await saveComponentData({
+			componentTipo: TEXT,
+			sectionTipo: SECTION,
+			sectionId: recordId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'set_data', value: [{ id: 1, lang: 'lg-nolan', value: 'edited' }] }],
+			userId: USER_ID,
+		} as never);
+		const newest = await newestWholeRow();
+		await expect(recoverAs(session, firstDelete, { expect_absent: true })).rejects.toMatchObject({
+			code: 'resource.conflict',
+		});
+		const record = await readMatrixRecord(TABLE, SECTION, recordId);
+		expect((record?.columns.string as Record<string, unknown> | null)?.[TEXT]).toMatchObject([
+			{ value: 'edited' },
+		]);
+		expect(await newestWholeRow()).toBe(newest);
+	});
+
 	test('deleted again: only the NEW delete snapshot is listed', async () => {
 		await deleteSectionRecord(SECTION, recordId, USER_ID);
 		const secondDelete = await newestWholeRow();
@@ -244,7 +265,8 @@ describe('recover a deleted record through apply_value', () => {
 			},
 		});
 		const before = await recoverActivityCount();
-		const response = await recoverAs(lockedSession, secondDeleteId);
+		// CONTROL (RDA-1730): asked as the client asks, a record that IS deleted is recovered.
+		const response = await recoverAs(lockedSession, secondDeleteId, { expect_absent: true });
 		expect(response.ok).toBe(true);
 		expect(await readMatrixRecord(TABLE, SECTION, recordId)).not.toBeNull();
 		expect(await recoverActivityCount()).toBe(before + 1);

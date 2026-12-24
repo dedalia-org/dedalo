@@ -133,7 +133,8 @@ describe.if(hasPhpCredentials())(
 				if (toolName === 'tool_time_machine') {
 					// Labels the register grew after the final harvest. Additive only,
 					// EXACT set, same law as tool_export above: each name is ledgered —
-					//   apply_value_confirm_msg: WC-2026-08-29-tm-apply-value-confirm-label
+					//   apply_value_confirm_msg, apply_frames_confirm_msg:
+					//     WC-2026-08-29-tm-apply-value-confirm-label
 					//   bulk_revert_summary, bulk_revert_not_exact,
 					//   bulk_revert_skipped_heading, bulk_revert_inexact_heading:
 					//     WC-2026-09-27-bulk-revert-undo-log (§ Client summary)
@@ -141,6 +142,7 @@ describe.if(hasPhpCredentials())(
 					// until they are registered again (bun run test:db:setup).
 					const ADDED = new Set([
 						'apply_value_confirm_msg',
+						'apply_frames_confirm_msg',
 						'bulk_revert_summary',
 						'bulk_revert_not_exact',
 						'bulk_revert_skipped_heading',

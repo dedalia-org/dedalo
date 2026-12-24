@@ -210,7 +210,7 @@ describe('the svg envelope follows the COMMIT of the row write that carries it',
 			} as never);
 		const probe = (await apply(true)) as { ok: boolean; data?: unknown };
 		expect(probe.ok).toBe(true);
-		expect(probe.data, 'FLOOR: the probe saw a change').toEqual({ changed: true });
+		expect(probe.data, 'FLOOR: the probe saw a change').toMatchObject({ changed: true });
 		expect(await rowMarker(id)).toBe('live');
 		expect(await overlayMarker(id), 'the dry run never touches the overlay').toBe('live');
 		// POSITIVE CONTROL: the real apply publishes the restored drawing.

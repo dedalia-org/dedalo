@@ -645,6 +645,8 @@ tool_time_machine.prototype.get_component = async function(lang, mode, matrix_id
 *   - Write that data back to the live component (or section) via `set_data`
 *     + `save()`.
 *   - Log the restore as a RECOVER COMPONENT/SECTION activity entry.
+*   - Refuse a whole-record restore (resource.conflict) when the record is live again:
+*     it is asked with `expect_absent`, and the list is then read again (RDA-1730).
 *   - Write the restore's own history row (a section recover writes a whole-record
 *     row); the TM row that was just restored is kept.
 *
@@ -701,6 +703,12 @@ tool_time_machine.prototype.apply_value = function(options) {
 		if (options.dry_run===true) {
 			rqo.options.dry_run = true
 		}
+		// a whole record is only ever restored from the list of DELETED records: when it is
+		// live again (the list was left open) the server refuses instead of overwriting it
+		const is_recover = tipo===section_tipo
+		if (is_recover) {
+			rqo.options.expect_absent = true
+		}
 
 	// dataframe caller
 		// Forwarded so the server refuses it (engine.uncovered_scope) instead of
@@ -719,9 +727,14 @@ tool_time_machine.prototype.apply_value = function(options) {
 				// 'caller': the Apply button renders them itself (the window may close on success)
 				notices	: options.notices || 'page'
 			})
-			.then(function(response){
+			.then(async function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> apply_value API response:",'DEBUG',response);
+				}
+
+				// already recovered by somebody else: the list offers it no more
+				if (is_recover && response.error?.code==='resource.conflict') {
+					await self.tm_list?.refresh()
 				}
 
 				resolve(response)

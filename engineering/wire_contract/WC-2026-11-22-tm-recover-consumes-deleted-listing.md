@@ -64,3 +64,15 @@ whole-record row of an address with no live record), `tm_preview_frame_as_of_nat
 recovered delete and the living record's row read through the record's history). Tripwire pins
 `tm_epoch_tripwire` / `tm_history_visibility_tripwire` raised by the one narrowed subquery. No
 fixture change, no re-harvest.
+
+## Addendum 2026-12-24 — a list left open recovers nothing twice (RDA-1730)
+
+- **Before:** the recovered record left only a list read AFTER the recover. From a list read
+  before it, `apply_value` found the record live and replaced it with the delete snapshot:
+  whatever was edited since the first recover was overwritten, `ok:true`.
+- **Now:** `apply_value` takes `options.expect_absent: true` (section restore): the record must
+  be absent; live, it answers `resource.conflict` and writes nothing — the same answer as a
+  record born during the request. The scope of the live record is judged first. The tool's client
+  always sends it (its only whole-record restore is the deleted-records list) and reads the list
+  again on the refusal. Without the option a live record is still overwritten, as documented.
+- Gate: `tm_recover_lifecycle_native` (recover, edit, recover again: refused, edit kept, no row).

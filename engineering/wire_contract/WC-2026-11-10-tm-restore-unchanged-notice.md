@@ -37,3 +37,17 @@
   `test/unit/tm_two_lanes_native.test.ts` (written-lanes expectation), the section
   `dry_run` refusal in `tm_lang_slice_restore_native`, and the client
   `test_error_policy.js` (info severity → information toast).
+
+## Addendum 2026-12-24 — the dry run says WHAT the row restores (RDA-1457)
+
+- **Before:** `data: {changed}`. The overwrite confirm named the language the field was opened
+  in; one history list mixes the rows of a language with the lg-nolan ones, so it could name a
+  language the restore does not write, or announce a value change for a row of frames only.
+- **Now:** `data: {changed, lang, restores_value}` — `lang` the picked row's own lane
+  (`tm_record/lane_state.ts` `readRowLaneState` `own.lane`, the lane the restore writes),
+  `restores_value` `false` for a row that carries only the main's frames. Additive.
+- Client: `restore_version.js` `restore_confirm_msg`; new register label
+  `apply_frames_confirm_msg` (every shipped language; additive in the tool context, exempted by
+  name in `tool_element_context_differential`).
+- Gates: `tm_two_lanes_native` (each row of a translatable and of a transliterable main),
+  `tm_lang_slice_restore_native` (the shipped client asks the sentence of that lane).

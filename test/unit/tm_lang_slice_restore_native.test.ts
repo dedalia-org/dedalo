@@ -854,7 +854,7 @@ describe('a restore that changes nothing leaves NO trace (history records change
 		});
 	});
 
-	test('DRY RUN answers {changed} and writes nothing, whether or not the restore would change something', async () => {
+	test('DRY RUN answers {changed, lang, restores_value} and writes nothing, whether or not the restore would change something', async () => {
 		const id = await createSectionRecord(SECTION, -1);
 		await save(TRANSLATABLE, id, 'lg-eng', insertFirst('A'));
 		await save(TRANSLATABLE, id, 'lg-eng', updateItem(1, 'B'));
@@ -878,7 +878,7 @@ describe('a restore that changes nothing leaves NO trace (history records change
 				}),
 			)) as { ok: boolean; data?: unknown; notices?: { code: string }[] };
 			expect(response.ok).toBe(true);
-			expect(response.data).toEqual({ changed });
+			expect(response.data).toEqual({ changed, lang: 'lg-eng', restores_value: true });
 			expect((response.notices ?? []).map((n) => n.code)).toEqual(
 				changed ? [] : ['tool.restore_unchanged'],
 			);
@@ -953,7 +953,6 @@ describe('the destructive client action is confirmed', () => {
 		return module.restore_selected_version as (
 			self: object,
 			options: { matrix_id: number },
-			message: string,
 		) => Promise<void>;
 	}
 
@@ -962,7 +961,12 @@ describe('the destructive client action is confirmed', () => {
 		const page = globalThis as { window?: unknown };
 		const previous = page.window;
 		/** Click 'Apply and save': what was asked of the server, and what of the user. */
-		const click = async (confirmed: boolean, changed = true, selected = 5) => {
+		const click = async (
+			confirmed: boolean,
+			changed = true,
+			selected = 5,
+			own: object = { lang: 'lg-ell', restores_value: true },
+		) => {
 			const asked: string[] = [];
 			const calls: string[] = [];
 			page.window = {
@@ -974,6 +978,16 @@ describe('the destructive client action is confirmed', () => {
 			const locks = new Set<string>();
 			const tool = {
 				selected_matrix_id: selected,
+				// opened on the lg-nolan base of a transliterable name
+				main_element: {
+					label: 'Name',
+					tipo: NOLAN,
+					lang: 'lg-nolan',
+					section_tipo: SECTION,
+					section_id: 7,
+				},
+				get_tool_label: (name: string, ...args: unknown[]) =>
+					translated === null ? null : translated(name, args),
 				button_apply: {
 					classList: {
 						contains: (name: string) => locks.has(name),
@@ -984,42 +998,53 @@ describe('the destructive client action is confirmed', () => {
 				apply_value: async (options: { dry_run?: boolean }) => {
 					calls.push(options.dry_run === true ? 'probe' : 'write');
 					return options.dry_run === true
-						? { ok: true, data: { changed }, notices: changed ? [] : [{ code: 'unchanged' }] }
+						? {
+								ok: true,
+								data: { changed, ...own },
+								notices: changed ? [] : [{ code: 'unchanged' }],
+							}
 						: { ok: true, data: true };
 				},
 			};
-			await restore(tool, { matrix_id: 5 }, 'overwrite?');
+			await restore(tool, { matrix_id: 5 });
 			return { asked, calls, locked: locks.has('lock') };
 		};
+		let translated: ((name: string, args: unknown[]) => string) | null = (name, args) =>
+			`${name}: ${args.join(', ')}`;
 		try {
-			const base = { asked: ['overwrite?'], locked: false };
+			// component, language, record: the picked row's OWN lane, never the field's (RDA-1457)
+			const base = {
+				asked: [`apply_value_confirm_msg: Name, lg-ell, ${SECTION}/7`],
+				locked: false,
+			};
 			expect(await click(false)).toEqual({ ...base, calls: ['probe'] });
 			expect(await click(true)).toEqual({ ...base, calls: ['probe', 'write'] });
 			// an unchanged version, or another row picked meanwhile: not even asked
 			for (const quiet of [await click(true, false), await click(true, true, 6)]) {
 				expect(quiet).toEqual({ asked: [], locked: false, calls: ['probe'] });
 			}
+			// a row that carries only dataframes promises no change of the value
+			const frames = { lang: 'lg-nolan', restores_value: false };
+			expect((await click(true, true, 5, frames)).asked).toEqual([
+				`apply_frames_confirm_msg: Name, ${SECTION}/7`,
+			]);
+			// tool data registered before the labels: the English sentences, same facts
+			translated = null;
+			const [value] = (await click(false)).asked;
+			for (const named of ['"Name"', 'lg-ell', `${SECTION}/7`, 'OVERWRITTEN']) {
+				expect(value).toContain(named);
+			}
+			const [only] = (await click(false, true, 5, frames)).asked;
+			for (const named of ['only the dataframes', '"Name"', `${SECTION}/7`, 'OVERWRITTEN']) {
+				expect(only).toContain(named);
+			}
 		} finally {
 			if (previous === undefined) Reflect.deleteProperty(page, 'window');
 			else page.window = previous;
 		}
 		// and it is the only door: the render file writes nothing itself
-		expect(source).toContain(
-			'await restore_selected_version(self, apply_options, apply_confirm_msg)',
-		);
+		expect(source).toContain('await restore_selected_version(self, apply_options)');
 		expect(source).not.toContain('.apply_value(');
-	});
-
-	test('the confirmation NAMES what will be overwritten', () => {
-		const start = source.indexOf("self.button_apply.addEventListener('click'");
-		const handler = source.slice(start, source.indexOf('restore_selected_version(self', start));
-		// Component, language and record — a generic are-you-sure teaches nothing
-		// and gets clicked through.
-		expect(handler).toContain('component_label');
-		// the language is the main's HISTORY lane (the server's lane law, decision 2026-09-29)
-		expect(handler).toContain('self.history_lang()');
-		expect(handler).toContain('record_address');
-		expect(handler).toMatch(/OVERWRITTEN/);
 	});
 
 	test('the confirmation sentence is TRANSLATED, never English-only', () => {
@@ -1034,29 +1059,20 @@ describe('the destructive client action is confirmed', () => {
 			value: unknown;
 		}[];
 		const toolLangs = new Set(labels.map((label) => label.lang));
-		const confirmLabels = labels.filter((label) => label.name === 'apply_value_confirm_msg');
-		expect(new Set(confirmLabels.map((label) => label.lang))).toEqual(toolLangs);
-		// Anti-vacuity: an empty label array would satisfy the set equality above.
-		expect(confirmLabels.length).toBeGreaterThan(1);
-		for (const label of confirmLabels) {
-			// The three values the client passes, as POSITIONAL tokens (printf,
-			// util.js): a translator may reorder them, which `%s` would forbid.
-			for (const token of ['{0}', '{1}', '{2}']) {
-				expect(String(label.value)).toContain(token);
+		for (const [name, tokens] of [
+			['apply_value_confirm_msg', ['{0}', '{1}', '{2}']],
+			['apply_frames_confirm_msg', ['{0}', '{1}']],
+		] as const) {
+			const confirmLabels = labels.filter((label) => label.name === name);
+			expect(new Set(confirmLabels.map((label) => label.lang))).toEqual(toolLangs);
+			// Anti-vacuity: an empty label array would satisfy the set equality above.
+			expect(confirmLabels.length).toBeGreaterThan(1);
+			// The values the client passes, as POSITIONAL tokens (printf, util.js): a
+			// translator may reorder them, which `%s` would forbid.
+			for (const label of confirmLabels) {
+				for (const token of tokens) expect(String(label.value)).toContain(token);
 			}
 		}
-	});
-
-	test('the client asks that label for the three values the message names', () => {
-		const start = source.indexOf("self.button_apply.addEventListener('click'");
-		const handler = source.slice(start, source.indexOf('restore_selected_version(self', start));
-		expect(handler).toContain("'apply_value_confirm_msg'");
-		// component, language, record — the three tokens, in the order the English
-		// label reads them.
-		const call = handler.slice(handler.indexOf("'apply_value_confirm_msg'"));
-		expect(call.indexOf('component_label')).toBeGreaterThan(-1);
-		expect(call.indexOf('history_lang,')).toBeGreaterThan(call.indexOf('component_label'));
-		expect(call.indexOf('record_address')).toBeGreaterThan(call.indexOf('history_lang,'));
 	});
 
 	test('the bulk-revert door still confirms too (the door that always did)', () => {

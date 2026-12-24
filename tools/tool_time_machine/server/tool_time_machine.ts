@@ -144,6 +144,7 @@ import {
 	recordIsLive,
 } from '../../../src/core/security/write_door.ts';
 import {
+	type LaneValue,
 	type RowLaneState,
 	readRowLaneState,
 	restoredLaneValue,
@@ -905,6 +906,21 @@ async function judgeRestoreTarget(
 }
 
 /**
+ * RECOVER, NEVER OVERWRITE (`expect_absent`, RDA-1730): the deleted-records list offers a
+ * record as deleted, and a list left open still offers it after somebody recovered and
+ * edited it. The caller says the record must be absent; live, it answers what a record born
+ * during the request does (restoreJudgedUndelete) — nothing is written over it.
+ */
+function assertAbsentAsExpected(expected: boolean, absent: boolean, tmRow: TimeMachineRow): void {
+	if (!expected || absent) return;
+	const { section_tipo, section_id, id } = tmRow;
+	throw new DedaloError('resource.conflict', {
+		coordinates: { section_tipo, section_id, tm_id: id },
+		message: 'The record to recover is not deleted any more',
+	});
+}
+
+/**
  * The SECTION branch of {@link toolTimeMachineApplyValue}: overwrite the whole
  * record from the snapshot columns (or put a deleted record back).
  * `scopeDeferred`: the record was absent when the request was judged, so its
@@ -1103,6 +1119,19 @@ async function authorizeComponentWrite(
 }
 
 /**
+ * A restore that changes nothing writes nothing (history records changes, not clicks), and a
+ * dry run never writes: thrown inside the transaction so every write rolls back.
+ */
+class RolledBack extends Error {
+	constructor(
+		readonly changed: boolean,
+		readonly own: LaneValue,
+	) {
+		super('tool_time_machine.apply_value rolled back');
+	}
+}
+
+/**
  * What apply_value restores: a whole record, or a component that STORES a value. Asked
  * before the record or the row is read, so no answer depends on them.
  */
@@ -1178,6 +1207,7 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 
 	// SECTION restore: overwrite the whole record from the snapshot columns.
 	if (model === 'section') {
+		assertAbsentAsExpected(options.expect_absent === true, scopeDeferred, tmRow);
 		return applySectionRestore(context, tmRow, sectionTipo, sectionId, matrixId, scopeDeferred);
 	}
 
@@ -1248,15 +1278,10 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 	// What the restore WRITES, computed under the row lock below.
 	let restoredValue: unknown = null;
 
-	// A restore that changes nothing writes nothing (history records changes,
-	// not clicks): thrown inside the transaction so every write rolls back.
-	class RolledBack extends Error {
-		constructor(readonly changed: boolean) {
-			super('tool_time_machine.apply_value rolled back');
-		}
-	}
 	// `dry_run`: the SAME restore, always rolled back, answering whether it would change
-	// anything — the client asks before its overwrite confirm (WC-2026-11-10-tm-restore-unchanged-notice).
+	// anything (WC-2026-11-10-tm-restore-unchanged-notice) and WHAT — the picked row's own
+	// lane, and whether the row restores a value or only frames: the overwrite confirm the
+	// client opens next names that (RDA-1457).
 	const dryRun = options.dry_run === true;
 	const outcome = await withTransaction(async () => {
 		// THE ROW LOCK, FIRST AND UNCONDITIONALLY (P1-9 / DATA-30): everything the
@@ -1357,25 +1382,26 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 		const after = await readMainState(writeTarget, identity, planSlots);
 		const laneIdentity = { ...identity, lang: state.own.recorded ? state.rowLane : NOLAN };
 		const changed = mainStateChanged(before, after, laneIdentity);
-		if (dryRun || !changed) throw new RolledBack(changed);
+		if (dryRun || !changed) throw new RolledBack(changed, state.own);
 		await recordMainHistory(
 			writeTarget,
 			laneIdentity,
 			{ before, after },
 			historyStamp(userId, null),
 		);
-		return { rolledBack: false, changed: true };
+		return null;
 	}).catch((error) => {
-		if (error instanceof RolledBack) return { rolledBack: true, changed: error.changed };
+		if (error instanceof RolledBack) return error;
 		throw error;
 	});
-	if (outcome.rolledBack) {
+	if (outcome !== null) {
 		// Still a success (the record holds the asked state), with a coded notice so the user
 		// learns nothing was (or would be) written (ERRORS_SPEC §3 notices).
 		const code = 'tool.restore_unchanged' as const;
 		const { label_key, retryable } = specOf(code);
 		const notices = outcome.changed ? undefined : [{ code, label_key, retryable }];
-		const data = dryRun ? { changed: outcome.changed } : true;
+		const { changed, own } = outcome;
+		const data = dryRun ? { changed, lang: own.lane, restores_value: own.recorded } : true;
 		return ok(data, { requestId: toolRequestId(context), notices });
 	}
 	await logRecoverActivity(
