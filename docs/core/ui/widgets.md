@@ -45,9 +45,9 @@ through a process function, and returns a flat array of
 Widgets never appear on their own in a section. They are always **hosted** by a
 [`component_info`](../components/component_info.md) field that lists them in its
 ontology `properties.widgets` and aggregates every widget's output into its own
-value. The live compute is a **fallback**: the section read serves the
-component's **stored** misc value when the client save cycle already
-persisted one, and only computes live when the row is empty. The one other
+value. Every read computes it **live**: a misc value stored in the record by an
+older version is ignored and counted (`component_info_stored_value_ignored`),
+never served. The one other
 server entry point is the
 [`dd_component_info` `get_widget_data`](#async-widgets-the-dd_component_info-api)
 API action, the delivery path for **async** widgets.
@@ -357,8 +357,8 @@ ontology-supplied string would be a code-injection vector.
 
 ### Emit / API integration
 
-- `src/core/components/component_info/emit.ts` — the emit hook (stored-wins /
-  live-fallback, WC-026 normalize, edit datalist attach, principal threading).
+- `src/core/components/component_info/emit.ts` — the emit hook (always the
+  live compute, WC-026 normalize, edit datalist attach, principal threading).
 - `src/core/api/handlers/dd_component_info.ts` — the `get_widget_data` action.
 - `src/core/section/record/observers.ts` `recomputeInfoObserver` — observer
   recompute on saves (see [Server-side observers](../system/observers.md)).

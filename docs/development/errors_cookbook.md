@@ -38,8 +38,8 @@ if (isConsultationOnlySection(source.section_tipo) && wireId.kind === 'record') 
 
 **What you get.** The dispatcher's one catch converts the throw: HTTP 400 for
 `request.invalid_source`, 403 for `perm.denied`, body
-`{ok:false, request_id, error:{code, category, message, label_key, retryable}}` plus
-`csrf_token`. The browser then resolves the policy — `perm.*` is the full no-access page, a
+`{ok:false, request_id, error:{code, category, message, label_key, retryable}}`. A refusal
+carries no `csrf_token` (only a success and `auth.csrf_failed` do), so the caller keeps the token it has. The browser then resolves the policy — `perm.*` is the full no-access page, a
 `validation.*` code renders inline next to the field.
 
 **Pitfalls.** `message:` is the **log** sentence (`Error.message`), never the wire — a
@@ -103,7 +103,7 @@ a code needing a different HTTP status is always a *different* code.)
 optional and goes under the same key in `src/core/labels/catalog/lg-spa.json`):
 
 ```json
-"error_relation_insert_refused": "The link into '{section_tipo}' was refused ({constraint})"
+"error_relation_insert_refused": "The link into '${section_tipo}' was refused (${constraint})"
 ```
 
 **3 — the throw site:**
@@ -250,7 +250,7 @@ return ok(result, { requestId: toolRequestId(context) });
 *Source: `tools/tool_export/server/tool_export.ts`.*
 
 **What you get.** `ToolResponse` **is** the envelope — same two shapes, same status
-mapping, same `csrf_token`. The tool dispatcher's own gates throw registered codes too
+mapping, same rule for `csrf_token` (a success and `auth.csrf_failed` only). The tool dispatcher's own gates throw registered codes too
 (`tool.invalid_name`, `tool.not_authorized`, `tool.no_server_module`,
 `tool.method_not_allowed`).
 

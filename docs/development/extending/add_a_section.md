@@ -24,7 +24,8 @@ does not repeat them:
 | --- | --- | --- |
 | A new record type with standard fields, layout, search and lists | A `section` node + `component_*` children + grouper layout | **No** |
 | Group fields into panels/tabs | `section_group` / `section_tab` grouper nodes | **No** |
-| Tune what columns the list shows, the edit form layout, pagination | `request_config` in the section node's `properties` | **No** |
+| Choose the columns of the list | A `section_list` child node of the section | **No** |
+| Replace the automatic edit form, its layout or pagination | `request_config` in the section node's `properties` (it then rules the list too) | **No** |
 | Bespoke server logic on the section itself (custom record creation, a non-standard relations rule, a special save path) | A change in the section engine (`src/core/section/`) | **Yes** (very rare) |
 
 The overwhelming majority of sections are **ontology-only**. Bespoke server
@@ -154,24 +155,34 @@ and [section_tab](../../core/sections/section_tab.md) for the grouper reference.
 ]
 ```
 
-### 5. Configure list vs edit with `request_config`
+### 5. Add the list columns (a `section_list` node)
 
-What the list view shows and how the edit form is laid out are driven by the
-**`request_config`** descriptor in the section node's `properties` (authored in
-`ontology17`; the runtime builder is `src/core/relations/request_config/` — v5
-zero-config auto-derive and v6 explicit; see
-[Ontology authoring → properties](../../core/ontology/authoring.md#source-request_config)).
-The list and edit modes are separate configs distinguished by the `type` /
-`mode` they target. Do **not** invent the JSON — copy the closest scenario from
-[request_config examples](../../core/request_config_examples.md):
+**The list needs its own node.** Create a child of the section with model
+`section_list` and name the columns in it, in one of two ways:
 
-- list columns → [Section List Configuration](../../core/request_config_examples.md#1-section-list-configuration)
-- edit form → [Section Edit Configuration](../../core/request_config_examples.md#2-section-edit-configuration)
+- relate it to the components to show, in order (`relations`, the field
+  `ontology10`); or
+- give it a `source.request_config` (authored in `ontology17`) whose
+  `show.ddo_map` names them: copy
+  [Section List Configuration](../../core/request_config_examples.md#1-section-list-configuration).
 
-A list config selects which component tipos appear as columns via a `show.ddo_map`;
-an edit config lays out the same children for the record form. With no
-`request_config` the section still works with sensible defaults — add it to
-control ordering, hidden fields, pagination and views.
+Without a `section_list` child the list shows only the *Id* column. A virtual
+section that has none uses the one of its real section.
+
+**The edit form needs nothing.** It shows every component of the section, in
+the panels of step 4.
+
+!!! warning "A `request_config` on the section node rules both modes"
+    A `source.request_config` in the **section node's** own `properties` replaces the
+    automatic form **and** the `section_list`: the list and the edit form both show
+    exactly its `ddo_map`. No key of it selects a mode. List columns written there
+    leave the edit form with those few fields. Use it only when both must show
+    the same elements, as in
+    [Section Edit Configuration](../../core/request_config_examples.md#2-section-edit-configuration).
+
+The runtime builder is `src/core/relations/request_config/`; see
+[Ontology authoring → properties](../../core/ontology/authoring.md#source-request_config)
+and [section_list](../../core/sections/section_list.md).
 
 ### 6. Check the menu and grant access
 
@@ -201,8 +212,8 @@ the response from your nodes — no code deploy and no schema migration.
 ## Worked example — a "People" section
 
 A minimal People section with two literal fields and one relation to
-family units, stored in the shared `matrix` table (no `matrix_table` relation
-authored). This mirrors the full
+family units and a two-column list, stored in the shared `matrix` table (no
+`matrix_table` relation authored). This mirrors the full
 [worked example in the sections concept doc](../../core/sections/index.md#worked-example-a-people-section).
 
 ```json
@@ -224,7 +235,11 @@ authored). This mirrors the full
     "parent": "rsc197", "lg-eng": "Family unit",
     "properties": {
       "source": { "mode": "external", "section_to_search": ["rsc424"] }
-    } }
+    } },
+
+  { "tipo": "rsc199", "model": "section_list",
+    "parent": "rsc197", "lg-eng": "List",
+    "relations": [ { "tipo": "rsc85" }, { "tipo": "rsc86" } ] }
 ]
 ```
 
@@ -253,6 +268,9 @@ component (its `descriptor.ts` `column`), not in the section engine — see
 
 - **Forgetting to regenerate.** The editable layer is not the runtime layer. An
   un-compiled section will not load. Always regenerate the TLD after editing.
+- **Forgetting the `section_list` node, or writing the list columns on the section
+  node.** Without the child the list shows only the *Id* column; on the section node
+  the same columns also become the whole edit form ([step 5](#5-add-the-list-columns-a-section_list-node)).
 - **Looking for `parent_grouper` in the node.** You author only `parent` (the
   section, or a `section_group` / `section_tab` of it). `parent_grouper` appears
   in the built context and follows from `parent`; see

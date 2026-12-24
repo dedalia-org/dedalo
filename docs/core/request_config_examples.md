@@ -41,6 +41,8 @@ This document does **not** re-explain the architecture or the wire format — se
 
 **Scenario**: Configure a section to display a list of numismatic objects with key columns.
 
+**Where it goes**: in the `properties` of the section's **`section_list` child node**, not of the section itself. On the section node the same config would also replace the edit form, which would then show only these columns.
+
 ```json
 {
   "source": {
@@ -110,6 +112,8 @@ This document does **not** re-explain the architecture or the wire format — se
 ## 2. Section edit configuration
 
 **Scenario**: Configure section edit mode with grouped components.
+
+**Where it goes**: in the `properties` of the **section node**. It replaces the automatic form, which already shows every component of the section, and it also replaces the section's `section_list`: the list view then shows these same elements.
 
 ```json
 {

@@ -449,11 +449,11 @@ Example:
 
 ###### indexOut
 
-Mark the out position of the indexation fragment.
+Mark the out position of the indexation fragment. It is the in mark with a slash after the bracket.
 
 Example:
 
-> \[index-n-1-my tag label-data::data]
+> \[/index-n-1-my tag label-data::data]
 
 ##### tc
 
@@ -911,7 +911,7 @@ Basic locator has only two properties:
     - a remote id of an [external service](../core/system/external_services.md) section (`"001338683"`, `"Q42"`) → stored **verbatim**, it is not an address;
     - anything else — a synthetic token, a zero-padded or out-of-range number on a normal section — is a **conform error**: the cell is rejected and reported, and the record keeps its previous value.
 
-    **Exception, the [plain list of numbers](#alternative-formats-to-import-related-data):** a zero-padded number there (`007`, or `1,007`) is **not** rejected. It is stored as the text `"007"`, which is the address of no record, and the report says nothing. Write the numbers without zeros in front.
+    The [plain list of numbers](#alternative-formats-to-import-related-data) follows the same rule: a cell with a zero-padded number (`007`, or `1,007`) is rejected as a whole and reported. Write the numbers without zeros in front.
 
     Law: `engineering/wire_contract/WC-2026-08-10-section-id-int-canonical.md`.
 

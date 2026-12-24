@@ -813,7 +813,7 @@ Container-specific symptoms; installer refusals are in [Troubleshooting › Dock
 | Pages break in odd ways right after an update | a browser tab still holds the previous client | reload the page |
 | `failed to bind host port 0.0.0.0:80/tcp: address already in use`, or `nginx is running but publishes no port for 443/tcp` | a web server on the host already holds port 80 or 443 | stop it (`sudo ss -tlnp` names it), then `--resume`: the installer recreates nginx with its ports. Or install with other ports |
 | `nginx -t`: `open() "/run/nginx.pid" failed (13: Permission denied)` | you ran the **host's** nginx | `ddc exec nginx nginx -t` |
-| Every request is a **502** | nginx cannot write to the socket | the socket volume must be shared — [problem 2](#2-the-socket-is-invisible-across-containers) |
+| Every request is a **502** | nginx cannot write to the socket | the socket volume must be shared, and nginx's workers must be in the engine's group: keep the `addgroup` calls in nginx's `command:` — [problem 2](#2-the-socket-is-invisible-across-containers) |
 | The `dedalo` container restarts about once a minute; its log says `[boot] REFUSED — not installed` | `/private` is not on a volume, or the stack was started before the install | [problem 1](#1-the-private-directory-has-no-parent-to-live-in); otherwise run the installer |
 | Newly uploaded media is a **403**, older media serves | nginx's workers are not in the engine's group | keep the `addgroup` calls in nginx's `command:` — [problem 3](#3-the-engine-writes-the-media-rules-nginx-reads-them) |
 | Every media file **404s** for a logged-in user | the derivative is not produced yet, or the browser has no media cookie (log out and in again) | [Troubleshooting › Media](troubleshooting.md#media) |

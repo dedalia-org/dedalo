@@ -376,7 +376,12 @@ async function computeStateDataList(ipo: unknown[], context: WidgetContext): Pro
         lastPath?.section_tipo === undefined || lastPath.section_tipo === 'self'
           ? context.sectionTipo : lastPath.section_tipo;
       const node = await getNode(componentTipo);
-      const items = await getDatalist(componentTipo, node?.properties ?? null, ownerSection, 'lg-nolan');
+      const items = await getDatalist(
+        componentTipo,
+        node?.properties ?? null,
+        { section_tipo: ownerSection, section_id: null }, // no record: the vocabulary of the path
+        currentDataLang(),                                // the labels in the request's data language
+      );
       for (const item of items) data.push({ ...item, widget: 'state', key });
     }
   }

@@ -25,14 +25,14 @@ Registered actions (`src/core/api/handlers/dd_ts_api.ts`): `get_node_data`, `get
 | `request.invalid_source` | the RQO carries no `source`. |
 | `section_id.not_an_address` | a `section_id` in the body is not a record address. |
 | `perm.denied` | section permission below the action's level. |
-| `perm.out_of_scope` | `save_order` names a child record outside the caller's projects, or `update_parent_data` moves or renumbers one; or a write names a node (parent / new parent) the caller cannot see or that does not exist (the same answer for both); nothing is written. |
+| `perm.out_of_scope` | `save_order` names a child record outside the caller's projects; or the parent has children the caller cannot see and the listed ones have no order values to exchange (one is empty, or two are equal): a user who sees the whole branch must order it first; or `update_parent_data` moves or renumbers one; or a write names a node (parent / new parent) the caller cannot see or that does not exist (the same answer for both); nothing is written. |
 | `relation.insert_refused` | `update_parent_data` names a new parent no tree shows the term under (`details.constraint` = `off_target`); nothing is moved. |
 | `resource.not_found` | for a caller who sees every record (a global admin), `update_parent_data` names a new parent that is not a record (never created, or deleted while the move waited), or `add_child` a parent node that is not one; for anyone else, a parent deleted while the write waited on its lock; nothing is written. |
 | `tree.parent_unresolved` | the section has no `component_relation_parent` to hang the node from. |
 | `tree.cycle` | `update_parent_data` would make a node its own ancestor (self-target included) — also when a concurrent move committed first and the two together would close a loop. |
 | `tree.node_write_failed` | the mutation's transaction rolled back; nothing was written (including a deadlock victim whose retries ran out). |
 | `request.invalid_options` | `save_order` without `parent_section_tipo` / `parent_section_id`. |
-| `resource.conflict` | `save_order` on a section whose `section_map` declares no `order` key — there is no column to write the sequence into. |
+| `resource.conflict` | `save_order` with a list that is not exactly the parent's current children the caller can see (one missing, foreign or repeated): read the children again and resend. Also `save_order` on a section whose `section_map` declares no `order` key — there is no column to write the sequence into. |
 
 !!! note
     The examples use the `monedaiberica` install: `es1` is a tree section (a virtual section of the core **Thesaurus** section `hierarchy20`) and `hierarchy36` is its `component_relation_parent` ("Dependent of"). Another install's tree sections differ; the core `hierarchy*` tipos do not.
@@ -215,7 +215,7 @@ Write the sibling order of a parent's children.
 
 - `source`: object (required)
     - `section_tipo`: string (required) — the children's section.
-    - `ar_locators`: array (required) — the siblings **in their new order**, each `{ section_tipo, section_id }`. The order value is the position in this array; there is no `order` key on a locator. Every distinct `section_tipo` in the list must be writable (level ≥ 2): one read-only section refuses the whole call with `perm.denied` and nothing is written. Each sibling's order is stored on its own section's order component (`section_map.thesaurus.order`). See `WC-2026-11-28-save-order-section-binding`.
+    - `ar_locators`: array (required) — the siblings **in their new order**, each `{ section_tipo, section_id }`. The list is every child of the parent that the caller can see, each once. When the caller sees all of them, the order value is the position in this array, from 1. When some children are outside the caller's projects, the listed ones exchange the order values they already hold (sorted, given out in the order of the list) and the hidden ones are not touched. There is no `order` key on a locator. See `WC-2026-12-20-save-order-scoped-slots` and `WC-2026-12-23-sibling-order-slots`. Every distinct `section_tipo` in the list must be writable (level ≥ 2): one read-only section refuses the whole call with `perm.denied` and nothing is written. Each sibling's order is stored on its own section's order component (`section_map.thesaurus.order`). See `WC-2026-11-28-save-order-section-binding`.
     - `parent_section_tipo`: string (required) and `parent_section_id`: int (required) — the parent whose children are being ordered. Both are mandatory: without them the write has no node to lock and no relation to resolve.
 
 ### Returns

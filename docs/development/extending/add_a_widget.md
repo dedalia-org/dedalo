@@ -82,7 +82,7 @@ client/dedalo/core/widgets/<tld>/my_widget/
 │   ├── my_widget.js           # client class; named export `my_widget`
 │   └── render_my_widget.js    # the DOM builder (edit / list views)
 └── css/
-    └── my_widget.less         # bundled into page.css
+    └── my_widget.less         # bundled into page.css (step 4)
 ```
 
 !!! note "Naming is the contract"
@@ -94,7 +94,7 @@ client/dedalo/core/widgets/<tld>/my_widget/
 
 ### 2. Implement the server-side compute
 
-Create `src/core/components/component_info/widgets/<tld>/my_widget.ts` exporting one `InfoWidgetDescriptor`, and add it to the `INFO_WIDGETS` array in `widgets/registry.ts`. Model it on `widgets/test/test_info.ts` (the reference). `computeData` receives the widget's `ipo` array and the `WidgetContext` (`{ sectionTipo, sectionId, mode, lang, userId? }`) and returns a flat array of uniform items:
+Create `src/core/components/component_info/widgets/<tld>/my_widget.ts` exporting one `InfoWidgetDescriptor`, and add it to the `INFO_WIDGETS` array in `widgets/registry.ts`. Model it on `widgets/test/test_info.ts` (the reference). `computeData` receives the widget's `ipo` array and the `WidgetContext` (`{ sectionTipo, sectionId, mode, lang, principal?, publishedAs? }`, see [`WidgetContext`](../../core/ui/widgets.md#widgetcontext-and-the-input-helpers)) and returns a flat array of uniform items:
 
 ``` ts
 // src/core/components/component_info/widgets/<tld>/my_widget.ts
@@ -151,7 +151,8 @@ The key rules, verified against `test_info.ts` / `registry.ts`:
 
 - **No persistence.** A widget never reads or writes the matrix directly. Read inputs through the engine's own helpers — `readWidgetComponentData(sectionTipo, sectionId, componentTipo)` or `resolveComponentValue()` (both resolve the model and pull the stored data). The host `component_info` is a `use_db_data = false` compute path.
 - **`resolveCurrent(declared, fallback)`** maps the source's `'current'` / `undefined` `section_tipo` / `section_id` to this record's values.
-- **Emit both `widget_id` and `id`.** `component_info`'s grid/export builders match on `id`; the live-compute fallback historically emits `widget_id` too. `computeTestInfo` emits both — always include both.
+- **Emit both `widget_id` and `id`.** `component_info`'s grid/export builders match on `id`; the client renders match on `widget_id`. `computeTestInfo` emits both — always include both.
+- **The value is the same for every reader.** A widget [shows its whole set](../../core/components/component_info.md#what-a-reader-sees) to whoever may read the `component_info`: do not filter by `context.principal`, which only decides which tools the widget offers. A publication is the exception: it sets `context.publishedAs`, and a widget that emits data of **other** records must keep only those that user may see (`get_coins_by_period.ts` is the example).
 - **Async widgets are skipped at read.** Declare `isAsync: true` on the descriptor; the read aggregate skips it and the client fetches it via the `dd_component_info` `get_widget_data` action.
 - **Unknown names throw.** A `widget_name` with no registry entry throws `WidgetNotRegisteredError` on read. Register your descriptor — or, if the compute is deliberately not implemented yet, register a stub carrying an explicit `unported.reason`, which throws `WidgetUnportedError` with that reason. There is no third option: a widget never fails quietly.
 
@@ -235,7 +236,9 @@ render_my_widget.prototype.list = render_my_widget.prototype.edit  // or a separ
 list/edit views mirror `state`'s `render_edit_state.js` / `render_list_state.js`
 if you need per-mode variants.
 
-Add `css/my_widget.less` (bundled into `page.css`) for styling — see
+Style it in `css/my_widget.less`. The file is not picked up by itself: add its
+`@import` to `client/dedalo/core/page/css/main.less`, next to the other widgets,
+then run `bun run css:build` and commit the compiled CSS with it — see
 [design system / LESS](../../core/ui/themes.md).
 
 ### 5. Host it from a `component_info` node
@@ -274,9 +277,9 @@ A widget never appears on its own. Add it to the `properties.widgets` array of a
 
 After editing the ontology, regenerate and reload the record carrying that `component_info` field. `computeInfoWidgets` runs your widget on every load (it is computed, not stored: `use_db_data = false`).
 
-### 6. (Optional) Add a test
+### 6. Add a test
 
-Server compute is the natural test surface. Add a `bun:test` that calls `computeInfoWidgets` for a `component_info` tipo whose node carries your widget, and asserts the emitted `{widget, key, widget_id, id, value}` shape. Build what it reads: declare the `component_info` node with `ensureSituation()` on the generic `test` TLD and create the records at run time, as `test/unit/calculation_widget_native.test.ts` does. Run with `bun test`.
+A registered widget needs a test: `test/unit/info_widget_registry_tripwire.test.ts` fails until the title of a `test()` in `test/unit/` contains the widget's name, for example `test('my_widget: one item per output', …)`. Add a `bun:test` that calls `computeInfoWidgets` for a `component_info` tipo whose node carries your widget, and asserts the emitted `{widget, key, widget_id, id, value}` shape. Build what it reads: declare the `component_info` node with `ensureSituation()` on the generic `test` TLD and create the records at run time, as `test/unit/calculation_widget_native.test.ts` does. Run with `bun test`.
 
 ## Worked example: a `word_count` widget
 
@@ -301,7 +304,8 @@ Summarize how many characters a record's main text component holds, shown in its
 }
 ```
 
-5. Regenerate and reload a record of that section: the info panel now shows `Characters: 1284`, recomputed every load.
+5. **Test** — a `test('word_count: …')` that builds a record and asserts the emitted items ([step 6](#6-add-a-test)).
+6. Regenerate and reload a record of that section: the info panel now shows `Characters: 1284`, recomputed every load.
 
 ## Common pitfalls
 

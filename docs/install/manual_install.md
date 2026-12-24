@@ -665,7 +665,7 @@ On the RHEL family with SELinux, the engine must run in its own domain:
 /usr/bin/ps -o label= -p "$(systemctl show -p MainPID --value "dedalo-ts@$I")"   # …:dedalo_engine_t:…
 ```
 
-**Verify:** `systemctl status "dedalo-ts@$I" --no-pager` shows `active (running)`; `sudo ls -l "$SOCK"` is `srw-rw----`, owned by the service user and group. The server opens the socket itself; what guards it is its directory: `ls -ld /run/dedalo-$I` is `drwxr-x---`, service user and service group, so only the service group (the web server's user among it) reaches the socket.
+**Verify:** `systemctl status "dedalo-ts@$I" --no-pager` shows `active (running)`; `sudo ls -l "$SOCK"` is `srw-rw----`, owned by the service user and group. The server opens the socket and sets that mode itself: only the service user and group can connect. Never widen it. Its directory guards it too: `ls -ld /run/dedalo-$I` is `drwxr-x---`, service user and service group, so only the service group (the web server's user among it) reaches the socket.
 
 ## `host_watchdog` — arm the watchdog {#manual-host_watchdog}
 

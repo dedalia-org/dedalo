@@ -14,7 +14,7 @@
  * BY NAME to the per-discipline widget modules under widgets/<tld>/ — the
  * flat item arrays the PHP widget classes produce, insertion-ordered
  * {widget, key, widget_id, value} objects (the STORED client shape uses `id`
- * instead of `widget_id`; the live fallback emits `widget_id`, verified
+ * instead of `widget_id`; the live compute emits `widget_id`, verified
  * against live PHP 2026-07-02).
  *
  * Async widgets (isAsync — PHP is_async() true) are SKIPPED on the read/edit

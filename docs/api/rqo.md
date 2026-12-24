@@ -568,7 +568,7 @@ Resolves authoritative section_map term labels for up to 1000 locators in one ca
 
 ## Response shapes by action
 
-The envelope is always `{ok, request_id, data | error, notices?, csrf_token}`; only the **shape of `data`** varies. Quick reference (full detail in the action table above):
+The envelope is always `{ok, request_id, data | error, notices?, csrf_token?}` (`csrf_token` rides a success and an `auth.csrf_failed` refusal only); only the **shape of `data`** varies. Quick reference (full detail in the action table above):
 
 | Action | `data` on success |
 |--------|---------------------|

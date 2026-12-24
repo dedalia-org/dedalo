@@ -57,25 +57,34 @@ Create `src/core/components/component_phone/descriptor.ts` exporting one `Compon
 
 ``` ts
 /**
- * component_phone — literal-direct phone-number string. Stores {id,value,lang}
- * items in the `string` matrix column. Language-neutral, so NOT class-translatable.
+ * component_phone — literal-direct phone-number string. Stores {id,value} items in
+ * the `string` matrix column. Language-neutral, so NOT class-translatable.
  */
 import type { ComponentModel } from '../types.ts';
 
 export const component_phone: ComponentModel = {
 	model: 'component_phone',
 	column: 'string',
+	render: 'text',          // the client escapes the value
+	importAppend: 'items',   // a CSV column in append mode adds its items
+	searchBuilder: 'string', // searched as the other string components
+	flatValue: 'string',     // its text in grids and exports
 	// classSupportsTranslation omitted → phone items are not lang-filtered.
 };
 ```
 
-The `ComponentModel` fields the engines actually read:
+The main `ComponentModel` fields. `types.ts` documents every one, and `src/core/components/README.md` is the full checklist:
 
 - **`model`** — the canonical name; must equal the directory name and the client export.
 - **`column`** — the matrix JSONB column its data lands in (step 1). `getColumnNameByModel()` (`src/core/ontology/resolver.ts`) returns it. **Omit it only for an alias-only stub that never stores under its own name.**
-- **`classSupportsTranslation`** — CLASS-level translation support (independent of the ontology `translatable` flag). Only models with this `true` lang-filter their data items on read (consumed by `resolve/component_data.ts`). `component_input_text`/`component_email` set it; a language-neutral phone omits it.
+- **`classSupportsTranslation`** — CLASS-level translation support (independent of the ontology `translatable` flag). Only models with this `true` lang-filter their data items on read (consumed by `resolve/component_data.ts`). `component_input_text` and `component_email` set it; a language-neutral phone omits it, so remove it from a copy of the email descriptor. A model that sets it must also declare **`dataItemEmptiness`** (the rule that says when an item counts as empty); one that does not must not.
+- **`render`** — **required** with a `column`: `'text'`, `'html'`, `'url'` or `'number'`, what the client may do with the value. Without it, building the field's context throws `internal.invariant`, so the component cannot even be shown.
+- **`importAppend`** — **required**: what a CSV column in append mode does with the stored data (`'items'`, or `{ refuse: '<reason>' }`).
+- **`searchBuilder`** — the search family of a non-relation model (`'string'`, `'number'`, `'date'`, `'iri'`, `'section_id'`, `'json'`). Without it every search on the component is refused with `engine.uncovered_scope`.
+- **`flatValue`** — the family that turns the value into plain text for grids and exports.
+- **`importConform`**, **`importValueProperty`** — how a CSV cell typed by a person becomes items. Without `importConform` such a cell is refused; a JSON cell still imports.
 - **`resolveData`** — a `RelationModelResolver` (relation-column models only); its presence is how the registry knows a model is a resolvable relation. See step 4.
-- **`search`** — relation search coverage (`{ status: 'ported' | 'unported', reason? }`, relation models only).
+- **`search`**, **`defaultRelationType`**, **`getData`** — the relation models' own fields: search coverage (`{ status: 'ported' | 'unported', reason? }`), the relation type written, and how a direct data request is answered.
 - **`alias`** — a legacy stored model name → canonical runtime model, for obsolete v5/v6 names.
 
 !!! note "The descriptor never holds logic"
@@ -87,7 +96,7 @@ The `ComponentModel` fields the engines actually read:
 
 Only if step 1 landed on `relation` or `media`:
 
-- **relation** — the descriptor also needs `resolveData` (a resolver from `src/core/relations/models/`) and `search`. For a link that renders like a portal cell, reuse `portalResolver` (`src/core/relations/models/portal.ts`), exactly as `component_relation_parent` does; give it its own resolver only when row emission must diverge. The model's distinctive behavior (directionality, inverse, children walk) lives in `src/core/relations/` — the descriptor points to it, it does not contain it.
+- **relation** — the descriptor also needs `resolveData` (a resolver from `src/core/relations/models/`), `search`, `defaultRelationType`, `getData`, `flatValue` and `importConform: 'relation'`; it declares no `searchBuilder`. For a link that renders like a portal cell, reuse `portalResolver` (`src/core/relations/models/portal.ts`), exactly as `component_relation_parent` does; give it its own resolver only when row emission must diverge. The model's distinctive behavior (directionality, inverse, children walk) lives in `src/core/relations/` — the descriptor points to it, it does not contain it.
 - **media** — set `column: 'media'`; the paths/URLs/quality/upload machinery is `src/core/media/`, dispatched by the media branch of `emitDdoData`. There is no per-media class to implement — the media engine is horizontal.
 
 ---
@@ -108,7 +117,7 @@ const ALL_DESCRIPTORS: readonly ComponentModel[] = [
 ];
 ```
 
-That is the whole server-side registration. `buildRegistry()` runs a **load-time integrity check**: a duplicate model, or an `alias` pointing at a non-existent / column-less model, throws at boot — turning a stale registry into a startup failure instead of a runtime surprise. The equivalence is pinned by `test/unit/component_registry.test.ts`.
+That is the whole server-side registration. `buildRegistry()` runs a **load-time integrity check**: a duplicate model, or an `alias` pointing at a non-existent / column-less model, throws at boot — turning a stale registry into a startup failure instead of a runtime surprise. It does not see a model you forgot to register, nor a missing field: the gate of the fields is `test/unit/descriptor_completeness_tripwire.test.ts` ([step 9](#9-samples-and-the-tests)).
 
 The model→column map is **decentralised** — one `column` per descriptor, no central table to keep in sync — and `getColumnNameByModel(model)` simply reads `descriptor.column ?? null`.
 
@@ -119,7 +128,7 @@ The model→column map is **decentralised** — one `column` per descriptor, no 
 
 ## 4. Engine wiring (only for bespoke behavior)
 
-A plain literal needs **no** further server code — the generic literal branch of `emitDdoData` (`src/core/section/read.ts`) reads the descriptor's `column`, pulls the stored `{id,value,lang}` items, applies the translation gate (`classSupportsTranslation`) and lang fallback, and emits the `{context, data}` item. That is why `component_email`'s descriptor is three lines: the engine already does the work.
+A plain literal needs **no** further server code — the generic literal branch of `emitDdoData` (`src/core/section/read.ts`) reads the descriptor's `column`, pulls the stored `{id,value,lang}` items, applies the translation gate (`classSupportsTranslation`) and lang fallback, and emits the `{context, data}` item. That is why `component_email` has only a descriptor on the server: the engine already does the work.
 
 Add engine code only for genuinely new behavior:
 
@@ -171,7 +180,7 @@ Render only the views/modes the component supports (`edit`, `list`, `search`, `t
 
 ## 7. Add the CSS (LESS)
 
-Create `client/dedalo/core/component_phone/css/component_phone.less` (plus per-view LESS if needed). LESS is **not** compiled standalone — the final CSS is bundled into `page.css`. Follow the *dedalo-css-styling* design-system conventions; style hangs off the `.wrapper_component` stamped from the node's `css` property.
+Create `client/dedalo/core/component_phone/css/component_phone.less` (plus per-view LESS if needed). LESS is **not** compiled standalone: add an `@import` of the file to `client/dedalo/core/page/css/main.less`, next to the other components, then run `bun run css:build` and commit the compiled CSS with it. Follow the *dedalo-css-styling* design-system conventions; style hangs off the `.wrapper_component` stamped from the node's `css` property.
 
 ---
 
@@ -194,10 +203,12 @@ The model now exists; instantiate it. Create an ontology node with `model: "comp
 
 ---
 
-## 9. (Optional) samples and a test
+## 9. Samples and the tests
 
-- **Samples** — drop `src/core/components/component_phone/samples/` (`data.json`, `context.json`, `api_data.json`) modelled on `component_email/samples/`. They mirror the client's `client/dedalo/core/component_*/samples/` tree — reference only, no runtime code reads them.
-- **Test** — the registry equivalence is already pinned by `test/unit/component_registry.test.ts` (it will assert your descriptor exists and is well-formed). For bespoke save-path normalisation or validation, add a `bun:test` under `test/unit/` asserting the stored shape. Run with `bun test`.
+- **Samples** (optional) — drop `src/core/components/component_phone/samples/` (`data.json`, `context.json`, `api_data.json`) modelled on `component_email/samples/`. They mirror the client's `client/dedalo/core/component_*/samples/` tree — reference only, no runtime code reads them.
+- **The gate of the descriptor** — run `bun test test/unit/descriptor_completeness_tripwire.test.ts`. It judges every registered descriptor: a storage column, a render class, an append policy, a search decision, a flat-value family. It also holds a few lists by hand (the append policy of each model, for one): add your model where it asks.
+- **The registration** — that gate cannot see a model that is not in `ALL_DESCRIPTORS`. Add `component_phone: 'string'` to `GOLDEN_COLUMN` in `test/unit/component_registry.test.ts`: that test compares fixed lists, so it goes red on a forgotten registry line or column only for the models listed there.
+- **Your own test** — for bespoke save-path normalisation or validation, add a `bun:test` under `test/unit/` asserting the stored shape. Run with `bun test`.
 
 ---
 
@@ -206,12 +217,13 @@ The model now exists; instantiate it. Create an ontology node with `model: "comp
 ``` shell
 # --- server (Bun/TS) ---
 src/core/components/component_phone/
-├── descriptor.ts              # step 2  ({ model, column:'string' })
+├── descriptor.ts              # step 2  (model, column, render, importAppend, searchBuilder, flatValue)
 └── samples/                   # step 9  (optional reference set)
     ├── data.json
     ├── context.json
     └── api_data.json
 src/core/components/registry.ts            # step 3  (import + array entry — the ONE registry edit)
+test/unit/component_registry.test.ts       # step 9  (GOLDEN_COLUMN entry)
 src/core/section/record/save_component.ts  # step 4  (only if it needs server-side validation)
 
 # --- client (vanilla JS) ---
@@ -242,7 +254,7 @@ client/dedalo/core/component_phone/
 - **Putting logic in the descriptor.** A descriptor is declarative. Bespoke behavior goes in an engine module (`relations/`, `save_component.ts`, a widget module of `src/core/components/component_info/widgets/`) and is *referenced* from the descriptor, never inlined.
 - **Adding `apiActions` to a component.** That belongs to [tools](../tools/creating_tools.md), not components.
 - **Picking the wrong column.** If you find yourself re-implementing datum load/save, permissions or search, you mismodelled the value. Re-read the [decision guide](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model) and pick the column that matches.
-- **Forcing translatability the component should not have.** Set `classSupportsTranslation: true` only for models whose data items are lang-filtered; a language-neutral value (email, phone) omits it.
+- **Forcing translatability the component should not have.** Set `classSupportsTranslation: true` only for models whose data items are lang-filtered; a language-neutral value (a phone, a number) omits it. `component_email` does set it, although its nodes are not translatable: remove it from the copy.
 - **No scaffolder.** Unlike tools (which have `tools/tool_dev_template/` and `scripts/create_tool.ts`), components have **no generator**. Copy an existing descriptor + the sibling client directory, rename every token, and add the registry line plus the ontology node.
 
 ---
@@ -252,7 +264,7 @@ client/dedalo/core/component_phone/
 - [Component base classes](../../core/components/base_classes.md) — the value-typology decision guide (which column a new component stores in).
 - [Introduction to components](../../core/components/index.md) — file nomenclature, datum, context, data, permissions.
 - [`component_input_text`](../../core/components/component_input_text.md) — reference `string` component to copy (translatable variant).
-- [`component_email`](../../core/components/component_email.md) — reference `string` component to copy (non-translatable).
+- [`component_email`](../../core/components/component_email.md) — reference `string` component to copy (its nodes are not translatable).
 - [Locators](../../core/locator.md) — the locator object, if your model stores in the `relation` column.
 - [Creating new tools](../tools/creating_tools.md) — the companion guide for the tools extension surface (and where `apiActions` lives).
 - Source of truth: `src/core/components/registry.ts`, `src/core/components/types.ts`, `src/core/components/README.md`, `src/core/section/read.ts` (`emitDdoData`), `src/core/relations/` (relation resolvers).
