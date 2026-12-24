@@ -14,6 +14,7 @@
  */
 
 import { build_dashboard } from '../../../core/area_common/js/dashboard.js';
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { a11y } from '../../../core/common/js/a11y.js';
 import { tr } from '../../../core/common/js/tr.js';
 import { ui } from '../../../core/common/js/ui.js';
@@ -338,6 +339,77 @@ describe('a11y: the cataloguing surface is operable without a mouse', function (
 				assert.isNotNull(range, 'the activity timeline renders its range select');
 				assert.strictEqual(select_accessible_name(range), get_label.time_range || 'Time range');
 			} finally {
+				host.remove();
+			}
+		});
+		it('the activity range draws the CHOSEN range only: a late answer is not drawn, a failed one is said (RDA-1175)', async function () {
+			this.timeout(15000);
+			const native_request = data_manager.request;
+			const host = document.createElement('div');
+			host.style.width = '800px';
+			document.body.appendChild(host);
+			const metric = (user) => ({
+				days: [
+					{ date: '2026-09-30', by_section: { test3: 1 }, by_user: { 1: 1 } },
+					{ date: '2026-10-01', by_section: { test3: 2 }, by_user: { 1: 2 } },
+				],
+				users: [{ id: 1, label: user }],
+			});
+			const wait = async (read) => {
+				for (let i = 0; i < 150; i++) {
+					const found = read();
+					if (found) return found;
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				return null;
+			};
+			const pending = {};
+			data_manager.request = (options) =>
+				options.body.action === 'get_activity_metric'
+					? new Promise((resolve) => {
+							pending[options.body.options.range_days] = resolve;
+						})
+					: native_request.call(data_manager, options);
+			try {
+				const dashboard = build_dashboard(
+					{},
+					{
+						sections: [{ section_tipo: 'test3', label: 'Test', total: 1 }],
+						activity_30d: metric('zz_month'),
+					},
+				);
+				host.appendChild(dashboard);
+				const range = await wait(() =>
+					dashboard.querySelector('select.area_dashboard_activity_range_select'),
+				);
+				const chart = dashboard.querySelector('.area_dashboard_activity_chart_container');
+				assert.ok(await wait(() => chart.textContent.includes('zz_month')), 'the month is drawn');
+				const choose = (key) => {
+					range.value = key;
+					range.dispatchEvent(new Event('change'));
+				};
+
+				// one year asked, then three months: the year answers last
+				choose('1y');
+				choose('3m');
+				pending[90]({ ok: true, data: metric('zz_quarter') });
+				assert.ok(await wait(() => chart.textContent.includes('zz_quarter')));
+				pending[365]({ ok: true, data: metric('zz_year') });
+				await new Promise((r) => setTimeout(r, 100));
+				assert.include(chart.textContent, 'zz_quarter', 'the late year does not replace it');
+
+				// half a year fails: said, and the month is not shown under its name
+				choose('6m');
+				dashboard.querySelector('.area_dashboard_chart_switcher_btn:not(.is_active)').click();
+				assert.notInclude(chart.textContent, 'zz_month', 'nor by changing the chart meanwhile');
+				pending[180]({
+					ok: false,
+					error: { is_api_error: true, code: 'client.network', message: 'zz no answer' },
+				});
+				assert.ok(await wait(() => chart.querySelector('.area_dashboard_activity_error')));
+				assert.notInclude(chart.textContent, 'zz_month');
+			} finally {
+				data_manager.request = native_request;
 				host.remove();
 			}
 		});

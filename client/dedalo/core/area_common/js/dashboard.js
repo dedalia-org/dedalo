@@ -6,7 +6,8 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {render_scope_of} from '../../common/js/lifecycle.js'
-	import {response_data} from '../../common/js/api_error.js'
+	import {request_failed, response_data} from '../../common/js/api_error.js'
+	import {error_lines} from '../../common/js/render_api_error.js'
 // FIXED 2026-09-04 (P2-25 / DEAD-07). `event_manager` used to be neither imported
 // nor declared: the calls only resolved because event_manager.js publishes the
 // singleton on `window` as a side effect of being loaded by SOMEBODY ELSE first.
@@ -1445,7 +1446,10 @@ const render_activity_timeline = function(d3, host, dashboard_data) {
 			try { window.localStorage.setItem(CHART_STORAGE_KEY, chart_type) } catch (_e) { /* noop */ }
 			update_switcher_active()
 			// Re-render with currently displayed dataset (cached by range key)
-			const data = cache[select.value] || activity
+			// not read yet, or failed: what the chart area says stands (show_range draws
+			// the chosen type when the answer comes)
+			const data = cache[select.value]
+			if (!data) { return }
 			if (data) draw(data)
 		})
 		switcher_buttons[t.key] = btn
@@ -1788,6 +1792,19 @@ const render_activity_timeline = function(d3, host, dashboard_data) {
 	}//end draw
 
 	/**
+	* SHOW_FAILURE
+	* The chosen range could not be read: said in the chart area.
+	* @param {Object|null} error - the ApiError, when there is one
+	*/
+	const show_failure = function(error) {
+		const note = document.createElement('div')
+		note.classList.add('area_dashboard_activity_error')
+		note.setAttribute('role', 'alert')
+		note.textContent = error_lines(error).join('. ') || get_label.error || 'Error'
+		chart_container.replaceChildren(note)
+	}
+
+	/**
 	* FETCH_RANGE
 	* Retrieves the activity dataset for `range_key` (e.g. '3m', '6m', '1y').
 	* Results are stored in the module-local `cache` map so the API is only
@@ -1795,20 +1812,19 @@ const render_activity_timeline = function(d3, host, dashboard_data) {
 	*
 	* API action: `get_activity_metric` on `dd_core_api`.
 	* Request options: `{ area_tipo, range_days }`.
-	* On error or missing `api_response.data`, returns null (caller falls back
-	* to the default 1-month dataset).
+	* A failure answers no data and its ApiError, when there is one.
 	* @param {string} range_key - One of the keys from `ranges` (e.g. '3m').
-	* @returns {Promise<Object|null>} Activity payload matching the structure of
-	*   `activity_30d`, or null on failure.
+	* @returns {Promise<{data:Object|null, error:Object|null}>} data: the activity payload
+	*   (the structure of `activity_30d`)
 	*/
 	// Fetch activity data for a range key (on-demand, cached)
 	const fetch_range = async function(range_key) {
 
 		// Return cached data if available
-		if (cache[range_key]) return cache[range_key]
+		if (cache[range_key]) return {data : cache[range_key], error : null}
 
 		const range = ranges.find(r => r.key === range_key)
-		if (!range || !range.days) return null
+		if (!range || !range.days) return {data : null, error : null}
 
 		// Call the API
 		const rqo = {
@@ -1829,14 +1845,14 @@ const render_activity_timeline = function(d3, host, dashboard_data) {
 			const metric = response_data(api_response)
 			if (metric) {
 				cache[range_key] = metric
-				return metric
 			}
+			return {data : metric ?? null, error : request_failed(api_response) ? api_response.error : null}
 		} catch (err) {
 			if (typeof SHOW_DEBUG !== 'undefined' && SHOW_DEBUG === true) {
 				console.warn('Dashboard: activity metric fetch failed.', err)
 			}
+			return {data : null, error : null}
 		}
-		return null
 	}
 
 	/**
@@ -1853,49 +1869,40 @@ const render_activity_timeline = function(d3, host, dashboard_data) {
 		return activity_data.days.some(d => Object.keys(d.by_section || {}).length > 0)
 	}
 
-	// Initial render (1 month — pre-loaded, no API call)
-	// If the 1-month range is empty, auto-switch to the next wider range.
-	if (has_any_activity(activity)) {
-		draw(activity)
-	} else {
-		const next_range = ranges.find(r => r.days > ranges.find(r2 => r2.key === default_key).days)
-		if (next_range) {
-			select.value = next_range.key
+	/**
+	* SHOW_RANGE
+	* Draws the range the selector stands on, and nothing else: a late answer for a range
+	* no longer chosen is not drawn (it stays in the cache), and a failed one says so, never
+	* another range's data under this one's name (RDA-1175).
+	* @param {string} range_key
+	* @returns {Promise<void>}
+	*/
+	const show_range = async function(range_key) {
+		if (!cache[range_key]) {
 			show_loading()
-			fetch_range(next_range.key).then(data => {
-				if (data) {
-					draw(data)
-				} else {
-					draw(activity)
-				}
-			})
-		} else {
-			draw(activity)
 		}
-	}
-
-	// Re-render on range change (on-demand fetch for larger ranges)
-	select.addEventListener('change', async () => {
-		const key = select.value
-
-		// 1m is always pre-loaded
-		if (key === default_key) {
-			draw(cache[default_key])
+		const {data, error} = await fetch_range(range_key)
+		if (select.value!==range_key) {
 			return
 		}
-
-		// Show loading state
-		show_loading()
-
-		// Fetch (or use cache) and render
-		const data = await fetch_range(key)
 		if (data) {
 			draw(data)
 		} else {
-			// Fallback: re-render default
-			draw(cache[default_key])
+			show_failure(error)
 		}
-	})
+	}
+
+	// Initial render: 1 month is pre-loaded (no API call). If it is empty, the next
+	// wider range is shown instead.
+	const default_days	= ranges.find(r => r.key===default_key).days
+	const next_range	= has_any_activity(activity) ? null : ranges.find(r => r.days>default_days)
+	if (next_range) {
+		select.value = next_range.key
+	}
+	show_range(select.value)
+
+	// Re-render on range change (on-demand fetch for larger ranges)
+	select.addEventListener('change', () => show_range(select.value))
 }//end render_activity_timeline
 
 

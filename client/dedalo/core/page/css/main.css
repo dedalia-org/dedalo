@@ -14760,6 +14760,12 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
   outline: 2px solid var(--color_primary);
   outline-offset: 1px;
 }
+.area_dashboard .area_dashboard_activity .area_dashboard_activity_error {
+  text-align: center;
+  padding: 4rem 0;
+  color: var(--color_danger);
+  font-size: 0.875rem;
+}
 .area_dashboard .area_dashboard_activity .area_dashboard_activity_loading {
   text-align: center;
   padding: 4rem 0;
@@ -17905,6 +17911,9 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
 }
 .wrapper_widget.diffusion_server_control .body_response:empty {
   display: none;
+}
+.wrapper_widget.diffusion_server_control .body_response.state_warning {
+  border-left: 3px solid color-mix(in srgb, var(--color_orange_dark) 40%, transparent);
 }
 /**
 * legacy_passwords
@@ -25569,6 +25578,10 @@ body.inspector_resizing {
   background-color: var(--bg_input);
   border-color: var(--color_primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color_primary) 22%, transparent);
+}
+.component_filter_records.edit > .content_data > .content_value > .input_value[aria-invalid] {
+  color: var(--color_danger);
+  border-color: var(--color_danger);
 }
 .component_filter_records.view_line {
   display: inline-block;
