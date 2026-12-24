@@ -97,6 +97,11 @@ DEDALO_DATA_LANG_SYNC=false
 		type: 'string',
 		scope: 'operator',
 		default: 'lg-nolan',
+		// ONE legal value (RDA-1118): the server stores and reads the literal NO_LANG
+		// (data_langs.ts), while this value goes to the browser and to the semantic index.
+		// Any other value split them; it refuses the boot instead.
+		choices: ['lg-nolan'],
+		emptyIsUnset: true,
 		heading: 'Defining data without language (no lang)',
 		typeLabel: 'string',
 		doc: `!!! info "Renamed — was \`DATA_NOLAN\`"
@@ -105,11 +110,9 @@ DEDALO_DATA_LANG_SYNC=false
     the old line is kept and configures nothing. Set in the process environment (a systemd
     unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
 
-This parameter defines the tld used by Dédalo to tag data without translation possibility.
+The code that marks data with no language: numbers, dates, codes and everything else that is not translated.
 
-Dédalo is multi language by default, all information could be translated to other languages that the main lang, but some data is not susceptible to be translated, like numbers, dates or personal names. In these cases Dédalo defines this kind of data as "not translatable" with the specific tld define in this parameter.
-
-By default and for global Dédalo definition for non translatable data this tld is: \`lg-nolan\`
+The code is **fixed**: it is \`lg-nolan\` in every Dédalo installation, and the stored data carries it. There is nothing to set. Any other value stops the server at start, naming this key.
 
 \`\`\`bash
 DEDALO_DATA_NOLAN="lg-nolan"
@@ -215,7 +218,9 @@ DEDALO_LANG_EQUIVALENCES='[["lg-cat","lg-vlca"]]'
 		typeLabel: 'bool',
 		doc: `It defines if the menu show or hide the data language selector.
 
-When the selector is showed the user can change the data language independently of the interface language. If the selector is hide the data language is synchronous to the interface language a change in the interface language will be a change in the data language.
+When the selector is shown, users can change the data language from the menu. When it is hidden (\`false\`) they cannot, and nothing else changes: the data language does **not** follow the interface language by itself. A user would then keep typing into the default data language after changing the interface to another one.
+
+To have one language control for both, hide the selector **and** set [DEDALO_DATA_LANG_SYNC](#defining-data-language-sync) to \`true\`.
 
 \`\`\`bash
 DEDALO_DATA_LANG_SELECTOR=true

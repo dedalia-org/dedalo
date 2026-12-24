@@ -243,8 +243,8 @@ describe('an append that fails or reads back wrong is ROLLED BACK (no partial li
 });
 
 const LANG_FILE =
-	'APPLICATION_LANG=lg-cat\nDATA_LANG=lg-cat\nDATA_NOLAN=lg-zzno\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n';
-const READ = { app: 'lg-cat', projects: ['lg-cat', 'lg-eng'], nolan: 'lg-zzno' };
+	'APPLICATION_LANG=lg-cat\nDATA_LANG=lg-cat\nDATA_NOLAN=lg-nolan\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n';
+const READ = { app: 'lg-cat', projects: ['lg-cat', 'lg-eng'], nolan: 'lg-nolan' };
 
 describe('the real boot heals its own .env (an updater too old to call the entry)', () => {
 	test('retired lines in the file are appended under the new names and READ this boot', () => {
@@ -293,7 +293,7 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 			DEDALO_SMOKE_BOOT: 'true',
 			APPLICATION_LANG: 'lg-cat',
 			DATA_LANG: 'lg-cat',
-			DATA_NOLAN: 'lg-zzno',
+			DATA_NOLAN: 'lg-nolan',
 			PROJECTS_DEFAULT_LANGS: '["lg-cat","lg-eng"]',
 			...env,
 		});
@@ -308,7 +308,7 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 
 	test('already renamed pre-swap (the updater snapshot predates it) → tolerated', () => {
 		const live = envFile(
-			`${LANG_FILE}DEDALO_APPLICATION_LANG=lg-cat\nDEDALO_DATA_LANG=lg-cat\nDEDALO_DATA_NOLAN=lg-zzno\nDEDALO_PROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n`,
+			`${LANG_FILE}DEDALO_APPLICATION_LANG=lg-cat\nDEDALO_DATA_LANG=lg-cat\nDEDALO_DATA_NOLAN=lg-nolan\nDEDALO_PROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n`,
 		);
 		const boot = smoke({ DEDALO_SMOKE_ENV_FILE: live });
 		expect(boot.exitCode).toBe(0);
@@ -316,7 +316,7 @@ describe('the smoke child gives the verdict the real boot will reach (it never w
 	});
 
 	test('not in the live file (process env) or an unwritable live file → refused, all named', () => {
-		const live = envFile('DATA_NOLAN=lg-zzno\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n');
+		const live = envFile('DATA_NOLAN=lg-nolan\nPROJECTS_DEFAULT_LANGS=["lg-cat","lg-eng"]\n');
 		const boot = smoke({ DEDALO_SMOKE_ENV_FILE: live });
 		expect(boot.exitCode).not.toBe(0);
 		expect(boot.stderr).toContain(

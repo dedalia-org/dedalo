@@ -81,11 +81,12 @@ function bootWith(env: Record<string, string>): {
 	};
 }
 
-// Values distinct from every default, so a read of the wrong key shows.
+// Values distinct from every default, so a read of the wrong key shows (the no-language code
+// has ONE legal value, RDA-1118: its rename shows in the catalog and refusal legs).
 const NEW_VALUES = {
 	DEDALO_APPLICATION_LANG: 'lg-cat',
 	DEDALO_DATA_LANG: 'lg-cat',
-	DEDALO_DATA_NOLAN: 'lg-zzno',
+	DEDALO_DATA_NOLAN: 'lg-nolan',
 	DEDALO_PROJECTS_DEFAULT_LANGS: '["lg-cat","lg-eng"]',
 };
 
@@ -106,7 +107,7 @@ describe('language keys renamed to their DEDALO_ (v6) names', () => {
 			applicationLang: 'lg-cat',
 			dataLang: 'lg-cat',
 			projects: ['lg-cat', 'lg-eng'],
-			nolan: 'lg-zzno',
+			nolan: 'lg-nolan',
 		});
 	});
 
@@ -128,7 +129,7 @@ describe('language keys renamed to their DEDALO_ (v6) names', () => {
 				applicationLang: 'lg-cat',
 				dataLang: 'lg-cat',
 				projects: ['lg-cat', 'lg-eng'],
-				nolan: 'lg-zzno',
+				nolan: 'lg-nolan',
 			});
 		});
 
