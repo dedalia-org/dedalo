@@ -850,8 +850,13 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 			assert.deepEqual(actions, ['push_apis', 'probe_public'], 'no request the server must refuse');
 			const text = content.querySelector('.body_response').textContent;
 			const step_label = (window.get_label || {}).publication_hosts_apply_rules || 'Apply media rules';
-			assert.include(text, `Not applicable · ${step_label}`);
-			assert.notInclude(text.split('\n\n')[0], 'Error');
+			const not_applicable =
+				get_label.publication_hosts_first_use_not_applicable || 'Not applicable';
+			assert.include(text, `${not_applicable} · ${step_label}`);
+			assert.notInclude(
+				text.split('\n\n')[0],
+				get_label.publication_hosts_first_use_failed || 'Error',
+			);
 		}
 		const { content } = await run([host('none')]);
 		assert.isTrue(content.querySelector('.button_apply_rules').disabled, "the card's own button");
@@ -1027,12 +1032,15 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		);
 		assert.strictEqual(reads.length, 0, 'read until the push ended, no further');
 		assert.strictEqual(seen[0], 'apply_rules,push_apis', 'the probe waits for the push');
-		assert.include(seen[1], 'Running · ', 'while it runs the step reads Running…');
+		assert.include(seen[1], `${get_label.publication_hosts_first_use_running || 'Running'} · `, 'while it runs the step reads Running…');
 		assert.include(seen[1], 'Still running: 0 s', '…with the time it has taken');
 		assert.include(outcomes[1].text, 'pub_a · v2: ok 7.0.0_abc1234', "this host's outcome, in place");
 		assert.notInclude(outcomes[1].text, 'other', "another host's rows are not this push's");
 		assert.notInclude(outcomes[1].text, 'v1', 'an API the host does not serve is not a line');
-		assert.include(console_node.textContent, 'OK · ');
+		assert.include(
+			console_node.textContent,
+			`${get_label.publication_hosts_first_use_ok || 'OK'} · `,
+		);
 
 		// a push that FAILED after the answer: the step is an error, with the recorded reason
 		const failing = build_widget(value([]));
@@ -1093,8 +1101,13 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 				: { ok: true, data: true, msg: 'OK.' };
 		const unset = await run_first_use(fresh, 'pub_a', console_node, null);
 		assert.strictEqual(unset[2].state, 'not_set_up');
-		assert.include(console_node.textContent, 'Not set up (optional) · ');
-		assert.notInclude(console_node.textContent, 'Warning');
+		const not_set_up =
+			get_label.publication_hosts_first_use_not_set_up || 'Not set up (optional)';
+		assert.include(console_node.textContent, `${not_set_up} · `);
+		assert.notInclude(
+			console_node.textContent,
+			get_label.publication_hosts_first_use_warning || 'Warning',
+		);
 		// any other unknown stays a warning
 		fresh.next_response = () => ({ ok: true, data: { state: 'unknown' }, msg: 'Warning.', set_up: true });
 		assert.strictEqual((await run_first_use(fresh, 'pub_a', console_node, null))[2].state, 'warning');

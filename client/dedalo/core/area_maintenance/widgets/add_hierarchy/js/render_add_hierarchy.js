@@ -6,6 +6,7 @@
 
 // imports
 	import {ui} from '../../../../common/js/ui.js'
+	import {object_to_url_vars, open_window} from '../../../../common/js/utils/index.js'
 	import {may_run, root_only_note} from '../../../js/door_capability.js'
 	import {render_hierarchies_import_block} from './render_hierarchies_import.js'
 
@@ -32,6 +33,7 @@
 *         installed_hierarchies    : Array   – hierarchies whose term data is imported (each has a `tld` property)
 *         hierarchy_files_dir_path : string  – server-side path shown for reference
 *         hierarchy_typologies     : Array   – grouping categories for the hierarchy list
+*         root_profile_grants      : Object|null – hierarchies the profile of root may write
 *       }
 *   - The actual import UI (checkbox list + "Import hierarchies" button) is
 *     rendered by `render_hierarchies_import_block` (./render_hierarchies_import.js),
@@ -239,6 +241,12 @@ const get_content_data_edit = async function(self) {
 		const hierarchies_import_node = render_hierarchies_import_block(hierarchies_import_options)
 		content_data.appendChild(hierarchies_import_node)
 
+	// the write access earlier versions gave to the profile of root (RDA-929)
+		const grants_node = render_root_profile_grants(value.root_profile_grants)
+		if (grants_node) {
+			content_data.appendChild(grants_node)
+		}
+
 	// body_response
 		// Placeholder div that receives dynamic content after a successful import
 		// (the "Reload" button injected by fn_callback above).
@@ -252,6 +260,81 @@ const get_content_data_edit = async function(self) {
 
 	return content_data
 }//end get_content_data_edit
+
+
+
+/**
+* RENDER_ROOT_PROFILE_GRANTS
+* The hierarchies the profile of root may write, for an administrator to judge: nothing
+* is changed here (RDA-929; producer: area_maintenance/widgets/root_profile_grants.ts).
+*
+* (!) `null` is NOT an empty list: root has no profile, or the list was not read. The panel
+* then shows nothing, and never says "none".
+*
+* @param {Object|null|undefined} grants
+* 	{profile:{section_tipo, section_id, label}, users:number, hierarchies:[{tld, label, section_tipos}]}
+* @returns {HTMLElement|null} null when there is nothing to show
+*/
+const render_root_profile_grants = function(grants) {
+
+	if (!grants?.hierarchies?.length) {
+		return null
+	}
+	const {profile, users, hierarchies} = grants
+
+	const node = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'root_profile_grants'
+	})
+	ui.create_dom_element({
+		element_type	: 'span',
+		class_name		: 'dd_eyebrow',
+		text_content	: get_label.root_profile_grants || 'Access given to the profile of root',
+		parent			: node
+	})
+	const profile_name	= profile.label || String(profile.section_id)
+	const info			= get_label.root_profile_grants_info || 'Earlier versions gave the profile of root write access to every hierarchy that root or the installer set up. That profile is "${profile}", and ${users} other users have it. Access an administrator gave on purpose is listed too. Nothing is changed here: open the profile and remove the access those users should not have.'
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'dd_note state_warning',
+		// functions, not strings: a '$' in a stored name is not a replacement pattern
+		text_content	: info.replace('${profile}', () => profile_name).replace('${users}', () => String(users)),
+		parent			: node
+	})
+	const list = ui.create_dom_element({
+		element_type	: 'ul',
+		class_name		: 'root_profile_grants_list',
+		parent			: node
+	})
+	hierarchies.forEach(({tld, label, section_tipos}) => {
+		ui.create_dom_element({
+			element_type	: 'li',
+			text_content	: `${label || tld} [${tld}]: ${section_tipos.join(', ')}`,
+			parent			: list
+		})
+	})
+	const button_open = ui.create_dom_element({
+		element_type	: 'button',
+		class_name		: 'light button_open_profile',
+		text_content	: `${get_label.open || 'Open'}: ${profile_name}`,
+		parent			: node
+	})
+	button_open.addEventListener('click', (e) => {
+		e.stopPropagation()
+		open_window({
+			url		: DEDALO_CORE_URL + '/page/?' + object_to_url_vars({
+				tipo			: profile.section_tipo,
+				id				: profile.section_id,
+				mode			: 'edit',
+				menu			: false,
+				session_save	: false
+			}),
+			name	: 'record_view_' + profile.section_id
+		})
+	})
+
+	return node
+}//end render_root_profile_grants
 
 
 

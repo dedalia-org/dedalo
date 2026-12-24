@@ -259,7 +259,8 @@ describe('update_ontology results are scrolled into view', () => {
 	test('every ending reveals its node', () => {
 		expect(src).not.toContain('scrollIntoView');
 		// Phase 1 + Phase 2 failures (envelope and non-envelope), the version
-		// change shown while Phase 2 runs, and the success status line
+		// change shown while Phase 2 runs, the lost following (RDA-1016), and the
+		// success status line
 		expect(src).toContain(
 			'ui.reveal(body_response.appendChild(build_failure(server_ontology_api_response.error)))',
 		);
@@ -269,6 +270,6 @@ describe('update_ontology results are scrolled into view', () => {
 		expect(src).toContain(
 			'ui.reveal(body_response.appendChild(build_version_change(current_ontology, result.info)))',
 		);
-		expect(src.match(/ui\.reveal\(ui\.create_dom_element\(/g)?.length).toBe(3);
+		expect(src.match(/ui\.reveal\(ui\.create_dom_element\(/g)?.length).toBe(4);
 	});
 });

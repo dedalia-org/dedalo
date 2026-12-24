@@ -101,15 +101,14 @@ export const make_backup = function() {
 
 /**
 * WIDGET_REQUEST
-* Shared helper for the widget's API worker calls.
+* Shared helper for the widget's API calls.
 *
 * Wraps `data_manager.request` with the fixed envelope required by the
 * `dd_area_maintenance_api::widget_request` dispatcher so that individual
 * prototype methods need only supply an action name and optional options bag.
 *
-* The call always uses `use_worker: true` and `prevent_lock: true` so that
-* long-running backup operations (up to 1 hour) do not block the main thread
-* or the normal request lock queue.  `retries` is set to 1 (one attempt only)
+* The call always sends `prevent_lock: true` so that long-running backup
+* operations (up to 1 hour) do not hold the normal request lock queue.  `retries` is set to 1 (one attempt only)
 * because backup operations must not be accidentally repeated.
 *
 * @param {string} action    - Backend action name dispatched to class.make_backup.php,
@@ -127,7 +126,6 @@ export const make_backup = function() {
 const widget_request = (action, options={}, timeout=3600*1000) => {
 
 	return data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

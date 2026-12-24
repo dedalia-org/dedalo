@@ -352,8 +352,9 @@ const render_content_data = async function(self) {
 		// The trigger dispatches to `dd_area_maintenance_api` → `widget_request` →
 		// `register_tools::register_tools()` (server-side), which calls
 		// `tools_register::import_tools()` to write or update all tool records.
-		// No registry read, no form: the submit writes the ACTIVE state of every tool
-		// from `tools_active`, and an empty map switches the disabled ones back on.
+		// No registry read, no form: the submit writes the ACTIVE state the checkboxes
+		// hold (`tools_active`), and there is none to show. A tool the map does not name
+		// keeps its stored state on the server.
 		if (self.caller?.init_form && Array.isArray(value.datalist)) {
 			const form_container = self.caller.init_form({
 				submit_label	: get_label.register_tools || self.name,

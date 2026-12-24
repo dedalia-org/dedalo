@@ -1259,6 +1259,29 @@ describe('UPDATE_CODE WIDGET', function () {
 			return wrapper;
 		};
 
+		it('an update that needs a restore says so, in words, with what to do and where the code is (RDA-1415)', () => {
+			const status = consumer('needs_restore');
+			status.last_update.backupDir = '/zz/backups/code_1';
+			const wrapper = render(status);
+			try {
+				const block = wrapper.querySelector('details.fold_last_update');
+				assert.isTrue(block.open, 'in view');
+				assert.notInclude(block.textContent, 'needs_restore', 'never the raw id');
+				assert.ok(block.querySelector('.pill_danger'), 'not the chip of a pending update');
+				assert.ok(block.querySelector('.sentinel_needs_restore').textContent.length > 0);
+				assert.include(block.textContent, '/zz/backups/code_1');
+			} finally {
+				wrapper.remove();
+			}
+			const pending = render(consumer('pending'));
+			try {
+				assert.isNull(pending.querySelector('.sentinel_needs_restore'));
+				assert.ok(pending.querySelector('details.fold_last_update .pill_warning'));
+			} finally {
+				pending.remove();
+			}
+		});
+
 		it('only what needs attention stays unfolded; the complete list is folded with counts', () => {
 			const wrapper = render(consumer('confirmed'));
 			try {
@@ -1689,6 +1712,53 @@ describe('UPDATE_CODE WIDGET', function () {
 			}
 		});
 
+		it('a red engine that answers after a failed rollback: the recorded outcome is shown (RDA-1690)', async () => {
+			const real = { fetch: window.fetch, setTimeout: window.setTimeout };
+			const self = build_self(image_block('alive'));
+			const request = { ...PENDING, id: 'zz_follow_1' };
+			const failed = image_block('alive');
+			failed.last_outcome = {
+				...failed.last_outcome,
+				request_id: request.id,
+				status: 'rollback_failed',
+				detail: 'zz manual intervention',
+			};
+			self.request_image_update = async () => ({ ok: true, data: { request } });
+			let reads = 0;
+			// the container is being recreated at the first read, and answers after it
+			self.get_value = async () => (++reads === 1 ? null : { consumer: consumer(failed) });
+			self.refresh_consumer = async () => {};
+			window.setTimeout = (fn, ms, ...args) =>
+				real.setTimeout.call(window, fn, ms >= 3000 && ms <= 10000 ? 5 : ms, ...args);
+			let probes = 0;
+			window.fetch = (url, ...args) => {
+				if (String(url) !== '/health') return real.fetch.call(window, url, ...args);
+				probes++;
+				// a proxy's page, a server that waits for its database, then the red engine
+				if (probes === 1) return Promise.resolve(new Response('<html>', { status: 503 }));
+				const boot_schema = probes === 2 ? 'waiting' : 'failed';
+				return Promise.resolve(
+					new Response(JSON.stringify({ version: '7.0.0', boot_schema }), { status: 503 }),
+				);
+			};
+			const opened = open_modal(self);
+			try {
+				opened.modal.querySelector('.button_request_image_update').click();
+				let note = null;
+				for (let i = 0; i < 100 && note === null; i++) {
+					await new Promise((resolve) => real.setTimeout.call(window, resolve, 10));
+					note = opened.body_response.querySelector('.image_follow_note.state_danger');
+				}
+				assert.ok(note, 'the failure is shown');
+				assert.include(note.textContent, 'zz manual intervention');
+				assert.strictEqual(probes, 3, 'neither a proxy page nor a waiting server is an engine back');
+			} finally {
+				window.fetch = real.fetch;
+				window.setTimeout = real.setTimeout;
+				close(opened);
+			}
+		});
+
 		it('the command is composed only from a strict X.Y.Z version (it is pasted into a root shell)', () => {
 			const image = image_block('alive');
 			assert.strictEqual(
@@ -2111,6 +2181,7 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 			value: {
 				current_ontology: {},
 				active_ontology_tlds: ['zza'],
+				installed_tlds: [],
 				backup: { id: 'backup_fresh', state: backup_state, detail: '73' },
 				servers: [
 					{
@@ -2376,6 +2447,57 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 		});
 	});
 
+	it('a stream refused for the session is not the update’s failure (RDA-1016)', async () => {
+		await with_panel('ok', async (self) => {
+			data_manager.read_stream = (_stream, on_read, on_done) => {
+				on_read({ is_running: false, stream_final: true, error: { code: 'auth.not_logged' } });
+				on_done();
+			};
+			await submit_into_modal(self, async () => {});
+			const content = self.form.closest('.update_ontology_content');
+			const line = await wait_for(
+				() => content.querySelector('.body_response .error'),
+				'the lost line',
+			);
+			assert.include(
+				line.textContent,
+				get_label.update_ontology_job_lost || 'Lost contact with the update',
+			);
+		});
+	});
+
+	it('the list was not read, the submit was: the modal still names the untracked ontology (RDA-1365)', async () => {
+		await with_panel('ok', async (self) => {
+			self.value.installed_tlds.push('zza', 'zzl');
+			const files = ['matrix_dd', 'zza', 'zzl'].map((tld) => ({ tld, url: tld + '.copy.gz' }));
+			let asked = 0;
+			window.fetch = async () => {
+				asked++;
+				return new Response(
+					JSON.stringify(
+						asked === 1
+							? { ok: false, error: { code: 'internal.unexpected', message: 'zz timeout' } }
+							: { ok: true, data: { files, info: { version: '7.0.0', active_ontologies: [] } } },
+					),
+					{
+						status: asked === 1 ? 500 : 200,
+						headers: { 'Content-Type': 'application/json' },
+					},
+				);
+			};
+			event_manager.publish('ontology_server_select_change', null);
+			const content = self.form.closest('.update_ontology_content');
+			await wait_for(() => content.querySelector('.tld_catalog .error'), 'the failed list');
+			self.form.querySelector('input[name="active_ontology_tlds"]').value = 'matrix_dd,zza,zzl';
+			await submit_into_modal(self, async (modal) => {
+				const warning = modal.querySelector('.state_warning');
+				assert.ok(warning, 'the warning is drawn');
+				assert.include(warning.textContent, 'zzl');
+				assert.notInclude(warning.textContent, 'zza', 'a tracked one is not named');
+			});
+		});
+	});
+
 	it('the picked master’s ontologies are listed, named, and a tick writes the input', async () => {
 		const self = build_self();
 		self.value.installed_tlds = ['zza'];
@@ -2522,6 +2644,42 @@ describe('UPDATE_CODE the poll of /health after the restart', () => {
 		);
 		return body_response;
 	};
+
+	it('a stream refused for the session before the swap is a lost connection, not a failed update (RDA-1016)', async () => {
+		health = answer(503, null, null);
+		data_manager.request_stream = async () =>
+			new Response(
+				'data:\n' +
+					JSON.stringify({ is_running: false, stream_final: true, error: { code: 'auth.not_logged' } }) +
+					'\n\n',
+			).body;
+		const body = start();
+		try {
+			const note = await until(() => body.querySelector('.connection_lost'));
+			assert.ok(note, 'the panel says it lost the connection');
+			assert.isNull(body.querySelector('.state_danger'), 'and claims no failure');
+		} finally {
+			body.remove();
+		}
+	});
+
+	it('a server that waits for its database for more than two minutes has not gone (RDA-1485)', async () => {
+		health = { status: 503, body: { version: '7.0.1', boot_schema: 'waiting' } };
+		const body = start();
+		try {
+			const note = await until(() => body.querySelector('.update_run_phase'));
+			assert.ok(note, 'the wait is announced');
+			for (let i = 0; i < 5; i++) {
+				now += 100000;
+				await new Promise((resolve) => real.setTimeout.call(window, resolve, 60));
+			}
+			assert.isNull(body.querySelector('.state_danger'), 'no "the server did not come back"');
+			health = answer(200, '7.0.1', 'CONFIRMED');
+			assert.ok(await until(() => body.querySelector('.update_done')), 'and it ends done');
+		} finally {
+			body.remove();
+		}
+	});
 
 	it('says the previous version is being put back, keeps watching, and reports it when it answers', async () => {
 		health = answer(503, '7.0.1', 'ROLLED_BACK_CODE');

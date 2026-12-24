@@ -193,7 +193,6 @@ diffusion_server_control.prototype.build = async function(autoload=false) {
 diffusion_server_control.prototype.widget_request = async function(action, options={}, timeout=60*1000) {
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -226,7 +225,7 @@ diffusion_server_control.prototype.widget_request = async function(action, optio
 * widget API cannot carry a stream at all. dd_area_maintenance_api builds its
 * result as {status, body} from a WidgetResponse, which has no stream slot, so
 * the server's streaming branch can never fire for a widget action — and
-* widget_request's transport (data_manager.request with use_worker:true) never
+* widget_request's transport (data_manager.request) never
 * touches response.body in any case. So the live feed goes direct, which is the
 * documented "shared/infra logic" exception to the widget-API policy. Every
 * MUTATING action stays on widget_request.

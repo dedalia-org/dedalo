@@ -28,7 +28,7 @@
 *      (`update_process_status`) until completion. An input lets the admin tune
 *      the SSE update rate (milliseconds). Any in-flight process from a previous
 *      page load is detected and resumed automatically through IndexedDB
-*      (`data_manager.get_local_db_data`).
+*      (`data_manager.peek_local_db_data`).
 *
 *   2. Open JS unit test — a button that opens the Dédalo client-side test suite
 *      at `${DEDALO_ROOT_WEB}/test/client/` in a new browser tab. The list of
@@ -340,7 +340,7 @@ const render_long_process = function() {
 		// {pid, pfile} in IndexedDB before the page was navigated away, reconnect
 		// the SSE stream immediately so the response container shows live progress.
 		const check_process_data = () => {
-			data_manager.get_local_db_data(
+			data_manager.peek_local_db_data(
 				local_db_id,
 				'status'
 			)

@@ -36,7 +36,8 @@
  *  unknown) no other run starts: a Preview would empty the panel the execute
  *  streams into and take its re-attach entry, and the outcome of a transform
  *  that cannot be undone (rolled back, PARTIAL, UNKNOWN) would never reach the
- *  operator. The execute is tracked under its OWN IndexedDB key
+ *  operator. A LOST following (cut, or refused for the session) is not the job's
+ *  end: the execute is held as unknown (RDA-1016). It is tracked under its OWN IndexedDB key
  *  (`<local_db_id>_execute`), and the re-attach after a reload lives HERE (not
  *  in the widgets): a stored execute is re-attached first and holds the form
  *  again until its job ends; otherwise a stored preview is re-attached.
@@ -217,7 +218,7 @@ const render_error_lines = function (class_name, lead_lines, api_error) {
  *	local_db_id		{string} IndexedDB key of the running job, e.g. 'process_move_tld'
  * @param {Object} [deps] - injectable effects (the backend-free gate):
  *	exec			{Function} (model, files, dry_run) => Promise<api_response>
- *	track			{Function} (local_db_id, pid, pfile, container, on_done(frame))
+ *	track			{Function} (local_db_id, pid, pfile, container, on_done(frame, {lost}))
  *	confirm			{Function} (text) => boolean
  *	alert			{Function} (text) => void
  *	read_local		{Function} (id) => Promise<{value:{pid,pfile}}|null> — the stored job of a key
@@ -242,18 +243,23 @@ export const init_move_transform_form = function (self, options, deps = {}) {
 		});
 	const ask = deps.confirm || ((text) => window.confirm(text));
 	const notify = deps.alert || ((text) => window.alert(text));
-	const read_local = deps.read_local || ((id) => data_manager.get_local_db_data(id, 'status'));
+	const read_local = deps.read_local || ((id) => data_manager.peek_local_db_data(id, 'status'));
 
 	// execute_db_id: the execute's OWN re-attach key — a preview never writes or
 	// deletes it (render_stream keys the stored {pid, pfile} by the tracked id)
 	const execute_db_id = `${local_db_id}_execute`;
 	// execute_hold: why no run may start now — null (free), 'running' (an
-	// execute job streams in body_response) or 'unknown' (an execute's
-	// submission outcome is unknown: the job may be running, and the panel's
-	// warning must stay; a reload frees the form)
+	// execute job streams in body_response) or 'unknown' (an execute whose
+	// submission or whose end nobody saw: the job may be running, and the panel's
+	// warning must stay; a reload re-attaches it, or frees the form)
 	let execute_hold = null;
 	const release_execute = () => {
 		execute_hold = null;
+	};
+	// execute_followed: the end of the FOLLOWING. A lost one says nothing about the
+	// job, so the form stays held as after an unconfirmed submission.
+	const execute_followed = (_frame, { lost } = {}) => {
+		execute_hold = lost ? 'unknown' : null;
 	};
 
 	// previewed: the snapshot of the files the last CLEAN preview ran on
@@ -323,7 +329,7 @@ export const init_move_transform_form = function (self, options, deps = {}) {
 				stored_execute.pid,
 				stored_execute.pfile,
 				body_response,
-				release_execute,
+				execute_followed,
 			);
 			return;
 		}
@@ -365,10 +371,10 @@ export const init_move_transform_form = function (self, options, deps = {}) {
 		previewed = null;
 		execute_button.classList.add('hide');
 		// the execute holds the form from its dispatch: released by its job's
-		// end, or at once when no job exists (refused / not started); an UNKNOWN
+		// end (never by a lost following), or at once when no job exists (refused / not started); an UNKNOWN
 		// outcome keeps it held — the job may be running
 		execute_hold = 'running';
-		run(files, false, release_execute).then(
+		run(files, false, execute_followed).then(
 			(outcome) => {
 				if (outcome === 'unknown') {
 					execute_hold = 'unknown';

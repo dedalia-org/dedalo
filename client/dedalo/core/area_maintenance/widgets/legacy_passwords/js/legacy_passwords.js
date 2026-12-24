@@ -159,7 +159,6 @@ legacy_passwords.prototype.migrate = async (options) => {
 	// bounded: a run is at most this many requests, whatever the server answers
 	for (let i = 0; i < 100000; i++) {
 		const api_response = await data_manager.request({
-			use_worker: true,
 			body: {
 				dd_api: 'dd_area_maintenance_api',
 				action: 'widget_request',

@@ -1462,14 +1462,20 @@ describe('update_code image channel: source shape', () => {
 		);
 	});
 
-	test('the follow-up switches to /health while the engine is gone, and the outcome is the verdict', () => {
-		const start = render_src.indexOf('const follow_image_request = function');
-		const body = render_src.slice(start, render_src.indexOf('}//end follow_image_request', start));
-		expect(start).toBeGreaterThan(-1);
-		expect(body).toContain("fetch('/health')");
-		expect(body).toContain('outcome.request_id===request.id');
-		expect(body).toContain('IMAGE_FOLLOW_DEADLINE_MS');
+	test('every status the update sentinel can hold has its words on the panel (RDA-1415)', () => {
+		const union = /\tstatus: ((?:'[a-z_]+'(?: \| )?)+);/.exec(
+			readFileSync(join(import.meta.dir, '../../src/core/update/boot_confirm.ts'), 'utf8'),
+		)?.[1];
+		const statuses = [...(union ?? '').matchAll(/'([a-z_]+)'/g)].map((match) => match[1] as string);
+		expect(statuses).toContain('needs_restore');
+		for (const status of statuses) {
+			expect(master_labels[`update_code_sentinel_${status}`], status).toBeString();
+			expect(status_src).toContain(`get_label.update_code_sentinel_${status} `);
+		}
 	});
+
+	// the follow-up of a request (panel → /health → the recorded outcome) is driven in the
+	// browser: client/dedalo/test/client/js/test_update_code.js, RDA-1690
 
 	test('every label the image block and the notes use is defined in the master catalog', () => {
 		const static_keys = new Set<string>();
@@ -1784,6 +1790,18 @@ describe('running update run: no verdict while the server says it is not termina
 			const last = seen[seen.length - 1] as (typeof seen)[number];
 			expect(last.action).toBe('deadline');
 			expect(last.t).toBe(first + SCHEMA_ROLLBACK_WAIT_MS);
+		});
+
+		test('a server that WAITS for its database is not gone: no deadline while it answers, one after it falls silent (RDA-1485)', () => {
+			const t0 = 4_000_000;
+			const waiting = read_health_body(503, { version: '7.0.1', boot_schema: 'waiting' });
+			const until = t0 + SERVER_GONE_MS * 5;
+			const { seen } = drive(t0, (t) => (t <= until ? waiting : silent), SERVER_GONE_MS * 7);
+			expect(seen[seen.length - 1]).toEqual({
+				t: until + SERVER_GONE_MS,
+				action: 'deadline',
+				outcome: undefined,
+			});
 		});
 
 		test('CONTROL: no schema_failed, a silent server ends at the server-gone deadline', () => {

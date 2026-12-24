@@ -133,7 +133,6 @@ publication_hosts.prototype.widget_request = async function (action, options) {
 	}
 
 	const api_response = await data_manager.request({
-		use_worker: true,
 		body: {
 			dd_api: 'dd_area_maintenance_api',
 			action: 'widget_request',

@@ -248,7 +248,6 @@ counters_status.prototype.reconcile_media_counters = async function(options) {
 	const body_response		= options.body_response
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -298,7 +297,6 @@ counters_status.prototype.repair_all_counters = async function(options) {
 	const body_response		= options.body_response
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -363,7 +361,6 @@ counters_status.prototype.modify_counter = async function(options) {
 
 	// data_manager
 		const api_response = await data_manager.request({
-			use_worker	: true,
 			body		: {
 				dd_api			: 'dd_area_maintenance_api',
 				action			: 'widget_request',

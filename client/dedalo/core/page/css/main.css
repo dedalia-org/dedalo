@@ -16942,6 +16942,20 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
 .wrapper_widget.add_hierarchy .hierarchy_field_help.recommended_declined[hidden] {
   display: none;
 }
+.wrapper_widget.add_hierarchy .root_profile_grants {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.wrapper_widget.add_hierarchy .root_profile_grants_list {
+  margin: 0;
+  padding-left: 1.2rem;
+  max-height: 14rem;
+  overflow-y: auto;
+  align-self: stretch;
+  font-size: 0.85rem;
+}
 .wrapper_widget.add_hierarchy .body_response {
   padding: 0.7rem 0.85rem;
   font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;

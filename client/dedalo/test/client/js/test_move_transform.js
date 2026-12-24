@@ -750,6 +750,35 @@ describe('MOVE_TRANSFORM (move_* preview → execute)', () => {
 			);
 		});
 
+		it('a LOST following never releases Execute: re-attached or just started, the form stays held (RDA-1016)', async () => {
+			const stored = reattach_harness({
+				process_move_tld_execute: {
+					id: 'process_move_tld_execute',
+					value: { pid: 77, pfile: 'zz_execute_running.json' },
+				},
+			});
+			await stored.form().on_submit();
+			stored.calls.track[0].on_done({ is_running: true, data: {}, errors: [] }, { lost: true });
+			await stored.form().on_submit();
+			assert.strictEqual(stored.calls.exec.length, 0, 'the re-attached execute was cut: held');
+			assert.include(stored.calls.alert[1], 'may still be running');
+
+			const h = make_harness();
+			h.files_selected.push('a.json');
+			await h.form().on_submit();
+			h.calls.track[0].on_done(clean_preview_frame, { lost: false });
+			h.execute_button.click();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			// refused for the session: `is_running:false` says nothing about the job
+			h.calls.track[1].on_done(
+				{ is_running: false, error: { code: 'auth.not_logged' } },
+				{ lost: true },
+			);
+			await h.form().on_submit();
+			assert.strictEqual(h.calls.exec.length, 2, 'no run after a lost execute');
+			assert.include(h.calls.alert[0], 'may still be running');
+		});
+
 		it('a stored PREVIEW is re-attached as before and does not hold the form', async () => {
 			const h = reattach_harness({
 				process_move_tld: {

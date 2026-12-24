@@ -581,15 +581,16 @@ export const no_media_text = () =>
 	'This host serves no media: there are no media rules to apply.';
 
 /** How a step's state reads in the console (the server's sentence follows it). */
-const FIRST_USE_STATE_TEXT = Object.freeze({
-	ok: 'OK',
-	failed: 'Error',
-	running: 'Running',
-	warning: 'Warning',
-	not_set_up: 'Not set up (optional)',
-	not_run: 'Not run',
-	not_applicable: 'Not applicable',
-});
+const first_use_state_text = (state) =>
+	({
+		ok: get_label.publication_hosts_first_use_ok || 'OK',
+		failed: get_label.publication_hosts_first_use_failed || 'Error',
+		running: get_label.publication_hosts_first_use_running || 'Running',
+		warning: get_label.publication_hosts_first_use_warning || 'Warning',
+		not_set_up: get_label.publication_hosts_first_use_not_set_up || 'Not set up (optional)',
+		not_run: get_label.publication_hosts_first_use_not_run || 'Not run',
+		not_applicable: get_label.publication_hosts_first_use_not_applicable || 'Not applicable',
+	})[state] || state;
 
 /** The policy actions after which a later step cannot succeed (session gone, access refused). */
 const FIRST_USE_STOPS = Object.freeze(['relogin', 'no_access_page']);
@@ -628,7 +629,7 @@ export const run_first_use = async function (
 	const show = () => {
 		const lines = outcomes.map(
 			(o) =>
-				`${FIRST_USE_STATE_TEXT[o.state] || o.state} · ${o.label}${o.text ? `\n${o.text}` : ''}`,
+				`${first_use_state_text(o.state)} · ${o.label}${o.text ? `\n${o.text}` : ''}`,
 		);
 		self.last_outcome = `${host_name} · ${title}\n${lines.join('\n\n')}`;
 		body_response.textContent = self.last_outcome;

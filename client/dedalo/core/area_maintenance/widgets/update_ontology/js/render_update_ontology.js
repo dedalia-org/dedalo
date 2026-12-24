@@ -677,7 +677,7 @@ const build_tld_catalog = function (options) {
 		while (notes.firstChild) {
 			notes.removeChild(notes.firstChild)
 		}
-		const untracked = untracked_selected()
+		const untracked = untracked_of(rows, [...current])
 		if (untracked.length>0) {
 			ui.create_dom_element({
 				element_type	: 'div',
@@ -700,11 +700,19 @@ const build_tld_catalog = function (options) {
 		}
 	}
 
-	/** The selected TLDs the listed master offers that are installed here but not tracked. */
-	const untracked_selected = function () {
-		const current = new Set(current_list())
-		return rows.filter(row => row.state==='untracked' && current.has(row.tld)).map(row => row.tld)
-	}
+	/** The selected TLDs that are offered, installed here and not tracked. */
+	const untracked_of = (offered_rows, selected) => offered_rows
+		.filter(row => row.state==='untracked' && selected.includes(row.tld))
+		.map(row => row.tld)
+
+	/**
+	* The same, of the manifest a submit has just read. The painted rows are empty while the
+	* list is on its way, or when its read failed, and the submit does not wait for them (RDA-1365).
+	*/
+	const untracked_in = (manifest, selected) => untracked_of(
+		tld_catalog_rows(manifest, options.installed, tracked, lang),
+		selected
+	)
 
 	const state_badge = {
 		new			: { cls:'pill_ok',    text:() => get_label.update_ontology_state_new || 'New' },
@@ -811,7 +819,7 @@ const build_tld_catalog = function (options) {
 		// keystroke so the checkboxes never lie about what is in the line
 		sync,
 		set_server,
-		untracked_selected
+		untracked_in
 	}
 }//end build_tld_catalog
 
@@ -1128,13 +1136,13 @@ export const update_progress_share = function (progress) {
 * shared common.js update_process_status) with a
 * progress bar (the widget kit's .dd_bar) and a caption naming the stage and the
 * ontology in work. Resolves the LAST frame — its `data` is the import's answer,
-* or its `error` the coded refusal/failure — once the job ends or the stream
-* cannot be opened (then a terminal frame carrying that error).
+* or its `error` the coded refusal/failure — and `lost`: the FOLLOWING ended without
+* the job's end (cut, not opened, refused for the session), so the frame is not its outcome.
 *
 * @param {string|number} pid
 * @param {string} pfile
 * @param {HTMLElement} parent
-* @returns {Promise<Object|null>}
+* @returns {Promise<{frame:Object|null, lost:boolean}>}
 */
 const track_update_job = function (pid, pfile, parent) {
 
@@ -1203,9 +1211,9 @@ const track_update_job = function (pid, pfile, parent) {
 			pfile,
 			stream_node,
 			1000,
-			(last) => {
+			(last, {lost}) => {
 				node.remove()
-				resolve(last)
+				resolve({ frame : last, lost })
 			},
 			(frame) => paint(frame?.data?.progress)
 		)
@@ -1441,7 +1449,7 @@ const get_content_data_edit = async function(self) {
 							server,
 							result,
 							selected_files,
-							untracked		: catalog ? catalog.untracked_selected() : [],
+							untracked		: catalog.untracked_in(result, selected_files.map(el => el.tld)),
 							confirm_text
 						})
 						if (decision===null) {
@@ -1474,13 +1482,25 @@ const get_content_data_edit = async function(self) {
 							}
 							return
 						}
-						const final_frame = await track_update_job(pid, pfile, body_response)
+						const { frame : final_frame, lost } = await track_update_job(pid, pfile, body_response)
 						publish_action_done(body_response)
+
+					// nobody saw the end: the update may still be running. Said before the
+					// error of the stream, which would read as the update's own (RDA-1016)
+						if (lost) {
+							ui.reveal(ui.create_dom_element({
+								element_type	: 'div',
+								class_name		: 'error',
+								text_content	: get_label.update_ontology_job_lost || 'Lost contact with the update while it was running. It may still be running: reload this panel in a few minutes to see the installed version.',
+								parent			: body_response
+							}))
+							return
+						}
 
 					// fail case. SUCCESS IS ONLY a finished job carrying the run's answer
 					// (ontologyAnswer always sets run_id): while running, the job's data
-					// is a PROGRESS frame, and a dropped stream, a stop or the lane
-					// deadline all end on one with no coded error
+					// is a PROGRESS frame, and a stop or the lane deadline ends on one
+					// with no coded error
 						const job_error = normalize_stream_error(final_frame)
 						const job_result = final_frame?.data
 						const finished = final_frame?.is_running===false
@@ -1492,11 +1512,8 @@ const get_content_data_edit = async function(self) {
 								: ui.create_dom_element({
 									element_type	: 'div',
 									class_name		: 'error',
-									// still running for all we know (the stream dropped), or ended
-									// without an answer (stopped / deadline: its lines say why)
-									text_content	: final_frame?.is_running===false
-										? [get_label.update_ontology_import_failed || 'The ontology import failed.', ...(Array.isArray(final_frame.errors) ? final_frame.errors.map(report_issue_text) : [])].join(' ')
-										: (get_label.update_ontology_job_lost || 'Lost contact with the update while it was running. It may still be running: reload this panel in a few minutes to see the installed version.'),
+									// ended without an answer (stopped / deadline: its lines say why)
+									text_content	: [get_label.update_ontology_import_failed || 'The ontology import failed.', ...(Array.isArray(final_frame.errors) ? final_frame.errors.map(report_issue_text) : [])].join(' '),
 									parent			: body_response
 								}))
 							return

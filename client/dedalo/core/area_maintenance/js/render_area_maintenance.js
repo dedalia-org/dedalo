@@ -720,7 +720,6 @@ const map_probe_request = async (action, source, options) => {
 
 	try {
 		const api_response = await data_manager.request({
-			use_worker	: true,
 			body		: {
 				dd_api			: 'dd_area_maintenance_api',
 				action			: action,
@@ -2043,7 +2042,6 @@ export const build_form = function(widget_object) {
 
 						// data_manager
 							const api_response = await data_manager.request({
-								use_worker	: true,
 								body		: {
 									dd_api			: trigger.dd_api,
 									action			: trigger.action,

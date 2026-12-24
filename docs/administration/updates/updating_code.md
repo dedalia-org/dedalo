@@ -8,7 +8,7 @@ The maintenance-panel **self-update** (below), driven by a configured code serve
 
 The update process is based on the Dédalo cadence numbering. Versions are installed step by step — the updater refuses to skip **any** version, patch releases included: the only target it accepts is the very next rung. A code update is one [update run](index.md#the-update-run): the code swap is one of its phases, and the ontology, schema, data and ancillary phases the release declares run in the release's order, after the swap or (an ontology precondition) before it. You do not update the ontology or the data by hand around a code update.
 
-Updating the Dédalo code should be supervised by the IT team. Some changes — such as **new configuration settings** — must be applied manually in `../private/.env`, because neither update path touches your configuration.
+Updating the Dédalo code should be supervised by the IT team. Some changes — such as **new configuration settings** — must be applied manually in `../private/.env`, because an update does not configure the installation for you. The one line it may write there is the new name of a [retired key](../../install/upgrading.md#retired-configuration-keys), with your value.
 
 !!! warning "Update pre-production system and test before update new versions into production system"
     Is highly recommended to test your new Dédalo installation before deploying the changes into the production environment. This will help ensure that the update will not have a negative impact on your catalogue.
@@ -200,8 +200,11 @@ Two conditions are **not** checks on the panel, because the version window
 handles them when you choose a release: **maintenance mode** (the window has
 the switch, so you can turn it on at that moment) and the **database backup**
 (the window offers the waiver when the newest backup is old or missing). A last
-code update that is still *pending confirmation* or was *rolled back* is shown
-open above Details, because it needs your attention.
+code update that is still *pending confirmation*, was *rolled back* or *needs a
+restore* is shown open above Details, because it needs your attention. *Needs a
+restore* means that the update may have changed the database, so the previous
+code is not put back automatically: the panel says what to do and where that
+code is.
 
 The checks the panel decides are the same ones the update refuses on:
 supervisor declared (`DEDALO_SUPERVISED=true` in the process environment),
@@ -268,7 +271,7 @@ that line the panel shows the running Bun and this tree's pin.
 
 3. Locate the "Update code" control panel.
 
-    Choose the server to obtain the code. The panel lists the servers in `CODE_SERVERS`, in `../private/.env`. The installers write the official Dédalo server there by default; an install made with the air-gapped option has `CODE_SERVERS=[]`, and an empty or absent `CODE_SERVERS` means no code servers at all — nothing to choose, no update offered. To change that, edit the value on the existing `CODE_SERVERS` line — replace the `[]`, or add the official server, a mirror or another provider inside the list (see the [Configuration Administrator Guide](../configuration/administration.md)) — then **restart the server**: the list, and the browser's `connect-src` that lets the panel reach a code server, are built at boot. The same applies when you switch an air-gapped install (`CODE_SERVERS=[]`) back to the official server.
+    Choose the server to obtain the code. The panel lists the servers in `CODE_SERVERS`, in `../private/.env`. The installers write the official Dédalo server there by default; an install made with the air-gapped option has `CODE_SERVERS=[]`, and an empty or absent `CODE_SERVERS` means no code servers at all — nothing to choose, no update offered. To change that, edit the value on the existing `CODE_SERVERS` line — replace the `[]`, or add the official server, a mirror or another provider inside the list (see the [Configuration Administrator Guide](../configuration/administration.md)) — then **restart the server**: the list is read at boot. The Dédalo server itself asks the code server, not your browser, so the host needs outbound access to it. The same applies when you switch an air-gapped install (`CODE_SERVERS=[]`) back to the official server.
 
     Choose what to be offered — **Published releases** (the default), **Prereleases** or **Developer builds** — then press "Check available updates", choose the version you want, and press `Update`. See [Choosing what to be offered](#choosing-what-to-be-offered). The panel then shows the pipeline's phase track (download → verify → extract → deps → preflight → swap → restart → health) while the update runs; the server restarts itself during the `restart` phase and the panel polls its health endpoint until the new version answers.
 

@@ -1326,8 +1326,12 @@ export const render_consumer_status = function(parent, consumer, on_restore, on_
 			const status_words = {
 				pending			: get_label.update_code_sentinel_pending || 'pending confirmation',
 				confirmed		: get_label.update_code_sentinel_confirmed || 'confirmed',
-				rolled_back		: get_label.update_code_sentinel_rolled_back || 'rolled back'
+				rolled_back		: get_label.update_code_sentinel_rolled_back || 'rolled back',
+				needs_restore	: get_label.update_code_sentinel_needs_restore || 'needs a restore'
 			}
+			// no automatic step acts on needs_restore: a human does (RDA-1415)
+			const needs_restore = sentinel.status==='needs_restore'
+			const chip = needs_restore ? 'blocked' : (sentinel.status==='confirmed' ? 'ok' : 'warn')
 			// folded on its one-line story ("7.0.0 → 7.0.1 · confirmed") under
 			// Details, but OPEN and IN VIEW (before Details) while it is not
 			// confirmed: a pending or rolled-back update is the state an
@@ -1353,13 +1357,22 @@ export const render_consumer_status = function(parent, consumer, on_restore, on_
 			const status_value = status_row.querySelector('.dd_v')
 			status_value.textContent = ''
 			// a sentinel still pending is the state the rollback path acts on
-			status_value.appendChild(state_chip(sentinel.status==='confirmed' ? 'ok' : 'warn'))
+			status_value.appendChild(state_chip(chip))
 			ui.create_dom_element({
 				element_type	: 'span',
 				class_name		: 'check_detail',
 				text_content	: status_words[sentinel.status] || String(sentinel.status),
 				parent			: status_value
 			})
+			if (needs_restore) {
+				fact_row(last, get_label.update_code_sentinel_backup || 'Previous code', sentinel.backupDir, true)
+				ui.create_dom_element({
+					element_type	: 'div',
+					class_name		: 'dd_note state_danger sentinel_needs_restore',
+					text_content	: get_label.update_code_sentinel_needs_restore_note || 'This update may have changed the database, so the previous code is not put back automatically. If its update run is still working, wait for it. If not, restore a database backup made before the update together with the previous code, or correct the cause and complete the update.',
+					parent			: last
+				})
+			}
 		}
 
 	// restore points

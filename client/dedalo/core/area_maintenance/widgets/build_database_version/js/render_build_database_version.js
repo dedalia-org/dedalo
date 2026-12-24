@@ -825,7 +825,7 @@ const render_seed_panel = function (self, value) {
 		})
 
 	// a build already running (this page was reloaded mid-build): follow it, else check
-		data_manager.get_local_db_data(JOB_KEY, 'status')
+		data_manager.peek_local_db_data(JOB_KEY, 'status')
 		.then((local) => {
 			if (local?.value?.pid && local?.value?.pfile) {
 				follow(local.value.pid, local.value.pfile)
@@ -845,8 +845,8 @@ const render_seed_panel = function (self, value) {
 * Builds the DOM fragment for the "build recovery version file" operation panel.
 *
 * The panel triggers `self.build_recovery_version_file()`, which dispatches to
-* the server via `dd_area_maintenance_api → widget_request` and exports the live
-* `dd_ontology` table as `dd_ontology_recovery.sql` under `/install/db/`.
+* the server via `dd_area_maintenance_api → widget_request` and exports the basic
+* part of the live `dd_ontology` to `dd_ontology_recovery.sql.gz`.
 *
 * The panel contains:
 *   - An info line describing the file that will be generated.
@@ -857,11 +857,6 @@ const render_seed_panel = function (self, value) {
 * The response area is cleared with a `while (firstChild)` loop before printing
 * the new result. This is equivalent to `replaceChildren()` but written for
 * broader compatibility.
-*
-* (!) `self.build_recovery_version_file()` uses `use_worker: true` in its
-* data_manager.request call, intended to keep the main thread unblocked. In
-* the current codebase the worker path falls back to a normal fetch internally,
-* so there is no functional difference.
 *
 * @param {Object} self - Widget instance (build_database_version).
 * @param {Object} value - Server-supplied value object (not used in this panel).
@@ -951,9 +946,8 @@ const render_build_recovery_version_file = function (self, value) {
 * operation panel.
 *
 * The panel triggers `self.restore_dd_ontology_recovery_from_file()`, which
-* dispatches via `dd_area_maintenance_api → class_request` (not `widget_request`)
-* and reimports `/install/db/dd_ontology_recovery.sql` to recreate the
-* `dd_ontology_recovery` table in the live database.
+* recreates the `dd_ontology_recovery` table in the live database from the
+* recovery file. `dd_ontology` is not touched.
 *
 * The panel contains:
 *   - An info line describing the operation.
@@ -963,7 +957,7 @@ const render_build_recovery_version_file = function (self, value) {
 *
 * Like the other panels, this operation dispatches via `widget_request` to
 * `build_database_version::restore_dd_ontology_recovery_from_file`, gated by the
-* widget-level `API_ACTIONS` list in `class.build_database_version.php`.
+* widget's action list on the server.
 *
 * (!) This handler calls `console.log` unconditionally (not guarded by
 * `SHOW_DEBUG`). This differs from the pattern used in the other two panels.

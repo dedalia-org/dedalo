@@ -544,7 +544,7 @@ const get_content_data = async function(self) {
 		* @returns {void}
 		*/
 		const check_process_data = () => {
-			data_manager.get_local_db_data(
+			data_manager.peek_local_db_data(
 				local_db_id,
 				'status'
 			)

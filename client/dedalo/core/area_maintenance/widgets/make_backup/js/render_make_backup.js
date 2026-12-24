@@ -298,7 +298,7 @@ const get_content_data = async function(self) {
 		// previous session or page reload. Re-attach the SSE stream if found,
 		// so the user sees live progress without pressing the button again.
 		const check_process_data = () => {
-			data_manager.get_local_db_data(
+			data_manager.peek_local_db_data(
 				'process_make_backup',
 				'status'
 			)
@@ -327,7 +327,7 @@ const get_content_data = async function(self) {
 			e.stopPropagation()
 
 			// prevent multiple calls
-			const local_db_data = await data_manager.get_local_db_data(
+			const local_db_data = await data_manager.peek_local_db_data(
 				'process_make_backup',
 				'status'
 			)

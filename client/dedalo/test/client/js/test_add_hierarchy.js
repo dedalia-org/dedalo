@@ -131,6 +131,48 @@ describe('ADD_HIERARCHY WIDGET', function() {
 	}
 
 
+	it('names the hierarchies the profile of root may write, and says nothing when there is no list (RDA-929)', async function() {
+
+		for (const nothing of [undefined, null, {profile : {section_tipo : 'dd234', section_id : 2, label : 'User'}, users : 3, hierarchies : []}]) {
+			const host = await mount_widget({...build_value(), root_profile_grants : nothing})
+			hosts.push(host)
+			assert.isNull(host.querySelector('.root_profile_grants'), 'not read, or nothing given: no block')
+		}
+
+		const host = await mount_widget({
+			...build_value(),
+			root_profile_grants : {
+				profile		: {section_tipo : 'dd234', section_id : 2, label : '<b>U$&r</b>'},
+				users		: 7,
+				hierarchies	: [
+					{tld : 'es', label : 'Spain', section_tipos : ['es1', 'es2']},
+					{tld : 'fr', label : null, section_tipos : ['fr1']}
+				]
+			}
+		})
+		hosts.push(host)
+		const node = host.querySelector('.root_profile_grants')
+		const text = node.querySelector('.dd_note').textContent
+		assert.include(text, '<b>U$&r</b>', 'the stored name, as text')
+		assert.include(text, '7')
+		assert.notInclude(text, '${', 'both facts are filled in')
+		const rows = [...node.querySelectorAll('li')].map(el => el.textContent)
+		assert.deepEqual(rows, ['Spain [es]: es1, es2', 'fr [fr]: fr1'])
+
+		const native_open = window.open
+		const opened = []
+		window.open = (url) => { opened.push(String(url)); return null }
+		try {
+			node.querySelector('.button_open_profile').click()
+		} finally {
+			window.open = native_open
+		}
+		assert.include(opened[0], 'tipo=dd234')
+		assert.include(opened[0], 'id=2')
+	})
+
+
+
 	it('renders one checkbox per importable hierarchy, grouped by typology; installed rows are marked, not ticked', async function() {
 
 		const host = await mount_widget()
