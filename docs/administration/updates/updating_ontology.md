@@ -211,7 +211,7 @@ Pick a master: everything it offers is listed under **Ontologies to update**, gr
 
 A filter (by tld, name or typology) and **Selected only** narrow the list; the counter says how many are ticked. A tld in the selection that the picked master does not offer is named under the list and skipped; when the master offers none of the ticked ontologies, the update does not start.
 
-**Default selection** ticks `ACTIVE_ONTOLOGY_TLDS` unioned with the core pair, plus `matrix_dd`; **Clear** unticks everything. When `ACTIVE_ONTOLOGY_TLDS` is not set in `../private/.env` (an empty value counts as unset), the default falls back to the core ontologies every installation carries — exactly what the install database ships — and the note under the toolbar says so:
+**Default selection** ticks `ACTIVE_ONTOLOGY_TLDS` unioned with the core pair, plus `matrix_dd`; **Clear** unticks everything. An ontology server that takes tlds from another one ticks fewer: see [Promoting ontology from the beta server](#promoting-ontology-from-the-beta-server). When `ACTIVE_ONTOLOGY_TLDS` is not set in `../private/.env` (an empty value counts as unset), the default falls back to the core ontologies every installation carries — exactly what the install database ships — and the note under the toolbar says so:
 
 ```
 dd, rsc, ontology, ontologytype, hierarchy, lg
@@ -276,7 +276,7 @@ The rules are stricter than for an ordinary installation, because a master *auth
 * An entry **without** `tlds` (absent or empty) is **code-only**: its `code` is accepted by this server, but it is not a provider — nothing is pulled from it, the panel does not offer it, and it is never refused. A remote therefore never replaces the whole authored ontology by accident. A master whose entries are all code-only behaves exactly as with no entry (*Local files*).
 * An entry **with** `tlds` is a provider: those tlds are pulled from it (its code is accepted too). While at least one provider exists, the master's own export is not a source of the run.
 * The automatic update pulls only the listed tlds, each from exactly one provider. It leaves the tlds no provider lists untouched, and imports `matrix_dd` (the shared value lists) only when a provider lists it.
-* **The *Update ontology* panel does not follow the `tlds` lists.** It opens with every tld of `ACTIVE_ONTOLOGY_TLDS`, the core ontologies and `matrix_dd` ticked, and it replaces each ticked one with the copy of the server you pick. On a master, untick the ontologies you author here before you start.
+* The *Update ontology* panel opens with the same tlds ticked: those a provider lists, among the ones active here. You can tick any other, and the update then replaces it with the copy of the server you pick, so do not tick an ontology you author here. A selection this browser already remembers is kept as it is; press **Default selection** to replace it.
 * A tld is imported only when it is also in `ACTIVE_ONTOLOGY_TLDS` (the usual rule for every update).
 * A provider on a **newer data model** is refused: that is correct, update the master's code and data first.
 * The ontology the master serves afterwards is stamped by the master's own code, not by the provider.

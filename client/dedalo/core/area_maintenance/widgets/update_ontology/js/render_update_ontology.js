@@ -552,6 +552,8 @@ export const tld_catalog_rows = function (manifest, installed, tracked, lang) {
 * @param {Function} options.set_value - writes the input value (and persists it)
 * @param {string[]} options.installed - value.installed_tlds
 * @param {string[]} options.tracked - value.active_ontology_tlds
+* @param {string[]} options.defaults - value.default_ontology_tlds
+* @param {boolean} options.from_providers - value.default_from_providers
 * @param {boolean} options.configured_by_env - value.active_ontology_tlds_configured
 * @param {Function} options.fetch_manifest - async (server) => manifest | ApiError (the master refused) | null
 * @returns {{node:HTMLElement, sync:Function, set_server:Function, untracked_selected:Function}}
@@ -561,7 +563,7 @@ const build_tld_catalog = function (options) {
 	const get_value	= options.get_value
 	const set_value	= options.set_value
 	const tracked	= options.tracked || []
-	const defaults	= [...new Set([...tracked, 'matrix_dd'])]
+	const defaults	= options.defaults || []
 	const lang		= page_globals.dedalo_application_lang || 'lg-eng'
 
 	const node = ui.create_dom_element({
@@ -623,9 +625,12 @@ const build_tld_catalog = function (options) {
 	ui.create_dom_element({
 		element_type	: 'p',
 		class_name		: 'dd_note tld_default_note',
-		inner_html		: options.configured_by_env===true
-			? (get_label.update_ontology_default_env || 'Default selection: <code>ACTIVE_ONTOLOGY_TLDS</code> from <code>../private/.env</code>, plus the core pair and the shared value lists.')
-			: (get_label.update_ontology_default_fallback || 'Default selection: the engine’s built-in list, because <code>ACTIVE_ONTOLOGY_TLDS</code> is not set in <code>../private/.env</code>. Set it to make your own set the default for everyone.'),
+		// an ontology server writes the ontologies no provider lists itself (RDA-1090)
+		inner_html		: options.from_providers===true
+			? (get_label.update_ontology_default_providers || 'Default selection: the ontologies that the <code>tlds</code> lists of <code>ONTOLOGY_SERVERS</code> name. This installation is an ontology server: the others are written here, and ticking one replaces it with the copy of the server you picked.')
+			: options.configured_by_env===true
+				? (get_label.update_ontology_default_env || 'Default selection: <code>ACTIVE_ONTOLOGY_TLDS</code> from <code>../private/.env</code>, plus the core pair and the shared value lists.')
+				: (get_label.update_ontology_default_fallback || 'Default selection: the engine’s built-in list, because <code>ACTIVE_ONTOLOGY_TLDS</code> is not set in <code>../private/.env</code>. Set it to make your own set the default for everyone.'),
 		parent			: node
 	})
 
@@ -1232,7 +1237,9 @@ const track_update_job = function (pid, pfile, parent) {
 * {
 *   current_ontology : { version, date, host, entity, entity_label },
 *   servers          : [{ name, url, code, tld?, response_code, result? }],
-*   active_ontology_tlds : string[],
+*   active_ontology_tlds : string[],  // tracked here
+*   default_ontology_tlds : string[], // ticked on opening
+*   default_from_providers : boolean, // …because this is an ontology server
 *   backup           : { id:'backup_fresh', state, detail?, scope? },
 *   confirm_text     : string
 * }
@@ -1335,8 +1342,7 @@ const get_content_data_edit = async function(self) {
 					name		: 'active_ontology_tlds',
 					label		: (get_label.update_ontology_tlds_title || 'Ontologies to update'),
 					mandatory	: true,
-					// the default selection: the tracked TLDs + the shared value lists
-					value		: [...new Set([...active_ontology_tlds, 'matrix_dd'])].join(',')
+					value		: (value.default_ontology_tlds || []).join(',')
 				}],
 				on_render : (nodes) => {
 					const input_nodes = nodes.input_nodes || []
@@ -1363,6 +1369,8 @@ const get_content_data_edit = async function(self) {
 							? active_ontology_tlds
 							: String(active_ontology_tlds).split(','),
 						installed	: value.installed_tlds || [],
+						defaults	: value.default_ontology_tlds || [],
+						from_providers : value.default_from_providers===true,
 						configured_by_env : value.active_ontology_tlds_configured===true,
 						get_value	: () => tlds_input.value,
 						set_value	: (new_value) => {

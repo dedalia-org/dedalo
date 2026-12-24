@@ -17,7 +17,11 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { findConfiguredServer, pullServers } from '../../ontology/ontology_update_target.ts';
+import {
+	findConfiguredServer,
+	panelDefaultTlds,
+	pullServers,
+} from '../../ontology/ontology_update_target.ts';
 import { publicOrigin } from '../../resolve/public_origin.ts';
 import type { Principal } from '../../security/permissions.ts';
 import {
@@ -139,8 +143,8 @@ async function updateOntologyGetValue(
 	// `..._configured` tells the panel whether ACTIVE_ONTOLOGY_TLDS was set at all
 	// or the list below is the engine's fallback — an administrator needs to know
 	// which of the two they are looking at before editing anything.
-	// The core pair is the update door's own constant. This list is the panel's
-	// DEFAULT selection and what the unattended run takes (U-52, ontology_update.ts
+	// The core pair is the update door's own constant. This list is what the panel
+	// calls tracked, its default selection (narrowed on a master) and what the unattended run takes (U-52, ontology_update.ts
 	// assertUpdateTldScope); an operator's pick may take any TLD the picked master
 	// offers (never localontology).
 	// The suite's `test` fixture is never a default: the update door refuses it.
@@ -150,6 +154,7 @@ async function updateOntologyGetValue(
 		...new Set([...config.ontologyIo.activeOntologyTlds, ...CORE_UPDATE_TLDS]),
 	].filter((tld) => !isTestFixtureTld(tld));
 
+	const selection = panelDefaultTlds(config.ontologyIo, activeOntologyTlds);
 	const labels = await getLabels(currentApplicationLang());
 
 	return {
@@ -158,6 +163,8 @@ async function updateOntologyGetValue(
 			current_ontology: currentOntology,
 			active_ontology_tlds: activeOntologyTlds,
 			active_ontology_tlds_configured: config.ontologyIo.activeOntologyTldsConfigured,
+			default_ontology_tlds: selection.tlds,
+			default_from_providers: selection.fromProviders,
 			installed_tlds: installedTlds,
 			// The run's backup gate, as the code panel reads it (`backup_fresh`):
 			// the update is REFUSED unless this is `ok` or the operator waives it,

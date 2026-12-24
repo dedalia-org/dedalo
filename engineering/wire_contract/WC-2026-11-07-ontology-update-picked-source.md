@@ -52,6 +52,13 @@
   contact, may still be running"). The manifest never offers `matrix` (the export's data dump) as an
   ontology, so a pick cannot import it. Client: `track_update_job` (kit `.dd_bar`, stage shares in
   `update_progress_share`), result rendered from the final frame.
+- **Addendum 2026-12-24 (owner ruling, RDA-1090): the default selection is served.** The panel
+  value gains `default_ontology_tlds` (what the panel opens ticked and **Default selection**
+  restores, `matrix_dd` included) and `default_from_providers`. An ordinary installation, and a
+  master with no provider: the tracked set plus `matrix_dd`, as before. An ontology server with
+  providers: only the tracked TLDs a provider's `tlds` list — what the unattended run takes
+  (`panelDefaultTlds`). The client used to build the list itself from `active_ontology_tlds`, so a
+  master opened with the ontologies it authors ticked. A pick is still unbounded.
 - **Gates:** `test/unit/update_run_ontology_phase_native.test.ts` (pick, gone pick, first-entry
   unattended), `test/unit/ontology_source_map_native.test.ts`,
   `test/unit/ontology_update_tld_scope_native.test.ts`,

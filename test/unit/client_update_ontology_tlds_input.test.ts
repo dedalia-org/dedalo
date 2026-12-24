@@ -173,7 +173,9 @@ describe('update_ontology TLD input ownership', () => {
 		expect(start).toBeGreaterThan(-1);
 		// the bulk writers are exactly the configured default and clear
 		expect(catalog.match(/write\((?!current\))[^)]*\)/g)).toEqual(['write(defaults)', 'write([])']);
-		expect(catalog).toContain("const defaults	= [...new Set([...tracked, 'matrix_dd'])]");
+		// the default is the SERVER's (active_ontology_tlds.test.ts), never the manifest's
+		expect(catalog).toContain('const defaults	= options.defaults || []');
+		expect(src).toContain('defaults	: value.default_ontology_tlds || []');
 	});
 });
 
