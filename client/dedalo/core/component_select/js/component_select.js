@@ -32,7 +32,6 @@
 // imports
 	import {common, create_source} from '../../common/js/common.js'
 	import {component_common} from '../../component_common/js/component_common.js'
-	import {data_manager} from '../../common/js/data_manager.js'
 	import {is_in_flight_creation, request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
 	import {clone} from '../../common/js/utils/index.js'
 	import {render_edit_component_select} from './render_edit_component_select.js'
@@ -121,38 +120,20 @@ export const component_select = function(){
 * Creates a new record in the target section and stores the returned locator
 * as the component's value. Triggered by the "Add" toolbar button.
 *
-* Because component_select is single-value, any existing entry is wiped by an
-* explicit `action:'clear'` save before the 'add_new_element' save is issued.
+* ONE SAVE, NEVER A 'clear' FIRST (RDA-891). component_select is single-value and
+* the server's add_new_element REPLACES the held link in the same transaction as
+* the creation (src/core/relations/save.ts, addNewElementLinkLaw). A separate wipe
+* before it lost the stored value whenever the creation was then refused.
 * The server answers envelope v2 and the created record's datum arrives in
 * `data` (read through response_data); the component is then rebuilt so the new
-* value renders.
-*
-* WHY 'clear' AND NOT A REMOVE BY ID (DATA-06, 2026-08-30). Emptying the one
-* slot before creating its replacement is a deliberate wipe of everything the
-* component holds, which is exactly what `clear` means on both ends
-* (component_common.update_data_value and save_component.ts applySaveComponentData
-* both treat it as "wipe entries, every language"). A `remove` would have to name
-* an id, and the two ids available here are both wrong for this gesture: an
-* entry with NO id (an unsaved or malformed slot — null, undefined or '', not
-* `0`, which is a real and deletable id) is REFUSED by the server
-* (`record.remove_without_id`), and naming only entries[0].id would leave
-* any extra locator behind in a component that is supposed to hold at most one.
-* `clear` restores the single-value invariant unconditionally.
-*
-* NOT ATOMIC: this is two saves. When the clear succeeds and the creation save
-* fails, the component is left empty (the local model is emptied to match) and
-* the function returns false — the previous value is gone. Merging both changes
-* into ONE rqo is not done here because the save handler's echo branch keys on
-* `changed_data[0].action` (src/core/api/handlers/dd_core_api/save.ts) and would stop
-* seeing the add.
+* value renders. A failure leaves the stored value, and the shown one, as they were.
 *
 * Default project assignment (based on user privileges) is handled server-side.
 *
 * @param {string} target_section_tipo - Structure tipo of the section in which
 *   to create the new record, e.g. 'rsc197'.
-* @returns {Promise<boolean>} true on success; false when either the clear save
-*   or the creation save fails, and for a call made while another is running: two
-*   saves each, the second one's clear could wipe the first one's new link (RCZ-240).
+* @returns {Promise<boolean>} true on success; false when the creation fails, and
+*   for a call made while another is running (RCZ-240).
 */
 component_select.prototype.add_new_element = async function(target_section_tipo) {
 
@@ -171,66 +152,12 @@ component_select.prototype.add_new_element = async function(target_section_tipo)
 
 /**
 * REPLACE_WITH_NEW_ELEMENT
-* The body of `add_new_element`: clears the value, then creates and links the record.
+* The body of `add_new_element`: creates the record; the server links it in place of the held one.
 * @param {Object} self - component_select instance
 * @param {string} target_section_tipo
 * @returns {Promise<boolean>}
 */
 const replace_with_new_element = async function(self, target_section_tipo) {
-
-	// check current value. LImit to one
-	// (component_select is single-value: remove any pre-existing entry before adding)
-		const current_data	= self.data || {}
-		const entries		= current_data.entries || []
-		if (entries.length>0) {
-			// wipe the previous value. 'clear' is the deliberate-wipe action; a
-			// remove with id:null is refused by BOTH ends since DATA-06 (see the
-			// docblock above).
-			const clear_changed_data_item = {
-				action	: 'clear',
-				id		: null,
-				value	: null
-			}
-			const source = create_source(self, null)
-			const data = clone(self.data)
-			data.changed_data = [clear_changed_data_item]
-			const rqo = {
-				action	: 'save',
-				source	: source,
-				data	: data
-			}
-			// data_manager. wipe the current value
-				const api_response = await data_manager.request({
-					body : rqo
-				})
-				if(SHOW_DEBUG===true) {
-					console.log('add_new_element clear previous api_response:', api_response);
-				}
-				// THE failure test on a data_manager envelope (envelope v2): the
-				// transport attaches an ApiError under `error` on every failure and
-				// nothing on success. There is no `response` key at all, so the old
-				// `api_response.response===false` read `undefined===false` and could
-				// never fire — a guard that had been dead here for as long as the
-				// envelope has been v2.
-				//
-				// It cost nothing while the clearing save always succeeded, which is
-				// why nobody noticed. It stopped being free the moment the server
-				// began REFUSING an id-less remove (DATA-06, 2026-08-30): this call
-				// hand-builds its own rqo and posts it straight through
-				// data_manager.request, bypassing both client doors, so the refusal
-				// would have fallen through the dead guard into the creation save and
-				// left a single-value component holding TWO locators plus a newly
-				// created target record, with no visible symptom. The clear spelling
-				// above and this test landed together for that reason.
-				if (request_failed(api_response)) {
-					console.error('Error clearing previous value. api_response:', api_response);
-					alert("Error on remove previous value"); // (!) alert used intentionally for user-facing blocking error
-					return false;
-				}
-			// keep the local model in step with what the server just did, so the
-			// component does not go on showing a value the database no longer has.
-				self.update_data_value(clear_changed_data_item)
-		}
 
 	// source
 		const source = create_source(self, null)

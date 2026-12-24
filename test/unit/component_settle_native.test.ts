@@ -104,6 +104,7 @@
  *  A. the permission matrix sends back the stored grants its tree does not list.
  *  L. component_filter_records stores one entry per section, however fast a row is edited.
  *  B. the autocomplete's filter boxes come up ticked unless the user unticked them.
+ *  N2. the "+" of a drop-down list: one save, and drawn at the level the server sent.
  *  K. the edit lock's heartbeat answer is read: a lost lock takes its holder off the field.
  *
  * NOT GATED HERE (uncovered until the row-window views stage lands its browser
@@ -143,10 +144,16 @@ else {
 	const globals = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
 
+	/** what one test needs to watch of the masked ui.js (by member name, at any depth) */
+	const ui_overrides: Record<string, unknown> = {};
+
 	/** a permissive stand-in for anything the masked ui.js is asked for */
 	// biome-ignore lint/suspicious/noExplicitAny: the client module is untyped vanilla JS
 	const ui_stub: any = new Proxy((() => {}) as unknown as Record<string, unknown>, {
-		get: (_target, prop) => (prop === 'then' ? undefined : ui_stub),
+		get: (_target, prop) => {
+			if (prop === 'then') return undefined;
+			return Object.hasOwn(ui_overrides, prop) ? ui_overrides[prop as string] : ui_stub;
+		},
 		apply: () => ui_stub,
 	});
 
@@ -989,7 +996,7 @@ else {
 				[ITEM(1, 'A')],
 				[ITEM(1, 'AB')],
 			]);
-			expect(self.data.changed_data).toEqual([]);
+			expect(self.data.changed_data).toBeUndefined();
 		});
 
 		test('H2. what the save itself covers is not kept: an older item of the same value, or the stored value again', async () => {
@@ -2051,5 +2058,70 @@ else {
 		} finally {
 			globals.localStorage = saved_storage;
 		}
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// N2. the "+" of a drop-down list (RDA-891)
+	// ──────────────────────────────────────────────────────────────────────────
+
+	describe('N2. a new record from a select', () => {
+		const HELD = { id: 1, section_tipo: 'zzsel1', section_id: '3' };
+		const make_select = async (): Promise<Any> => {
+			const { component_select } = await import(
+				join(CLIENT_ROOT, 'core', 'component_select', 'js', 'component_select.js')
+			);
+			const self = make_instance({ model: 'component_select', refresh: async () => true });
+			Object.setPrototypeOf(self, component_select.prototype);
+			self.data.entries = [structuredClone(HELD)];
+			self.db_data.entries = [structuredClone(HELD)];
+			return self;
+		};
+
+		test('N2a. the creation is the ONLY save: a refused one leaves the stored value alone', async () => {
+			const self = await make_select();
+			responders = [() => failure('perm.denied')];
+			expect(await self.add_new_element('zzsel1')).toBe(false);
+			expect(requests.map((body) => body.data.changed_data)).toEqual([
+				[{ action: 'add_new_element', id: null, value: 'zzsel1' }],
+			]);
+			expect(self.data.entries).toEqual([HELD]);
+			expect(await self.add_new_element('zzsel1')).toBe(true);
+		});
+
+		test('N2b. the "+" is drawn at the level the server sent for the target, nowhere else', async () => {
+			const { view_default_edit_select } = await import(
+				join(CLIENT_ROOT, 'core', 'component_select', 'js', 'view_default_edit_select.js')
+			);
+			const drawn: string[] = [];
+			const saved_fragment = globals.DocumentFragment;
+			globals.DocumentFragment = class {
+				appendChild() {}
+			};
+			ui_overrides.create_dom_element = (options: Any) => {
+				drawn.push(options.class_name);
+				return {
+					addEventListener: () => {},
+					appendChild: () => {},
+					classList: fake_node().classList,
+				};
+			};
+			const offers_new = async (permissions_new: number | undefined) => {
+				drawn.length = 0;
+				const self = await make_select();
+				self.context = { target_sections: [{ tipo: 'zzsel1', label: 'x', permissions_new }] };
+				self.show_interface = { button_add: true };
+				self.data.entries = [];
+				await view_default_edit_select.render(self, {});
+				return drawn.includes('button add');
+			};
+			try {
+				expect(await offers_new(2)).toBe(true);
+				expect(await offers_new(1)).toBe(false);
+				expect(await offers_new(undefined)).toBe(false);
+			} finally {
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+				globals.DocumentFragment = saved_fragment;
+			}
+		});
 	});
 }

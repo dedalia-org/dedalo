@@ -1175,7 +1175,8 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 			try {
 				const opened = await Promise.all([instance.add_new_element('test3'), instance.add_new_element('test3')])
 				const actions = sent.map((request) => request.data.changed_data[0].action)
-				assert.deepEqual(actions, model==='component_select' ? ['clear', 'add_new_element'] : ['add_new_element'], 'one creation')
+				// RDA-891: the select too, the server replaces the held link in the same save
+				assert.deepEqual(actions, ['add_new_element'], 'one creation')
 				assert.deepEqual(opened, [true, false], 'the first click opens the record, the second leaves it to it')
 				assert.lengthOf(refreshes, 1)
 			} finally {
