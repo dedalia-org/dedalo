@@ -66,12 +66,36 @@ export const RETIRED_SELINUX_TYPES = Object.freeze(['data_home_t'] as const);
 /** Every type a `-d` import line may name: ours, and the retired ones. */
 export const REMOVABLE_SELINUX_TYPES: readonly string[] = Object.freeze([...SELINUX_TYPES, ...RETIRED_SELINUX_TYPES]);
 
-/** Types `httpd_t` can read (spec S9). No rule covering a secret subtree may use one. */
+/**
+ * Types `httpd_t` can read (spec S9): what the web server may be given, and what no rule covering a
+ * secret subtree may use. `public_content*` is the policy's own label of a tree httpd shares with
+ * Samba, NFS or FTP (RDA-1631).
+ */
 export const HTTPD_READABLE_TYPES: readonly string[] = Object.freeze([
   'usr_t',
-  'httpd_sys_content_t',
-  'httpd_config_t',
+  'bin_t',
   'etc_t',
+  'httpd_sys_content_t',
+  'httpd_sys_rw_content_t',
+  'httpd_sys_ra_content_t',
+  'httpd_config_t',
+  'httpd_log_t',
+  'public_content_t',
+  'public_content_rw_t',
+]);
+
+/**
+ * Types a tree has when nobody labelled it for a service: `httpd_t` cannot read files of them without
+ * a boolean. A type in neither list is one this program does not know: it says so, and never "cannot".
+ */
+export const HTTPD_UNREADABLE_TYPES: readonly string[] = Object.freeze([
+  'default_t',
+  'unlabeled_t',
+  'mnt_t',
+  'var_t',
+  'user_home_t',
+  'user_home_dir_t',
+  'admin_home_t',
 ]);
 
 /**

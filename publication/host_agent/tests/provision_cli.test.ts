@@ -25,7 +25,7 @@ import {
 import { STAGE_DIR_NAME } from '../src/provision/init/constants';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
-import type { LockHandle, LockHolder, LockMode } from '../src/provision/lock';
+import type { LockHandle, LockHolder, LockIo, LockMode } from '../src/provision/lock';
 import { LockBusy, LockRefused } from '../src/provision/lock';
 import type { PathFacts } from '../src/provision/plan';
 import { ENGINE_KEYS, TOKEN_PLACEHOLDER } from '../src/provision/render/engine_fragment';
@@ -220,8 +220,58 @@ describe('the instance lock (spec S12, Q2)', () => {
     expect(h.locks).toEqual(['take test ex apply', 'release test']);
   });
 
-  test('the production lock is lock.ts acquireInstanceLockSync on INIT_BASE (a non-root caller cannot take it)', () => {
-    expect(typeof hostDeps().lock).toBe('function');
+  // RDA-1610: hostDeps' own lock, over a recording LockIo: which file, whose, in which mode, and what a holder does to it.
+  function lockHost(over: Partial<LockIo> = {}) {
+    const seen: string[] = [];
+    let clock = 0;
+    const io: LockIo = {
+      openLockFile: (path, spec) => (seen.push(`open ${path} uid=${spec.uid} gid=${spec.gid} create=${spec.create}`), 7),
+      tryFlock: (fd, mode) => (seen.push(`flock ${fd} ${mode}`), true),
+      unlock: fd => void seen.push(`unlock ${fd}`),
+      readOwner: () => null,
+      writeOwner: (path, record) => void seen.push(`owner ${path} ${(JSON.parse(record) as { verb: string }).verb}`),
+      holderFromProcLocks: () => [4242],
+      lstat: path => (seen.push(`lstat ${path}`), { type: 'dir', uid: 0, mode: 0o700 }),
+      mkdir: path => void seen.push(`mkdir ${path}`),
+      now: () => clock,
+      sleepSync: ms => {
+        clock += ms;
+      },
+      sleep: async ms => {
+        clock += ms;
+      },
+      ...over,
+    };
+    return { deps: hostDeps(io), seen };
+  }
+  const LOCK_DIR = '/var/lib/dedalo_publication_host_init/test';
+
+  test('the production lock is root’s init.lock under INIT_BASE, in the mode asked for, and released', () => {
+    for (const [mode, verb] of [['ex', 'apply'], ['sh', 'check']] as const) {
+      const { deps, seen } = lockHost();
+      const lock = deps.lock('test', mode, verb);
+      expect([lock.instance, lock.mode, lock.path]).toEqual(['test', mode, `${LOCK_DIR}/init.lock`]);
+      lock.release();
+      expect(seen.filter(line => !line.startsWith('lstat'))).toEqual([
+        `open ${LOCK_DIR}/init.lock uid=0 gid=0 create=true`,
+        `flock 7 ${mode}`,
+        ...(mode === 'ex' ? [`owner ${LOCK_DIR}/init.lock.owner apply`] : []),
+        'unlock 7',
+      ]);
+    }
+  });
+
+  test('the production lock: one another process holds is LockBusy, naming it; a directory not root’s is refused', () => {
+    const held = lockHost({ tryFlock: () => false });
+    expect(() => held.deps.lock('test', 'ex', 'apply')).toThrow(LockBusy);
+    expect(() => held.deps.lock('test', 'ex', 'apply')).toThrow(/pid 4242/);
+    const foreign = lockHost({ lstat: () => ({ type: 'dir', uid: 1001, mode: 0o700 }) });
+    expect(() => foreign.deps.lock('test', 'ex', 'apply')).toThrow(LockRefused);
+    expect(foreign.seen).toEqual([]);
+  });
+
+  test.if(process.getuid?.() !== 0)('with the real flock(2) a caller that is not root cannot take it', () => {
+    expect(() => hostDeps().lock('test', 'ex', 'apply')).toThrow();
   });
 });
 
@@ -569,6 +619,8 @@ describe('the secret guard', () => {
     expect(secretShapedAssignment('would: x API_KEY=abcdefghijk')).toBe('API_KEY');
     expect(secretShapedAssignment('TLS_KEY_FILE="/etc/dedalo_publication_host/test/tls/server.key"')).toBeNull();
     expect(secretShapedAssignment('SERVICE_TOKEN=short')).toBeNull();
+    expect(secretShapedAssignment('DB_PASSWORD=$ecret1234')).toBe('DB_PASSWORD'); // a literal: nothing expands it there
+    expect(secretShapedAssignment('[E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]')).toBeNull();
     expect(secretShapedAssignment('STATE_ROOT="/srv/x"')).toBeNull();
   });
 

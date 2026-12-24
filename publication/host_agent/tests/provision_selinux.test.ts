@@ -22,6 +22,7 @@ import {
   fcontextEntry,
   HOME_TRAVERSE_TYPE,
   HTTPD_READABLE_TYPES,
+  HTTPD_UNREADABLE_TYPES,
   IMPORT_LINE_PATTERN,
   importLines,
   isHomeLayout,
@@ -125,7 +126,9 @@ describe('the closed sets', () => {
     expect([...RETIRED_SELINUX_TYPES]).toEqual(['data_home_t']);
     expect(SELINUX_TYPES).not.toContain('data_home_t');
     expect([...REMOVABLE_SELINUX_TYPES]).toEqual([...SELINUX_TYPES, 'data_home_t']);
-    expect([...HTTPD_READABLE_TYPES]).toEqual(['usr_t', 'httpd_sys_content_t', 'httpd_config_t', 'etc_t']);
+    // RDA-1631: every type this program itself gives httpd's trees is in the list, with the policy's shared ones.
+    expect(HTTPD_READABLE_TYPES).toEqual(expect.arrayContaining(['usr_t', 'bin_t', 'etc_t', ...SELINUX_TYPES.filter(type => type.startsWith('httpd_')), 'httpd_sys_ra_content_t', 'public_content_t', 'public_content_rw_t']));
+    expect(HTTPD_UNREADABLE_TYPES.filter(type => HTTPD_READABLE_TYPES.includes(type))).toEqual([]);
     expect(HOME_TRAVERSE_TYPE).toBe('home_root_t');
     expect(SELINUX_TYPES).toContain(HOME_TRAVERSE_TYPE);
     expect(SELINUX_BOOLEANS).toBe(EXEC_BOOLEANS);

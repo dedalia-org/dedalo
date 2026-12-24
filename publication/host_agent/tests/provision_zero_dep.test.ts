@@ -74,6 +74,7 @@ const ZERO_DEP = [
   'init/pair.ts',
   'init/web_edit.ts',
   'init/report.ts',
+  'init/operator_lines.ts',
   // How a decision is asked (P2): report.ts and tty.ts read it.
   'init/decision_class.ts',
   'init/item_rules.ts',

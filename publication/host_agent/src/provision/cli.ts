@@ -46,12 +46,12 @@ import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recor
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import { STAGE_DIR_NAME } from './init/constants';
-import { bareWord, credentialArgument, credentialComparisons, credentialDirective } from './init/report';
+import { apacheReferencesOnly, bareWord, CREDENTIAL_NAME, credentialArgument, credentialComparisons, credentialDirective, QUOTED_HEADER, variablesOnly } from './init/report';
 import { runInit } from './init/run';
 import type { AgentLayout } from './layout';
 import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
 import type { LockHandle, LockMode } from './lock';
-import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefused } from './lock';
+import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, type LockIo, LockRefused } from './lock';
 import type { Action, EntryType, HostState, PathFacts } from './plan';
 import { ancestorsBelow, describe, isFilesystemAction, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
@@ -98,8 +98,8 @@ export const INIT_VERB = 'init';
 
 /* ── the secret guard ─────────────────────────────────────────────────────────────── */
 
-// SEC7-198: align credential pattern with init/report.ts (include PASS/PWD/AUTH/COOKIE/CREDENTIAL).
-export const CREDENTIAL_NAME_PATTERN = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|AUTH|COOKIE|CREDENTIAL)/i;
+// SEC7-198: init/report.ts's own pattern, never a second copy.
+export const CREDENTIAL_NAME_PATTERN = CREDENTIAL_NAME;
 const MIN_SECRET_LENGTH = 8;
 
 /**
@@ -143,6 +143,7 @@ function secretValue(raw: string): boolean {
   const value = raw.trim().replace(/;$/, '');
   if (value.length < MIN_SECRET_LENGTH) return false;
   if (/\s/.test(value)) return false;
+  if (apacheReferencesOnly(value.replace(/["'>\],)]+$/, ''))) return false; // `E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]` forwards a header (RDA-1585)
   if (value === TOKEN_PLACEHOLDER) return false; // the fragment's impossible sentinel, greppable on purpose
   return !value.startsWith('/');
 }
@@ -164,6 +165,16 @@ function secretDirectiveValue(raw: string): boolean {
   return secretValue(value);
 }
 
+/** A credential that is part of ONE quoted argument (RDA-1551): `"Authorization: Basic v"`, or a word of secure_link_md5's expression. */
+function secretInsideQuotes(line: string, names: Iterable<string>): string | null {
+  for (const match of line.matchAll(QUOTED_HEADER)) {
+    const name = match[2] ?? '';
+    if (CREDENTIAL_HEADER_PATTERN.test(without(name, names)) && secretDirectiveValue(match[4] ?? '')) return name;
+  }
+  const hashed = /\bsecure_link_md5\s+([^;]+)/.exec(line)?.[1] ?? '';
+  return hashed.split(/[\s"']+/).some(word => !variablesOnly(word) && secretValue(word)) ? 'secure_link_md5' : null;
+}
+
 /**
  * THE DIRECTIVE SHAPES (RCY-371/RCZ-191 class, the guard's half of init/report.ts redactLine): a
  * credential written as a web-server or unit directive, not as `NAME=value` — `SetEnv NAME value`,
@@ -183,6 +194,9 @@ function secretShapedDirective(line: string, names: Iterable<string>): string | 
       pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*(["']?[A-Za-z0-9_-]+["']?)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi,
       named: n => CREDENTIAL_HEADER_PATTERN.test(n),
     },
+    // Its second word is the credential (RDA-1551).
+    { pattern: /\b(AuthBasicFake)\s+\S+\s+(\S+)/g, named: () => true },
+    { pattern: /\bphp_(?:admin_)?(?:value|flag)(?:\[|\s+)([^\]\s]+)(?:\]\s*=)?\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
     { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/g, named: credentialDirective },
     // nginx's own (`secure_link_secret v;`): only as a statement, its `;` there — init's prose names such words too.
     { pattern: /(?:^|[\s;{+\-])([a-z][a-z0-9_]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s;]+)\s*;/g, named: credentialDirective },
@@ -192,6 +206,8 @@ function secretShapedDirective(line: string, names: Iterable<string>): string | 
     // URL userinfo: `scheme://user:password@host` (ProxyPass / proxy_pass targets, clone URLs).
     { pattern: /\/\/([^\s/@:]*):([^\s/@]+)@/g, named: () => true },
   ];
+  const quoted = secretInsideQuotes(line, names);
+  if (quoted !== null) return quoted;
   for (const { pattern, named } of shapes) {
     for (const match of line.matchAll(pattern)) {
       const name = bareWord(match[1] ?? '');
@@ -344,7 +360,8 @@ function lstatFacts(path: string): PathFacts | null {
   }
 }
 
-export function hostDeps(): ProvisionDeps {
+/** `lockIo`: flock(2) and the lock files' own doors (a gate records them; the instance lock's place and mode are fixed here). */
+export function hostDeps(lockIo: LockIo = flockIo()): ProvisionDeps {
   return {
     readDeclaration: readOrNull,
     listDeclarations: dir => {
@@ -378,7 +395,7 @@ export function hostDeps(): ProvisionDeps {
     io: () => hostIo(),
     readRootFile: readOrNull,
     now: () => new Date(),
-    lock: (instance, mode, verb) => acquireInstanceLockSync(instance, mode, { base: INIT_BASE, io: flockIo(), verb }),
+    lock: (instance, mode, verb) => acquireInstanceLockSync(instance, mode, { base: INIT_BASE, io: lockIo, verb }),
     hostIds: () => hostSiblingIds(provisionExec()),
   };
 }
