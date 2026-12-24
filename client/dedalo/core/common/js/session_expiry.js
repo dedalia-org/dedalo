@@ -47,6 +47,31 @@
 
 
 /**
+* START_COUNTDOWN
+* setTimeout for a delay of any length. A delay over 2^31-1 ms (24.8 days) makes the
+* browser fire at once, and a cap of 30 days is a valid configuration (RDA-1355):
+* a longer wait is made of several timers.
+* @param {number} delay - ms
+* @param {Function} on_end
+* @param {Function} on_timer - told the id of the timer now running (to clear it)
+* @return {void}
+*/
+	const MAX_TIMER_MS = 2147483647
+	const start_countdown = function(delay, on_end, on_timer) {
+
+		const step = Math.min(delay, MAX_TIMER_MS)
+		on_timer(setTimeout(() => {
+			if (delay>step) {
+				start_countdown(delay - step, on_end, on_timer)
+				return
+			}
+			on_end()
+		}, step))
+	}//end start_countdown
+
+
+
+/**
 * SHOW_WARNING
 * Publishes the sticky notification. `remove_time` is null on purpose: a warning
 * that vanishes on its own is a warning the user missed. Activity dismisses it by
@@ -99,13 +124,13 @@
 			return
 		}
 
-		idle_timer_id = setTimeout(() => {
+		start_countdown(delay, () => {
 			if (warned===true) {
 				return
 			}
 			warned = true
 			show_warning(warning_lead_ms)
-		}, delay)
+		}, (id) => { idle_timer_id = id })
 	}//end arm
 
 
@@ -131,9 +156,9 @@
 			show_warning(Math.max(0, absolute_deadline - Date.now()))
 			return
 		}
-		absolute_timer_id = setTimeout(() => {
+		start_countdown(delay, () => {
 			show_warning(warning_lead_ms)
-		}, delay)
+		}, (id) => { absolute_timer_id = id })
 	}//end arm_absolute
 
 

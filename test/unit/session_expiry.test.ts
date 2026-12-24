@@ -13,6 +13,7 @@
 
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
 import {
 	createSession,
@@ -197,5 +198,82 @@ describe('destroyUserSessions (AUTHZ-04 "log out everywhere")', () => {
 		expect(removed).toBe(2);
 		expect(getSession(a)).toBeNull();
 		expect(getSession(b)).toBeNull();
+	});
+});
+
+/**
+ * The BROWSER half: the page counts both clocks down itself (session_expiry.js) and warns
+ * before the end. A browser timer takes a signed 32-bit delay: a longer one fires at once,
+ * and a cap of 30 days is a valid configuration (RDA-1355).
+ */
+describe('the page warns before the session ends, never at its start', () => {
+	const DAY_MS = 86_400_000;
+	const globals = globalThis as Record<string, unknown>;
+
+	/** What the user is told, in ms after the page loaded, with these session lifetimes. */
+	async function warnings(idleSeconds: number, absoluteSeconds: number): Promise<number[]> {
+		const js = join(import.meta.dir, '../../client/dedalo/core/common/js');
+		const { init_session_expiry } = await import(join(js, 'session_expiry.js'));
+		const { event_manager } = await import(join(js, 'event_manager.js'));
+		globals.SHOW_DEBUG = false;
+		const real = { setTimeout, clearTimeout, now: Date.now, page_globals: globals.page_globals };
+		const timers = new Map<number, { at: number; run: () => void }>();
+		const shown: number[] = [];
+		let clock = 0;
+		let next_id = 0;
+		const token = event_manager.subscribe('notification', () => shown.push(clock));
+		const fake = {
+			// the browser's own conversion: an int32, and nothing below 0
+			setTimeout: (run: () => void, delay: number) => {
+				next_id += 1;
+				timers.set(next_id, { at: clock + Math.max(0, delay | 0), run });
+				return next_id;
+			},
+			clearTimeout: (id: number) => void timers.delete(id),
+		};
+		Object.assign(globals, fake, {
+			page_globals: {
+				is_logged: true,
+				dedalo_session_ttl_seconds: idleSeconds,
+				dedalo_session_warning_seconds: 300,
+				dedalo_session_absolute_expires_in: absoluteSeconds,
+			},
+		});
+		Date.now = () => clock;
+		try {
+			init_session_expiry();
+			for (let step = 0; step < 50 && timers.size > 0; step++) {
+				const [id, timer] = [...timers].sort((a, b) => a[1].at - b[1].at)[0] as [
+					number,
+					{ at: number; run: () => void },
+				];
+				timers.delete(id);
+				clock = timer.at;
+				timer.run();
+			}
+		} finally {
+			Date.now = real.now;
+			Object.assign(globals, {
+				setTimeout: real.setTimeout,
+				clearTimeout: real.clearTimeout,
+				page_globals: real.page_globals,
+			});
+			event_manager.unsubscribe(token);
+		}
+		return shown;
+	}
+
+	test.each([
+		['the defaults: 1 h idle, 12 h cap', 3600, 43_200, [3_300_000, 42_900_000]],
+		['a 30-day cap', 3600, 2_592_000, [3_300_000, 30 * DAY_MS - 300_000]],
+		[
+			'a 60-day cap, whose delay wraps to a positive number',
+			3600,
+			5_184_000,
+			[3_300_000, 60 * DAY_MS - 300_000],
+		],
+		['a 40-day idle window, no cap', 3_456_000, 0, [40 * DAY_MS - 300_000]],
+	])('%s', async (_name, idle, absolute, expected) => {
+		expect(await warnings(idle, absolute)).toEqual(expected);
 	});
 });
