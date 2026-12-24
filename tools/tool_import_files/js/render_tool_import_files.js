@@ -15,6 +15,7 @@
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {render_stream, render_stream_not_opened} from '../../../core/common/js/render_common.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
+	import {is_empty} from '../../../core/component_common/js/component_common.js'
 	import {assign_global_field, assign_suffix_field, start_added_row} from './queue_row_choice.js'
 
 
@@ -1272,9 +1273,61 @@ export const render_matching_options = function (self, options_container, conten
 		parent			: name_match_container
 	})
 
+	// what a value of the Values form does to the records found
+	watch_match_values_notice(self, options_container, ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'match_values_notice hide',
+		text_content	: self.get_tool_label('match_values_replace') || 'A value typed in the Values form replaces that field in every record found by its file name.',
+		parent			: matching_options_container
+	}))
 
 	return matching_options_container
 }//end render_matching_options
+
+
+
+/**
+* HOLDS_VALUE
+* Whether a component of the Values form holds a value the import would write. The shared
+* is_empty judges a text or number component by its first entry and takes 0 for blank;
+* the import writes every entry.
+* @param {Object} instance - component of the Values form
+* @returns {boolean}
+*/
+const holds_value = function (instance) {
+
+	const entries = instance.data?.entries || []
+
+	return !is_empty(instance)
+		|| entries.some(el => ![undefined, null, ''].includes(el?.value))
+}//end holds_value
+
+
+
+/**
+* WATCH_MATCH_VALUES_NOTICE
+* Shows the notice while it is true: a matching option is on (the import writes into
+* records that already exist) and the Values form holds a value, which replaces the
+* field in each of them. The other naming options switch the matching ones off without
+* a 'change' of their own, so the event is heard on the options container.
+* @param {Object} self - tool_import_files instance
+* @param {HTMLElement} options_container - holds the checkbox pointers
+* @param {HTMLElement} notice - the notice node
+* @returns {void}
+*/
+const watch_match_values_notice = function (self, options_container, notice) {
+
+	const update = () => {
+		const matching = options_container.name_with_id_match_check_box.checked
+			|| options_container.free_name_match_check_box.checked
+		const with_value = (self.service_tmp_section?.ar_instances || []).some(holds_value)
+		notice.classList.toggle('hide', !(matching && with_value))
+	}
+	options_container.addEventListener('change', update)
+	self.events_tokens.push(
+		event_manager.subscribe('save', update)
+	)
+}//end watch_match_values_notice
 
 
 

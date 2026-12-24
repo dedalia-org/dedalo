@@ -121,6 +121,12 @@
   margin-left: 0rem;
   margin-right: 0.5rem;
 }
+.wrapper_tool.tool_import_files > .content_data > .options_container .match_values_notice {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  padding: 0.35rem 0.6rem;
+  border-left: 3px solid var(--color_warning);
+}
 .wrapper_tool.tool_import_files > .content_data > .options_container .name_control {
   margin-bottom: 1px;
   min-height: 1.9rem;

@@ -21,7 +21,7 @@
  */
 
 import {event_manager} from '../../../core/common/js/event_manager.js'
-import {render_configuration_options, render_target_field_selector} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
+import {render_configuration_options, render_matching_options, render_target_field_selector} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
 import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
 
 
@@ -166,6 +166,51 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 			const foreign = queued('other_tool.jpg')
 			event_manager.publish('drop_zone_addedfile', { file : foreign })
 			assert.equal(foreign.select.value, 'tipo_a', "another importer's row is not ours")
+		} finally {
+			for (const token of self.events_tokens) {
+				event_manager.unsubscribe(token)
+			}
+		}
+	})
+
+	// RDA-1052: matching writes into records that exist, and a value of the Values form
+	// replaces the field in each of them: said beside the options, only while it is true.
+	it('a matching option with a value in the Values form warns that it replaces (RDA-1052)', function() {
+		const form_component = { data : { entries : [] } }
+		const self = {
+			tool_config			: { import_mode : 'section' },
+			files_data			: [],
+			events_tokens		: [],
+			service_tmp_section	: { ar_instances : [form_component] },
+			get_tool_label		: () => null
+		}
+		const options_container = document.createElement('div')
+		const content_data = { template_container : document.createElement('div') }
+		try {
+			options_container.appendChild(render_matching_options(self, options_container, content_data))
+			options_container.appendChild(render_configuration_options(self, options_container, content_data, []))
+			const notice = options_container.querySelector('.match_values_notice')
+			const hidden = () => notice.classList.contains('hide')
+			const toggle = (box) => {
+				box.checked = !box.checked
+				box.dispatchEvent(new Event('change', { bubbles : true }))
+			}
+			assert.isTrue(hidden(), 'nothing chosen: no notice')
+			toggle(options_container.name_with_id_match_check_box)
+			assert.isTrue(hidden(), 'Matching ID with an empty form: no notice')
+			form_component.data.entries = [{ value : 'A credit' }]
+			event_manager.publish('save', { instance : form_component })
+			assert.isFalse(hidden(), 'a value typed: the notice is shown')
+			form_component.data.entries = [{ value : '' }]
+			event_manager.publish('save', { instance : form_component })
+			assert.isTrue(hidden(), 'the value deleted: no notice')
+			form_component.data.entries = [{ value : '' }, { value : 0 }]
+			event_manager.publish('save', { instance : form_component })
+			assert.isFalse(hidden(), 'a second entry, or a zero, is written too: shown')
+			toggle(options_container.control_section_id_check_box)
+			assert.isTrue(hidden(), 'another naming option switches matching off, and the notice with it')
+			toggle(options_container.free_name_match_check_box)
+			assert.isFalse(hidden(), 'Matching name: shown')
 		} finally {
 			for (const token of self.events_tokens) {
 				event_manager.unsubscribe(token)
