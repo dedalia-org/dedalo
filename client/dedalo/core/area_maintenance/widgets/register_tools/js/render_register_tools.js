@@ -102,7 +102,7 @@
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {append_text_lines} from '../../../../common/js/utils/index.js'
 	import {response_data, response_extension, request_failed} from '../../../../common/js/api_error.js'
-	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
+	import {error_lines, error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
 
 
 
@@ -351,7 +351,9 @@ const render_content_data = async function(self) {
 		// The trigger dispatches to `dd_area_maintenance_api` → `widget_request` →
 		// `register_tools::register_tools()` (server-side), which calls
 		// `tools_register::import_tools()` to write or update all tool records.
-		if (self.caller?.init_form) {
+		// No registry read, no form: the submit writes the ACTIVE state of every tool
+		// from `tools_active`, and an empty map switches the disabled ones back on.
+		if (self.caller?.init_form && Array.isArray(value.datalist)) {
 			const form_container = self.caller.init_form({
 				submit_label	: get_label.register_tools || self.name,
 				confirm_text	: get_label.sure || 'Sure?',
@@ -380,7 +382,20 @@ const render_content_data = async function(self) {
 				on_done : async () => {
 
 					// get and update value
-					self.value = await self.get_value()
+					const fresh = await self.get_value()
+					if (!fresh) {
+						// not re-read: the table keeps the state just submitted, and says so
+						append_text_lines(
+							ui.create_dom_element({
+								element_type	: 'div',
+								class_name		: 'api_response error',
+								parent			: body_response
+							}),
+							error_lines(self.read_error)
+						)
+						return
+					}
+					self.value = fresh
 
 					// render datalist again
 					// Re-seeds every checkbox from the registry, so what the panel shows

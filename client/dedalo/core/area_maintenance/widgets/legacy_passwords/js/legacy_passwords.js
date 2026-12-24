@@ -65,6 +65,7 @@ legacy_passwords.prototype.render = widget_common.prototype.render;
 legacy_passwords.prototype.refresh = widget_common.prototype.refresh;
 legacy_passwords.prototype.destroy = widget_common.prototype.destroy;
 legacy_passwords.prototype.get_value = area_maintenance.prototype.get_value;
+legacy_passwords.prototype.own_read_states = ['pending']; // the lead text only
 // // render
 legacy_passwords.prototype.edit = render_legacy_passwords.prototype.list;
 legacy_passwords.prototype.list = render_legacy_passwords.prototype.list;

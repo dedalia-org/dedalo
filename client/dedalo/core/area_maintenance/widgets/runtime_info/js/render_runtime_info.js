@@ -304,7 +304,11 @@ const render_maintenance_section = function(self, container, info_pre) {
 	// refresh helper: re-fetch the runtime facts and repaint the info <pre> so
 	// memory / uptime reflect the post-action state.
 		const refresh = async () => {
-			self.value = await self.get_value()
+			const fresh = await self.get_value()
+			if (!fresh) {
+				return // a failed read is no fact: the last ones stay on screen
+			}
+			self.value = fresh
 			if (info_pre) {
 				// server text as TEXT, never an HTML sink
 				info_pre.textContent = JSON.stringify((self.value||{}).info || {}, null, 2)

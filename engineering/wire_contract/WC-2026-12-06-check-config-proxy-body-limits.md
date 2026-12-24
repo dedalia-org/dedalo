@@ -23,8 +23,9 @@ the 413; a lowered one says the web server admits more than the engine needs —
 the record is not in the exact form. Unset: no line. `data` (the payload) is unchanged; the eager
 (folded-card) value is unchanged.
 
-No new key in the envelope, no new error code: the lines ride the card's existing `errors` list,
-which the vendored client already renders.
+No new key in the envelope, no new error code: the lines ride the envelope's existing `errors` list,
+beside `data`. The area's `get_value` keeps that list on the widget (`read_findings`) and the
+check_config card prints each line and turns red (RDA-936; before it, no client read the list).
 
 ## Gates
 

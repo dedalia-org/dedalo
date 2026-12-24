@@ -2124,8 +2124,8 @@ export const set_widget_label_style = function (self, style, mode, ref_node) {
 	requestAnimationFrame(()=>{
 		// resolved in the frame: until mounted, the grandparent is the render
 		// DocumentFragment (no classList) — and stays one when a newer System Map
-		// selection drops this widget
-		const widget_container = self.node.parentNode?.parentNode
+		// selection drops this widget (or destroys it: no node)
+		const widget_container = self.node?.parentNode?.parentNode
 		if (!(widget_container instanceof Element)) {
 			return
 		}

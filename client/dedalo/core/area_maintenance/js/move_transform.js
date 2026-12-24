@@ -165,6 +165,19 @@ const render_outcome_unknown = function (api_error) {
 }; //end render_outcome_unknown
 
 /**
+ * RENDER_RUN_FAILURE
+ * The statement of a job submission that answered no job: refused, or not known.
+ * Every maintenance panel that submits a job shows this in its response area — the
+ * page's toast carries the generic label only, and the server's sentence (which
+ * dump failed, which key to raise) is the part the operator can act on (RDA-953).
+ * @param {Object} api_error - the envelope's `error` (an ApiError)
+ * @returns {HTMLElement}
+ */
+export const render_run_failure = function (api_error) {
+	return outcome_unknown(api_error) ? render_outcome_unknown(api_error) : render_refusal(api_error);
+}; //end render_run_failure
+
+/**
  * RENDER_ERROR_LINES
  * One panel node: the given lead lines, then the error label-first plus the
  * server's own sentence when it says more (error_lines), and the request_id (the join key
@@ -264,11 +277,8 @@ export const init_move_transform_form = function (self, options, deps = {}) {
 			// (data_manager → page.js).
 			// An UNKNOWN outcome is not a refusal: the job may be running.
 			if (request_failed(api_response)) {
-				const unknown = outcome_unknown(api_response.error);
-				body_response.replaceChildren(
-					unknown ? render_outcome_unknown(api_response.error) : render_refusal(api_response.error),
-				);
-				return unknown ? 'unknown' : 'refused';
+				body_response.replaceChildren(render_run_failure(api_response.error));
+				return outcome_unknown(api_response.error) ? 'unknown' : 'refused';
 			}
 			if (!api_response || api_response.pid === undefined || !api_response.pfile) {
 				notify('Error: the server did not start the job');

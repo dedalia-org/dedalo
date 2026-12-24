@@ -11,6 +11,8 @@
 	import {ui} from '../../../../common/js/ui.js'
 	import {update_process_status} from '../../../../common/js/common.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
+	import {request_failed} from '../../../../common/js/api_error.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 
 
 
@@ -385,6 +387,10 @@ const render_long_process = function() {
 			// long_process_stream
 			long_process_stream(iterations)
 			.then(function(response){
+				if (request_failed(response)) {
+					long_process_response.replaceChildren(render_run_failure(response.error))
+					return
+				}
 				update_process_status(
 					local_db_id,
 					response.pid,

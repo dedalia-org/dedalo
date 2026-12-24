@@ -18,6 +18,7 @@
  */
 
 import { unit_test } from '../../../core/area_maintenance/widgets/unit_test/js/unit_test.js';
+import { ApiError } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 
 // DOM container
@@ -92,6 +93,32 @@ describe('UNIT_TEST WIDGET: dev-only surfaces follow the server posture', functi
 			}
 		});
 	}
+
+	it('a refused long process prints the server sentence and opens no stream (RDA-953)', async () => {
+		const content_data = await render({ dev_mode: true, harness_available: false, harness_missing: [] });
+		const native = { prompt: window.prompt, request: data_manager.request, stream: data_manager.request_stream };
+		let streams = 0;
+		window.prompt = () => '3';
+		data_manager.request = async () => ({
+			ok: false,
+			error: new ApiError({ code: 'maintenance.action_failed', message: 'zz process refused', status: 409 }),
+		});
+		data_manager.request_stream = async () => {
+			streams++;
+			throw new Error('a refused run has no stream');
+		};
+		try {
+			content_data.querySelector('.button_run_long_process').click();
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			assert.include(content_data.querySelector('.long_process_response').textContent, 'zz process refused');
+			assert.equal(streams, 0);
+		} finally {
+			window.prompt = native.prompt;
+			data_manager.request = native.request;
+			data_manager.request_stream = native.stream;
+			content_data.remove();
+		}
+	});
 
 	it('the JS runner follows harness_available, a literal true only', async () => {
 		const with_harness = await render({ dev_mode: true, harness_available: true, harness_missing: [] });

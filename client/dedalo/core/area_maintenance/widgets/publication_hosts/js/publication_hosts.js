@@ -113,6 +113,8 @@ publication_hosts.prototype.render = widget_common.prototype.render;
 publication_hosts.prototype.refresh = widget_common.prototype.refresh;
 publication_hosts.prototype.destroy = widget_common.prototype.destroy;
 publication_hosts.prototype.get_value = area_maintenance.prototype.get_value;
+// its view draws both itself (a held registry lock is "busy", not a failure)
+publication_hosts.prototype.own_read_states = ['pending', 'failed'];
 // render (one view for both modes)
 publication_hosts.prototype.edit = render_publication_hosts.prototype.list;
 publication_hosts.prototype.list = render_publication_hosts.prototype.list;

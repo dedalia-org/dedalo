@@ -85,6 +85,8 @@
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {render_maintenance_prereq} from '../../../js/maintenance_mode.js'
 	import {may_run} from '../../../js/door_capability.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
+	import {request_failed} from '../../../../common/js/api_error.js'
 
 	// hljs
 	import hljs from '../../../../../lib/highlightjs/es/core.min.js';
@@ -462,6 +464,12 @@ const get_content_data = async function(self) {
 						// update_data_version
 							update_data_version()
 							.then(function(response){
+								// refused (no fresh backup, another run holds the lock…):
+								// the server's sentence, in this panel
+								if (request_failed(response)) {
+									body_response.replaceChildren(render_run_failure(response.error))
+									return
+								}
 								// Hand the {pid, pfile} handle to the SSE poller so the
 								// administrator gets a live progress view in body_response.
 								update_process_status(

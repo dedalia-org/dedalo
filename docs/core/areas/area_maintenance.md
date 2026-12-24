@@ -89,9 +89,9 @@ export const widget: WidgetModule = {
 > open state). That loader **no-ops when `typeof self.get_value !== 'function'`**,
 > so:
 >
-> - client binding **without** a server `getValue` → opening the panel throws
->   `maintenance.widget_unavailable` and the widget never renders. It does not
->   degrade to an empty panel; the whole card dies, actions included.
+> - client binding **without** a server `getValue` → the read is refused with
+>   `maintenance.widget_unavailable`: the panel shows that error and a Reload
+>   button, and none of its actions.
 > - server `getValue` **without** the client binding → the loader never runs,
 >   `self.value` stays whatever the catalog carried (`null` for a widget with no
 >   `eagerValue`), and the panel paints EMPTY while a perfectly good value sits
@@ -100,6 +100,14 @@ export const widget: WidgetModule = {
 > `test/unit/maintenance_widget_get_value_tripwire.test.ts` gates the pairing in
 > both directions, so a half-wired widget fails there rather than in an admin's
 > browser. Deliberately having NEITHER half is agreement and passes.
+
+> **A value that was not read is never drawn as a state.** Until `get_value`
+> answers, `widget_common` draws an empty body with the loading mark; when the
+> read fails it draws the error and a Reload button, and the next opening reads
+> again. The widget's own content — its controls included — is drawn only from a
+> value the server gave. A widget with something true to show in one of those two
+> moments names it on its prototype: `own_read_states = ['pending']` (or
+> `'failed'`), and its render then receives a `null` value.
 
 > **Budget `getValue` as load-time cost (WC-071).** Whatever it does happens
 > per panel open, per admin, in both Map and List views — and immediately at
