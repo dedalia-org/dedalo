@@ -41,6 +41,13 @@ function buildJsonPath(context: BuilderContext): string {
 		: `$.${context.tipo}[*] ? (@.lang == "${context.lang}")`;
 }
 
+/** Some entry of the language holds something: `*`, the complement of `!*`, and the "has a value" half of `!=`. */
+function valuePath(context: BuilderContext): string {
+	return context.lang === 'all'
+		? `$.${context.tipo}[*].value ? (@ != "" && @ != null)`
+		: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.value != "" && @.value != null)`;
+}
+
 /** The standard envelope: record has matching entries AND EXISTS(match). */
 function existsEnvelope(context: BuilderContext, matchLogic: string): string {
 	const jsonPath = buildJsonPath(context);
@@ -170,7 +177,6 @@ export type StringOp =
 	| 'wildcard'
 	| 'contains'
 	| 'containsRaw'
-	| 'hasEntries'
 	| 'differentTwin';
 
 /**
@@ -180,7 +186,7 @@ export type StringOp =
  * polarity can never read the operator differently.
  *
  * Polarity: '!*' neg(twin '*'), '-x' neg(twin containsRaw x, lang kept),
- * '!=x' neq(has hasEntries, twin differentTwin x); everything else pos.
+ * '!=x' neq(has '*', twin differentTwin x); everything else pos.
  * q_split is NOT decided here — a split q is classified per token by the
  * caller (positive tokens share one semi-join, negative ones get their own).
  */
@@ -189,11 +195,7 @@ export function classifyString(
 	qOperator: string | null,
 	opts?: BuilderOpts,
 ): Classified<StringOp> {
-	if (
-		opts?.mode === 'containsRaw' ||
-		opts?.mode === 'hasEntries' ||
-		opts?.mode === 'differentTwin'
-	) {
+	if (opts?.mode === 'containsRaw' || opts?.mode === 'differentTwin') {
 		return { kind: 'pos', op: opts.mode };
 	}
 	if (opts?.mode !== undefined) {
@@ -212,7 +214,7 @@ export function classifyString(
 		return {
 			kind: 'neq',
 			op: 'different',
-			has: { q: '', qOperator: null, opts: { mode: 'hasEntries' } },
+			has: { q: '*', qOperator: null },
 			twin: { q: effective.slice(2), qOperator: null, opts: { mode: 'differentTwin' } },
 		};
 	}
@@ -321,8 +323,6 @@ export function buildStringFragment(
 			const body = notContainsBody(context, q);
 			return fragment(`EXISTS (${body.sentence})`, body.tokenValues);
 		}
-		case 'hasEntries':
-			return fragment(`(${context.alias}.${context.column} @? '${buildJsonPath(context)}')`);
 		case 'differentTwin': {
 			const jsonPath = buildJsonPath(context);
 			return fragment(
@@ -333,21 +333,15 @@ export function buildStringFragment(
 		}
 		case 'empty': {
 			// '!*' — empty (no value for this lang, or column NULL)
-			const path =
-				context.lang === 'all'
-					? `$.${context.tipo}[*].value ? (@ != "" && @ != null)`
-					: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.value != "" && @.value != null)`;
 			return fragment(
 				`(${context.alias}.${context.column} IS NULL OR NOT (${context.alias}.${context.column} @? (_Q1_)::jsonpath))`,
-				{ _Q1_: path },
+				{ _Q1_: valuePath(context) },
 			);
 		}
 		case 'notEmpty': {
-			const path =
-				context.lang === 'all'
-					? `$.${context.tipo}[*].value ? (@ != "" && @ != null)`
-					: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.value != "" && @.value != null)`;
-			return fragment(`${context.alias}.${context.column} @? (_Q1_)::jsonpath`, { _Q1_: path });
+			return fragment(`${context.alias}.${context.column} @? (_Q1_)::jsonpath`, {
+				_Q1_: valuePath(context),
+			});
 		}
 		// '!!' — DUPLICATED values: rows whose value (this lang) also appears on
 		// ANOTHER record of the same section, unaccent-compared (PHP
@@ -381,14 +375,14 @@ export function buildStringFragment(
 		case 'duplicated':
 			return buildDuplicatedFragment(context, opts);
 		case 'different': {
-			// '!=' — has data for the lang AND no entry matches. The term travels
+			// '!=' — has a value for the lang AND no entry matches. The term travels
 			// RAW in every arm: the wildcard arms make it literal in SQL
 			// (`regexOperand`, after f_unaccent), the plain arm compares with '='
 			// and must keep it raw (DATA-34 boundary).
 			const rest = effective.slice(2);
 			const jsonPath = buildJsonPath(context);
 			return fragment(
-				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (` +
+				`(${context.alias}.${context.column} @? '${valuePath(context)}') AND NOT EXISTS (` +
 					`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
 					`WHERE ${differentMatchLogic(context, rest)})`,
 				{ _Q1_: wildcardTerm(rest) },

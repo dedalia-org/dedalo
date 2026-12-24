@@ -488,18 +488,15 @@ describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 
 	test.each(FAMILIES.filter(([family]) => ['string', 'iri', 'json', 'number'].includes(family)))(
 		"%s: an emptied field is empty and nothing else — '!*' lists it, '*' does not (RDA-1609)",
-		async (family, tipo) => {
+		async (_family, tipo) => {
 			const cleared = async (q: unknown, operator: string) =>
 				(await run({ $and: [shallow(tipo, q, operator)] }, [FULL, CLEARED])).ids;
 			expect({
 				empty: await cleared(null, '!*'),
 				any: await cleared(null, '*'),
 			}).toEqual({ empty: [CLEARED], any: [FULL] });
-			// '!=x' of a string or an iri asks for an ENTRY of the language, empty or not
-			// (types.ts hasEntries); of a json or a number, for a value.
-			if (family === 'json' || family === 'number') {
-				expect(await cleared('1066', '!=')).toEqual([FULL]);
-			}
+			// '!=x' asks for a value in every family (owner ruling E-2)
+			expect(await cleared('1066', '!=')).toEqual([FULL]);
 		},
 	);
 

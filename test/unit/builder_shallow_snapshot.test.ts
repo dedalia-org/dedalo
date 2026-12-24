@@ -22,7 +22,8 @@
  *    a quoted literal and number '==' (same), structured dates (structuredDateShape);
  *    a negation over a NULL relation / date column (nullColumnShape); text on a
  *    number field, refused (numberTextShape); and the stars of an iri / json '!='
- *    (differentStarsShape).
+ *    (differentStarsShape); and the "has a value" of a string / iri '!='
+ *    (differentHasValueShape).
  * 2. Every classifier's twin/has is POSITIVE (classifies 'pos'), renders a
  *    real clause, and every internal mode is reachable only through the
  *    structured opts argument — no q string classifies into one.
@@ -237,6 +238,23 @@ function jsonHasValueShape(key: string, expected: string): string {
 	);
 }
 
+// E-2 (RDA-1609): '!=' on a string / an iri asks for a VALUE of the language, as json and
+// number do. The snapshot asked for an entry, so an emptied field answered `!=x`.
+const DIFFERENT_HAS_ENTRY =
+	/\@\? '\$\.(\w+)\[\*\](?: \? \(@\.lang == \\"([\w-]+)\\"\))?'\) AND NOT EXISTS/;
+function differentHasValueShape(key: string, expected: string): string {
+	const [, family] = /^(string|iri)\|/.exec(key) ?? [];
+	if (family === undefined) return expected;
+	const field = family === 'iri' ? 'iri' : 'value';
+	return expected.replace(DIFFERENT_HAS_ENTRY, (_whole, tipo: string, lang?: string) => {
+		const path =
+			lang === undefined
+				? `$.${tipo}[*].${field} ? (@ != "" && @ != null)`
+				: `$.${tipo}[*] ? (@.lang == "${lang}" && @.${field} != "" && @.${field} != null)`;
+		return `@? '${JSON.stringify(path).slice(1, -1)}') AND NOT EXISTS`;
+	});
+}
+
 // RDA-224: only the operator is taken off a term. The snapshot had lost every `+`,
 // `=` and `*` INSIDE it (`a+b=c` was searched as `abc`), kept a literal's quotes in
 // the iri/json '!=', and left iri/json '=' ("similar to") glued to an anchored term.
@@ -380,6 +398,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let numberText = 0;
 		let differentStars = 0;
 		let jsonValues = 0;
+		let differentValues = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -421,6 +440,9 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			if (starred !== expected) differentStars++;
 			expected = jsonHasValueShape(key, starred);
 			if (expected !== starred) jsonValues++;
+			const valued = differentHasValueShape(key, expected);
+			if (valued !== expected) differentValues++;
+			expected = valued;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -441,6 +463,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(numberText).toBe(35);
 		expect(differentStars).toBe(27);
 		expect(jsonValues).toBe(53);
+		expect(differentValues).toBe(324);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);
@@ -672,11 +695,10 @@ describe('classifiers: polarity table + every twin is positive', () => {
 	});
 
 	test('internal modes are unreachable from q: no q string classifies into one', () => {
-		const internal = new Set(['nonEmpty', 'containsRaw', 'hasEntries', 'differentTwin']);
+		const internal = new Set(['nonEmpty', 'containsRaw', 'differentTwin']);
 		const probes = [
 			'nonEmpty',
 			'containsRaw',
-			'hasEntries',
 			'differentTwin',
 			'*+',
 			'+*',
@@ -730,7 +752,7 @@ describe('twins render the exact positive body of the shallow negation', () => {
 			const shallow = buildStringFragment(q, null, false, textCtx('string'));
 			const classified = classifyString(q, null);
 			if (classified.kind !== 'neq') throw new Error('expected neq');
-			const has = buildStringFragment('', null, false, textCtx('string'), classified.has.opts);
+			const has = buildStringFragment(classified.has.q, null, false, textCtx('string'));
 			const twin = buildStringFragment(
 				classified.twin.q,
 				null,
@@ -741,9 +763,13 @@ describe('twins render the exact positive body of the shallow negation', () => {
 			if ([shallow, has, twin].some((r) => r === false || r.kind !== 'fragment'))
 				throw new Error('fragments');
 			const s = shallow as { sentence: string; tokenValues: unknown };
-			expect(s.sentence).toBe(
-				`${(has as { sentence: string }).sentence} AND NOT ${(twin as { sentence: string }).sentence}`,
-			);
+			// '*' binds its path; the shallow sentence writes the same path in place
+			const { sentence, tokenValues } = has as {
+				sentence: string;
+				tokenValues: Record<string, unknown>;
+			};
+			const guard = sentence.replace('(_Q1_)::jsonpath', `'${tokenValues._Q1_}'`);
+			expect(s.sentence).toBe(`(${guard}) AND NOT ${(twin as { sentence: string }).sentence}`);
 			expect(s.tokenValues).toEqual((twin as { tokenValues: unknown }).tokenValues);
 		}
 	});

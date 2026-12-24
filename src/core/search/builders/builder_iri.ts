@@ -31,6 +31,13 @@ function buildJsonPath(context: BuilderContext): string {
 		: `$.${context.tipo}[*] ? (@.lang == "${context.lang}")`;
 }
 
+/** Some entry of the language holds something: `*`, the complement of `!*`, and the "has a value" half of `!=`. */
+function valuePath(context: BuilderContext): string {
+	return context.lang === 'all'
+		? `$.${context.tipo}[*].iri ? (@ != "" && @ != null)`
+		: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.iri != "" && @.iri != null)`;
+}
+
 /**
  * Some entry's `iri` matches `matchLogic`. No `@?` pre-guard — the builder_json
  * twin carries the full reasoning and the measurement (WC-055): the EXISTS over
@@ -58,13 +65,12 @@ export type IriOp =
 	| 'literal'
 	| 'wildcard'
 	| 'contains'
-	| 'containsRaw'
-	| 'hasEntries';
+	| 'containsRaw';
 
 /**
  * THE iri-family classifier (see builder_string classifyString — same law).
  * Polarity: '!*' neg(twin '*'), '-x' neg(twin containsRaw x, lang kept),
- * '!=x' neq(has hasEntries, twin '==x', or the anchored text `x*` / `*x` / `*x*` it
+ * '!=x' neq(has '*', twin '==x', or the anchored text `x*` / `*x` / `*x*` it
  * excludes); everything else pos.
  */
 export function classifyIri(
@@ -72,7 +78,7 @@ export function classifyIri(
 	qOperator: string | null,
 	opts?: BuilderOpts,
 ): Classified<IriOp> {
-	if (opts?.mode === 'containsRaw' || opts?.mode === 'hasEntries') {
+	if (opts?.mode === 'containsRaw') {
 		return { kind: 'pos', op: opts.mode };
 	}
 	if (opts?.mode !== undefined) {
@@ -91,7 +97,7 @@ export function classifyIri(
 		return {
 			kind: 'neq',
 			op: 'different',
-			has: { q: '', qOperator: null, opts: { mode: 'hasEntries' } },
+			has: { q: '*', qOperator: null },
 			twin: { q: differentTwinQ(effective.slice(2)), qOperator: null },
 		};
 	}
@@ -141,14 +147,9 @@ export function buildIriFragment(
 			const body = notContainsBody(context, extractNormalizedQ(rawQ) ?? '');
 			return fragment(`EXISTS (${body.sentence})`, body.tokenValues);
 		}
-		case 'hasEntries':
-			return fragment(`(${context.alias}.${context.column} @? '${buildJsonPath(context)}')`);
 		case 'empty':
 		case 'notEmpty': {
-			const path =
-				context.lang === 'all'
-					? `$.${context.tipo}[*].iri ? (@ != "" && @ != null)`
-					: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.iri != "" && @.iri != null)`;
+			const path = valuePath(context);
 			return op === 'empty'
 				? fragment(
 						`(${context.alias}.${context.column} IS NULL OR NOT (${context.alias}.${context.column} @? (_Q1_)::jsonpath))`,
@@ -165,7 +166,7 @@ export function buildIriFragment(
 				? wildcardMatch(context, 'iri', term)
 				: `${folded(context, "elem->>'iri'")} = ${folded(context, '_Q1_')}`;
 			return fragment(
-				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem WHERE ${match})`,
+				`(${context.alias}.${context.column} @? '${valuePath(context)}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem WHERE ${match})`,
 				{ _Q1_: wildcardTerm(term) },
 			);
 		}

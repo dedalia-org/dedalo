@@ -342,9 +342,6 @@ export function unquoted(term: string): string {
  *                             not-contain branch, byte-for-byte (raw term, no
  *                             operator stripping, lang kept) — so NOT EXISTS
  *                             over it is exactly the shallow negation lifted.
- * - `mode: 'hasEntries'`   — string/iri: the lang-scoped entries-exist guard
- *                             of '!=' (entries with EMPTY values count — the
- *                             exact guard, which '*' is not).
  * - `mode: 'differentTwin'` — string: the positive body of '!=' (q = the term
  *                             after '!=', wildcards kept, anchors as '!=' reads
  *                             them) — no re-parse through the q grammar.
@@ -355,7 +352,7 @@ export function unquoted(term: string): string {
  *                             "duplicate".
  */
 export interface BuilderOpts {
-	mode?: 'nonEmpty' | 'containsRaw' | 'hasEntries' | 'differentTwin';
+	mode?: 'nonEmpty' | 'containsRaw' | 'differentTwin';
 	aggTable?: string;
 	aggAcl?: (alias: string) => string;
 	/** '!!': the caller's record predicate is empty for every row section (global admin). */
