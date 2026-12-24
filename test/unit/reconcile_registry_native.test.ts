@@ -415,7 +415,11 @@ beforeAll(async () => {
 	await ensureObserverTerm();
 	OBSERVER_REF_TABLE = (await getMatrixTableFromTipo(REF_SECTION)) ?? TABLE;
 	await sweepObserverScratch();
-	await runReconcile('observer_mirrors', { apply: true, scope: [TERM_SECTION] });
+	await runReconcile('observer_mirrors', {
+		apply: true,
+		scope: [TERM_SECTION],
+		actorUserId: USER_ID,
+	});
 }, 120000);
 
 afterAll(async () => {

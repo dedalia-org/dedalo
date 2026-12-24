@@ -24,6 +24,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
+import { runMessage } from '../../src/core/area_maintenance/widgets/reconcile_status.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
 const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
@@ -35,6 +36,7 @@ import {
 	expandTuplesByHostSections,
 	expandTuplesByIndexSections,
 	isCoveredReconcileEdge,
+	observerMirrorsReport,
 	type ReconcileIO,
 	type ReconcileRecord,
 	type ReconcileTuple,
@@ -726,6 +728,30 @@ describe('reconcileObserverMirrors (stubbed IO)', () => {
 		expect(spy.recomputeCalls.length).toBe(0);
 		expect(lines.join('\n')).toContain('REFUSED');
 		expect(lines.join('\n')).toContain('set_observed_data');
+	});
+
+	test('the REGISTRY door lists what nothing judged as drift no apply repairs, never as agreement (RDA-1656)', async () => {
+		const refusedLaw = stubIO({}, freshSpy(), [edge()], {
+			set_observed_data: {},
+			component_to_search: ['test6230'],
+		});
+		const hostless = stubIO({}, freshSpy(), [edge({ hostSection: undefined })]);
+		for (const [io, reason] of [
+			[refusedLaw, 'observed_data_malformed'],
+			[hostless, 'host_unresolved'],
+		] as const) {
+			for (const apply of [false, true]) {
+				const report = await observerMirrorsReport({ apply, actorUserId: 938102 }, io);
+				expect(report.detail.held).toEqual([expect.objectContaining({ reason })]);
+				expect([report.drift, report.applied], reason).toEqual([1, 0]);
+				const message = runMessage('observer_mirrors', apply, report);
+				expect(message, reason).not.toContain('agree');
+				expect(message, reason).toContain('unresolved: held 1');
+			}
+		}
+		// control: a judged, clean mirror is agreement
+		const clean = await observerMirrorsReport({ apply: false }, stubIO({}, freshSpy(), [edge()]));
+		expect(runMessage('observer_mirrors', false, clean)).toContain('agree');
 	});
 
 	test('UNPROVISIONED host: the tuple exists but is skipped loudly, nothing recomputed', async () => {

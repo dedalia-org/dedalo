@@ -24,8 +24,13 @@
 import { incrementCounter } from '../../api/counter_store.ts';
 import { sql, withUnboundedStatements } from '../../db/postgres.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
+import { applyActorOrSystem, requireReconcileActor } from '../../ontology/apply_actor.ts';
 import { findRecordTable, getNode, listSectionNodes } from '../../ontology/resolver.ts';
-import type { ReconcileDefinition, ReconcileReport } from '../../reconcile/registry.ts';
+import type {
+	ReconcileDefinition,
+	ReconcileReport,
+	ReconcileRunOptions,
+} from '../../reconcile/registry.ts';
 import { isStoredExternalLaw, resolveExternalLaw } from './external_laws/classify.ts';
 import {
 	classifyObserverServerShape,
@@ -42,8 +47,6 @@ import {
 import { type ExternalRecomputeOutcome, recomputeExternalRelation } from './observers.ts';
 
 export type { ExternalRecomputeOutcome } from './observers.ts';
-
-const SYSTEM_USER_ID = -1;
 
 /**
  * Classifier refusals that are NOT a refused tuple: the node defines no law
@@ -91,12 +94,28 @@ export interface ReconcileOptions {
 	onlyObserver?: string | null;
 	onlySection?: string | null;
 	onlyId?: number | null;
+	/**
+	 * The person who started the apply: the Time Machine rows and modified stamps of
+	 * the repaired mirrors name them. Absent = a system run (the update's heal, the
+	 * CLI of the install's owner): the superuser. An operator door never omits it
+	 * (observerMirrorsReport refuses).
+	 */
+	actorUserId?: number;
 	/** Per-record / per-tuple report lines (CLI prints, the updater logs). */
 	log?: (line: string) => void;
 	/** Structured per-drifted-record callback — the CENSUS channel (`--json`).
 	 * Fires for every drifted record, refusals included, so a drop budget can
 	 * be adjudicated by cause instead of by a single total. */
 	onRecord?: (record: ReconcileRecord) => void;
+	/** Every declared mirror the sweep could NOT judge: its records were not looked at. */
+	onUnswept?: (unswept: UnsweptMirror) => void;
+}
+
+/** A declared mirror no sweep can judge, and why (`hostSection` null: the edge names no host). */
+interface UnsweptMirror {
+	observerTipo: string;
+	hostSection: string | null;
+	reason: ExternalLawRefusalReason | 'host_unresolved';
 }
 
 /** One drifted record, as the census reports it. */
@@ -616,6 +635,7 @@ async function discoverTuples(
 	onlyObserver: string | null,
 	onlySection: string | null,
 	io: ReconcileIO,
+	onUnswept: (unswept: UnsweptMirror) => void,
 ): Promise<ReconcileTuple[]> {
 	const registry = await io.getRegistry();
 	const sourceByTipo = await coveredObserverSources(registry.edges, io);
@@ -631,6 +651,8 @@ async function discoverTuples(
 			`observer reconcile: covered edge '${edgeKey}' has an UNRESOLVED host section — tuple skipped, mirrors NOT swept; add a section scope (section_tipo) to the observe entry`,
 		);
 		incrementCounter('observers_host_section_unresolved');
+		const observerTipo = edgeKey.slice(edgeKey.indexOf('->') + 2);
+		onUnswept({ observerTipo, hostSection: null, reason: 'host_unresolved' });
 	}
 	const byIndex = await expandTuplesByIndexSections(tuples, (componentToSearch) =>
 		io.indexSectionsFor(componentToSearch),
@@ -748,6 +770,27 @@ export async function reconcileObserverMirrors(
 	return withUnboundedStatements(() => reconcileObserverMirrorsUnbounded(options, io));
 }
 
+/** How one sweep runs: write or report, as whom, and where its lines go. */
+interface SweepRun {
+	apply: boolean;
+	actorUserId: number;
+	log: (line: string) => void;
+	onRecord: (record: ReconcileRecord) => void;
+	onUnswept: (unswept: UnsweptMirror) => void;
+}
+
+function ignore(): void {}
+
+function sweepRunOf(options: ReconcileOptions): SweepRun {
+	return {
+		apply: options.apply === true,
+		actorUserId: applyActorOrSystem(options.actorUserId),
+		log: options.log ?? ignore,
+		onRecord: options.onRecord ?? ignore,
+		onUnswept: options.onUnswept ?? ignore,
+	};
+}
+
 /**
  * ONE candidate of a tuple, folded into the summary: `null` when it did not
  * drift (clean, index-only, or its recompute threw — RCX-106), else the shrinks
@@ -757,16 +800,15 @@ async function sweepCandidate(
 	io: ReconcileIO,
 	tuple: ReconcileTuple,
 	id: number,
-	apply: boolean,
 	summary: ReconcileSummary,
-	log: (line: string) => void,
-	onRecord: (record: ReconcileRecord) => void,
+	run: SweepRun,
 ): Promise<{ shrinksSkipped: number } | null> {
+	const { apply, log, onRecord } = run;
 	// ONE call per candidate: in apply mode the adjudication happens INSIDE the
 	// row lock — no diff-then-apply TOCTOU window. The kernel applies the FULL
 	// law (2026-08-06); the only drop it withholds is one whose seed it knows
 	// was degraded.
-	const outcome = await recomputeCandidate(io, tuple, id, apply, log);
+	const outcome = await recomputeCandidate(io, tuple, id, run);
 	if (outcome === null) {
 		summary.recomputeFailed++;
 		summary.failedRecords.push({
@@ -800,19 +842,18 @@ async function recomputeCandidate(
 	io: ReconcileIO,
 	tuple: ReconcileTuple,
 	id: number,
-	apply: boolean,
-	log: (line: string) => void,
+	run: SweepRun,
 ): Promise<Awaited<ReturnType<ReconcileIO['recompute']>> | null> {
 	try {
 		return await io.recompute(
 			tuple.observerTipo,
 			tuple.hostSection,
 			id,
-			SYSTEM_USER_ID,
+			run.actorUserId,
 			new Date(),
 			// The legacy `_hi` index sweep is the reconcile's (see the kernel's
 			// repairIndex): the interactive cascade never pays the chain walk.
-			{ write: apply, repairIndex: true },
+			{ write: run.apply, repairIndex: true },
 		);
 	} catch (error) {
 		reportDegraded('observer_reconcile', 'candidate.recompute_failed', error);
@@ -823,7 +864,7 @@ async function recomputeCandidate(
 			`observer_reconcile: ${tuple.observerTipo} @ ${tuple.hostSection}/${id} — the recompute threw; not reconciled:`,
 			error,
 		);
-		log(
+		run.log(
 			`- ${tuple.observerTipo} @ ${tuple.hostSection}/${id}: FAILED — the recompute threw (${error instanceof Error ? error.message : String(error)}); the sweep continues`,
 		);
 		return null;
@@ -834,9 +875,8 @@ async function reconcileObserverMirrorsUnbounded(
 	options: ReconcileOptions,
 	io: ReconcileIO,
 ): Promise<ReconcileSummary> {
-	const apply = options.apply === true;
-	const log = options.log ?? ((): void => {});
-	const onRecord = options.onRecord ?? ((): void => {});
+	const run = sweepRunOf(options);
+	const { apply, log, onUnswept } = run;
 	const summary: ReconcileSummary = {
 		tuples: 0,
 		candidates: 0,
@@ -857,6 +897,7 @@ async function reconcileObserverMirrorsUnbounded(
 		options.onlyObserver ?? null,
 		options.onlySection ?? null,
 		io,
+		onUnswept,
 	);
 	summary.tuples = tuples.length;
 	for (const tuple of tuples) {
@@ -865,6 +906,11 @@ async function reconcileObserverMirrorsUnbounded(
 			// malformed law): one REFUSED line + a summary count — never "0
 			// drifted" for a tuple whose law is not even runnable.
 			summary.sublawRefused++;
+			onUnswept({
+				observerTipo: tuple.observerTipo,
+				hostSection: tuple.hostSection,
+				reason: tuple.law.reason,
+			});
 			log(
 				`- ${tuple.observerTipo} @ ${tuple.hostSection} (← ${tuple.observedTipo}): REFUSED — external value law refused (${tuple.law.reason}): ${tuple.law.detail}; candidates not swept, stored mirrors left as-is`,
 			);
@@ -894,7 +940,7 @@ async function reconcileObserverMirrorsUnbounded(
 		let drifted = 0;
 		let shrinksSkipped = 0;
 		for (const id of ids) {
-			const swept = await sweepCandidate(io, tuple, id, apply, summary, log, onRecord);
+			const swept = await sweepCandidate(io, tuple, id, summary, run);
 			if (swept === null) continue;
 			drifted++;
 			shrinksSkipped += swept.shrinksSkipped;
@@ -917,22 +963,31 @@ function tupleLine(
 	return `- ${tuple.observerTipo} @ ${tuple.hostSection} (← ${tuple.observedTipo}): ${candidates} candidate(s), ${drifted} drifted${shrinksSkipped > 0 ? ` (${shrinksSkipped} shrink(s) skipped)` : ''}${apply ? ', repaired' : ''}`;
 }
 
+/** The registry name of this sweep. */
+const OBSERVER_MIRRORS = 'observer_mirrors';
+
 /**
- * The registry shape of this sweep (core/reconcile/registry.ts, S-10): drift =
+ * The registry report of this sweep (core/reconcile/registry.ts, S-10): drift =
  * records whose stored mirror disagrees with the full law, apply = the same
- * row-locked recompute with `write:true`. `scope` = host section tipos (the
- * `--section` narrowing of the CLI shell, scripts/observer_reconcile.ts).
- */
-/**
- * The registry report of one observer-mirror sweep (per scoped section, or one
- * unscoped sweep — summed field by field). `io` is the kernel's seam (tests
- * inject a throwing recompute). A failed recompute is drift, never applied.
+ * row-locked recompute with `write:true`, authored by `actorUserId` and refused
+ * without one (RDA-926: it wrote as the superuser whoever pressed it). `scope` =
+ * host section tipos (the `--section` narrowing of scripts/observer_reconcile.ts),
+ * one sweep each, or one unscoped sweep — summed field by field.
+ *
+ * What the sweep could not judge is drift no apply repairs, never agreement: a
+ * recompute that threw, and a declared mirror whose law or host is refused
+ * (RDA-1656). The latter are LISTED as `detail.held`, the key the operator
+ * sentence reads. `io` is the kernel's seam (tests inject a throwing recompute).
  */
 export async function observerMirrorsReport(
-	apply: boolean,
-	scope: readonly string[] | undefined,
+	options: Pick<ReconcileRunOptions, 'apply' | 'scope' | 'actorUserId'>,
 	io: ReconcileIO = defaultReconcileIO,
 ): Promise<ReconcileReport> {
+	const { apply, scope } = options;
+	const actorUserId = apply
+		? requireReconcileActor(OBSERVER_MIRRORS, options.actorUserId)
+		: undefined;
+	const held = new Map<string, UnsweptMirror>();
 	const summary: ReconcileSummary = {
 		tuples: 0,
 		candidates: 0,
@@ -956,9 +1011,13 @@ export async function observerMirrorsReport(
 		const part = await reconcileObserverMirrors(
 			{
 				apply,
+				actorUserId,
 				onlySection,
 				onRecord: (record) => {
 					records.push(record);
+				},
+				onUnswept: (unswept) => {
+					held.set(`${unswept.observerTipo}|${unswept.hostSection}`, unswept);
 				},
 			},
 			io,
@@ -970,9 +1029,9 @@ export async function observerMirrorsReport(
 	// out — post_restore lists the step as held, the scheduler re-reports it
 	// (was: swallowed into a clean drift == applied).
 	return {
-		drift: summary.drifted + summary.reindexed + summary.recomputeFailed,
+		drift: summary.drifted + summary.reindexed + summary.recomputeFailed + held.size,
 		applied: summary.repaired + (apply ? summary.reindexed : 0),
-		detail: { ...summary, records },
+		detail: { ...summary, records, held: [...held.values()] },
 	};
 }
 
@@ -994,7 +1053,7 @@ export function failedRecordsSentence(failed: readonly ReconcileFailedRecord[], 
 }
 
 export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {
-	name: 'observer_mirrors',
+	name: OBSERVER_MIRRORS,
 	stores: [
 		'matrix_relation_index (referencing records)',
 		'observer mirror slots (set_dato_external)',
@@ -1011,5 +1070,5 @@ export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {
 		'scripts/observer_reconcile.ts',
 		'src/core/update/engine.ts',
 	],
-	run: ({ apply, scope }) => observerMirrorsReport(apply, scope),
+	run: observerMirrorsReport,
 };
