@@ -13,15 +13,11 @@
  *     block is edited without updating the hash, the browser refuses the
  *     importmap and the app does not boot — caught here, not in production.
  * (3) The CSP is actually applied (present in ENGINE_RESPONSE_HEADERS).
- * (4) FEATURE-CONSISTENT (2026-08-08, WC-2026-08-08-csp-connect-src-update-masters):
- *     `connect-src` carries every update master this install is configured to
- *     pull from, and `script-src`/`object-src` carry none of them. Both update
- *     panels interrogate a master FROM THE BROWSER, so a missing origin refuses
- *     the fetch before it leaves and the panel reports a network failure while
- *     the server-to-server probe beside it still says READY. The derivation is
- *     also pinned on SYNTHETIC entries, because a master is configured on a
- *     CLIENT box and not on a MASTER box — i.e. the config-derived half goes
- *     vacuous exactly where this engine is developed.
+ * (4) NO UPDATE MASTER (owner decision 14, WC-2026-12-22-update-manifest-through-engine):
+ *     no directive carries an origin of ONTOLOGY_SERVERS / CODE_SERVERS. The ENGINE
+ *     asks a master for its manifest; the browser never does, so such an origin here
+ *     is only an exfiltration target for a stored script. A failing update panel is
+ *     never a reason to add one.
  * (5) TILES COME FROM THE SERVER (map tile proxy): `img-src` admits no OpenStreetMap
  *     wildcard or Carto host (only the ONE exact `tile.openstreetmap.org`, which the browser of
  *     an installation without a public origin loads directly) and is pinned as an EXACT list (`'self'`, `data:`, `blob:`, the media origin,
@@ -45,8 +41,8 @@
  *     those hosts, img-src only, plain DNS names only).
  * (6) EXACT, NEVER DENIED BY LIST (RCY-397): EVERY directive of the static policy — `script-src`
  *     and `connect-src` above all — equals an allowlist whose every non-keyword source names
- *     where it comes from (index.html's importmap hash, DEDALO_MEDIA_WEB_BASE, ONTOLOGY_SERVERS +
- *     CODE_SERVERS, DIRECT_TILE_HOSTS), read from config here rather than from the builder. A
+ *     where it comes from (index.html's importmap hash, DEDALO_MEDIA_WEB_BASE,
+ *     DIRECT_TILE_HOSTS), read from config here rather than from the builder. A
  *     `'unsafe-inline'`/`://` denylist passed `https:`, `*`, `data:` and a bare host — each of
  *     which re-opens stored XSS (script-src) or exfiltration (connect-src). The check itself is
  *     driven on synthetic widened lists.
