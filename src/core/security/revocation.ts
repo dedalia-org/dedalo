@@ -70,9 +70,10 @@
  * diffusion job) carries the Principal it was launched with for its whole life; revoking
  * its owner mid-run does not stop it, and nothing in this seam pretends otherwise. What
  * DOES stop it is the cooperative cancel every backgroundRunnable action already honours
- * (`ctx.signal`, driven by dd_utils_api::stop_process from the processes panel). So the
- * operator procedure for a compromised account is TWO steps — deactivate the account,
- * then stop that account's running jobs — and it is written down here and in
+ * (`ctx.signal`, driven by dd_utils_api::stop_process, which needs the job's id: the activity
+ * tray lists the viewer's own jobs only). So the operator procedure for a compromised
+ * account is TWO steps — cut its credentials, then restart the engine if it has a job
+ * running (engineering/PRODUCTION.md §14) — and it is written down here and in
  * `engineering/wire_contract/WC-2026-08-28-login-active-account.md` rather than left to
  * be discovered.
  *

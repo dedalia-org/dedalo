@@ -225,15 +225,18 @@ honest residual.** A detached tool run (`tool_propagate_component_data`, the imp
 diffusion job) carries the Principal it was launched with for its whole life; revoking
 its owner mid-run does not stop it. What DOES stop it is the cooperative cancel every
 `backgroundRunnable` action already honours (`ctx.signal`, aborted by
-`dd_utils_api::stop_process` from the processes panel).
+`dd_utils_api::stop_process`, which a global admin may call on another user's job).
 
 > **OPERATOR PROCEDURE for a compromised account — two steps, both required.**
 > 1. Deactivate the account (dd131 = No) or change its password. This ends every live
 >    session, unlinks every media marker and burns every pending recovery code, at the
 >    moment the write commits.
-> 2. **Open the processes panel and stop that account's running jobs.** A detached batch
->    already in flight keeps the authority it started with until it finishes or is
->    stopped. Step 1 does not reach it.
+> 2. **Restart the engine if that account has a job running.** A detached batch already in
+>    flight keeps the authority it started with until it finishes or is stopped; step 1
+>    does not reach it, and the activity tray lists only the viewer's own jobs. A restart
+>    ends every in-process job as `interrupted`. How to find one:
+>    `engineering/PRODUCTION.md` §14 (corrected 2026-12-24, RDA-915: this step named a
+>    processes panel that does not list other users' jobs).
 >
 > Rotating ROOT's own password is now an in-engine action — see
 > `WC-2026-08-28-root-self-service-write.md`.

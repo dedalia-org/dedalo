@@ -156,7 +156,9 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     policy, stores only an Argon2id hash, writes a Time Machine row, and ends
     every open session of that account, its media cookie and any pending
     recovery code. That makes it the right way to cut off a compromised or
-    departing account. An `UPDATE` of `matrix_users` in SQL does none of that:
+    departing account. It does not stop a background job the account had already
+    started (a bulk change, an import): that job goes on until it finishes. To cut it
+    off at once, restart the Dédalo server after changing the password. An `UPDATE` of `matrix_users` in SQL does none of that:
     the old sessions keep working until they expire. SQL is only for
     [the root password](#changing-the-root-password), which has its own procedure
     and its own step to end the sessions.
