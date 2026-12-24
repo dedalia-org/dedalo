@@ -269,7 +269,7 @@ never any reach of `agent_dir` or `bun_bin` (sources only root reads; the lstat 
 unlistable dir refuses); the agent needs r+x on `php_bin`; all three need x above the state
 root. Each line prints the narrowest `chmod`. Mode bits only:
 an ACL grant is still refused. On unix, `engineGroupRefusal` refuses an `engine_group` that
-is the primary group of `agent_user`, `v1.user` or `v2.user`, or is `v2.group`; that the
+is a group `agent_user`, `v1.user` or `v2.user` holds (primary or supplementary), or is `v2.group`; that the
 work system's account is IN the group stays unprovable here (the operator page's step-7
 socket request proves it).
 

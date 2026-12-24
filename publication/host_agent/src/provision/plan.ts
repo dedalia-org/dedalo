@@ -719,9 +719,11 @@ export function accessRefusals(layout: AgentLayout, host: HostState): string[] {
  * RULE: on a unix listener the socket is 0660 <agent>:<engine_group> (render/unit_agent.ts
  * Group=), so engine_group must be the group of the account that runs Dédalo on this machine.
  * A group one of OUR accounts already owns as its primary group (or the v2 group) is
- * certainly wrong: pairing would only ever say "unreachable". What this cannot prove is that
- * the work system's account IS in the group — that account is unknown to the declaration;
- * the install guide's step-7 request through the socket is that proof.
+ * certainly wrong: pairing would only ever say "unreachable". So is one they are MEMBERS of: the
+ * public API's processes hold their account's groups, and could open the agent's socket (init blocks
+ * the same state, compare.ts engineGroupItem; RDA-1606). What this cannot prove is that the work
+ * system's account IS in the group — that account is unknown to the declaration; the install
+ * guide's step-7 request through the socket is that proof.
  */
 export function engineGroupRefusal(layout: AgentLayout, host: HostState): string | null {
   const { agentUser, v2User, v2Group, engineGroup } = layout.identity;
@@ -736,8 +738,21 @@ export function engineGroupRefusal(layout: AgentLayout, host: HostState): string
   // By NAME: the declaration names both; the account primaries can only be compared by gid.
   else if (engineGroup === v2Group) is = 'the v2 group';
   else if (primaryOf(v2User) === gid) is = "the v2 user's group";
-  if (is === null) return null;
+  if (is === null) return engineGroupMembers(layout, host, engineGroup, gid);
   return `engine_group '${engineGroup}' is ${is} — it must be a group that holds the account that runs Dédalo and nobody else (provision init creates ${ENGINE_ACCOUNT_PLACEHOLDER}${ENGINE_GROUP_SUFFIX})`;
+}
+
+/** The accounts of this instance that hold `engine_group` as a supplementary group, or null. */
+function engineGroupMembers(layout: AgentLayout, host: HostState, engineGroup: string, gid: number): string | null {
+  const { agentUser, v2User } = layout.identity;
+  const ours = [...new Set([agentUser, ...(layout.v1 === null ? [] : [layout.v1.user]), v2User])];
+  const members = ours.filter(user => host.accountGroups.get(user)?.all.includes(gid) === true);
+  if (members.length === 0) return null;
+  return (
+    `engine_group '${engineGroup}' has ${members.map(user => `'${user}'`).join(', ')} as a member — every member can open the agent's socket, so ` +
+    `it must hold the account that runs Dédalo and nobody else. Run: ${members.map(user => `gpasswd -d ${user} ${engineGroup}`).join(' && ')}, ` +
+    `then restart what runs as ${members.length === 1 ? 'it' : 'them'} (a running program keeps its groups)`
+  );
 }
 
 /* ── actions ──────────────────────────────────────────────────────────────────────── */
