@@ -21,7 +21,8 @@
  *   - identify_by_image: `filterAccessible: aclFilterCandidates` on the hits and
  *     `scopeRecords: scopeRecordHits` on the Type records the answer quotes;
  *   - get_proposals: `proposeElements` with its default access filter on the
- *     voting neighbours, and (RCZ-290) the multi-hop target's `open_records`
+ *     voting neighbours, `proposeFromVision` with its own on the seed whose photograph
+ *     is sent (RDA-1747), and (RCZ-290) the multi-hop target's `open_records`
  *     through `scopeRecords: scopeRecordHits`;
  *   - resolve_type_link (RCZ-290): `defaultTypeLinkDeps` whole but the profile and
  *     the label component — the typed-id check (`check_type_id`), the member
@@ -37,8 +38,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { AgentLlmProvider } from '../../src/ai/agent/llm_provider.ts';
+import type { CatalogModel } from '../../src/ai/agent/model_catalog.ts';
 import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import { proposeElements } from '../../src/ai/identify/propose.ts';
+import { proposeFromVision } from '../../src/ai/identify/vision.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
@@ -431,6 +435,62 @@ const getProposalsAs = (principal: Principal) =>
 			}),
 	})(rqo({ section_tipo: SECTION, section_id: PROPOSE_SEED }), ctx(principal));
 
+/** One vision proposal, over a fake model and photograph: `reached` says what was asked of them. */
+async function visionProposalAs(principal: Principal, sectionId: number) {
+	const reached: string[] = [];
+	const provider: AgentLlmProvider = {
+		name: 'fake',
+		createTurn: async () => {
+			reached.push('model');
+			return { text: '[]', tool_uses: [], stop_reason: 'end_turn' };
+		},
+	};
+	const model: CatalogModel = {
+		id: 'house-vision',
+		label: 'House vision model',
+		provider: 'openai_compatible',
+		model: 'm',
+		endpoint: 'http://127.0.0.1:1/v1',
+		egress: 'local',
+		vision: true,
+	};
+	const outcome = await buildGetProposals({
+		...defaultIdentifyProposalsDeps(),
+		loadProfile: async () => ({ ...PROPOSE_PROFILE, previewComponent: LINK }),
+		requireToolGrant: async () => {},
+		chargeVision: async () => {},
+		// The model and the photograph are handed in; the record gate before them is
+		// proposeFromVision's own default filter — the seam under test.
+		runVision: (input) =>
+			proposeFromVision({
+				...input,
+				resolveModel: async () => ({ ok: true, model, provider }),
+				resolveVocabulary: async () => [
+					{ key: 'one', label: 'one', value: { kind: 'locators', locators: [VOTE_IN] } },
+				],
+				extractImage: async () => {
+					reached.push('photograph');
+					return {
+						base64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70]).toString('base64'),
+						quality: 'default',
+						thumbPath: '/thumb/1.jpg',
+						thumbUrl: 'media/thumb/1.jpg',
+						width: 8,
+						height: 6,
+						bytesHash: 'hash',
+					};
+				},
+			}),
+	})(
+		rqo({ section_tipo: SECTION, section_id: sectionId, source: 'vision_model' }),
+		ctx(principal),
+	).then(
+		() => 'answered',
+		(error: { code?: string }) => error.code,
+	);
+	return { outcome, reached };
+}
+
 /* ── resolve_type_link (RCZ-290) ──────────────────────────────────────────── */
 
 const resolveTypeLinkAs = (principal: Principal, options: Record<string, unknown>) =>
@@ -624,6 +684,22 @@ describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', (
 		expect(JSON.stringify(dataOf(await multiHopProposalsAs(READER)))).not.toContain(
 			String(MH_LINK_OUT),
 		);
+	}, 30_000);
+
+	test('get_proposals: the photograph of an out-of-project record reaches no vision model; root’s does (RDA-1747)', async () => {
+		const asked = ['photograph', 'model'];
+		expect(await visionProposalAs(READER, MH_LINK_OUT)).toEqual({
+			outcome: 'perm.denied',
+			reached: [],
+		});
+		expect(await visionProposalAs(ROOT, MH_LINK_OUT)).toEqual({
+			outcome: 'answered',
+			reached: asked,
+		});
+		expect(await visionProposalAs(READER, MH_LINK_IN)).toEqual({
+			outcome: 'answered',
+			reached: asked,
+		});
 	}, 30_000);
 
 	test('get_proposals: an out-of-project neighbour casts no vote; root counts it', async () => {

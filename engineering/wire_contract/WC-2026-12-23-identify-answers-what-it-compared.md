@@ -58,3 +58,15 @@ missed. Gate: `identify_scope_native` RDA-1654 (each mode, required and not).
 
 Also (RDA-935): the values compared are charged to the request budget, and a cluster run cancelled while
 it reads what its groups agree on answers `stopped: true` with the groups found.
+
+## Addendum 2026-12-24 — a criterion that reads nothing; a measurement that disagrees (RDA-1703, 1638, 1653)
+
+**Before.** `normalized_text` on an image, a map, a JSON document or a record id, any mode on a computed
+relation, a path starting outside the profile's `sectionTipos`, and a relation that does not lead to the next
+step's section were accepted and read nothing. With `exactSetIdentity`, a date or number that disagreed did
+not withhold `same_type`, though a missing one did.
+
+**After.** Each of the first group is `identify.invalid_profile`, its message naming the criterion (a virtual
+section counts as its real one; an `ignored` criterion is not judged; a relation that declares no target is
+accepted, and a section a tool links into the relation is one of its targets). With `exactSetIdentity`, an identifying date or number whose comparison disagrees withholds
+`same_type`. Gates: `identify_profile` RDA-1703/1638, `identify_match` RDA-1653.

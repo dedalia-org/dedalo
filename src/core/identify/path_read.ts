@@ -617,18 +617,26 @@ async function resolveLeaf(
 	return { leafComponent, leafModel };
 }
 
+/** What each literal search family compares; a family absent here holds no criterion value. */
+const KIND_OF_FAMILY: Partial<Record<string, CriterionValue['kind']>> = {
+	string: 'text',
+	iri: 'text',
+	number: 'number',
+	date: 'date',
+};
+
 /**
- * The kind of value a leaf of this model yields. DESCRIPTOR-DRIVEN
- * (components/registry.ts), never a model list: the 'relation' column is the
- * relation family; component_date is a range; the 'number' searchBuilder family is
- * numeric; everything else is text. Exported for the profile validation: a match
- * mode that cannot compare this kind is refused (RDA-808).
+ * The kind of value a leaf of this model yields, or null when it holds none a criterion
+ * can compare: an image, a map, a JSON document, a record id, and every model that
+ * stores no value of its own (`derived`). DESCRIPTOR-DRIVEN (components/registry.ts),
+ * never a model list, and CLOSED: a new family reads as null until it is named above.
+ * Exported for the profile validation, which refuses such a leaf, and a match mode that
+ * cannot compare this kind (RDA-808, RDA-1703).
  */
-export function leafValueKind(leafModel: string): CriterionValue['kind'] {
-	const column = getColumnNameByModel(leafModel);
-	if (column === 'relation') return 'locators';
-	if (column === 'date' || getComponentModel(leafModel)?.model === 'component_date') return 'date';
-	return getSearchBuilderFamily(leafModel) === 'number' ? 'number' : 'text';
+export function leafValueKind(leafModel: string): CriterionValue['kind'] | null {
+	if (getComponentModel(leafModel)?.derived === true) return null;
+	if (getColumnNameByModel(leafModel) === 'relation') return 'locators';
+	return KIND_OF_FAMILY[getSearchBuilderFamily(leafModel) ?? ''] ?? null;
 }
 
 /** Fold the leaf's stored items into the CriterionValue union, de-duplicated ({@link leafValueKind}). */
@@ -638,55 +646,49 @@ function collectLeafValue(
 	locatorKeyProperties: readonly string[] = IDENTITY_LOCATOR_PROPERTIES,
 ): CriterionValue | null {
 	const kind = leafValueKind(leafModel);
+	if (kind === null) {
+		warn(`leaf model '${leafModel}' holds no value a criterion can compare`);
+		return null;
+	}
 
 	if (kind === 'locators') {
-		const locators: ValueLocator[] = [];
-		const seen = new Set<string>();
-		for (const item of rawItems) {
-			const locator = itemToLocator(item);
-			if (locator === null) continue;
-			const key = buildLocatorLookupKey(locator as Locator, locatorKeyProperties);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			locators.push(locator);
-		}
-		return locators.length === 0 ? null : { kind: 'locators', locators };
+		const locators = distinct(rawItems.map(itemToLocator), (locator) =>
+			buildLocatorLookupKey(locator as Locator, locatorKeyProperties),
+		);
+		return locators.length === 0 ? null : { kind, locators };
 	}
-
 	if (kind === 'date') {
-		const ranges: { from: number; to: number }[] = [];
-		const seen = new Set<string>();
-		for (const item of rawItems) {
-			const range = dateItemToRange(item);
-			if (range === null) continue;
-			const key = `${range.from}:${range.to}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			ranges.push(range);
-		}
-		return ranges.length === 0 ? null : { kind: 'date', ranges };
+		const ranges = distinct(rawItems.map(dateItemToRange), ({ from, to }) => `${from}:${to}`);
+		return ranges.length === 0 ? null : { kind, ranges };
 	}
+	return collectScalars(rawItems, kind, leafModel);
+}
 
+/** The number or text half of {@link collectLeafValue}. */
+function collectScalars(
+	rawItems: readonly unknown[],
+	kind: 'number' | 'text',
+	leafModel: string,
+): CriterionValue | null {
 	if (kind === 'number') {
-		const values: number[] = [];
-		const seen = new Set<number>();
-		for (const item of rawItems) {
-			const value = numberItemToValue(item);
-			if (value === null || seen.has(value)) continue;
-			seen.add(value);
-			values.push(value);
-		}
-		return values.length === 0 ? null : { kind: 'number', values };
+		const values = distinct(rawItems.map(numberItemToValue), (value) => value);
+		return values.length === 0 ? null : { kind, values };
 	}
-
 	const textField = getSearchBuilderFamily(leafModel) === 'iri' ? 'iri' : 'value';
-	const values: string[] = [];
-	const seen = new Set<string>();
-	for (const item of rawItems) {
-		const value = textItemToValue(item, textField);
-		if (value === null || seen.has(value)) continue;
-		seen.add(value);
-		values.push(value);
+	const values = distinct(
+		rawItems.map((item) => textItemToValue(item, textField)),
+		(value) => value,
+	);
+	return values.length === 0 ? null : { kind, values };
+}
+
+/** The first of each key, in order; an item that holds nothing (null) is left out. */
+function distinct<T>(items: readonly (T | null)[], keyOf: (item: T) => unknown): T[] {
+	const byKey = new Map<unknown, T>();
+	for (const item of items) {
+		if (item === null) continue;
+		const key = keyOf(item);
+		if (!byKey.has(key)) byKey.set(key, item);
 	}
-	return values.length === 0 ? null : { kind: 'text', values };
+	return [...byKey.values()];
 }

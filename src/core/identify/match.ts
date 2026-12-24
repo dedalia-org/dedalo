@@ -394,6 +394,15 @@ function withinYears(
 	return anyOverlap(windows, years);
 }
 
+/** Whether one criterion denies identity: its values disagree, or are not the same set. */
+function deniesIdentity(
+	agreed: boolean | null,
+	seedValue: CriterionValue | null,
+	candidateValue: CriterionValue | null,
+): boolean {
+	return agreed === false || !setsAreIdentical(seedValue, candidateValue);
+}
+
 /** Exact-set identity: the die-study test. Same values, no extras either way. */
 function setsAreIdentical(
 	seedValue: CriterionValue | null,
@@ -417,8 +426,8 @@ function setsAreIdentical(
 		for (const text of seedTexts) if (!candidateTexts.has(text)) return false;
 		return true;
 	}
-	// Numbers and dates are measurements, not sets: exact-set identity is not a
-	// meaningful question for them, so they fall back to the normal comparison.
+	// Numbers and dates are measurements, not sets: the caller has already refused a pair
+	// its normal comparison calls different, and that is all identity asks of them.
 	return true;
 }
 
@@ -652,7 +661,7 @@ async function scoreCandidate(
 				achievable += criterion.weight;
 				if (agreed) achieved += criterion.weight;
 			}
-			if (profile.exactSetIdentity && !setsAreIdentical(seedValue, candidateValue)) {
+			if (profile.exactSetIdentity && deniesIdentity(agreed, seedValue, candidateValue)) {
 				exactSetHolds = false;
 			}
 		}

@@ -18,8 +18,9 @@
 
 import { getComponentModel } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
-import { getModelByTipo, getNode } from '../ontology/resolver.ts';
+import { getModelByTipo, getNode, getSectionRealTipo } from '../ontology/resolver.ts';
 import { editScopeComponents } from '../ontology/virtual_scope.ts';
+import { resolveCallerTargets } from '../relations/picker_constraint.ts';
 import { leafValueKind, MAX_PATH_HOPS } from './path_read.ts';
 import type {
 	Criterion,
@@ -231,9 +232,10 @@ export function parseProfile(raw: unknown): IdentificationProfile {
  * the database, and because shape errors should be reportable without one.
  *
  * What is verified per hop: the component exists and belongs to the section it
- * is declared under, and — for every hop but the last — that it is a relation
- * that can actually be walked into the next section. The last hop must hold what the
- * criterion's match mode compares ({@link assertComparable}).
+ * is declared under, and — for every hop but the last — that it is a stored relation.
+ * The last hop must hold what the criterion's match mode compares
+ * ({@link assertComparable}). The path as a whole must start on a record of the profile
+ * and each relation must lead to the section of the next step ({@link assertRoute}).
  */
 export async function validateProfilePaths(profile: IdentificationProfile): Promise<void> {
 	/** section_tipo → its component tipos. One walk per section, per call. */
@@ -270,12 +272,50 @@ export async function validateProfilePaths(profile: IdentificationProfile): Prom
 			const isLastHop = index === criterion.path.length - 1;
 			if (!isLastHop && !(await isWalkable(step.component_tipo))) {
 				throw new ProfileError(
-					`criterion '${criterion.id}' hop ${index} ('${step.component_tipo}', ${model}) is not a relation, so the path cannot continue through it`,
+					`criterion '${criterion.id}' hop ${index} ('${step.component_tipo}', ${model}) is not a relation that stores its links, so the path cannot continue through it`,
 				);
 			}
 			if (isLastHop) assertComparable(criterion, step.component_tipo, model);
 		}
+		await assertRoute(criterion, profile.sectionTipos);
 	}
+}
+
+/**
+ * Refuse a path no record of the profile can walk (RDA-1638): the walk starts on the
+ * record itself, so the first step must name one of the profile's sections, and a relation
+ * must have the next step's section among its targets, a tool's pickers included, as the
+ * insert door reads them. Sections are compared by their real section. A relation that declares no target of its own is not judged, nor is an ignored
+ * criterion, which nothing walks.
+ */
+async function assertRoute(criterion: Criterion, sectionTipos: readonly string[]): Promise<void> {
+	if (criterion.role === 'ignored') return;
+	const [first, ...rest] = criterion.path as [CriterionPathStep, ...CriterionPathStep[]];
+	if (!(await namesSection(sectionTipos, first.section_tipo))) {
+		throw new ProfileError(
+			`criterion '${criterion.id}' starts at section '${first.section_tipo}', which is not one of the profile's sections [${sectionTipos.join(', ')}]: start the path at the relation that leads there`,
+		);
+	}
+	let from = first;
+	for (const next of rest) {
+		const targets = await resolveCallerTargets(from.component_tipo, from.section_tipo);
+		if (targets.length > 0 && !(await namesSection(targets, next.section_tipo))) {
+			throw new ProfileError(
+				`criterion '${criterion.id}' goes from '${from.component_tipo}' to section '${next.section_tipo}', but that relation leads to [${targets.join(', ')}]`,
+			);
+		}
+		from = next;
+	}
+}
+
+/** Whether `sectionTipo` is one of `sections`, a virtual section counting as its real one. */
+async function namesSection(sections: readonly string[], sectionTipo: string): Promise<boolean> {
+	if (sections.includes(sectionTipo)) return true;
+	const real = await getSectionRealTipo(sectionTipo);
+	for (const section of sections) {
+		if ((await getSectionRealTipo(section)) === real) return true;
+	}
+	return false;
 }
 
 /** The kind of value each match mode compares. `image_similarity` has no leg that compares it. */
@@ -292,7 +332,8 @@ const KIND_OF_MODE: Readonly<Record<MatchMode, CriterionValue['kind'] | null>> =
  * Refuse a criterion nothing would ever compare (RDA-807, RDA-808): `image_similarity`,
  * which neither the matcher nor the clusterer implements, and a mode that cannot read its
  * component's values — `same_locator`, the default of a criterion that names no `mode`, on a
- * text field. Accepted, both fail INVISIBLY: the criterion finds no candidate and the panel
+ * text field, or any mode on an image, a map or a computed relation (RDA-1703). Accepted,
+ * both fail INVISIBLY: the criterion finds no candidate and the panel
  * says the record states nothing. An 'ignored' criterion is switched off, so it is not judged.
  */
 function assertComparable(criterion: Criterion, componentTipo: string, model: string): void {
@@ -304,6 +345,11 @@ function assertComparable(criterion: Criterion, componentTipo: string, model: st
 		);
 	}
 	const held = leafValueKind(model);
+	if (held === null) {
+		throw new ProfileError(
+			`criterion '${criterion.id}' ends at '${componentTipo}' (${model}), which stores no value a criterion can compare`,
+		);
+	}
 	if (held !== compared) {
 		throw new ProfileError(
 			`criterion '${criterion.id}' uses match mode '${criterion.mode}', which compares ${compared}, but '${componentTipo}' (${model}) holds ${held}`,
@@ -383,6 +429,6 @@ async function sectionHoldsComponent(
  */
 async function isWalkable(componentTipo: string): Promise<boolean> {
 	const model = await getModelByTipo(componentTipo);
-	if (model === null) return false;
-	return getComponentModel(model)?.column === 'relation';
+	const descriptor = model === null ? null : getComponentModel(model);
+	return descriptor?.column === 'relation' && descriptor.derived !== true;
 }

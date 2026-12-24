@@ -302,8 +302,9 @@ Load-bearing rules:
   what identification is for. Reported in `blindCriteria`.
 - **`exactSetIdentity` is the die-study case.** Two coins struck from one die
   carry the same elements, so identity demands the same set with no extras
-  either way. Off by default: brittle whenever one cataloguer records more
-  detail than another.
+  either way. A number or a date has no set: it denies identity when its normal
+  comparison disagrees or when only one side records it. Off by default: brittle
+  whenever one cataloguer records more detail than another.
 - **A `required` criterion's WEIGHT is ignored — it gates, it does not score.**
   Required criteria build the pool, so every candidate that reaches the scorer
   already agrees on them; counting the weight would add the same constant to

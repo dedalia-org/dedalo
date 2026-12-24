@@ -422,6 +422,47 @@ describe('findMatches', () => {
 		expect(report.results[0]?.verdict).toBe('same_type');
 	});
 
+	test('exact-set identity: a measurement that disagrees denies the same type, as a missing one does (RDA-1653)', async () => {
+		const measured = async (mode: string, tolerance: number, values: CriterionValue[]) => {
+			const [seed, agrees, disagrees] = values as [CriterionValue, CriterionValue, CriterionValue];
+			const report = await findMatches({
+				principal: ADMIN,
+				componentGrant: grantAll,
+				profile: profileWith(
+					[
+						{ ...deity, weight: 6 },
+						{ ...symbol, mode, tolerance },
+					],
+					{
+						exactSetIdentity: true,
+						thresholds: { sameType: 0.85, candidate: 0.5 },
+					},
+				),
+				seed: { sectionTipo: 'test3', sectionId: 1 },
+				findPool: async () => [2, 3, 4].map((sectionId) => ({ sectionTipo: 'test3', sectionId })),
+				readValues: readerFor({
+					'1|deity': locators(10),
+					'2|deity': locators(10),
+					'3|deity': locators(10),
+					'4|deity': locators(10), // records no measurement
+					'1|symbol': seed,
+					'2|symbol': agrees,
+					'3|symbol': disagrees,
+				}),
+			});
+			const third = report.results.find((result) => result.sectionId === 3);
+			expect(third?.score).toBeCloseTo(6 / 7); // above sameType: only identity says no
+			return Object.fromEntries(report.results.map((r) => [r.sectionId, r.verdict]));
+		};
+		const verdicts = { 2: 'same_type', 3: 'candidate', 4: 'candidate' } as const;
+		expect(
+			await measured('date_overlap', 0, [dates([100, 200]), dates([150, 300]), dates([900, 950])]),
+		).toEqual(verdicts);
+		expect(
+			await measured('numeric_tolerance', 0.2, [numbers(9.1), numbers(9.2), numbers(12)]),
+		).toEqual(verdicts);
+	});
+
 	test('descriptive criteria are reported but never scored', async () => {
 		const report = await findMatches({
 			principal: ADMIN,

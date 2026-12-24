@@ -22,11 +22,14 @@ import {
 	getRecursiveChildrenTipos,
 	getSectionRealTipo,
 } from '../../src/core/ontology/resolver.ts';
+import { editScopeComponents } from '../../src/core/ontology/virtual_scope.ts';
+import { getElementTargetSectionTipos } from '../../src/core/relations/request_config/build.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { installScratchToolConfig } from '../helpers/tool_config_fixture.ts';
 
 const PATH = [{ section_tipo: 'test3', component_tipo: 'test145' }];
 
@@ -261,6 +264,24 @@ describe('a criterion nothing would compare is refused by name (RDA-807, RDA-808
 		}
 	});
 
+	test('a field that stores no comparable value is refused under every mode (RDA-1703, RDA-1638)', async () => {
+		for (const [component, model] of [
+			['test99', 'component_image'],
+			['test100', 'component_geolocation'],
+			['test18', 'component_json'],
+			['test102', 'component_section_id'],
+			['test25', 'component_relation_index'],
+			['test201', 'component_relation_children'],
+		] as const) {
+			expect({ component, model: await getModelByTipo(component) }).toEqual({ component, model });
+			for (const mode of ['same_locator', 'same_term', 'normalized_text', 'numeric_tolerance']) {
+				await expect(validate(component, { mode })).rejects.toThrow(
+					/stores no value a criterion can compare/,
+				);
+			}
+		}
+	});
+
 	test('each mode is accepted on a component that holds what it compares', async () => {
 		await expect(validate(RELATION)).resolves.toBeUndefined();
 		await expect(validate(TEXT, { mode: 'normalized_text' })).resolves.toBeUndefined();
@@ -271,6 +292,62 @@ describe('a criterion nothing would compare is refused by name (RDA-807, RDA-808
 		await expect(
 			validate('test99', { mode: 'image_similarity', role: 'ignored' }),
 		).resolves.toBeUndefined();
+	});
+});
+
+describe('a path no record of the profile can walk is refused (RDA-1638)', () => {
+	const LEGEND = { section_tipo: 'test65', component_tipo: 'test159' };
+	const PORTAL = 'test80'; // component_portal of test3
+	const validate = (path: unknown[], role = 'identifying') =>
+		validateProfilePaths(
+			parseProfile(
+				profile({
+					criteria: [
+						{ id: 'gate', path: PATH, role: 'identifying', mode: 'date_overlap', tolerance: 0 },
+						{ id: 'judged', path, role, mode: 'normalized_text' },
+					],
+				}),
+			),
+		);
+
+	test('it starts outside the profile sections: the relation was forgotten', async () => {
+		await expect(validate([LEGEND])).rejects.toThrow(/'judged' starts at section 'test65'/);
+		await expect(validate([LEGEND], 'ignored')).resolves.toBeUndefined();
+	});
+
+	test('its relation leads to another section, or stores no links', async () => {
+		const targets = await getElementTargetSectionTipos(PORTAL, 'test3');
+		expect(targets.length).toBeGreaterThan(0);
+		expect(targets).not.toContain('test65');
+		const via = (component_tipo: string) => [{ section_tipo: 'test3', component_tipo }, LEGEND];
+		await expect(validate(via(PORTAL))).rejects.toThrow(/but that relation leads to/);
+		await expect(validate(via('test201'))).rejects.toThrow(/not a relation that stores its links/);
+		// the control: the portal into the section it does lead to
+		const [target] = targets;
+		const text = (await editScopeComponents(target as string)).find(
+			(node) => node.model === 'component_input_text',
+		);
+		const landing = { section_tipo: target, component_tipo: text?.tipo };
+		await expect(
+			validate([{ section_tipo: 'test3', component_tipo: PORTAL }, landing]),
+		).resolves.toBeUndefined();
+	});
+
+	test('its relation leads where a tool links it, though its own config does not say so', async () => {
+		const path = [{ section_tipo: 'test3', component_tipo: PORTAL }, LEGEND];
+		const people = { role: 'people_section', tipo: 'test65', section_tipo: 'test65' };
+		const linker = { role: 'indexing_component', tipo: PORTAL, section_tipo: 'test3' };
+		const teardown = await installScratchToolConfig('tool_indexation', {
+			properties: {
+				tool_config: [{ tipo: PORTAL, section_tipo: 'test3', ddo_map: [linker, people] }],
+			},
+		});
+		try {
+			await expect(validate(path)).resolves.toBeUndefined();
+		} finally {
+			await teardown();
+		}
+		await expect(validate(path)).rejects.toThrow(/but that relation leads to/);
 	});
 });
 
