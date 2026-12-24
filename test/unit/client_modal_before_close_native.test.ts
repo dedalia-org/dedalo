@@ -62,6 +62,8 @@ else {
 		is_replayable: unreached('is_replayable'),
 		settle_unknown_save: unreached('settle_unknown_save'),
 		drop_unsaved_edit: unreached('drop_unsaved_edit'),
+		forget_refused_edits: unreached('forget_refused_edits'),
+		is_lasting_refusal: unreached('is_lasting_refusal'),
 		check_unsaved_data: async () => {
 			log.push(`check_unsaved_data(dirty=${registry.dirty})`);
 			if (registry.dirty) {

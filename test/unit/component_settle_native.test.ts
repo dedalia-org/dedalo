@@ -97,6 +97,14 @@
  *     outcome, whatever spelling reaches it). The SOURCE half — no browser
  *     module other than the two owners names a writer in any spelling — is the
  *     indexed tripwire orphaned_unsaved_writers_tripwire.test.ts.
+ *  G. component_geolocation over a stand-in map: the typed coordinate (G1), an edit made
+ *     before the map exists (G2, G3), the drawn layers (G4–G7) and the Save button's
+ *     outcome (G8, G9).
+ *  T. the "Reuse tag" list of the reference and draw dialogs reads both wire slices.
+ *  A. the permission matrix sends back the stored grants its tree does not list.
+ *  L. component_filter_records stores one entry per section, however fast a row is edited.
+ *  B. the autocomplete's filter boxes come up ticked unless the user unticked them.
+ *  K. the edit lock's heartbeat answer is read: a lost lock takes its holder off the field.
  *
  * NOT GATED HERE (uncovered until the row-window views stage lands its browser
  * suite — see the WC entry above): edit safety on REAL components
@@ -949,6 +957,176 @@ else {
 			expect(settled).toBe(true);
 		});
 
+		// RDA-873: the edit handed over (set_changed_data) while a save is on the wire
+		/** hold the next request; `echo` = the entries its answer stores */
+		const hold_save = (echo?: Any[]) => {
+			const hold = deferred();
+			responders.push(async (body) => {
+				await hold.promise;
+				const answer = success_for(body);
+				if (echo) (answer.data.data[0] as Any).entries = echo;
+				return answer;
+			});
+			return hold;
+		};
+
+		test('H1. an edit typed during a save that SUCCEEDS stays pending, registered and is sent next', async () => {
+			const self = make_multi();
+			const hold = hold_save([{ id: 1, value: 'A' }, MULTI().entries[1]]);
+			self.set_changed_data(ITEM(1, 'A'));
+			// the live array, as ui.component.deactivate passes it
+			const first = self.change_value({ changed_data: self.data.changed_data, refresh: false });
+			await tick();
+			self.set_changed_data(ITEM(1, 'AB'));
+			hold.resolve(undefined);
+			await first;
+
+			expect(self.data.changed_data).toEqual([ITEM(1, 'AB')]);
+			expect(events.get_unsaved_instances()).toContain(self);
+			expect(self.node.classList.contains('modified')).toBe(true);
+			expect(await self.settle()).toBe(true);
+			expect(requests.map((el: Any) => el.data.changed_data)).toEqual([
+				[ITEM(1, 'A')],
+				[ITEM(1, 'AB')],
+			]);
+			expect(self.data.changed_data).toEqual([]);
+		});
+
+		test('H2. what the save itself covers is not kept: an older item of the same value, or the stored value again', async () => {
+			const self = make_multi();
+			const hold = hold_save([{ id: 1, value: 'A' }, MULTI().entries[1]]);
+			self.set_changed_data(ITEM(1, 'half typed'));
+			const first = self.change_value({ changed_data: [ITEM(1, 'A')], refresh: false });
+			await tick();
+			self.set_changed_data(ITEM(1, 'A')); // the debounce of the text just saved
+			hold.resolve(undefined);
+			await first;
+
+			expect(self.data.changed_data).toEqual([]);
+			expect(events.get_unsaved_instances()).not.toContain(self);
+			expect(await self.settle()).toBe(true);
+			expect(requests.length).toBe(1);
+		});
+
+		test('H3. a pending edit of ANOTHER item is not dropped by a save that does not carry it', async () => {
+			const self = make_multi();
+			self.set_changed_data(ITEM(2, 'typed in the second'));
+			await self.change_value({ changed_data: [ITEM(1, 'A')], refresh: false });
+
+			expect(self.data.changed_data).toEqual([ITEM(2, 'typed in the second')]);
+			expect(events.get_unsaved_instances()).toContain(self);
+		});
+
+		test('H4. the FIRST save of an empty field: what waited for it updates the item it created', async () => {
+			const FIRST = (value: string) => ({ action: 'update', id: null, key: 0, value: { value } });
+			const self = make_instance();
+			self.data.entries = [];
+			self.db_data.entries = [];
+			const hold = hold_save([{ id: 7, value: 'A' }]);
+			const first = self.change_value({ changed_data: [FIRST('A')], refresh: false });
+			await tick();
+			// one queued behind it, one only handed over
+			const queued = self.change_value({ changed_data: [FIRST('B')], refresh: false });
+			self.set_changed_data(FIRST('C'));
+			hold.resolve(undefined);
+			await first;
+			await queued;
+			await self.settle();
+
+			const sent = requests.slice(1).flatMap((el: Any) => el.data.changed_data);
+			expect(sent.map((el: Any) => [el.id, el.value.value])).toEqual([
+				[7, 'B'],
+				[7, 'C'],
+			]);
+		});
+
+		test('H7. a save nobody ran through change_value reaches the shared datum: a view rebuilt from it shows the stored value', async () => {
+			const datum = { data: [], context: [] };
+			const self = make_instance({ standalone: false, datum });
+			self.data = { entries: [], changed_data: [] }; // an empty field has no item in the datum
+			self.db_data = { entries: [] };
+			const { tipo, section_tipo, section_id, mode } = self;
+			responders.push(() => ({
+				ok: true,
+				data: {
+					data: [{ tipo, section_tipo, section_id, mode, entries: [{ id: 1, value: 'A' }] }],
+					context: [],
+				},
+			}));
+			self.set_changed_data({ action: 'update', id: null, key: 0, value: { value: 'A' } });
+			expect(await self.settle()).toBe(true);
+			expect(datum.data.map((el: Any) => el.entries)).toEqual([[{ id: 1, value: 'A' }]]);
+		});
+
+		test('H8. a refused edit of an EMPTY slot is not resent in front of the newer one: the server would store both', async () => {
+			const FIRST = (key: number, value: string) => ({
+				action: 'update',
+				id: null,
+				key,
+				value: { value },
+			});
+			const self = make_instance();
+			self.data.entries = [];
+			self.db_data.entries = [];
+			responders.push(() => failure('server.unspecified'));
+			await self.change_value({ changed_data: [FIRST(0, 'A'), FIRST(1, 'other')], refresh: false });
+			await self.change_value({ changed_data: [FIRST(0, 'AB')], refresh: false });
+			// the other slot's refused edit is still sent
+			expect(requests[1].data.changed_data).toEqual([FIRST(1, 'other'), FIRST(0, 'AB')]);
+			expect(self.failed_changed_data).toBe(null);
+			expect(self.data.changed_data).toEqual([]);
+			expect(events.get_unsaved_instances()).not.toContain(self);
+		});
+
+		// biome-ignore lint/suspicious/noExplicitAny: untyped client module
+		const make_editor = async (caller: Any, text: { value: string }): Promise<any> => {
+			const { service_ckeditor } = await import(
+				join(CLIENT_ROOT, 'core', 'services', 'service_ckeditor', 'js', 'service_ckeditor.js')
+			);
+			const editor = new service_ckeditor();
+			editor.key = 0;
+			editor.is_dirty = false;
+			editor.editor = { getData: () => text.value };
+			editor.caller = caller;
+			return editor;
+		};
+
+		test('H5. the text editor: text committed during its save leaves the editor dirty, and Save sends it', async () => {
+			const text = { value: 'A' };
+			const saved_texts: string[] = [];
+			const hold = deferred();
+			const caller = {
+				update_changed_data: async () => {},
+				save_value: async (_key: number, value: string) => {
+					saved_texts.push(value);
+					await hold.promise;
+					return { ok: true, data: {} };
+				},
+			};
+			const editor = await make_editor(caller, text);
+			// Save right after the first keystroke: the debounce has not fired yet
+			editor.change_timer = setTimeout(() => {}, 1000);
+			const saving = editor.save();
+			await tick();
+			expect(saved_texts).toEqual(['A']);
+			text.value = 'AB';
+			editor.change_timer = setTimeout(() => {}, 1000);
+			await editor.commit_typing();
+			hold.resolve(undefined);
+			expect(await saving).toBe(true);
+			expect(await editor.save()).toBe(true);
+			expect(saved_texts).toEqual(['A', 'AB']);
+			expect(await editor.save(), 'nothing left to save').toBe(false);
+		});
+
+		test('H6. a refused save leaves the text editor dirty', async () => {
+			const caller = { save_value: async () => failure('record.save_failed') };
+			const editor = await make_editor(caller, { value: 'A' });
+			editor.is_dirty = true;
+			expect(await editor.save()).toBe(false);
+			expect(editor.is_dirty).toBe(true);
+		});
+
 		test('N1. a mixed batch is never cancelled by an unchanged update item', async () => {
 			const self = make_instance();
 			const answer: Any = await self.save([
@@ -1395,5 +1573,483 @@ else {
 			expect(self.data.datalist).not.toBe(datalist);
 			expect(self.data.datalist).toEqual(fresh);
 		});
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// G. component_geolocation: the typed coordinate, the early edit, the drawn
+	//    layers and the Save button (RDA-882, 912, 908, 1018). The real component
+	//    over a stand-in map: no Leaflet, no DOM.
+	// ──────────────────────────────────────────────────────────────────────────
+
+	describe('G. component_geolocation', () => {
+		const GEO_JS = join(CLIENT_ROOT, 'core', 'component_geolocation', 'js');
+		const STORED = {
+			id: 1,
+			lat: 10,
+			lon: 20,
+			zoom: 5,
+			lib_data: [{ layer_id: 1, layer_data: [] }],
+		};
+		let geo: Any;
+		let field: Any;
+		const kept: Record<string, unknown> = {};
+
+		/** Leaflet's FeatureGroup, as far as the component reads it */
+		class FakeGroup {
+			shapes: Any[] = [];
+			options: Any = {};
+			constructor(public dedalo_layer_id?: number) {}
+			hasLayer(shape: Any) {
+				return this.shapes.includes(shape);
+			}
+			addLayer(shape: Any) {
+				if (!this.hasLayer(shape)) this.shapes.push(shape);
+				return this;
+			}
+			removeLayer(shape: Any) {
+				this.shapes = this.shapes.filter((el) => el !== shape);
+				return this;
+			}
+			eachLayer(fn: Any) {
+				for (const el of [...this.shapes]) fn(el);
+			}
+			toGeoJSON() {
+				return { type: 'FeatureCollection', features: [] };
+			}
+		}
+		/** a drawn shape: `remove()` takes it off the MAP only, as Leaflet's does */
+		const shape = (name: string): Any => ({
+			name,
+			options: {},
+			on_map: true,
+			handlers: {} as Any,
+			on(event: string, fn: Any) {
+				this.handlers[event] = fn;
+			},
+			pm: { enable: () => {}, disable: () => {} },
+			remove() {
+				this.on_map = false;
+			},
+			removeFrom(group: Any) {
+				group.removeLayer?.(this);
+				return this;
+			},
+			addTo(group: Any) {
+				group.addLayer(this);
+				return this;
+			},
+			bindPopup: () => {},
+			toGeoJSON: () => ({ type: 'Feature', properties: { name }, geometry: null }),
+		});
+		class FakeMap {
+			handlers: Any = {};
+			view: Any;
+			layer_group: Any = null;
+			scrollWheelZoom = { disable: () => {} };
+			pm = {
+				addControls: () => {},
+				setGlobalOptions: (options: Any) => {
+					if (options.layerGroup) this.layer_group = options.layerGroup;
+				},
+			};
+			constructor(_container?: Any, options: Any = {}) {
+				this.view = { lat: options.center?.lat, lon: options.center?.lon, zoom: options.zoom };
+			}
+			on(event: string, fn: Any) {
+				this.handlers[event] = fn;
+			}
+			whenReady() {}
+			getContainer = () => ({ isConnected: true, dataset: { key: '0' } });
+			getZoom = () => this.view.zoom;
+			setView([lat, lon]: number[], zoom: number) {
+				this.view = { lat, lon, zoom };
+			}
+		}
+
+		beforeAll(async () => {
+			for (const key of ['L', 'document', 'MutationObserver']) kept[key] = globals[key];
+			globals.L = {
+				Map: FakeMap,
+				LatLng: class {
+					constructor(
+						public lat: number,
+						public lon: number,
+					) {}
+				},
+				Circle: class {},
+				Marker: class {},
+			};
+			globals.document = { documentElement: {} };
+			globals.MutationObserver = class {
+				observe() {}
+				disconnect() {}
+			};
+			geo = await import(join(GEO_JS, 'component_geolocation.js'));
+			field = await import(join(GEO_JS, 'coordinate_field.js'));
+		});
+		afterAll(() => {
+			for (const [key, value] of Object.entries(kept)) {
+				if (value === undefined) delete globals[key];
+				else globals[key] = value;
+			}
+		});
+
+		const make_geo = (overrides: Record<string, unknown> = {}): Any => {
+			const instance = make_instance({ model: 'component_geolocation' });
+			Object.setPrototypeOf(instance, geo.component_geolocation.prototype);
+			instance.node.classList.toggle = (name: string, on: boolean) =>
+				on ? instance.node.classList.add(name) : instance.node.classList.remove(name);
+			instance.data = { ...instance.data, entries: [structuredClone(STORED)] };
+			instance.db_data = { ...instance.db_data, entries: [structuredClone(STORED)] };
+			return Object.assign(instance, {
+				current_value: [],
+				FeatureGroup: {},
+				active_layer_id: 1,
+				default_view: { lat: 0, lon: 0, zoom: 1 },
+				is_data_changed: false,
+				map: null,
+				get_popup_content: () => null,
+				build_source_layers: () => {},
+				get_osm_layer: () => ({ addTo: () => ({}) }),
+				...overrides,
+			});
+		};
+
+		/** two drawn layers; layer 1 holds `a`, layer 2 holds `b`; layer 1 is active */
+		const make_drawn = (): Any => {
+			const a = shape('a');
+			const b = shape('b');
+			const self = make_geo({
+				map: new FakeMap(),
+				ar_layer_loaded: [
+					{ layer_id: 1, layer_data: [] },
+					{ layer_id: 2, layer_data: [] },
+				],
+				FeatureGroup: { 1: new FakeGroup(1).addLayer(a), 2: new FakeGroup(2).addLayer(b) },
+			});
+			self.set_active_layer(1);
+			self.init_draw_editor();
+			const stored_shapes = (layer_id: number) =>
+				self.current_value[0].lib_data
+					.find((el: Any) => el.layer_id === layer_id)
+					.layer_data.features.map((el: Any) => el.properties.name);
+			return { self, a, b, stored_shapes };
+		};
+
+		test('G1. a typed coordinate is one whole number: the comma is a decimal point, a rest is refused', () => {
+			const { parse_coordinate } = field;
+			expect(parse_coordinate('lat', '41,3874')).toEqual({ valid: true, value: 41.3874 });
+			expect(parse_coordinate('lat', ' -0.5 ')).toEqual({ valid: true, value: -0.5 });
+			expect(parse_coordinate('lon', '0')).toEqual({ valid: true, value: 0 });
+			expect(parse_coordinate('alt', '')).toEqual({ valid: true, value: null });
+			expect(parse_coordinate('alt', '-430,5')).toEqual({ valid: true, value: -430.5 });
+			for (const [name, text] of [
+				['lat', '41.38 N'],
+				['lat', '41º23'],
+				['lat', '1,234.5'],
+				['lat', '41,38,74'],
+				['lat', '-'],
+				['lat', '0x10'],
+				['lat', 'Infinity'],
+				['lat', '413874'],
+				['lat', '-90.1'],
+				['lon', '180.5'],
+				['zoom', '-1'],
+			]) {
+				expect(parse_coordinate(name, text), `${name} ${text}`).toEqual({
+					valid: false,
+					value: null,
+				});
+			}
+		});
+
+		test('G2. a coordinate typed while the map libraries load is what the map opens on and Save sends', async () => {
+			const libs = deferred();
+			const self = make_geo({ load_libs: () => libs.promise });
+			const opening = self.get_map({ isConnected: true, dataset: { key: '0' } }, 0);
+			self.handle_coord_change(0, 'lat', 41.5);
+			libs.resolve(true);
+			await opening;
+
+			expect(self.map.view).toEqual({ lat: 41.5, lon: 20, zoom: 5 });
+			expect(self.ar_layer_loaded).toEqual(STORED.lib_data);
+			await self.save_entry(0);
+			expect(requests).toHaveLength(1);
+			expect(requests[0].data.changed_data[0].value).toEqual({ ...STORED, lat: 41.5 });
+		});
+
+		test('G3. an untouched record opens on its stored entry, a buffer of an earlier render included', async () => {
+			const self = make_geo({ load_libs: async () => true });
+			self.current_value[0] = { ...STORED, lat: 77 };
+			await self.get_map({ isConnected: true, dataset: { key: '0' } }, 0);
+			expect(self.current_value[0]).toEqual(STORED);
+			expect(self.map.view).toEqual({ lat: 10, lon: 20, zoom: 5 });
+			await self.save_entry(0);
+			expect(requests).toHaveLength(0);
+		});
+
+		test('G4. a marker removed by its own right click leaves the record too', () => {
+			const { self, a, stored_shapes } = make_drawn();
+			// geoman's _removeMarker: off the map, then the event
+			a.remove();
+			self.map.handlers['pm:remove']({ layer: a });
+			expect(stored_shapes(1)).toEqual([]);
+			expect(self.data.changed_data.at(-1).value.lib_data[0].layer_data.features).toEqual([]);
+		});
+
+		test('G5. a shape of a layer that is NOT active, removed with the removal tool, leaves its own layer', () => {
+			const { self, b, stored_shapes } = make_drawn();
+			b.removeFrom(self.map.layer_group);
+			b.remove();
+			self.map.handlers['pm:remove']({ layer: b });
+			expect(stored_shapes(2)).toEqual([]);
+			expect(stored_shapes(1)).toEqual(['a']);
+		});
+
+		test('G6. a cut shape stays in the layer it was cut from, once', () => {
+			const { self, b, stored_shapes } = make_drawn();
+			const cut = shape('b_cut');
+			// geoman adds the result to the active group and takes the original from that one only
+			self.map.layer_group.addLayer(cut);
+			b.removeFrom(self.map.layer_group);
+			b.remove();
+			self.map.handlers['pm:cut']({ layer: cut, originalLayer: b });
+			expect(stored_shapes(2)).toEqual(['b_cut']);
+			expect(stored_shapes(1)).toEqual(['a']);
+		});
+
+		test('G7. a new shape goes to ONE layer: geoman draws into the one the component calls active', () => {
+			const { self, stored_shapes } = make_drawn();
+			self.set_active_layer(2);
+			const drawn = shape('new');
+			self.map.layer_group.addLayer(drawn);
+			self.map.handlers['pm:create']({ layer: drawn });
+			expect(stored_shapes(2)).toEqual(['b', 'new']);
+			expect(self.FeatureGroup[1].shapes.map((el: Any) => el.name)).toEqual(['a']);
+			// the click on a shape goes through the same door
+			drawn.handlers.click();
+			expect(self.map.layer_group).toBe(self.FeatureGroup[2]);
+			self.set_active_layer(1);
+			drawn.handlers.click();
+			expect(self.map.layer_group).toBe(self.FeatureGroup[2]);
+		});
+
+		test('G8. a refused Save leaves the button armed: the next click sends the value again', async () => {
+			const self = make_geo();
+			self.handle_coord_change(0, 'lat', 41.5);
+			responders.push(() => failure('perm.denied'));
+			expect(api_error.request_failed(await self.save_entry(0))).toBe(true);
+			expect(self.is_data_changed).toBe(true);
+			await self.save_entry(0);
+			expect(requests).toHaveLength(2);
+			expect(requests[1].data.changed_data[0].value.lat).toBe(41.5);
+			expect(self.is_data_changed).toBe(false);
+			expect(await self.save_entry(0)).toBe(null);
+			expect(requests).toHaveLength(2);
+		});
+
+		test('G9. an edit made while the save is on the wire is not called saved, and the next click sends it', async () => {
+			const self = make_geo();
+			self.handle_coord_change(0, 'lat', 41.5);
+			const wire = deferred();
+			responders.push(async (body: Any) => {
+				const answer = structuredClone(success_for(body));
+				await wire.promise;
+				return answer;
+			});
+			const first = self.save_entry(0);
+			await tick();
+			self.handle_coord_change(0, 'lon', 2.25);
+			wire.resolve(true);
+			await first;
+			expect(requests[0].data.changed_data[0].value.lon).toBe(20);
+			expect(self.is_data_changed).toBe(true);
+			await self.save_entry(0);
+			expect(requests[1].data.changed_data[0].value).toMatchObject({ lat: 41.5, lon: 2.25 });
+			expect(self.is_data_changed).toBe(false);
+		});
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// K. the edit lock's heartbeat: its answer is read (RDA-879)
+	// ──────────────────────────────────────────────────────────────────────────
+
+	describe('K. the lock heartbeat', () => {
+		let page: Any;
+		let blurs = 0;
+		let saved_document: unknown;
+		beforeAll(async () => {
+			saved_document = globals.document;
+			globals.document = { activeElement: { blur: () => blurs++ } };
+			page = await import(join(CLIENT_ROOT, 'core', 'page', 'js', 'page.js'));
+		});
+		afterAll(() => {
+			if (saved_document === undefined) Reflect.deleteProperty(globals, 'document');
+			else globals.document = saved_document;
+			(globals.page_globals as Any).component_active = null;
+		});
+
+		const beat = async (in_use: boolean, leave = false) => {
+			blurs = 0;
+			const self: Any = {};
+			const held = make_instance();
+			(globals.page_globals as Any).component_active = held;
+			const activation = page.begin_lock_activation(self);
+			responders.push(() => {
+				if (leave) (globals.page_globals as Any).component_active = null;
+				return { ok: true, data: null, in_use };
+			});
+			// the holder's own clean-up, when there is one
+			responders.push(() => ({ ok: true, data: null }));
+			await page.send_lock_heartbeat(self);
+			const sent = requests.map((body: Any) => [body.action, body.options.action]);
+			activation.dispose();
+			responders = [];
+			return sent;
+		};
+		const FOCUS = ['update_lock_components_state', 'focus'];
+
+		test('K1. a holder whose lock went to someone else is taken off the field', async () => {
+			expect(await beat(true)).toEqual([
+				FOCUS,
+				['update_lock_components_state', 'delete_user_section_locks'],
+			]);
+			expect(blurs).toBe(1);
+		});
+
+		test('K2. a refreshed lock, and a late answer for a field already left, change nothing', async () => {
+			expect(await beat(false)).toEqual([FOCUS]);
+			requests = [];
+			expect(await beat(true, true)).toEqual([FOCUS]);
+			expect(blurs).toBe(0);
+		});
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// T. what the reference and draw dialogs offer under "Reuse tag" (RDA-885)
+	// ──────────────────────────────────────────────────────────────────────────
+
+	test('T1. a stored tag locator shows its text from either slice of the wire, newest first', async () => {
+		const { get_reuse_values } = await import(
+			join(CLIENT_ROOT, 'core', 'component_text_area', 'js', 'tag_reuse_values.js')
+		);
+		const TAGS = { from_component_tipo: 'test1', section_tipo: 'test65' };
+		const stored = [1, 2, 3, 4].map((n) => ({ ...TAGS, section_id: String(n), tag_id: String(n) }));
+		const tags_component = {
+			datum: {
+				data: [
+					// in the reader's language the server sends NO fallback_value key
+					{ ...TAGS, section_id: 1, entries: [{ id: 1, lang: 'lg-spa', value: 'moneda' }] },
+					{ ...TAGS, section_id: 2, entries: [], fallback_value: [{ id: 1, value: 'coin' }] },
+					{ ...TAGS, section_id: 3, entries: null },
+				],
+			},
+		};
+		const values = get_reuse_values(tags_component, stored);
+		expect(values.map((el: Any) => [el.section_id, el.display_value])).toEqual([
+			['3', ''],
+			['2', 'coin'],
+			['1', 'moneda'],
+		]);
+		expect(stored[0]).toEqual({ ...TAGS, section_id: '1', tag_id: '1' });
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// A. the permission matrix keeps the grants it cannot show (RDA-896)
+	// ──────────────────────────────────────────────────────────────────────────
+
+	test('A1. saving a profile sends back a stored grant its tree does not list', async () => {
+		const { component_security_access } = await import(
+			join(CLIENT_ROOT, 'core', 'component_security_access', 'js', 'component_security_access.js')
+		);
+		const hidden = { tipo: 'zzacc9', section_tipo: 'zzacc9', value: 3 };
+		const shown = { tipo: 'zzacc1', section_tipo: 'zzacc1', value: 2 };
+		const self = make_instance({ model: 'component_security_access' });
+		Object.setPrototypeOf(self, component_security_access.prototype);
+		self.context = { tipo: 'test1', section_tipo: 'test2' };
+		self.data = {
+			...self.data,
+			entries: [shown, hidden],
+			datalist: [
+				{ tipo: 'zzacc1', section_tipo: 'zzacc1' },
+				{ tipo: 'zzacc2', section_tipo: 'zzacc1' },
+			],
+		};
+		await self.build(false);
+		expect(self.has_unsaved_changes()).toBe(false);
+		self.filled_value[1].value = 1; // an unrelated radio
+		await self.save_changes();
+		expect(requests.at(-1).data.changed_data[0].value).toEqual([
+			{ ...shown },
+			{ tipo: 'zzacc2', section_tipo: 'zzacc1', value: 1 },
+			{ ...hidden },
+		]);
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// L. one allow-list entry per section, however fast the row is edited (RDA-901)
+	// ──────────────────────────────────────────────────────────────────────────
+
+	test('L1. two changes of a new row before the first answer name one stored entry; other rows keep theirs', async () => {
+		const { component_filter_records } = await import(
+			join(CLIENT_ROOT, 'core', 'component_filter_records', 'js', 'component_filter_records.js')
+		);
+		const self = make_instance({ model: 'component_filter_records' });
+		Object.setPrototypeOf(self, component_filter_records.prototype);
+		self.data.entries = [];
+		self.db_data.entries = [];
+		// the server: an id-less update is appended, an id is replaced (applyUpdate)
+		const stored: Any[] = [];
+		const serve = (body: Any) => {
+			for (const { id, value } of body.data.changed_data) {
+				const at = stored.findIndex((el) => el.id === id);
+				if (at === -1) stored.push({ ...value, id: stored.length + 1 });
+				else stored[at] = { ...value, id };
+			}
+			body.data.entries = structuredClone(stored);
+			return success_for(body);
+		};
+		responders = [serve, serve, serve, serve];
+		await Promise.all([
+			self.change_handler({ value: '12,15,40', tipo: 'zzflt1', row: 5 }),
+			self.change_handler({ value: '7', tipo: 'zzflt2', row: 0 }),
+			self.change_handler({ value: '8', tipo: 'zzflt3', row: 1 }),
+			self.change_handler({ value: '12', tipo: 'zzflt1', row: 5 }),
+		]);
+		expect(stored.map(({ tipo, value }) => [tipo, value])).toEqual([
+			['zzflt1', [12]],
+			['zzflt2', [7]],
+			['zzflt3', [8]],
+		]);
+		expect(self.data.changed_data ?? []).toEqual([]);
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
+	// B. the picker's filter boxes: what the user unticked, nothing else (RDA-904)
+	// ──────────────────────────────────────────────────────────────────────────
+
+	test('B1. a filter value or section nobody unticked comes up ticked, an old list of ticked ids included', async () => {
+		const { is_ticked, remember_tick } = await import(
+			join(CLIENT_ROOT, 'core', 'services', 'service_autocomplete', 'js', 'filter_ticks.js')
+		);
+		const picker = { id_base: 'zzpick1_zzpick2' };
+		const store = new Map([['service_autocomplete_zzpick1_zzpick2', '["old"]']]);
+		const saved_storage = globals.localStorage;
+		globals.localStorage = {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => store.set(key, value),
+		};
+		try {
+			expect(is_ticked(picker, 'new')).toBe(true);
+			remember_tick(picker, 'a', false);
+			remember_tick(picker, 'b', false);
+			remember_tick(picker, 'b', true);
+			expect(['a', 'b', 'new'].map((id) => is_ticked(picker, id))).toEqual([false, true, true]);
+			expect(is_ticked({ id_base: 'zzpick1_zzpick3' }, 'a')).toBe(true);
+			for (const key of [...store.keys()]) store.set(key, '{broken');
+			expect(is_ticked(picker, 'a')).toBe(true);
+		} finally {
+			globals.localStorage = saved_storage;
+		}
 	});
 }

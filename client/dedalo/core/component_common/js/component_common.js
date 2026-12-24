@@ -879,7 +879,7 @@ const run_save = async function(self, new_changed_data, own) {
 	// (!) A previously FAILED edit (self.failed_changed_data) is sent FIRST, in
 	// the same request: a later successful save must never retire the
 	// registration of an edit that is still not persisted.
-		let changed_data = with_failed_changed_data(self, new_changed_data || self.data.changed_data)
+		let changed_data = without_replaced_slots(self, with_failed_changed_data(self, new_changed_data || self.data.changed_data))
 
 	// check changed_data format
 		// nothing to send is a SKIP; something that is not a changed_data array is
@@ -1029,6 +1029,11 @@ const run_save = async function(self, new_changed_data, own) {
 			self.node.classList.remove('error', 'save_success', 'modified')
 			self.node.classList.add('saving')
 		}
+
+	// what THIS request carries, as its own array: the caller may pass the live
+	// data.changed_data (ui.component.deactivate), which set_changed_data mutates in
+	// place — an edit handed over during the request would then read as sent
+		changed_data = [...changed_data]
 
 	// Internal helper: send_data
 		const send_data = async () => {
@@ -1194,6 +1199,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// the next save replays it verbatim (replay_unknown_save).
 				keep_unknown_outcome(self, changed_data, api_response)
 
+			// A LINK THE SERVER WILL ALWAYS REFUSE is not an unsent edit (RDA-1775)
+				retire_refused_links(self, changed_data, api_response.error)
+
 			// THE handler. `recovered:true` means the cause is gone (the user
 			// re-logged in, or typed the current password a credential change
 			// asked for — recover_save_error), so the save is worth repeating;
@@ -1224,6 +1232,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
 			}
+
+			// what is pending NOW, read before the data model is replaced
+				const handed_over = Array.isArray(self.data?.changed_data) ? self.data.changed_data : []
 
 			// Update Data Model
 			// NOTE the save SUCCEEDED; a record missing from the response is a
@@ -1284,18 +1295,33 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 					self.unknown_outcome_save = null
 				}
 				self.failed_changed_data = still_failed.length > 0 ? still_failed : null
-				if (still_failed.length > 0 && self.data) {
-					const current = Array.isArray(self.data.changed_data) ? self.data.changed_data : []
-					self.data.changed_data = [...still_failed, ...current.filter(item => !still_failed.includes(item))]
+
+			// an edit handed over WHILE this save was on the wire (set_changed_data:
+			// the text typed after Save, RDA-873) is not stored either: it moves to
+			// the replaced data model and keeps the instance registered
+				const still_pending = pending_after_save(self, handed_over, changed_data)
+				if (self.data) {
+					self.data.changed_data = [...still_failed, ...still_pending.filter(item => !still_failed.includes(item))]
+				}
+				if (still_pending.length > 0) {
+					self.node?.classList.add('modified')
+				}
+				const nothing_pending = self.failed_changed_data===null && still_pending.length===0
+
+			// the shared datum too, whoever called save() (a sweep, settle(), change_value):
+			// a view rebuilt from it without a read (the graph's Close) showed a value just
+			// stored as missing. AFTER the pending edits above: they are read off self.data
+				if (!self.standalone && self.datum && result) {
+					await self.update_datum(result)
 				}
 
 			// orphan sweep. An orphaned unsaved instance (its row was torn down
 			// while it was dirty, see orphan_unsaved_instance) is released by its
 			// first successful save: out of orphaned_unsaved BEFORE the
 			// deregistration below recomputes the flag, destroyed after this save
-			// completes (end of this function). Never while a never-sent failed
-			// item remains (above): destroying it would drop that edit.
-				if (self.failed_changed_data===null && orphaned_unsaved_writers.delete(self)===true) {
+			// completes (end of this function). Never while an unsent item
+			// remains (above): destroying it would drop that edit.
+				if (nothing_pending && orphaned_unsaved_writers.delete(self)===true) {
 					released_orphan = true
 				}
 
@@ -1304,10 +1330,10 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// armed while OTHER components are still dirty. The coarse
 			// instance-less assertion (filter_records/security_access keystroke
 			// guards, which save through this same prototype) is cleared too,
-			// as a completed save always did. NOT while a never-sent failed
-			// item remains (above): its registration is the only thing the
+			// as a completed save always did. NOT while an unsent item
+			// remains (above): its registration is the only thing the
 			// unsaved guard, settle() and the sweep can still see it by.
-				if (self.failed_changed_data===null) {
+				if (nothing_pending) {
 					deregister_unsaved_instance(self)
 					set_before_unload(false)
 				}
@@ -1570,6 +1596,159 @@ const register_failed_save = function(self, changed_data) {
 
 
 /**
+* IS_LASTING_REFUSAL
+* True when the server judged the request itself and would answer the same again: sending
+* it once more cannot succeed. A lost answer, a session, a lock or a busy server is not one.
+*
+* @param {Object|null} error - ApiError
+* @returns {boolean}
+*/
+export const is_lasting_refusal = function(error) {
+
+	if (!is_api_error(error) || error.retryable===true || String(error.code).startsWith('auth.')) {
+		return false
+	}
+
+	return ['caller', 'permission', 'not_found'].includes(error.category) || LINK_REFUSED_CODES.has(error.code)
+}//end is_lasting_refusal
+
+// the codes that judge an inserted locator, whatever else the save carried
+	const LINK_REFUSED_CODES = new Set(['relation.insert_refused', 'relation.target_deleted'])
+
+
+
+/**
+* FORGET_REFUSED_EDITS
+* Takes back edits the server refused for good (is_lasting_refusal) and the user was told
+* about: they are no longer pending, and a link they added leaves the local model. Kept,
+* they would go first in every later save of the field and refuse it whole, and count
+* against its limit (RDA-1775).
+*
+* @param {Object} self - The component instance
+* @param {Array<Object>} items - ChangedDataItem array
+* @returns {void}
+*/
+export const forget_refused_edits = function(self, items) {
+
+	drop_pending_items(self, items)
+	const added = items.filter(item => item?.action==='insert').map(item => item.value)
+	if (Array.isArray(self.data?.entries)) {
+		self.data.entries = self.data.entries.filter(entry => !added.includes(entry))
+	}
+	if (!has_pending_edit(self)) {
+		deregister_unsaved_instance(self)
+		self.node?.classList.remove('modified')
+	}
+}//end forget_refused_edits
+
+
+
+/**
+* RETIRE_REFUSED_LINKS
+* settle_save_response's part of forget_refused_edits: the links (`insert`) of a save that
+* was refused BECAUSE of a link. Only on a component that links records (link_records), whose
+* view draws a link once it is stored; a check box already shows its tick.
+*
+* @param {Object} self - The component instance
+* @param {Array<Object>} changed_data - The items the refused save carried
+* @param {Object} error - its ApiError
+* @returns {void}
+*/
+const retire_refused_links = function(self, changed_data, error) {
+
+	if (typeof self.link_records==='function' && LINK_REFUSED_CODES.has(error?.code)) {
+		forget_refused_edits(self, changed_data.filter(item => item?.action==='insert'))
+	}
+}//end retire_refused_links
+
+
+
+/**
+* RETARGET_UPDATE
+* An `update` built while its slot had no stored item names none (`id` empty, `key` the
+* slot). Once the first save of that slot is answered the item exists: sent as built, the
+* server would APPEND a second one. Returns the item addressed to the stored one, or the
+* item itself when there is nothing to correct.
+*
+* @param {Object} self - The component instance (data.entries = the saved model)
+* @param {Object} item - ChangedDataItem
+* @returns {Object}
+*/
+const retarget_update = function(self, item) {
+
+	if (item?.action!=='update' || !is_unresolved_id(item.id) || !Number.isInteger(item.key)) {
+		return item
+	}
+	// a component whose slots are not the positions of its entries says which one it is
+	const stored = typeof self.stored_entry_of==='function'
+		? self.stored_entry_of(item)
+		: self.data?.entries?.[item.key]
+	const stored_id = stored?.id
+	if (is_unresolved_id(stored_id)) {
+		return item
+	}
+
+	const value = (item.value && typeof item.value==='object' && !Array.isArray(item.value))
+		? {...item.value, id: stored_id}
+		: item.value
+	const retargeted = Object.freeze({...item, id: stored_id, value: value})
+	// the same edit, handed over when it was
+	edit_stamps.set(retargeted, edit_stamp(item))
+
+	return retargeted
+}//end retarget_update
+
+
+
+/**
+* IS_COVERED_BY
+* True when `sent` (stored now) is the last word on what the pending `item` writes: it was
+* not handed over earlier and writes the same thing. Two updates that name no item, one of them
+* without a slot (component_json), are the same unnamed one.
+*
+* @param {Object} item - a pending ChangedDataItem the save did not carry
+* @param {Object} sent - a ChangedDataItem the save carried
+* @returns {boolean}
+*/
+const is_covered_by = function(item, sent) {
+
+	if (edit_stamp(sent) < edit_stamp(item)) {
+		return false
+	}
+	const unnamed = (el) => el.action==='update' && is_unresolved_id(el.id)
+	const same_unnamed = unnamed(item) && unnamed(sent) && !(Number.isInteger(item.key) && Number.isInteger(sent.key))
+
+	return same_unnamed || edits_overlap(item, sent)
+}//end is_covered_by
+
+
+
+/**
+* PENDING_AFTER_SAVE
+* The edits a SUCCESSFUL save leaves to send (RDA-873): those of `handed_over` it neither
+* carried nor covers (is_covered_by), addressed to the item the save created
+* (retarget_update), without the ones that equal what is stored now.
+*
+* @param {Object} self - The component instance, its data and db_data already the saved ones
+* @param {Array<Object>} handed_over - data.changed_data as it was when the answer arrived
+* @param {Array<Object>} sent - the items the save carried
+* @returns {Array<Object>}
+*/
+const pending_after_save = function(self, handed_over, sent) {
+
+	const is_stored = (item) => item.action==='update' && self.data_degraded!==true
+		&& !is_unresolved_id(item.id)
+		&& is_equal(item.value, self.db_data?.entries?.find(entry => entry?.id===item.id) ?? null)
+
+	return handed_over
+		.filter(item => !sent.includes(item) && !sent.some(el => is_covered_by(item, el)))
+		.map(item => retarget_update(self, item))
+		.filter(item => !is_stored(item))
+}//end pending_after_save
+
+
+
+/**
 * WITH_FAILED_CHANGED_DATA
 * The changed_data a save must send: the instance's pending FAILED items
 * (self.failed_changed_data) first, in their order, then the requested ones.
@@ -1595,6 +1774,35 @@ const with_failed_changed_data = function(self, requested) {
 		? [...missing, ...asked]
 		: requested
 }//end with_failed_changed_data
+
+
+
+/**
+* WITHOUT_REPLACED_SLOTS
+* An `update` that names no item is APPENDED by the server, so a refused one resent in front
+* of a newer one of the same empty slot stored the value twice (two texts of one language, two
+* record filters of one section). Only the newer goes; the older leaves the pending sets.
+*
+* @param {Object} self - The component instance
+* @param {Array<Object>|undefined} changed_data - what the save would send, in order
+* @returns {Array<Object>|undefined}
+*/
+const without_replaced_slots = function(self, changed_data) {
+
+	if (!Array.isArray(changed_data)) {
+		return changed_data
+	}
+	const is_slot	= (item) => item?.action==='update' && is_unresolved_id(item.id) && Number.isInteger(item.key)
+	const replaced	= changed_data.filter((item, i) => is_slot(item)
+		&& changed_data.slice(i + 1).some(later => is_slot(later) && later.key===item.key)
+	)
+	if (replaced.length < 1) {
+		return changed_data
+	}
+	drop_pending_items(self, replaced)
+
+	return changed_data.filter(item => !replaced.includes(item))
+}//end without_replaced_slots
 
 
 
@@ -1637,7 +1845,7 @@ const has_pending_edit = function(instance) {
 
 // edit_seq / edit_stamps. The HAND-OVER ORDER of changed_data items, page-wide:
 // an item is stamped the first time the edit-safety code sees it —
-// set_changed_data (the hand-over itself), the save that sends it, an orphaning,
+// set_changed_data and change_value (the hand-over itself), the save that sends it, an orphaning,
 // or a supersession scan. A retry keeps its original stamp, so a resent failed
 // edit is never mistaken for a fresh one (WeakMap: frozen items are fine, and
 // an item that is gone is forgotten).
@@ -2628,6 +2836,10 @@ component_common.prototype.change_value = function(options) {
 	// entry, before any guard or await.
 		self.commit_seq = (Number.isInteger(self.commit_seq) ? self.commit_seq : 0) + 1
 
+	// edit stamp: the hand-over order (a queued call is sent later than an edit
+	// handed over after it: RDA-873)
+		stamp_edit_items(options?.changed_data)
+
 	// the call itself. (!) Kept INLINE (not a separate function): source gates
 	// read the change_value body between its declaration and its end marker
 	// (remove_sentinel_native: pre-flight before apply).
@@ -2647,7 +2859,6 @@ component_common.prototype.change_value = function(options) {
 			}
 
 		// options
-			const changed_data			= options.changed_data
 			const label					= options.label
 			const refresh				= typeof options.refresh!=='undefined' ? options.refresh : false
 			const build_autoload		= typeof options.build_autoload!=='undefined' ? options.build_autoload : false
@@ -2655,13 +2866,18 @@ component_common.prototype.change_value = function(options) {
 
 		// check changed_data valid format: a refusal, never a throw — the door
 		// ALWAYS resolves to an envelope (Q8.1)
-			if (!Array.isArray(changed_data)) {
-				console.error(`[component_common] change_value: changed_data is not an array (${typeof changed_data})`)
+			if (!Array.isArray(options.changed_data)) {
+				console.error(`[component_common] change_value: changed_data is not an array (${typeof options.changed_data})`)
 				// an exit before the try below: hand the queue on, or a call queued
 				// behind this (drained) one would wait forever
 				drain_change_value_pool(self)
 				return client_refusal('invalid_changed_data', 'changed_data is not an array')
 			}
+
+		// changed_data. This call's own array (the caller may pass the live
+		// data.changed_data), its items addressed to what is stored NOW: a call that
+		// waited in the queue was built before the save ahead of it created the item
+			const changed_data = options.changed_data.map(item => retarget_update(self, item))
 
 		// remove dialog. Check the remove dialog (default or sent by caller) user confirmation prevents remove accidentally
 			// UIUX-01: changed_data items are objects ({action, ...}), not strings.
@@ -2764,21 +2980,11 @@ component_common.prototype.change_value = function(options) {
 				const saved_datum = response_data(api_response)
 				if (saved_datum) {
 
-					// reset component changed_data — to the still-failed items when a
-				// failed edit was registered while this save was on the wire
-				// (run_save kept them pending; an empty array would hide them
-				// from save_unsaved_components' changed_data filter)
-					self.data.changed_data = Array.isArray(self.failed_changed_data)
-						? [...self.failed_changed_data]
-						: []
-
-					// update_datum. Force update datum with received API response result
-					// That is necessary for example to allow update maps with ddo.hide items
-					// containing coordinates value
-					// @see component_geolocation tch244
-					if(!self.standalone){
-						await self.update_datum(saved_datum)
-					}
+					// retire what this call saved. (!) Never the whole array: save() left
+					// there what is still to send (a failed edit, or one handed over while
+					// the save was on the wire: settle_save_response)
+					self.data.changed_data = (Array.isArray(self.data.changed_data) ? self.data.changed_data : [])
+						.filter(item => !changed_data.includes(item))
 				}
 
 			// refresh (optional, default is false)
