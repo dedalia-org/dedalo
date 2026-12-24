@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { reconcileSectionMarkers } from '../../src/ai/rag/cli/rag_drain.ts';
 import { RagIndexer } from '../../src/ai/rag/indexer.ts';
-import type { RagIndexerLike } from '../../src/ai/rag/queue.ts';
+import type { DrainResult, RagIndexerLike } from '../../src/ai/rag/queue.ts';
 import {
 	buildRagQueue,
 	defaultMatrixQueryer,
@@ -124,6 +124,58 @@ describe('rag queue (suite rag_index_queue)', () => {
 		expect((await queue.drain({ batch: 50 })).failed).toBe(1);
 		expect(await rowsFor()).toEqual([{ section_id: 24, op: 'delete', attempts: 1 }]);
 		await clean();
+	});
+
+	test('a save during the indexing keeps its marker, under a newer stamp (RDA-1677)', async () => {
+		await clean();
+		const at = { sectionTipo: TEST_SECTION, sectionId: 25 };
+		const stamp = async () => {
+			const rows = (await sql.unsafe(
+				'SELECT enqueued_at::text AS at FROM rag_index_queue WHERE section_tipo = $1',
+				[TEST_SECTION],
+			)) as { at: string }[];
+			return rows.map((row) => row.at);
+		};
+		let saves = 1;
+		const queue = new RagQueue(defaultMatrixQueryer());
+		queue.setIndexer({
+			...spyIndexer(true, []),
+			indexRecord: async (locator) => {
+				if (saves-- > 0) await queue.enqueueOrThrow(locator);
+				return true;
+			},
+		});
+		await queue.enqueue(at);
+		const [before] = await stamp();
+		expect((await queue.drain()).processed).toBe(1);
+		const after = await stamp();
+		expect(after).toHaveLength(1);
+		expect(after[0]).not.toBe(before as string);
+		// the control: with no save meanwhile the marker goes
+		expect((await queue.drain()).processed).toBe(1);
+		expect(await stamp()).toEqual([]);
+	});
+
+	test('a drain that finds the lock held by another session touches nothing (RDA-1677)', async () => {
+		await clean();
+		const seen: RecordLocator[] = [];
+		const holder = new RagQueue(defaultMatrixQueryer());
+		const second = new RagQueue(defaultMatrixQueryer()).setIndexer(spyIndexer(true, seen));
+		const refused: DrainResult[] = [];
+		holder.setIndexer({
+			...spyIndexer(true, []),
+			// the first drain holds the lock, on its own connection, while it indexes
+			indexRecord: async () => {
+				refused.push(await second.drain());
+				return true;
+			},
+		});
+		await holder.enqueue({ sectionTipo: TEST_SECTION, sectionId: 26 });
+		expect((await holder.drain()).processed).toBe(1);
+		expect(refused).toEqual([{ processed: 0, failed: 0, parked: 0, ranSingleFlight: false }]);
+		expect(seen).toEqual([]);
+		// the control: the lock is given back
+		expect((await second.drain()).ranSingleFlight).toBe(true);
 	});
 
 	test('a failing index backs off (attempts++, marker retained)', async () => {
