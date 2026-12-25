@@ -31,6 +31,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import * as nodeFs from 'node:fs';
 import { existsSync, fstatSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readEnv } from '../../src/config/env.ts';
+import { deleteDdOntologyNode, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import {
 	insertMatrixRecordWithCounter,
 	insertMatrixRecordWithExplicitId,
@@ -43,6 +44,7 @@ import {
 	residueOf,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { spyOnListings } from '../helpers/directory_listing_spy.ts';
@@ -102,7 +104,10 @@ import {
 } from '../../src/core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import * as mountedTree from '../../src/core/media/mounted_tree.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	getMatrixTableFromTipo,
+	getSectionTableVerdict,
+} from '../../src/core/ontology/resolver.ts';
 import { sectionPublishableOverride } from '../../src/diffusion/api/publication_override.ts';
 import { getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
@@ -136,6 +141,14 @@ const TABLE = 'matrix_test';
 const FILE_SECTION = 'zzui1';
 /** The second section the same xml elements publish (RDA-792). */
 const FILE_SECTION_TWO = 'zzui28';
+/**
+ * RDF-2: a section on the shipped matrix_table node 'matrix_structurations', a table this version
+ * does not hold. Its own test writes it: a situation refuses a section whose table is unknown.
+ */
+const MISDECLARED_SECTION = 'zzui29';
+const FOREIGN_TABLE_NODE = 'dd489';
+/** The MariaDB table an element publishes that section to. */
+const MISDECLARED_TABLE_NODE = 'zzui30';
 /** The real xml element and its alias (the alias declares its OWN service). */
 const REAL_XML = 'zzui2';
 const ALIAS_XML = 'zzui4';
@@ -1401,6 +1414,89 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 			}
 		} finally {
 			for (const file of [...files, inService]) rmSync(file, { force: true });
+		}
+	}, 120_000);
+
+	test('RDF-2: a section on a table this version does not hold is named unjudgeable; the scan still finds the rest', async () => {
+		silence();
+		await assertTestDatabase('diffusion_unpublish_identity_native RDF-2');
+		mkdirSync(`${ROOT}/xml/${ALIAS_SERVICE}`, { recursive: true });
+		const markerBase = `${ROOT}/markers_rdf2`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		const gone = await absentRecord();
+		const misdeclared = [
+			`${ROOT}/xml/${MISDECLARED_SECTION}_7_5_2024-03-01.xml`,
+			`${ROOT}/xml/${ALIAS_SERVICE}/${MISDECLARED_SECTION}_8.xml`,
+			`${markerDir}/${MISDECLARED_SECTION}_9`,
+		];
+		const ghostPaths = [
+			`${ROOT}/xml/${SQL_SECTION}_${gone}_5_2024-03-01.xml`,
+			`${markerDir}/${SQL_SECTION}_${gone}`,
+		];
+		for (const file of [...misdeclared, ...ghostPaths]) writeFileSync(file, '<r/>');
+		overrideMediaIndexBaseForTests(markerBase);
+		const poolOf = (() => ({
+			unsafe: async (query: string) =>
+				query.includes('zzui_misdeclared') ? [{ section_id: 10 }] : [],
+		})) as unknown as TargetPoolOf;
+		try {
+			await upsertDdOntologyNode({
+				tipo: MISDECLARED_SECTION,
+				parent: 'test1',
+				model: 'section',
+				tld: 'zzui',
+				term: { 'lg-spa': 'zzui misdeclared section' },
+				relations: [{ tipo: FOREIGN_TABLE_NODE }],
+			});
+			await upsertDdOntologyNode({
+				tipo: MISDECLARED_TABLE_NODE,
+				parent: 'zzui9',
+				model: 'table',
+				tld: 'zzui',
+				term: { 'lg-spa': 'zzui_misdeclared' },
+				relations: [{ tipo: MISDECLARED_SECTION }],
+			});
+			expect(await getSectionTableVerdict(MISDECLARED_SECTION)).toEqual({
+				kind: 'unrecognized',
+				name: 'matrix_structurations',
+			}); // non-vacuity
+			for (const scope of [undefined, [MISDECLARED_SECTION, SQL_SECTION]]) {
+				const scan = await scanPublicTier(scope, { poolOf });
+				const paths = scan.ghosts.map((ghost) => ghost.path);
+				expect(paths).toEqual(expect.arrayContaining(ghostPaths));
+				expect(scan.ghosts.filter((one) => one.section_tipo === MISDECLARED_SECTION)).toEqual([]);
+				const named = scan.unjudgeable.filter((line) => line.includes(MISDECLARED_SECTION));
+				expect(named.some((line) => line.startsWith('marker zzui_db|zzui_shared '))).toBe(true);
+				expect(named.some((line) => line.startsWith('file xml:'))).toBe(true);
+				expect(named.some((line) => line.startsWith('mariadb zzui_db|zzui_misdeclared '))).toBe(
+					true,
+				);
+				expect(scan.examined.mariadb_rows).toBe(1); // floor: its row was read
+				expect(scan.missing.filter((one) => one.section_tipo === MISDECLARED_SECTION)).toEqual([]);
+				for (const line of named) expect(line).toContain("'matrix_structurations'");
+			}
+			// the apply's re-check: such a ghost is reported, never removed
+			const outcome = await unpublishGhosts([
+				{
+					store: 'file',
+					target: `xml:${ALIAS_SERVICE}`,
+					section_tipo: MISDECLARED_SECTION,
+					section_id: 8,
+					reason: 'record_absent',
+					path: misdeclared[1] as string,
+				},
+			]);
+			expect(outcome.removed).toBe(0);
+			expect(outcome.failed).toHaveLength(1);
+			expect(outcome.failed[0]).toContain("'matrix_structurations'"); // the line says what to repair
+			for (const file of misdeclared) expect(existsSync(file)).toBe(true);
+		} finally {
+			await deleteDdOntologyNode(MISDECLARED_TABLE_NODE);
+			await deleteDdOntologyNode(MISDECLARED_SECTION);
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+			for (const file of [...misdeclared, ...ghostPaths]) rmSync(file, { force: true });
 		}
 	}, 120_000);
 

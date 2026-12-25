@@ -653,6 +653,8 @@ const CLASSIFYING_DOORS: readonly string[] = [
 	'src/core/components/component_text_area/tags_persons.ts',
 	'src/core/relations/component_data_walk.ts',
 	'src/core/section/indexation_grid.ts',
+	// markers and files of every section, published today or not (RDF-2)
+	'src/diffusion/targets/mariadb/public_tier_reconcile.ts',
 ];
 
 const CLASSIFYING_READS = new Set(['findRecordTable', 'getSectionTableVerdict']);

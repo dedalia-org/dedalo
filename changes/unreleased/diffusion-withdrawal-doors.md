@@ -19,3 +19,5 @@ and so is a thesaurus reset. The `public_tier` reconcile finds the copies left b
 now written to the record's publication history.
 
 The same reconcile also finds the XML files the previous version left for a record that is no longer public.
+A section whose ontology node names a record table this version does not have no longer stops the reconcile: the section is
+listed under `unjudgeable`, nothing of it is removed, and the other sections are compared.

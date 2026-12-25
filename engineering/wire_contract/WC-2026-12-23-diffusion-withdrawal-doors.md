@@ -48,3 +48,14 @@ is now judged for every section found in it, each file once; a run scoped to suc
 the file directories too. A delete of such a record has no xml target: its file is the reconcile's.
 
 Gate: `diffusion_unpublish_identity_native` (RDA-1237).
+
+## Addendum 2026-12-25 — a leftover of a section on a table this version does not hold (RDF-2)
+
+Judging every section found in the tier reached sections whose ontology node names a `matrix_table`
+outside this version's set: the verdict read refused them (`ontology.invalid_node`) and the whole
+`public_tier` run ended, dry or apply. Such a section is now named in `detail.unjudgeable`
+(`<store> <target> <section>: the section stores its records in '<table>', …`) and none of its
+markers, rows or files is judged; the rest of the scan completes. The apply's re-check removes
+nothing of it: its line in `apply.failed` names the table too.
+
+Gate: `diffusion_unpublish_identity_native` (RDF-2).

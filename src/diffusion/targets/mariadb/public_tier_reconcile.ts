@@ -44,7 +44,9 @@
  * table-level override decides before the flag (RCY-093), so without it a
  * record the plan publishes would read as a ghost — the target is listed in
  * `detail.unjudgeable`, neither its ghosts nor its missing side compared, and
- * the apply's re-check removes nothing from it.
+ * the apply's re-check removes nothing from it. A section the ontology stores
+ * in a table this version does not hold is listed there too, none of its
+ * records judged, and the rest of the scan completes (RDF-2).
  *
  * `scope` = section tipos: only records of those sections are examined
  * (markers/files keyed by them, targets that publish them). Schedule is
@@ -102,7 +104,7 @@ import { DedaloError, isDedaloError } from '../../../core/errors/index.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { emit } from '../../../core/log/emit.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
-import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
+import { findRecordTable, getSectionTableVerdict } from '../../../core/ontology/resolver.ts';
 import { type ReconcileReport, unjudgedUnits } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
@@ -187,6 +189,8 @@ export interface PublicTierScan {
 	 * <target> <section>: element <tipo> does not compile`) — its EXISTING records are not
 	 * compared: without the plan's override one it publishes would read as a ghost. Fix the
 	 * element. A record that does not exist is reported all the same (RDA-402).
+	 * RDF-2: also a target of a section whose declared table this version does not hold —
+	 * none of its records is compared, whatever store they are in. Fix the section's node.
 	 */
 	unjudgeable: string[];
 	/** dd1758 unpublish_pending rows still retryable. */
@@ -199,7 +203,7 @@ export interface PublicTierScan {
 
 /** Every publishable record id of one section under a plan override (the MISSING side's ground truth). */
 async function publishableIds(sectionTipo: string, override?: boolean): Promise<number[]> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return [];
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id`,
@@ -228,6 +232,8 @@ export interface Unjudgeable {
 	unjudgeable: string;
 	/** The reason when it is not that element's compile error. */
 	why?: string;
+	/** The matrix cannot say which of the section's records exist: not even an absent one is judged. */
+	recordsUnreadable?: true;
 }
 
 /**
@@ -238,6 +244,21 @@ const NO_DIFFUSION_MAP: Unjudgeable = {
 	unjudgeable: '',
 	why: 'the diffusion domain declares no published section (check DEDALO_DIFFUSION_DOMAIN)',
 };
+
+/**
+ * RDF-2: a section the ontology stores in a table outside this version's set. The scan walks
+ * every section the tier holds, so such a one is NAMED and skipped — the refusing record door
+ * (getMatrixTableFromTipo, inside recordPublicationVerdicts) would end the whole run on it.
+ */
+async function misdeclaredSection(sectionTipo: string): Promise<Unjudgeable | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	if (verdict.kind === 'table') return null;
+	return {
+		unjudgeable: '',
+		why: `the section stores its records in '${verdict.name}', which is not a record table in this version (repoint or retire the section in the ontology)`,
+		recordsUnreadable: true,
+	};
+}
 
 /** Why a target is not judged, as the report says it. */
 function unjudgeableReason(verdict: Unjudgeable): string {
@@ -256,6 +277,8 @@ export function overrideLookup(
 	planOf: ElementPlanLookup,
 ): OverrideLookup {
 	return async (sectionTipo, match) => {
+		const misdeclared = await misdeclaredSection(sectionTipo);
+		if (misdeclared !== null) return misdeclared;
 		if (targetsBySection.size === 0) return NO_DIFFUSION_MAP;
 		const matched: DiffusionSqlTarget[] = [];
 		for (const target of targetsBySection.get(sectionTipo) ?? []) {
@@ -549,7 +572,10 @@ function verdictMemo(): (
 		ids: number[],
 		override: OverrideVerdict,
 	): Promise<Map<number, MatrixVerdict>> => {
-		if (isUnjudgeable(override)) return absentOnly(read(sectionTipo, ids, undefined));
+		if (isUnjudgeable(override)) {
+			if (override.recordsUnreadable) return new Map();
+			return absentOnly(read(sectionTipo, ids, undefined));
+		}
 		const cacheKey = `${sectionTipo}|${String(override)}`;
 		const cached = cache.get(cacheKey) ?? new Map<number, MatrixVerdict>();
 		const unknown = ids.filter((id) => !cached.has(id));
@@ -1109,20 +1135,31 @@ export function ghostRecheck(
 	return async (sectionTipo, ids, ghost) => {
 		const override = await overrideOf(sectionTipo, ghostTargetMatch(ghost));
 		if (isUnjudgeable(override)) {
-			// Records that do not exist are ghosts under any plan (RDA-402).
+			// Records that do not exist are ghosts under any plan (RDA-402) — unless the matrix
+			// cannot say which exist (RDF-2).
+			if (override.recordsUnreadable) throw recheckRefusal(override);
 			const absent = await absentOnly(recordPublicationVerdicts(sectionTipo, ids));
 			if (ids.every((id) => absent.has(id))) return absent;
-			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing.
-			// An engine-authored sentence naming the element: the public message of a public
-			// code, so the report line (reportFailureText) carries it.
-			const sentence = `${unjudgeableReason(override)} — the table-level override cannot be read`;
-			throw new DedaloError('diffusion.plan_compile_failed', {
-				message: sentence,
-				publicMessage: sentence,
-			});
+			throw recheckRefusal(override);
 		}
 		return recordPublicationVerdicts(sectionTipo, ids, override);
 	};
+}
+
+/**
+ * The re-check's fail-closed answer (RCZ-178): stillGhosts reports the group in `failed` and
+ * removes nothing. An engine-authored sentence naming the element, or the section's table: the
+ * public message of a public code, so the report line (reportFailureText) carries it.
+ */
+function recheckRefusal(verdict: Unjudgeable): DedaloError {
+	const why = unjudgeableReason(verdict);
+	const sentence = verdict.recordsUnreadable
+		? why
+		: `${why} — the table-level override cannot be read`;
+	return new DedaloError('diffusion.plan_compile_failed', {
+		message: sentence,
+		publicMessage: sentence,
+	});
 }
 
 /** The store target a ghost lives in, as a target matcher. */
