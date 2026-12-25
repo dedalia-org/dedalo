@@ -364,14 +364,16 @@ describe('the item-id law', () => {
 			insert: (count) => texts(count).map((value) => ({ action: 'insert', value })),
 		};
 		for (const [shape, changes] of Object.entries(shapes)) {
-			await statements(changes(2)); // warm the caches
-			const few = await statements(changes(2));
+			await statements(changes(3)); // warm the caches
+			const few = await statements(changes(3)); // more than the two Spanish texts: one mints
 			expect(await statements(changes(60)), shape).toBe(few);
-			// FLOOR: the 60 items were stored, each with its own id past the counter.
+			// FLOOR: the 60 items were stored: a set_data names the first two as their Spanish
+			// texts are (RDF-34); every other item has its own id past the counter.
+			const shared = shape === 'set_data' ? 2 : 0;
 			const { items, count } = await stored(TEXT, 'string');
 			const minted = items.filter((item) => item.lang === 'lg-eng').map((item) => item.id);
-			expect(minted).toEqual(Array.from({ length: 60 }, (_, index) => 3 + index));
-			expect(count).toBe(62);
+			expect(minted).toEqual(Array.from({ length: 60 }, (_, index) => 3 - shared + index));
+			expect(count).toBe(62 - shared);
 		}
 	});
 

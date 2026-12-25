@@ -10,7 +10,7 @@
  */
 
 import { isObjectLike } from '../../concepts/guards.ts';
-import { adoptStoredItemIds } from '../../concepts/item_value.ts';
+import { adoptStoredItemIds, pairWithTranslations } from '../../concepts/item_value.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
 import { noLongerLinked } from '../../concepts/locator.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
@@ -218,17 +218,30 @@ function splitByItemId(
 	return { kept, removed };
 }
 
+/**
+ * Literal `set_data` replace: the whole value, or the written language's items. An id-less item
+ * of a translatable text is named as its translations are, the law of an `insert`
+ * (adoptSiblingItemId): under a fresh id it was cut from them, and from their frames (RDF-34).
+ * An ITEM lane (a media item's id is its own in every language) only keeps its stored ids.
+ */
 function replaceLiteralItems(
-	stored: unknown[],
+	unit: SaveUnit,
 	rawItems: unknown[],
-	langSliced: boolean,
-	effectiveLang: string,
+	resolveSiblingId: SiblingIdLookup,
 ): unknown[] {
-	if (!langSliced) return adoptStoredItemIds(rawItems, stored);
+	const stored = unit.items;
+	if (!unit.laneSliced) return adoptStoredItemIds(rawItems, stored);
+	const { effectiveLang, langSliced } = unit.lane;
 	const otherLangs = stored.filter((item) => isOtherLangItem(item, effectiveLang));
 	const ownLang = stored.filter((item) => isItemInLang(item, effectiveLang));
 	const stamped = rawItems.filter(isObjectLike).map((item) => ({ ...item, lang: effectiveLang }));
-	return [...otherLangs, ...adoptStoredItemIds(stamped, ownLang)];
+	const written = langSliced
+		? pairWithTranslations(stamped, ownLang, {
+				items: otherLangs,
+				idAt: resolveSiblingId(stored, [effectiveLang]),
+			})
+		: adoptStoredItemIds(stamped, ownLang);
+	return [...otherLangs, ...written];
 }
 
 function isItemInLang(item: unknown, lang: string): boolean {
@@ -487,7 +500,7 @@ function replaceSetDataItems(
 	if (unit.column === 'relation') {
 		return replaceRelationItems(rawItems, storedItemsBaseline, relationContext(unit, []), ports);
 	}
-	return replaceLiteralItems(unit.items, rawItems, unit.laneSliced, unit.lane.effectiveLang);
+	return replaceLiteralItems(unit, rawItems, ports.resolveSiblingId);
 }
 
 function applyClearChange(unit: SaveUnit): StepOutcome {

@@ -213,7 +213,10 @@ component's items.
 !!! note "Same `id`, different `lang`"
     The three rows above are the *same* logical value in three languages, so
     they share `id: 1`. Inserting a translation for an existing value reuses
-    that value's `id` — the update targets the existing item, not a new one.
+    that value's `id` — the update targets the existing item, not a new one. A
+    `set_data` that names no ids follows the same rule: a value the language already
+    holds keeps its `id`, a changed one keeps the `id` of the item it replaces at its
+    position, and a new one takes the `id` the other languages hold at that position.
 
 ---
 

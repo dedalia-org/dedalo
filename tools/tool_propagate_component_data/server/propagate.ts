@@ -14,9 +14,8 @@
 import { relationDataModels } from '../../../src/core/components/registry.ts';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import {
-	adoptStoredItemIds,
 	candidateValueKey,
-	namesNoItemId,
+	keepStoredItemIds,
 	sameItemValue,
 	storedValueKeys,
 } from '../../../src/core/concepts/item_value.ts';
@@ -67,7 +66,7 @@ function normalizeToArray(value: unknown): unknown[] {
  * value it does not describe or release one whose value had not changed
  * (RDA-914, RDA-940). Without it the matching is id-blind, the save door carries
  * the stored id over to an unchanged item, a new one takes the id of its
- * translations (withTranslationIds) or, with none, a fresh one.
+ * translations (save_delta.ts replaceLiteralItems) or, with none, a fresh one.
  * Copies: the caller's objects are never touched.
  */
 export function propagatedItems(value: unknown): unknown[] {
@@ -139,9 +138,9 @@ export function applyPropagation(
 
 /**
  * `items` in place of `current`: a value the record already holds keeps the id it is
- * held under WHEREVER it now sits, so its dataframe frame stays with it — the save door
- * adopts a literal's stored id at the same position only. (The save door finds a moved
- * LINK itself: relations/save.ts adoptStoredLocatorIds.)
+ * held under WHEREVER it now sits, so its dataframe frame stays with it — outside a text
+ * kept per language the save door adopts a literal's stored id at the same position only.
+ * (It finds a moved LINK itself: relations/save.ts adoptStoredLocatorIds.)
  */
 function replacedBy(
 	current: readonly unknown[],
@@ -149,67 +148,7 @@ function replacedBy(
 	withRelations: boolean,
 ): PropagationResult {
 	if (sameSequence(current, items)) return { final: items, changed: false };
-	return { final: withRelations ? items : withStoredIds(current, items), changed: true };
-}
-
-/** Each item with the id of its stored twin: the one at its position (left to the save door), else the first unclaimed. */
-function withStoredIds(current: readonly unknown[], items: readonly unknown[]): unknown[] {
-	const inPlace = items.map((item, index) => sameItemValue(current[index], item));
-	const unclaimed = new Map<string, unknown[]>();
-	for (const [index, stored] of current.entries()) {
-		if (inPlace[index] === true || !holdsItemId(stored)) continue;
-		const key = candidateValueKey(propagatedItems(stored)[0]);
-		const ids = unclaimed.get(key);
-		if (ids === undefined) unclaimed.set(key, [stored.id]);
-		else ids.push(stored.id);
-	}
-	const twins = new Map([...unclaimed].map(([key, ids]) => [key, ids.values()]));
-	return items.map((item, index) => {
-		if (inPlace[index] === true || !isJsonObject(item)) return item;
-		const twin = twins.get(candidateValueKey(item))?.next();
-		return twin === undefined || twin.done ? item : { ...item, id: twin.value };
-	});
-}
-
-/**
- * `final` with the ids its items share with the other languages (a translatable text: an item
- * and its translations are ONE item, one id — the frames paired to it included). An item keeps
- * the id it is stored under; a new one takes the id another language holds at its position,
- * unless an item of this language has it. The save door's law for an `insert`
- * (save_component.ts siblingIdsByPosition), which its `set_data` does not apply.
- */
-export function withTranslationIds(
-	final: readonly unknown[],
-	region: readonly unknown[],
-	otherLangs: readonly unknown[],
-): unknown[] {
-	const items = adoptStoredItemIds(final, region);
-	const taken = new Set(items.filter(holdsItemId).map((item) => String(item.id)));
-	const siblingIds = idsByPosition(otherLangs);
-	return items.map((item, position) => {
-		const id = siblingIds.get(position);
-		if (id === undefined || taken.has(String(id))) return item;
-		if (!isJsonObject(item) || !namesNoItemId(item)) return item;
-		taken.add(String(id));
-		return { ...item, id };
-	});
-}
-
-/** The id each position of a language list holds: the first language that has one there. */
-function idsByPosition(items: readonly unknown[]): Map<number, unknown> {
-	const seen = new Map<unknown, number>();
-	const ids = new Map<number, unknown>();
-	for (const item of items.filter(isJsonObject)) {
-		const { lang, id } = item as Record<string, unknown>;
-		const position = seen.get(lang) ?? 0;
-		seen.set(lang, position + 1);
-		if (Number(id) > 0 && !ids.has(position)) ids.set(position, Number(id));
-	}
-	return ids;
-}
-
-function holdsItemId(stored: unknown): stored is Record<string, unknown> {
-	return isJsonObject(stored) && !namesNoItemId(stored);
+	return { final: withRelations ? items : keepStoredItemIds(items, current), changed: true };
 }
 
 /** `current` minus every item one of `toRemove` names. */

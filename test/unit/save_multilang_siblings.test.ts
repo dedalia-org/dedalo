@@ -60,7 +60,8 @@ const COMPONENT_TIPO = 'zzmls2';
 const EDIT_ID = 917211;
 const UPDATE_KEY_ID = 917212;
 const INSERT_KEY_ID = 917213;
-const SCRATCH_IDS = [EDIT_ID, UPDATE_KEY_ID, INSERT_KEY_ID];
+const SET_DATA_ID = 917214;
+const SCRATCH_IDS = [EDIT_ID, UPDATE_KEY_ID, INSERT_KEY_ID, SET_DATA_ID];
 /**
  * An anchor record: dropSituation scopes its sweep to the sections the
  * situation declares records for, so the section needs one to be torn down whole.
@@ -232,5 +233,61 @@ describe('S1-01 offline twin — multi-lang siblings survive a single-lang save'
 		expect(Number(translation?.id)).toBe(7);
 		expect(translation?.value).toBe('Sette');
 		expect(await langElementTexts(INSERT_KEY_ID, 'lg-eng')).toEqual(engBefore);
+	}, 30000);
+
+	test("id-less 'set_data' names each item as its translations are (RDF-34)", async () => {
+		const spa = (id: number | null, value: string) => ({
+			...(id === null ? {} : { id }),
+			lang: 'lg-spa',
+			value,
+		});
+		const english = [
+			{ id: 1, lang: 'lg-eng', value: 'Bronze' },
+			{ id: 2, lang: 'lg-eng', value: 'Silver' },
+		];
+		const cases: [string, Record<string, unknown>[], string[], (number | 'fresh')[]][] = [
+			['a first translation', [], ['Bronce', 'Plata'], [1, 2]],
+			['a changed value', [spa(1, 'Cobre'), spa(2, 'Plata')], ['Bronce', 'Plata'], [1, 2]],
+			['a moved value', [spa(1, 'Bronce'), spa(2, 'Plata')], ['Plata', 'Bronce'], [2, 1]],
+			// the list was reordered or lost a value before: its own places say which item is edited
+			['a change in a moved list', [spa(2, 'Plata'), spa(1, 'Bronce')], ['Oro', 'Bronce'], [2, 1]],
+			['all changed in a moved list', [spa(2, 'Plata'), spa(1, 'Cobre')], ['Oro', 'Zinc'], [2, 1]],
+			['a change after a removal', [spa(2, 'Plata')], ['Oro'], [2]],
+			[
+				'a change beside an item with no id',
+				[spa(null, 'Oro'), spa(1, 'Cobre')],
+				['Zinc', 'Bronce'],
+				['fresh', 1],
+			],
+			['a separate id of old, changed', [spa(9, 'Cobre')], ['Bronce'], [1]],
+			['a removed value', [spa(1, 'Bronce'), spa(2, 'Plata')], ['Plata'], [2]],
+			['a new value first', [spa(1, 'Bronce')], ['Oro', 'Bronce'], ['fresh', 1]],
+			['one more value than the translations', [], ['Bronce', 'Plata', 'Oro'], [1, 2, 'fresh']],
+			// stored with no id (legacy) and moved: the item now at 0 is not the translation of 1
+			['a moved value with no id', [spa(null, 'Cobre'), spa(null, 'Plata')], ['Plata'], ['fresh']],
+		];
+		for (const [what, stored, values, expected] of cases) {
+			await seedRecord(SET_DATA_ID, [...english, ...stored]);
+			const outcome = await saveComponentData({
+				componentTipo: COMPONENT_TIPO,
+				sectionTipo: TEST_SECTION_TIPO,
+				sectionId: SET_DATA_ID,
+				lang: 'lg-spa',
+				changedData: [{ action: 'set_data', id: null, value: values.map((value) => ({ value })) }],
+				userId: -1,
+			});
+			expect(outcome.ok, what).toBe(true);
+			const after = await storedItems(SET_DATA_ID);
+			expect<unknown[]>(after.filter((item) => item.lang === 'lg-eng')).toEqual(english);
+			const written = after.filter((item) => item.lang === 'lg-spa');
+			expect(
+				written.map((item) => item.value),
+				what,
+			).toEqual(values);
+			expect(
+				written.map(({ id }) => (Number(id) > 2 ? 'fresh' : id)),
+				what,
+			).toEqual(expected);
+		}
 	}, 30000);
 });

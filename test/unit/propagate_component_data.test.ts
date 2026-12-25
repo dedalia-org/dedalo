@@ -53,8 +53,13 @@ describe('applyPropagation — replace keeps the id of a value that moved', () =
 				withRelations,
 			).final;
 		expect(replaced(['b'])).toEqual([item('b', 2)]);
-		// the last stored 'b' is in place: the save door matches it (item_value.ts adoptStoredItemIds)
-		expect(replaced(['b', 'c', 'b', 'b'])).toEqual([item('b', 2), item('c'), item('b'), item('b')]);
+		// the last stored 'b' is in place, so the first of the list takes the other one's id
+		expect(replaced(['b', 'c', 'b', 'b'])).toEqual([
+			item('b', 2),
+			item('c'),
+			item('b', 3),
+			item('b'),
+		]);
 		expect(replaced(['b'], true)).toEqual([item('b')]);
 	});
 });

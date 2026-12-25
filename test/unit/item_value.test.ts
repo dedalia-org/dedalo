@@ -6,7 +6,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { adoptStoredItemIds, sameItemValue } from '../../src/core/concepts/item_value.ts';
+import {
+	adoptStoredItemIds,
+	keepStoredItemIds,
+	pairWithTranslations,
+	sameItemValue,
+} from '../../src/core/concepts/item_value.ts';
 
 describe('sameItemValue', () => {
 	test('blind to the stored id only when the candidate names none', () => {
@@ -43,6 +48,40 @@ describe('adoptStoredItemIds', () => {
 			[{ id: 1, value: 'a' }],
 		);
 		expect(out).toEqual([{ value: 'a' }, { id: 1, value: 'z' }]);
+	});
+});
+
+describe('keepStoredItemIds / pairWithTranslations', () => {
+	const item = (id: number | null, value: string) => (id === null ? { value } : { id, value });
+
+	test('a repeated value takes one stored id each; an id the caller names is never doubled', () => {
+		const stored = [item(1, 'a'), item(2, 'x'), item(3, 'a')];
+		const values = ['x', 'a', 'a', 'a'].map((value) => item(null, value));
+		expect(keepStoredItemIds(values, stored)).toEqual([
+			item(2, 'x'),
+			item(1, 'a'),
+			item(3, 'a'),
+			item(null, 'a'),
+		]);
+		expect(keepStoredItemIds([item(null, 'x'), item(2, 'y')], stored)).toEqual([
+			item(null, 'x'),
+			item(2, 'y'),
+		]);
+	});
+
+	test('a new item takes the id of its translations unless an item of its language has it', () => {
+		const at = {
+			items: [item(1, 'x'), item(2, 'y'), item(3, 'z')],
+			idAt: (position: number) => [1, 2, 3][position] ?? null,
+		};
+		expect(pairWithTranslations([item(null, 'a'), item(1, 'b')], [], at)).toEqual([
+			item(null, 'a'),
+			item(1, 'b'),
+		]);
+		expect(pairWithTranslations([item(7, 'a'), item(null, 'b')], [], at)).toEqual([
+			item(7, 'a'),
+			item(2, 'b'),
+		]);
 	});
 });
 

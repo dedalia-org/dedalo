@@ -50,3 +50,21 @@
 - **Gates:** `import_iri_label_native` CSV APPEND 9 / 9b (red before, green after);
   `item_id_law_native` (a non-append save naming a non-integer id still refused).
 - **Response shape:** unchanged for every non-append save.
+
+## Addendum 2026-12-25 — a `set_data` names a translated item as its translations are (RDF-34)
+
+- **Before:** `set_data` of one language of a translatable literal gave every id-less item that was new,
+  changed or moved a fresh id. The item was cut from its translations and from the frames paired to them,
+  although `insert`, `update` (with a `key`), the CSV append and the temporal door all share the id.
+- **After** (`src/core/section/record/save_delta.ts` `replaceLiteralItems`,
+  `src/core/concepts/item_value.ts` `pairWithTranslations`): an id-less item whose value the language
+  already holds keeps that id, also when it moved in the list; a changed one keeps the id that its own
+  language's item at that position shares with a translation (this list may have another order or length);
+  a new one takes the id the other languages hold at its position; an id another item of the language has is
+  never given twice, so the last resort is a fresh one. An id the caller names is written as sent. Media items (an id of their own in every language) and components
+  without a language lane are unchanged.
+- **Doors:** every caller of `saveComponentData` with `set_data`: CSV replace, the mapped imports (MARC21,
+  Zotero), RDF, MCP, the tools. `tool_propagate_component_data` drops its own copy of the rule.
+- **Not migrated:** items already stored under separate ids stay so.
+- **Gates:** `save_multilang_siblings` (RDF-34), `item_value`, `item_id_law_native` (I),
+  `tool_propagate_component_data_drive` (RDF-9). No frozen fixture replays these saves.
