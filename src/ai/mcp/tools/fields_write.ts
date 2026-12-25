@@ -360,7 +360,7 @@ export async function assertFieldValue(
 /** Throw the save door's refusal of an item, named by its field. */
 function assertNotRefused(slice: FieldSlice, refusal: string | null): void {
 	if (refusal === null) return;
-	throw new DedaloError('request.invalid_data', {
+	throw new DedaloError('request.invalid', {
 		publicMessage: `Field '${slice.fieldTipo}' (${slice.model}): ${refusal}`,
 	});
 }

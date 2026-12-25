@@ -118,7 +118,7 @@ A response on a record that needed repairing:
 }
 ```
 
-A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it. `tool.action_failed` is an operator-disclosure code, so `error.message` is always the registry's fixed sentence. The specific reason (for example, that the section named in *Real section tipo* (`hierarchy109`) is not a section) reaches the client in `errors` and in the failing check's `detail` in `state.checks`, and the server log records it under the `request_id`. The panel shows it from those keys, never from `message`:
+A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it. The tool gives its `tool.action_failed` no public sentence, so `error.message` is always the registry's fixed one. The specific reason (for example, that the section named in *Real section tipo* (`hierarchy109`) is not a section) reaches the client in `errors` and in the failing check's `detail` in `state.checks`, and the server log records it under the `request_id`. The panel shows it from those keys, never from `message`:
 
 ```json
 {

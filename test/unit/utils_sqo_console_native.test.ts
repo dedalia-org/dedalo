@@ -160,7 +160,7 @@ describe('convert_search_object_to_sql_query — authorization door', () => {
 		expect(thrown).toBeInstanceOf(DedaloError);
 		expect((thrown as DedaloError).code).toBe('perm.denied');
 		expect((thrown as DedaloError).spec.status).toBe(403);
-		expect((thrown as DedaloError).publicMessage).toBe(
+		expect((thrown as DedaloError).message).toBe(
 			'Only global admins can use the SQO test environment',
 		);
 	});

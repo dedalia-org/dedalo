@@ -95,7 +95,7 @@ export const RAG_QUERY_MAX_BYTES = 4_096;
  */
 export function assertRagBindable(text: string): void {
 	if (!text.includes('\u0000')) return;
-	throw new DedaloError('request.invalid_data', {
+	throw new DedaloError('request.invalid', {
 		publicMessage: 'The request carries a character that cannot be searched (NUL, U+0000).',
 	});
 }

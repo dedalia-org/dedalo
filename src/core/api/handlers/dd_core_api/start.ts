@@ -343,7 +343,7 @@ export const startAction: ActionHandler = async (rqo, context) => {
 		// for the same authenticated caller — no permission is implied by it and
 		// nothing about the refused element is in it.
 		throw new DedaloError('perm.denied', {
-			publicMessage: 'Insufficient permissions to read',
+			message: 'Insufficient permissions to read',
 			extend: { environment: await buildEnv(context.session, principal) },
 		});
 	}
@@ -362,7 +362,7 @@ export const startAction: ActionHandler = async (rqo, context) => {
 	// WC-2026-10-28-start-component-deep-link-record-scope).
 	if (!(await deepLinkRecordInScope(pageModel, pageSectionTipo, pageSectionId, principal))) {
 		throw new DedaloError('perm.denied', {
-			publicMessage: 'Insufficient permissions to read',
+			message: 'Insufficient permissions to read',
 			extend: { environment: await buildEnv(context.session, principal) },
 		});
 	}

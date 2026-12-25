@@ -538,12 +538,12 @@ describe('validate + hash + apply (live scratch writes)', () => {
 			[
 				'dedalo_save_component',
 				{ ...host, tipo: portal, action: 'insert', value: { section_tipo: 'test3' } },
-				'request.invalid_data',
+				'request.invalid',
 			],
 			...['insert', 'update'].map((action): [string, Record<string, unknown>, string] => [
 				'dedalo_save_component',
 				{ ...host, tipo: GATED_TEXT, action, item_id: 1, value: 'a name' },
-				'request.invalid_data',
+				'request.invalid',
 			]),
 			// RDA-1679: a file goes to a media field of the section
 			...[TEXT_FIELD, 'test175'].map((field): [string, Record<string, unknown>, string] => [
@@ -570,11 +570,7 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				'request.invalid',
 			],
 			// (a literal object is stored as given by the two field tools too)
-			[
-				'dedalo_set_field',
-				{ ...host, field: TEXT_FIELD, value: { number: 5 } },
-				'request.invalid_data',
-			],
+			['dedalo_set_field', { ...host, field: TEXT_FIELD, value: { number: 5 } }, 'request.invalid'],
 			[
 				'dedalo_find_or_create',
 				{
@@ -582,7 +578,7 @@ describe('validate + hash + apply (live scratch writes)', () => {
 					match: [{ field: TEXT_FIELD, value: 'x' }],
 					set: [{ field: TEXT_FIELD, value: { number: 5 } }],
 				},
-				'request.invalid_data',
+				'request.invalid',
 			],
 			[
 				'dedalo_save_component',
@@ -593,14 +589,14 @@ describe('validate + hash + apply (live scratch writes)', () => {
 					action: 'insert',
 					value: { tipo: 'test3', value: [] },
 				},
-				'request.invalid_data',
+				'request.invalid',
 			],
 			// the item laws of the save door: content no field reads, an id no caller may name
 			...[{ number: 5 }, { id: -1, value: 'a name' }].map(
 				(value): [string, Record<string, unknown>, string] => [
 					'dedalo_save_component',
 					{ ...host, tipo: GATED_TEXT, action: 'insert', value },
-					'request.invalid_data',
+					'request.invalid',
 				],
 			),
 			// an IRI item never carries its label (test140: test3's component_iri)
@@ -612,7 +608,7 @@ describe('validate + hash + apply (live scratch writes)', () => {
 					action: 'insert',
 					value: { iri: 'https://x.test', label_id: 1 },
 				},
-				'request.invalid_data',
+				'request.invalid',
 			],
 			[
 				'dedalo_save_component',
@@ -624,7 +620,7 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				(value): [string, Record<string, unknown>, string] => [
 					'dedalo_save_component',
 					{ ...host, tipo: children, action: 'remove', item_id: 1, value },
-					'request.invalid_data',
+					'request.invalid',
 				],
 			),
 			[
@@ -637,13 +633,15 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				'relation.insert_refused',
 			],
 		];
-		for (const [tool, args, code] of refused) {
+		const outcomes: unknown[] = [];
+		for (const [tool, args] of refused) {
 			const outcome = await validate('test3', tool, args).then(
 				() => 'validated',
 				(error: { code?: string }) => error.code,
 			);
-			expect([tool, outcome]).toEqual([tool, code]);
+			outcomes.push([tool, args, outcome]);
 		}
+		expect(outcomes).toEqual(refused);
 		// what the save door takes still validates
 		const accepted: Record<string, unknown>[] = [
 			{ tipo: portal, action: 'insert', value: on },
@@ -677,7 +675,7 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		// ... and a field that stores no link refuses it now, not after op1 made its record
 		for (const [tool, key, code] of [
 			['dedalo_portal_link', 'target', 'request.invalid'],
-			['dedalo_set_field', 'value', 'request.invalid_data'],
+			['dedalo_set_field', 'value', 'request.invalid'],
 		] as const) {
 			const link = { section_tipo: 'test3', section_id: { ref: 'op1' } };
 			await expect(

@@ -75,8 +75,8 @@
  *   12  a pure INSERT (the atomic-append entry): mirrored, history written,
  *       indexed exactly like the set_data twin — onto a held key and an empty one.
  *   13  the REMOVAL law at all three removal doors: a stale index planted on a
- *       NON-`_hi` relation key is re-derived by the portal delete, the record
- *       delete's inverse strip and the data wipe.
+ *       NON-`_hi` relation key is dropped by the portal delete, the record
+ *       delete's inverse strip and the data wipe (RDA-233).
  *   14  apply_value of a mirror's history row: the restore lands, and the
  *       mirror converges on the recompute truth after COMMIT (the component
  *       restore requests the slot's recompute), never the phantom.

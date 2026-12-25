@@ -596,6 +596,85 @@ function unfilledDetails(source: string): string[] {
 	return out;
 }
 
+/** The codes a construction's first argument may be, or null when one is not written there. */
+function writtenCodes(node: AstNode | undefined): string[] | null {
+	if (node?.type === 'ConditionalExpression') {
+		const arms = [node.consequent, node.alternate].map((arm) => writtenCodes(arm as AstNode));
+		return arms.includes(null) ? null : arms.flatMap((codes) => codes ?? []);
+	}
+	const code = literalSpecifier(node);
+	return code === null ? null : [code];
+}
+
+/**
+ * C5 — every `new DedaloError(<code>, { publicMessage })` whose code never sends the sentence
+ * (operator disclosure: wireMessage answers the registry's), or whose code is not written at
+ * the site (`?`). The user reads the generic text and the sentence is lost (RDA-1180).
+ */
+function unsentSentences(source: string): string[] {
+	const out: string[] = [];
+	walkAst(parseModule('publicMessage census', source).program, [], (node) => {
+		if (node.type !== 'NewExpression' || nameOf(node.callee) !== 'DedaloError') return;
+		const [codeNode, options] = node.arguments as AstNode[];
+		if (options?.type !== 'ObjectExpression') return;
+		const given = (options.properties as AstNode[]).some((p) => nameOf(p.key) === 'publicMessage');
+		if (!given) return;
+		const codes = writtenCodes(codeNode) ?? ['?'];
+		out.push(...codes.filter((code) => !resolves(code) || code === '?' || !sends(code)));
+	});
+	return out;
+}
+
+const sends = (code: string): boolean => specOf(code as ErrorCode)?.disclosure === 'public';
+
+const READ_BY_IMPORT_REPORTS =
+	'the import tools print this sentence on the row or file it refused; the HTTP answer is generic by contract';
+const PASSED_ON = 'passes on a typed error, or a sentence made with its code; the registry decides';
+
+/** C5's named sites: each says who reads the sentence. A fixed one leaves this list. */
+const UNSENT_SENTENCES: Readonly<Record<string, { codes: string[]; reason: string }>> = {
+	'src/core/media/item_shape.ts': {
+		codes: ['request.invalid_data', 'request.invalid_data'],
+		reason: READ_BY_IMPORT_REPORTS,
+	},
+	'src/core/relations/children_write.ts': {
+		codes: ['request.invalid_data'],
+		reason: READ_BY_IMPORT_REPORTS,
+	},
+	'src/core/section/record/save_admission.ts': {
+		codes: ['request.invalid_data'],
+		reason: READ_BY_IMPORT_REPORTS,
+	},
+	'src/core/section/record/save_component.ts': {
+		codes: ['request.invalid_data'],
+		reason: READ_BY_IMPORT_REPORTS,
+	},
+	'src/core/section/record/stored_members.ts': {
+		codes: ['request.invalid_data'],
+		reason: READ_BY_IMPORT_REPORTS,
+	},
+	'src/core/security/write_door.ts': {
+		codes: ['request.invalid_data'],
+		reason: READ_BY_IMPORT_REPORTS,
+	},
+	'tools/tool_import_files/server/index.ts': {
+		codes: ['tool.target_not_found'],
+		reason: 'importFileSentence prints it on the refused file',
+	},
+	'src/ai/agent/change_plan.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/api/handlers/dd_identify_api.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/area_maintenance/restore_door.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/harvest/abort.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/install/host/refuse.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/install/refuse.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/publication_host/wire.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/tools/dispatch.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/tools/import_execute.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/tools/reason_keys.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/core/update/refuse.ts': { codes: ['?'], reason: PASSED_ON },
+	'src/diffusion/api/actions.ts': { codes: ['?'], reason: PASSED_ON },
+};
+
 /** The constructions still without them: a fixed one leaves this list. */
 const UNFILLED_DETAILS: Record<string, string[]> = {};
 
@@ -880,6 +959,17 @@ describe('C. vocabulary totality', () => {
 			([, missing]) => missing.length > 0,
 		);
 		expect(Object.fromEntries(found)).toEqual(UNFILLED_DETAILS);
+	});
+
+	test('C5 — a sentence written for the user is on a code that sends it (RDA-1180)', () => {
+		const found = CORPUS.map((file) => [file.path, unsentSentences(file.source)] as const).filter(
+			([, codes]) => codes.length > 0,
+		);
+		expect(Object.fromEntries(found)).toEqual(
+			Object.fromEntries(
+				Object.entries(UNSENT_SENTENCES).map(([path, { codes }]) => [path, codes]),
+			),
+		);
 	});
 
 	test('C2 — every code the CLIENT speaks resolves to the registry (or is client.*)', () => {
@@ -1546,6 +1636,17 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 			', options',
 		])
 			expect(make(complete)).toEqual([]);
+	});
+	test('C5 a sentence on a code that does not send it', () => {
+		const make = (code: string, options: string) =>
+			unsentSentences(`throw new DedaloError(${code}, ${options});`);
+		expect(make("'perm.denied'", "{ publicMessage: 'x' }")).toEqual(['perm.denied']);
+		expect(make("a ? 'perm.denied' : 'request.invalid'", '{ publicMessage: x }')).toEqual([
+			'perm.denied',
+		]);
+		expect(make('code', "{ message: 'y', publicMessage }")).toEqual(['?']);
+		expect(make("'request.invalid'", "{ publicMessage: 'x' }")).toEqual([]);
+		expect(make("'perm.denied'", "{ message: 'x' }")).toEqual([]);
 	});
 	test('C2 client code extraction + resolution', () => {
 		expect(codeLiterals("'auth.not_logged': {a:1}, 'perm.*': {}, 'zzz.nope': {}")).toEqual([

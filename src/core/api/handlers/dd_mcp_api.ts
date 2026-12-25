@@ -104,7 +104,6 @@ import {
 	logError,
 	ok,
 	toDedaloError,
-	toErrorBody,
 	toStreamFrame,
 } from '../../errors/index.ts';
 import { sniffBytes } from '../../media/engine/mime.ts';
@@ -615,7 +614,7 @@ function rpcResult(id: unknown, result: unknown): Record<string, unknown> {
  * so the client has the registry code and label beside the RPC number.
  */
 function rpcError(id: unknown, rpcCode: number, error: DedaloError): Record<string, unknown> {
-	const data = toErrorBody(error);
+	const data = toStreamFrame(error).error; // an answer: it may carry the debug block
 	return { jsonrpc: '2.0', id: id ?? null, error: { code: rpcCode, message: data.message, data } };
 }
 

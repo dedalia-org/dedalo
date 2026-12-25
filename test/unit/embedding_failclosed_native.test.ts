@@ -944,9 +944,7 @@ describe('RCY-086 — the RETRIEVAL layer bounds the query for every caller (the
 			]) {
 				const outcome = await outcomeOf(call());
 				if (outcome.ok) throw new Error('a query with a NUL returned a result');
-				expect((outcome.error as InstanceType<typeof DedaloError>).code).toBe(
-					'request.invalid_data',
-				);
+				expect((outcome.error as InstanceType<typeof DedaloError>).code).toBe('request.invalid');
 			}
 			expect(embed).not.toHaveBeenCalled();
 		} finally {

@@ -33,7 +33,7 @@
 The index of a relation value is unchanged, order included. Its ancestors are read per section and
 generation (each record once, charged to the request budget), no longer one query per target and per
 ancestor: unlinking one item of a 1,000-item portal ran at least 999 queries under the record's row lock.
-The removal law still indexes keys no search reads
-(WC-2026-09-30-record-write-obligation-ledger, owner decision 2). Gate:
+The removal doors derive the index only for a `component_autocomplete_hi` node and drop the stored key of any
+other model (WC-2026-09-30-record-write-obligation-ledger, addendum 2026-12-23, which reverses its decision 2). Gate:
 `ancestor_index_every_parent_native` B. The single-target `getParentChainLocators` is gone: its one
 production caller asks `parentChainsOf`.

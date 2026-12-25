@@ -82,6 +82,7 @@ import {
 	insertMatrixRecordWithCounter,
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { toStructuredErr } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	countRegularFilesBounded,
@@ -1103,7 +1104,8 @@ describe('the MCP service account re-asks its standing on every call (SEC-09b)',
 			{},
 		);
 		expect(after instanceof DedaloError).toBe(true);
-		expect((after as DedaloError).code).toBe('perm.denied');
+		expect((after as DedaloError).code).toBe('mcp.service_account_refused');
+		expect(toStructuredErr(after).error.message).toContain('DEDALO_MCP_USER_ID');
 	});
 
 	test('a DELETED service account is refused', async () => {
@@ -1116,7 +1118,8 @@ describe('the MCP service account re-asks its standing on every call (SEC-09b)',
 			{},
 		);
 		expect(after instanceof DedaloError).toBe(true);
-		expect((after as DedaloError).code).toBe('perm.denied');
+		expect((after as DedaloError).code).toBe('mcp.service_account_refused');
+		expect(toStructuredErr(after).error.message).toContain('DEDALO_MCP_USER_ID');
 	});
 
 	test('an account PROMOTED to global admin mid-process loses write mode', async () => {
@@ -1139,6 +1142,7 @@ describe('the MCP service account re-asks its standing on every call (SEC-09b)',
 			{ allowWrite: true },
 		);
 		expect(writable instanceof DedaloError).toBe(true);
+		expect(toStructuredErr(writable).error.message).toContain('least-privilege user');
 	});
 });
 

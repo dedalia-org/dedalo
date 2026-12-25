@@ -67,7 +67,7 @@
  * for whatever is still owed when it fires; one that is overdue and has not fired is
  * treated as lost, and replaced.
  *
- * Failures: `rate.limited` (operator disclosure — the key rides only in the log),
+ * Failures: `rate.limited` (the key rides only in the log),
  * reasons `queue_full` / `wait_exceeded`; a stopped job is the harvesting door's
  * `security.outbound_failed` reason `aborted`, stage `limiter`.
  *

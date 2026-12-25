@@ -41,9 +41,9 @@ had been committed.
 
 **After.** The report gains `found` (`{op_id: section_id}`, always present): the records that were already
 there; `created` holds only new ones. A `{ref}` works with both. The plan validator judges the item an
-`insert` or `update` sends by the save door's shape rule (`request.invalid_data`), a link's section
+`insert` or `update` sends by the save door's shape rule (`request.invalid`), a link's section
 (`relation.insert_refused`) and a `remove`'s item (`record.remove_without_id`; on a children field, the
-record its value names, `request.invalid_data`), with `op_id`, before anyone
+record its value names, `request.invalid`), with `op_id`, before anyone
 confirms. Gate: `agent_change_plan` RDA-1452 / RDA-833.
 
 ## Addendum 2026-12-24 — a write stores what its field reads (RDA-1696, 1715, 1774, 1679)

@@ -155,11 +155,14 @@ function debugBlock(error: DedaloError): ApiErrorBody['debug'] {
 	};
 }
 
-/** The `error` object of the v2 envelope (shared by envelope, tool and stream surfaces). */
+/**
+ * The `error` object of the v2 envelope, as DATA: what a tool puts in its result, a job in its
+ * file, a report in its lines. It NEVER carries the debug block — such data outlives the switch
+ * (RDA-1258); only an answer does (answerBody).
+ */
 export function toErrorBody(error: DedaloError): ApiErrorBody {
 	const spec = error.spec;
 	const details = wireDetails(error);
-	const debug = debugBlock(error);
 	return {
 		code: error.code,
 		category: spec.category,
@@ -167,8 +170,13 @@ export function toErrorBody(error: DedaloError): ApiErrorBody {
 		label_key: spec.label_key,
 		retryable: spec.retryable,
 		...(details === undefined ? {} : { details }),
-		...(debug === undefined ? {} : { debug }),
 	};
+}
+
+/** The body of an ANSWER (envelope, stream frame): sent once, so it may carry the debug block. */
+function answerBody(error: DedaloError): ApiErrorBody {
+	const debug = debugBlock(error);
+	return { ...toErrorBody(error), ...(debug === undefined ? {} : { debug }) };
 }
 
 export interface ErrorEnvelopeResult {
@@ -183,7 +191,7 @@ export interface ErrorEnvelopeResult {
 /** Any throw → `{status, body}` for the HTTP/tool surfaces. */
 export function toErrorEnvelope(error: unknown, ctx: ErrorEnvelopeContext): ErrorEnvelopeResult {
 	const typed = toDedaloError(error);
-	const body = toErrorBody(typed);
+	const body = answerBody(typed);
 	const envelope: ErrEnvelope = {
 		...typed.extend,
 		...ctx.extend,
@@ -259,10 +267,7 @@ export interface FailureRecord {
  * carries no error body, so there is nothing for the converter to make.
  */
 export function toFailureRecord(error: unknown, extend?: EnvelopeExtension): FailureRecord {
-	const body = toErrorBody(toDedaloError(error));
-	// SEC7-076: never persist transient DEDALO_DEBUG_API_ERRORS debug blocks into durable rows.
-	const { debug: _strippedDebug, ...durableBody } = body as ApiErrorBody & { debug?: unknown };
-	return { ...extend, ok: false, error: durableBody };
+	return { ...extend, ok: false, error: toErrorBody(toDedaloError(error)) };
 }
 
 export interface StreamErrorFrame {
@@ -272,5 +277,5 @@ export interface StreamErrorFrame {
 
 /** Terminal SSE/stream frame — a frame, not an envelope. */
 export function toStreamFrame(error: unknown): StreamErrorFrame {
-	return { is_running: false, error: toErrorBody(toDedaloError(error)) };
+	return { is_running: false, error: answerBody(toDedaloError(error)) };
 }

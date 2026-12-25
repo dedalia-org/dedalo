@@ -15,7 +15,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fromOutcome, wireEntries } from '../../src/core/area_maintenance/widgets/support.ts';
-import { toErrorBody } from '../../src/core/errors/convert.ts';
+import { toErrorBody, toErrorEnvelope } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	isReportIssue,
@@ -152,14 +152,17 @@ describe('reportIssue — the registered body, the request id, the subject; the 
 	test('DEDALO_DEBUG_API_ERRORS never reaches an issue: no debug block, no stack', () => {
 		// the switch ON (pinned): its effect on the converter is real, and the issue drops it
 		const typed = new DedaloError('maintenance.action_failed', { cause: new Error(RAW) });
-		const { converted, issue } = withDebugFlag('true', () => ({
-			converted: toErrorBody(typed),
+		const { converted, body, issue } = withDebugFlag('true', () => ({
+			converted: toErrorEnvelope(typed, { requestId: 'req-1' }).body.error,
+			body: toErrorBody(typed),
 			issue: captured(() =>
 				reportIssue(new Error(RAW), { subsystem: 'zz_report', code: 'maintenance.action_failed' }),
 			).value,
 		}));
 		expect(Object.hasOwn(converted, 'debug'), 'the switch ON attaches debug').toBe(true);
 		expect(Object.hasOwn(issue, 'debug')).toBe(false);
+		// a body put in a tool's data, which a job stores in its file (RDA-1258)
+		expect(Object.hasOwn(body, 'debug')).toBe(false);
 		expect(serialized(issue)).not.toContain('at ');
 		expect(serialized(issue)).not.toContain('stack');
 	});

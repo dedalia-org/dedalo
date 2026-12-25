@@ -1105,10 +1105,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// distinct returned ids, db_data = rows.
 		const principal = requirePrincipal(context);
 		if (!principal.isGlobalAdmin) {
-			// `perm.denied` is OPERATOR disclosure, so the sentence never reaches the
-			// wire — it is the named LOG line (and what the gate below reads).
+			// The sentence is the named LOG line: `perm.denied` sends its own.
 			throw new DedaloError('perm.denied', {
-				publicMessage: 'Only global admins can use the SQO test environment',
 				message: 'Only global admins can use the SQO test environment',
 				coordinates: { action: 'convert_search_object_to_sql_query' },
 			});

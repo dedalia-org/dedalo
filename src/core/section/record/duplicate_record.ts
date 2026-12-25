@@ -1247,7 +1247,7 @@ function recordKey(sectionTipo: string, sectionId: number): string {
  * curator asked for something the current state of their own record cannot
  * give, and every branch below is repairable BY THEM — re-point the pairing,
  * delete the stale frame, break the cycle. The first cut of this fix reused
- * `engine.uncovered_scope` (503, operator disclosure), which told the client
+ * `engine.uncovered_scope` (503), which told the client
  * "the server is unavailable, retry" about a refusal no retry can change and
  * hid the slot name the repair needs behind the disclosure ladder.
  */

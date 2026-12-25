@@ -666,12 +666,12 @@ describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
 					principal: SUPERUSER,
 				} as Ctx),
 			);
-			expect({ action, code }).toEqual({ action, code: 'request.invalid_data' });
+			expect({ action, code }).toEqual({ action, code: 'request.invalid' });
 		}
 		for (const action of ['semantic_search', 'retrieve'] as const) {
 			const rqo = askRqo({ query: 'moneda', section_tipo: ['test3\u0000'], limit: 5 });
 			const code = await errorCodeOf(ragApiActions[action](rqo, { principal: SUPERUSER } as Ctx));
-			expect({ action, code }).toEqual({ action, code: 'request.invalid_data' });
+			expect({ action, code }).toEqual({ action, code: 'request.invalid' });
 		}
 		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
 	});
@@ -699,7 +699,7 @@ describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
 			}
 			const seed = { section_tipo: 'test3', section_id: 1 };
 			expect(await answerOf('similar_objects', { ...seed, view: 'obverse\u0000x' })).toBe(
-				'request.invalid_data',
+				'request.invalid',
 			);
 		} finally {
 			if (prior === undefined) delete process.env.DEDALO_RAG_MEDIA_ENABLED;

@@ -70,7 +70,7 @@ import { privateDir, readEnv } from '../../config/env.ts';
 import { readNumber, readString } from '../../config/readers.ts';
 import { incrementCounter } from '../api/counter_store.ts';
 import { runDetachedFromTransaction } from '../db/postgres.ts';
-import { toDedaloError, toStructuredErr, wireMessage } from '../errors/convert.ts';
+import { toDedaloError, toErrorBody, wireMessage } from '../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import type { ApiErrorBody } from '../errors/schema.ts';
 import { replaceFile, tempPathFor } from '../files/temp_path.ts';
@@ -1022,26 +1022,11 @@ function isLiveStatus(status: JobStatus): boolean {
 }
 
 /**
- * The error body a job record KEEPS: the envelope v2 error body the converter
- * would build (same code, category, wire message, label_key, retryable, and
- * details filtered to `details_keys`) but NEVER its debug block — which is why
- * it is assembled from `toStructuredErr` (the converter's debug-free output)
- * rather than taken from `toErrorBody`. The record is persisted to the pfile
- * and served as long as the pfile lives, so a debug block captured while
- * DEDALO_DEBUG_API_ERRORS was on would outlive the flag; the operator's copy
- * of that detail is the log line.
+ * The error body a job record KEEPS: the converter's, which never carries the debug block
+ * (convert.ts toErrorBody): the record is served as long as its pfile lives.
  */
 function persistableErrorBody(error: unknown): ApiErrorBody {
-	const typed = toDedaloError(error);
-	const wire = toStructuredErr(typed).error;
-	return {
-		code: wire.code,
-		category: typed.spec.category,
-		message: wire.message,
-		label_key: typed.spec.label_key,
-		retryable: typed.spec.retryable,
-		...(wire.details === undefined ? {} : { details: wire.details }),
-	};
+	return toErrorBody(toDedaloError(error));
 }
 
 /**
