@@ -12,8 +12,11 @@ A published column that joins several fields could lose or mix some of them:
   language showed the code alone;
 - the titles of a relations column (`parser_map::custom`) joined every translation: *"Ánfora, Amphora"*;
 - a list of people composed as *name surname* and then merged came out as one entry, *"Ana Ruiz | Luis Gil, "*;
+- when only one of several linked people had a translated name, the names of the others could be missing or stand
+  beside the wrong surname;
+- several links of which one had a version in a language showed only that one in its row;
 - a value that its parser left empty (an empty paragraph, the ancestors of a root term) was published unparsed.
 
 Each language now shows every field: its own text, else the one without language, else the main language's. **Publish
-again** the sections whose columns use `text_format`, `parser_map::custom` or `merge`: the published tables keep the
-old texts until then. See [diffusion parsers](./diffusion/parsers.md).
+again** the sections whose columns use `text_format`, `parser_map::custom`, `merge` or `parser_iri::flat`: the
+published tables keep the old texts until then. See [diffusion parsers](./diffusion/parsers.md).

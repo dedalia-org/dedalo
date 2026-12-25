@@ -1,12 +1,27 @@
 # WC-2026-12-24-diffusion-composed-cells — a cell composed from several sources shows every source in every language
 
 - **Date:** 2026-12-24 (RC deep audit, Phase C2: RDA-888, RDA-889, RDA-893, RDA-1242, RDA-1680).
-- **Code:** `src/diffusion/parsers/lang_views.ts` (`langViewsOf`), `parsers/parser_text.ts` (`textFormat`),
-  `parsers/parser_misc.ts` (`mapCustom`), `parsers/parser_helper.ts` (`merge`, `getFirst`),
-  `resolve/composed_rows.ts`, `resolve/transform.ts` (`runFieldTransform`, `completionSpecOf`, `shownPerLang`).
+- **Amended:** 2026-12-25 (final review: RDF-18, RDF-19): the law below, whole; the neutral view and the leaf record.
+- **Code:** `src/diffusion/parsers/lang_views.ts` (`langViewsOf`, `asOneSource`), `parsers/parser_text.ts`
+  (`textFormat`), `parsers/parser_misc.ts` (`mapCustom`, `iriFlat`), `parsers/parser_helper.ts` (`merge`, `getFirst`),
+  `resolve/composed_rows.ts`, `resolve/transform.ts` (`runFieldTransform`, `completionSpecOf`, `collapsePerLang`,
+  `oneValuePerLang`), `resolve/resolver.ts` (`withLeafRecord`, `sectionLabelAtoms`).
 
-In each language, one source (a ddo handle of one linked record) gives its value in that language, else its
-language-neutral one, else the main language's, else any: the ladder `merge`'s column slots already used.
+## The law of language views and record identity
+
+1. **Source.** One source is one ddo handle and component of one record. Below the first hop that record is the one
+   the value was READ from (`ValueMeta.leafRecord`), not the first-hop record the cell's rows group by: the authors of
+   one linked publication are several sources, and none fills another's gap.
+2. **Ladder.** In each language, each source on its own gives its value in that language, else its language-neutral
+   one, else the main language's, else the first language the field holds.
+3. **Every language.** A cell is composed for each language a value holds AND for the language nobody holds: its
+   neutral view, which the row projection gives to every other language. It is left out when the projection would
+   reach the same values without it.
+4. **Result.** What a composing step emits is ONE source: all its languages carry the same identity.
+
+It binds every step that composes: `merge` (both modes; `default_join`), `text_format`, `parser_map::custom`,
+`parser_iri::flat`, the default completion, and the fan-out of a list. `get_first` and `get_tail` select by language
+group, as before; `get_first`'s result follows rule 4. `merge_columns` composes finished columns, with the same ladder.
 
 | Case | Before | After |
 |---|---|---|
@@ -14,6 +29,13 @@ language-neutral one, else the main language's, else any: the ladder `merge`'s c
 | `parser_map::custom`, a translated handle | ONE list whose text joined every translation (`Ánfora, Amphora`) | one list per language; one neutral list when no value carries a language |
 | no parser, `output_format: "json"`, neutral and translated sources | the neutral ones missing from the translated rows | all of them in every row |
 | standalone `merge` of neutral and translated values | the same | the same |
+| a neutral name with a Greek version only, in Spanish and English: `text_format`, `parser_map::custom`, standalone `merge`, a JSON list | the neutral name (`parser_map::custom`: both joined) | the neutral name |
+| the same through `merge` over the leaf columns (also the automatic one of a text column) | the Greek one | the neutral name |
+| two people below the first hop, one with a name in the row's language (`text_format`) | the values out of step: `Papadopoulos, Giorgos | Ruiz, Ana, Γιώργος` | each beside their own: `Papadopoulos, Γιώργος | Ruiz, Ana` |
+| the same through `merge` | the other person's name missing | both names |
+| `parser_iri::flat` over several records, one link with a version | the other links missing from that language | all of them |
+| a parser on each value of a JSON list, neutral and translated records | the neutral ones missing from the translated rows | all of them |
+| section names of a reference (`map_locator_to_section_label`), one not translated | missing from the translated rows | its main-language name |
 | `text_format`, then `merge` | the finished rows read as source columns: `["Ana Ruiz | Luis Gil, "]` | one entry per row: `["Ana Ruiz","Luis Gil"]`; `string` joins the rows, `nested` gives one list per row |
 | `text_format` over several columns, several rows, no `merge` | joined by the last step's `records_separator` | unchanged |
 | a step with an `id` that yields nothing (a root term without itself, an empty paragraph) | the UNPARSED value again: a locator's JSON, `<p></p>` | the handle is empty |
@@ -29,5 +51,6 @@ A published table keeps its old cells until its records are published again.
 ## Gates
 
 `test/unit/diffusion_datum_replay.test.ts` ("composing several handles into one cell"),
-`test/unit/diffusion_map_custom_weight_native.test.ts` (RDA-1680). Each is red on the previous engine. No frozen
+`test/unit/diffusion_record_slot_native.test.ts` (RDF-19, through the resolver),
+`test/unit/diffusion_map_custom_weight_native.test.ts` (RDA-1680, RDF-29). Each is red on the previous engine. No frozen
 fixture changes.

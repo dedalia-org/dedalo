@@ -91,6 +91,29 @@ describe('mapCustom charges its output as it builds it', () => {
 		expect(refusal.publicMessage).toContain('would pass 18 bytes');
 	});
 
+	test('the ceiling is one LANGUAGE’s cell: languages that each fit publish, one that does not is refused (RDF-29)', async () => {
+		const inLang = (lang: string, text: string): MetaValueIR => ({
+			kind: 'scalar',
+			value: text,
+			lang,
+			meta: { sourceId: 'b', sectionId: '1', sectionTipo: 'test3' },
+		});
+		const custom = (atoms: MetaValueIR[]) =>
+			mapCustom(
+				atoms,
+				{ map: [{ title: '${b}' }] },
+				{ langs: [], mainLang: null, fieldOutputMaxBytes: 12 },
+			);
+		const fitting = Array.from({ length: 20 }, (_, i) => inLang(`lg-x${i}`, '0123456789'));
+		expect(custom(fitting).map((atom) => [atom.lang, atom.kind])).toEqual(
+			fitting.map(({ lang }) => [lang, 'json']),
+		);
+		const refusal = await refusalOf(
+			Promise.resolve().then(() => custom([...fitting, inLang('lg-long', '0123456789abc')])),
+		);
+		expect(refusal.code).toBe('diffusion.value_rejected');
+	});
+
 	test('the amplification is stopped early: of 2 000 copies of a 100 KB surname, each part is charged AS IT IS BUILT and only those up to the ceiling are built', async () => {
 		const surname = 's'.repeat(100_000);
 		const part = Buffer.byteLength(`${surname}, n0000`);

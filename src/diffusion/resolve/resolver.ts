@@ -1718,7 +1718,8 @@ export async function sectionLabelAtoms(
 				kind: 'scalar',
 				value: label,
 				lang,
-				meta: { sourceId: ddoId, tipo: componentTipo },
+				// each label is the section node's own: one not translated falls back alone
+				meta: { sourceId: ddoId, tipo: componentTipo, leafRecord: link.sectionTipo },
 			});
 		}
 	}
@@ -2754,6 +2755,19 @@ function emptyValuePlaceholder(
 	};
 }
 
+/**
+ * Values read below the first hop keep the record they were read from: the innermost hop stamps it,
+ * the outer ones leave it. The first hop needs none — its record is the atom's section identity.
+ */
+function withLeafRecord(atoms: MetaValueIR[], record: string, isFirstHop: boolean): MetaValueIR[] {
+	if (isFirstHop) return atoms;
+	return atoms.map((atom) =>
+		atom.meta?.leafRecord === undefined
+			? { ...atom, meta: { ...atom.meta, leafRecord: record } }
+			: atom,
+	);
+}
+
 /** One relation hop on one record (PHP process_relation_component). */
 async function resolveHop(
 	ctx: RunContext,
@@ -2993,7 +3007,7 @@ async function resolveHop(
 						: atom,
 				);
 			}
-			atoms.push(...childAtoms);
+			atoms.push(...withLeafRecord(childAtoms, key, isFirstDdo));
 			continue;
 		}
 

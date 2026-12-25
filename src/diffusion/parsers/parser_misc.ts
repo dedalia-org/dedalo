@@ -36,28 +36,20 @@ interface IriValue {
  * ONE RESULT PER LANG. component_iri publishes one atom per stored lang (the
  * lg-nolan base and any per-language versions — default_value.ts); v6's
  * get_diffusion_value formats the ROW lang's slice only, falling back to the
- * base, so the versions must never be joined into the base's string. Each lang
- * group is formatted on its own and keeps its lang; the projection ladder then
- * picks exact → nolan per row. Lang-neutral input (every item lang null — the
- * common case) is one group: the single result it always was.
+ * base, so the versions must never be joined into the base's string. Each language is
+ * formatted from what it shows of every linked record (lang_views.ts): a link
+ * without a version in that language gives its base. Lang-neutral input (every
+ * item lang null — the common case) is one view: the single result it always was.
  */
-export const iriFlat: ItemParserFn = (items, options) => {
+export const iriFlat: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
 
 	const fieldsSeparator = (options.fields_separator as string) ?? ', ';
 	const recordsSeparator = (options.records_separator as string) ?? ' | ';
 
-	// Group by lang in first-seen order ('lg-nolan' and null are the same base).
-	const groups = new Map<string | null, ParserItem[]>();
-	for (const item of items) {
-		const key = !item.lang || item.lang === 'lg-nolan' ? null : item.lang;
-		const group = groups.get(key);
-		if (group === undefined) groups.set(key, [item]);
-		else group.push(item);
-	}
-
+	const firstItem = items[0] as ParserItem;
 	const results: ParserItem[] = [];
-	for (const group of groups.values()) {
+	for (const { lang, items: group } of langViewsOf(items, ctx.mainLang ?? null)) {
 		const allFormattedEntries: string[] = [];
 		for (const item of group) {
 			const raw = item.value;
@@ -80,12 +72,11 @@ export const iriFlat: ItemParserFn = (items, options) => {
 		}
 		if (allFormattedEntries.length === 0) continue;
 
-		const firstItem = group[0] as ParserItem;
 		results.push({
 			id: null,
 			value: allFormattedEntries.join(recordsSeparator),
 			tipo: firstItem.tipo,
-			lang: firstItem.lang,
+			lang,
 			section_id: firstItem.section_id,
 			section_tipo: firstItem.section_tipo,
 		});

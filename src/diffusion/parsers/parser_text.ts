@@ -77,6 +77,8 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 		return recordsDone > 0 ? Buffer.byteLength(recordsSep, 'utf8') : 0;
 	};
 
+	// one identity for every language's rows (lang_views.ts, rule 4)
+	const firstItem = items[0] as ParserItem;
 	const allResults: ParserItem[] = [];
 
 	// Phase 1: one pass per published language
@@ -114,19 +116,17 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 			}
 
 			if (sectionStrings.length > 0) {
-				const firstLangItem = langItems[0] as ParserItem;
 				allResults.push({
 					id: null,
 					value: [sectionStrings.join(recordsSep)],
-					tipo: firstLangItem.tipo,
+					tipo: firstItem.tipo,
 					lang,
-					section_id: firstLangItem.section_id,
-					section_tipo: firstLangItem.section_tipo,
+					section_id: firstItem.section_id,
+					section_tipo: firstItem.section_tipo,
 				});
 			}
 		} else {
 			// Standard mode: zip the whole lang group; one output item per row.
-			const firstLangItem = langItems[0] as ParserItem;
 			const { idMap, maxLen } = buildIdMap(langItems);
 
 			for (let i = 0; i < maxLen; i++) {
@@ -136,10 +136,10 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 					allResults.push({
 						id: null,
 						value: [resultStr],
-						tipo: firstLangItem.tipo,
+						tipo: firstItem.tipo,
 						lang,
-						section_id: firstLangItem.section_id,
-						section_tipo: firstLangItem.section_tipo,
+						section_id: firstItem.section_id,
+						section_tipo: firstItem.section_tipo,
 					});
 				}
 			}
@@ -270,6 +270,7 @@ export const v5Html: ItemParserFn = (items) => {
 			lang: item.lang,
 			section_id: item.section_id,
 			section_tipo: item.section_tipo,
+			...(item.leafRecord === undefined ? {} : { leafRecord: item.leafRecord }),
 		});
 	}
 

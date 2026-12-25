@@ -347,8 +347,8 @@ describe('plain-text sink census over src/diffusion (RCX-041 fold review #2, RCY
 			'COMPLETES — section_id property; valueParts decodes via plainTextOf (same leg, section_id property)',
 		'src/diffusion/parsers/parser_misc.ts :: return phpStripTags(item.markupSafe === true ? decodeMarkupKeptEntities(raw) : raw).trim();':
 			'COMPLETES — mapCustom decodes a markupSafe item first (leg: a strip_tags map (mapCustom)…)',
-		'src/diffusion/parsers/parser_helper.ts :: const stripped = phpStripTags(v);':
-			'UNMARKED-ONLY — guarded by col.model === component_input_text; only text_area atoms are marked markupSafe',
+		'src/diffusion/parsers/parser_helper.ts :: const stripped = phpStripTags(text);':
+			'UNMARKED-ONLY — guarded by model === component_input_text; only text_area atoms are marked markupSafe',
 	};
 	const sinksOf = (file: string, source: string): string[] =>
 		stripComments(source)

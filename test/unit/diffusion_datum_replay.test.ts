@@ -401,9 +401,15 @@ describe('several values of one language in one cell (RDA-621)', () => {
 
 	test('a chain that ends in one text per record joins them, per language', () => {
 		const html = 'parser_text::v5_html';
-		expect(
-			cell([...scalars(['<p>A</p>', '<p>B</p>'], 'lg-eng'), ...scalars(['C'], 'lg-spa')], html),
-		).toEqual({ 'lg-spa': 'C', 'lg-eng': 'A | B' });
+		// the second record has no Spanish: its fallback stands in the Spanish list
+		const [first, second] = scalars(['<p>A</p>', '<p>B</p>'], 'lg-eng') as [
+			MetaValueIR,
+			MetaValueIR,
+		];
+		expect(cell([first, ...scalars(['C'], 'lg-spa'), second], html)).toEqual({
+			'lg-eng': 'A | B',
+			'lg-spa': 'C | B',
+		});
 		expect(cell(scalars(['A', 'B']), html, {}, { records_separator: ' - ' })).toEqual({
 			[NOLAN_KEY]: 'A - B',
 		});
@@ -544,6 +550,218 @@ describe('composing several handles into one cell', () => {
 			'uno | two X',
 			'uno | dos X',
 		]);
+
+		// another record opens each language: the results still are one source (RDF-28)
+		const [uno, dos, two, x] = atoms as [MetaValueIR, MetaValueIR, MetaValueIR, MetaValueIR];
+		const reordered = [two, uno, dos, x];
+		const thenFormat = (
+			first: { fn: string; id?: string; options: Record<string, unknown> },
+			input = reordered,
+		) => cells(input, { transform: [first, textFormat('${a} ${b}')], mergeColumns: COLUMNS });
+		expect(thenFormat(merged)).toEqual(['uno | dos X', 'two | uno X', 'uno | dos X']);
+		// the column path: a merge without a style over the leaf columns
+		const plain = { fn: 'parser_helper::merge', id: 'a', options: {} };
+		expect(thenFormat(plain, atoms)).toEqual(['uno X | dos X', 'uno X | two X', 'uno X | dos X']);
+		expect(thenFormat(plain)).toEqual(['dos X | uno X', 'two X | uno X', 'dos X | uno X']);
+		const first = { fn: 'parser_helper::get_first', id: 'a', options: {} };
+		expect(thenFormat(first, atoms)).toEqual(['uno X', 'two X', 'uno X']);
+	});
+
+	test('a composed result is ONE source too: two text_format results do not fill one another', () => {
+		// each language's rows open with another record's value
+		const atoms = [
+			of('a', 2, 'two', 'lg-eng'),
+			of('a', 1, 'uno', 'lg-spa'),
+			of('a', 2, 'dos', 'lg-spa'),
+			of('b', 3, 'X'),
+		];
+		const transform = [{ ...textFormat('<${a}>'), id: 'a' }, textFormat('${a} ${b}')];
+		expect(cells(atoms, { transform, mergeColumns: COLUMNS })).toEqual([
+			'<uno> X | <dos> X',
+			'<two> X | <uno> X',
+			'<uno> X | <dos> X',
+		]);
+		// the default completion of lists is a composed result as well
+		const listed = atoms
+			.slice(0, 3)
+			.map((atom) => ({ ...atom, kind: 'json', value: [(atom as { value: unknown }).value] }));
+		const extraFns = new Map([['test::lists', () => listed as MetaValueIR[]]]);
+		const lists = { fn: 'test::lists', options: {} };
+		expect(cells(atoms, { transform: [lists], extraFns, outputFormat: 'json' })).toEqual([
+			'["uno","dos"]',
+			'["two","uno"]',
+			'["uno","dos"]',
+		]);
+	});
+
+	describe('a language nobody wrote shows the neutral value, not another language’s (RDF-18)', () => {
+		const GREEK = { langs: ['lg-spa', 'lg-eng', 'lg-ell'], mainLang: 'lg-spa' };
+		const inGreek = (atoms: MetaValueIR[], spec: FieldTransformSpec) => {
+			const column = fieldValuesToColumn(atoms, spec, GREEK);
+			return GREEK.langs.map((lang) => resolveColumnForLang(column, lang, GREEK.mainLang));
+		};
+		/** A name and a surname, each a neutral base with one Greek version. */
+		const person = [
+			of('a', 1, 'Giorgos'),
+			of('a', 1, 'Γιώργος', 'lg-ell'),
+			of('b', 1, 'Papadopoulos'),
+			of('b', 1, 'Παπαδόπουλος', 'lg-ell'),
+		];
+		const LATIN = 'Papadopoulos Giorgos';
+		const GREEK_NAME = 'Παπαδόπουλος Γιώργος';
+
+		test('text_format, map::custom, every merge, a json list', () => {
+			for (const group_by_section_id of [false, true]) {
+				const transform = [textFormat('${b} ${a}', { group_by_section_id })];
+				expect(inGreek(person, { transform, mergeColumns: COLUMNS })).toEqual([
+					LATIN,
+					LATIN,
+					GREEK_NAME,
+				]);
+			}
+			const map = [{ author: '${b} ${a}' }];
+			const custom = { fn: 'parser_map::custom', options: { map } };
+			const authors = inGreek(person, {
+				transform: [custom],
+				outputFormat: 'json',
+				mergeColumns: COLUMNS,
+			}).map((cell) => (JSON.parse(cell as string) as { author: string }[]).map((r) => r.author));
+			expect(authors).toEqual([[LATIN], [LATIN], [GREEK_NAME]]);
+
+			const NEUTRAL_LIST = '["Giorgos","Papadopoulos"]';
+			const GREEK_LIST = '["Γιώργος","Παπαδόπουλος"]';
+			const json = { outputFormat: 'json', mergeColumns: COLUMNS };
+			const merge = (options: Record<string, unknown>) => ({
+				fn: 'parser_helper::merge',
+				options,
+			});
+			// standalone, over the leaf columns, and no parser at all
+			for (const transform of [[merge({ merge: 'unique' })], [merge({})], []]) {
+				expect(inGreek(person, { transform, ...json })).toEqual([
+					NEUTRAL_LIST,
+					NEUTRAL_LIST,
+					GREEK_LIST,
+				]);
+			}
+			// the automatic merge of a text column
+			expect(inGreek(person, { transform: [], mergeColumns: COLUMNS })).toEqual([
+				'Giorgos, Papadopoulos',
+				'Giorgos, Papadopoulos',
+				'Γιώργος, Παπαδόπουλος',
+			]);
+		});
+
+		test('component_iri: the base link stands, and a link without a version keeps its place', () => {
+			const link = (title: string) => [{ iri: 'https://dedalo.dev', title }];
+			const links = [
+				of('a', 1, link('base')),
+				of('a', 1, link('ελληνικά'), 'lg-ell'),
+				of('a', 2, link('other')),
+			];
+			const columns = [{ tipo: 'test_a', model: 'component_iri' }];
+			const titles = inGreek(links, {
+				transform: [],
+				outputFormat: 'json',
+				mergeColumns: columns,
+			}).map((cell) => [...(cell as string).matchAll(/"title":"([^"]+)"/g)].map((m) => m[1]));
+			expect(titles).toEqual([
+				['base', 'other'],
+				['base', 'other'],
+				['ελληνικά', 'other'],
+			]);
+			const flat = { fn: 'parser_iri::flat', options: { fields_separator: '=' } };
+			expect(inGreek(links, { transform: [flat], mergeColumns: columns })).toEqual([
+				'base=https://dedalo.dev | other=https://dedalo.dev',
+				'base=https://dedalo.dev | other=https://dedalo.dev',
+				'ελληνικά=https://dedalo.dev | other=https://dedalo.dev',
+			]);
+		});
+
+		test('a parser on each value of a json list: the neutral ones stand in every row', () => {
+			const map = { fn: 'parser_text::map_value', options: { map: [{ a: { x: 'y' } }] } };
+			const atoms = [of('a', 1, 'uno', 'lg-spa'), of('a', 1, 'one', 'lg-eng'), of('a', 2, 'dos')];
+			const spec = { transform: [map], outputFormat: 'json', mergeColumns: COLUMNS.slice(0, 1) };
+			expect(inGreek(atoms, spec)).toEqual(['["uno","dos"]', '["one","dos"]', '["uno","dos"]']);
+		});
+	});
+
+	test('RDF-19: two records below one first hop fall back alone, and stay paired', () => {
+		/** Two authors of ONE linked publication: the leaf record tells them apart. */
+		const author = (leaf: number, sourceId: string, value: string, lang: string | null = null) => {
+			const atom = of(sourceId, 1, value, lang);
+			return { ...atom, meta: { ...atom.meta, leafRecord: `test65_${leaf}` } } as MetaValueIR;
+		};
+		const atoms = [
+			author(1, 'a', 'Giorgos'),
+			author(1, 'a', 'Yorgos', 'lg-eng'),
+			author(1, 'b', 'Papadopoulos'),
+			author(2, 'a', 'Ana'),
+			author(2, 'b', 'Ruiz'),
+		];
+		const BASE = 'Papadopoulos, Giorgos | Ruiz, Ana';
+		const ENGLISH = 'Papadopoulos, Yorgos | Ruiz, Ana';
+		expect(cells(atoms, { transform: [textFormat('${b}, ${a}')], mergeColumns: COLUMNS })).toEqual([
+			BASE,
+			ENGLISH,
+			BASE,
+		]);
+		const grouped = textFormat('${b}, ${a}', {
+			group_by_section_id: true,
+			fields_separator: ' | ',
+		});
+		// a step on one handle keeps the record each value was read from
+		const html = { fn: 'parser_text::v5_html', id: 'a', options: {} };
+		for (const transform of [[grouped], [html, grouped]]) {
+			expect(cells(atoms, { transform, mergeColumns: COLUMNS })).toEqual([BASE, ENGLISH, BASE]);
+		}
+		const custom = { fn: 'parser_map::custom', options: { map: [{ author: '${b}, ${a}' }] } };
+		const authors = cells(atoms, {
+			transform: [custom],
+			outputFormat: 'json',
+			mergeColumns: COLUMNS,
+		}).map((cell) => (JSON.parse(cell as string) as { author: string }[])[0]?.author ?? null);
+		expect(authors).toEqual([BASE, ENGLISH, BASE].map((text) => text.replace(' | ', ', ')));
+		expect(cells(atoms, { transform: [], mergeColumns: COLUMNS })[1]).toBe(
+			'Yorgos | Ana, Papadopoulos | Ruiz',
+		);
+	});
+
+	test('RDF-29: a source with no text in a language shows the MAIN one, not the first stored', () => {
+		const atoms = [
+			of('a', 1, 'Museum', 'lg-eng'),
+			of('a', 1, 'Museo', 'lg-spa'),
+			of('b', 1, 'Musée', 'lg-fra'),
+		];
+		expect(cells(atoms, { transform: [textFormat('${a} ${b}')], mergeColumns: COLUMNS })).toEqual([
+			'Museo Musée',
+			'Museum Musée',
+			'Museo Musée',
+		]);
+	});
+
+	test('RDF-29: a merge after parser_map::custom lists its objects', () => {
+		const custom = { fn: 'parser_map::custom', options: { map: [{ title: '${a}' }] } };
+		const merge = { fn: 'parser_helper::merge', options: {} };
+		const spec = { transform: [custom, merge], outputFormat: 'json', mergeColumns: COLUMNS };
+		const [cell] = cells([of('a', 1, 'Ana'), of('a', 2, 'Luis')], spec);
+		expect(JSON.parse(cell as string)).toEqual([
+			{ section_tipo: 'test3', section_id: '1', title: 'Ana' },
+			{ section_tipo: 'test3', section_id: '2', title: 'Luis' },
+		]);
+	});
+
+	test('a language with one filled value does not come before the others: nobody’s language keeps the list', () => {
+		const atoms = [of('a', 1, 'one', 'lg-eng'), of('a', 2, '', 'lg-fra'), of('a', 2, 'dos')];
+		const LIST = '["one","dos"]';
+		const map = { fn: 'parser_text::map_value', options: { map: [{ a: { x: 'y' } }] } };
+		for (const transform of [[], [map]]) {
+			const spec = { transform, outputFormat: 'json', mergeColumns: COLUMNS.slice(0, 1) };
+			const column = fieldValuesToColumn(atoms, spec, { langs: [], mainLang: 'lg-spa' });
+			const shown = ['lg-spa', 'lg-eng', 'lg-fra'].map((lang) =>
+				resolveColumnForLang(column, lang, 'lg-spa'),
+			);
+			expect(shown).toEqual([LIST, LIST, 'one']);
+		}
 	});
 
 	test('RDA-893: a merge after a composing step takes each row as one entry, in every style', () => {

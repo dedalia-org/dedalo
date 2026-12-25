@@ -27,7 +27,7 @@
  */
 
 import { fromItems, toItems } from '../parsers/item_bridge.ts';
-import { langViewsOf } from '../parsers/lang_views.ts';
+import { asOneSource, langViewsOf } from '../parsers/lang_views.ts';
 import { merge } from '../parsers/parser_helper.ts';
 import { recordSlotKey } from '../parsers/record_slot.ts';
 import { RUNTIME_PARSERS } from '../parsers/registry.ts';
@@ -373,18 +373,11 @@ function collapsePerLang(
 		}
 	}
 
-	// No columns (or not fully covered): group by lang, flatten array values,
-	// join with the last parser's records_separator (json keeps the array).
-	const langGroups = new Map<string, ParserItem[]>();
-	for (const item of items) {
-		const key = item.lang ?? '__nolan__';
-		const group = langGroups.get(key);
-		if (group === undefined) langGroups.set(key, [item]);
-		else group.push(item);
-	}
+	// No columns (or not fully covered): per language view (lang_views.ts), flatten array
+	// values, join with the last parser's records_separator (json keeps the array).
 	const separator = (lastOptions.records_separator as string | undefined) ?? ' | ';
 	const collapsed: ParserItem[] = [];
-	for (const [key, group] of langGroups) {
+	for (const { lang, items: group } of langViewsOf(items, ctx.mainLang ?? null)) {
 		// Array entries stay RAW (oracle :1050-1053 spreads item.value verbatim):
 		// json output must JSON.stringify locator OBJECTS, not their String()
 		// form — coercing here turned dd_relations into '["[object Object]"]'.
@@ -399,8 +392,8 @@ function collapsePerLang(
 		const first = group[0] as ParserItem;
 		const grouped = spec.outputFormat === 'json' ? groupedJsonOrNull(group, separator) : null;
 		collapsed.push({
-			...first,
-			lang: key === '__nolan__' ? null : key,
+			...asOneSource(items[0] as ParserItem, first),
+			lang,
 			value: grouped ?? (spec.outputFormat === 'json' ? flat : flat.join(separator)),
 		});
 	}
@@ -411,39 +404,27 @@ function isEmptyValue(value: unknown): boolean {
 	return value === null || value === undefined || value === '';
 }
 
-/** How many of the atoms each language key holds. */
-function countPerLang(atoms: readonly MetaValueIR[]): Map<string, number> {
-	const counts = new Map<string, number>();
-	for (const atom of atoms) {
-		const key = langKeyOf(atom.lang);
-		counts.set(key, (counts.get(key) ?? 0) + 1);
-	}
-	return counts;
-}
-
 /**
  * ONE value per language before the fan-out: a cell holds one, and the fan-out writes by language,
  * so of several values only the last linked record's was published (RDA-621). Several values are
  * collapsed by the completion's rule; an empty one beside others is no value. A column that holds
  * one number or date (`singleValued`, format 'int') keeps the last, as before: it takes no list.
+ * The values of a language are the ones it SHOWS (lang_views.ts): a record without a translation
+ * gives its fallback, it is not left out of that language's list.
  */
 function oneValuePerLang(
-	atoms: MetaValueIR[],
+	values: MetaValueIR[],
 	spec: FieldTransformSpec,
 	ctx: ParserContext,
 ): MetaValueIR[] {
-	if (spec.singleValued === true || spec.outputFormat === 'int') return atoms;
-	const items = toItems(atoms);
-	const filled = countPerLang(atoms.filter((_, index) => !isEmptyValue(items[index]?.value)));
-	const kept = atoms.filter(
-		(atom, index) => !isEmptyValue(items[index]?.value) || !filled.has(langKeyOf(atom.lang)),
-	);
-	const shared = new Set([...filled].filter(([, count]) => count > 1).map(([key]) => key));
-	if (shared.size === 0) return kept;
-	const several = kept.filter((atom) => shared.has(langKeyOf(atom.lang)));
-	const single = kept.filter((atom) => !shared.has(langKeyOf(atom.lang)));
+	if (spec.singleValued === true || spec.outputFormat === 'int') return values;
 	const lastOptions = spec.transform.at(-1)?.options ?? {};
-	return [...single, ...collapsePerLang(several, spec, ctx, lastOptions)];
+	// each view on its own and in its place: the row projection takes the FIRST one as its last resort
+	return langViewsOf(toItems(values), ctx.mainLang ?? null).flatMap(({ lang, items }) => {
+		const filled = items.filter(({ value }) => !isEmptyValue(value));
+		const kept = fromItems((filled.length > 0 ? filled : items).map((item) => ({ ...item, lang })));
+		return filled.length > 1 ? collapsePerLang(kept, spec, ctx, lastOptions) : kept;
+	});
 }
 
 /** Items back to atoms, keeping provenance (item_bridge.fromItems inline twin). */
@@ -469,12 +450,6 @@ function itemsToAtoms(items: ParserItem[]): MetaValueIR[] {
 		if (Object.keys(meta).length > 0) atom.meta = meta;
 		return atom;
 	});
-}
-
-/** Source atoms as each language shows them: a neutral source stands in every one (lang_views.ts). */
-function shownPerLang(atoms: MetaValueIR[], ctx: ParserContext): MetaValueIR[] {
-	const views = langViewsOf(toItems(atoms), ctx.mainLang ?? null);
-	return fromItems(views.flatMap(({ lang, items }) => items.map((item) => ({ ...item, lang }))));
 }
 
 /**
@@ -523,7 +498,7 @@ export function fieldValuesToColumn(
 		if (spec.outputFormat === 'json') {
 			// json + columns: fan out raw values; stringify preserves structure.
 			const atoms = values.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom));
-			for (const item of toItems(oneValuePerLang(shownPerLang(atoms, ctx), spec, ctx))) {
+			for (const item of toItems(oneValuePerLang(atoms, spec, ctx))) {
 				if (item.value === null || item.value === undefined) continue;
 				const value = typeof item.value === 'string' ? item.value : JSON.stringify(item.value);
 				langValues.set(langKeyOf(item.lang), value);

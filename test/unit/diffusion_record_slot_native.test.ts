@@ -14,6 +14,10 @@
  * (`zzdrk`, dropped with residue 0). CONTROL: host 2 links entity #7 — distinct
  * ids were always right, so the control pins that the fix changes only the
  * collision.
+ *
+ * Below the first hop the grouping record is still the FIRST-hop one, so two people of one linked
+ * host shared it: a language only one of them holds took the other out of the row and put her
+ * colleague's title beside her name (RDF-19). Host 4 → host 5 → people #4 and #5 pins it.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -33,24 +37,28 @@ import {
 import {
 	type FieldResolutionError,
 	resolvePublication,
+	sectionLabelAtoms,
 } from '../../src/diffusion/resolve/resolver.ts';
+import { fieldValuesToColumn } from '../../src/diffusion/resolve/transform.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const DOMAIN_NAME = 'zzdrk record slot domain';
 const HOST = 'zzdrk1';
 const PORTAL = 'zzdrk2'; // HOST → PERSON | ENTITY (two target sections)
+const RELATED = 'zzdrk3'; // HOST → HOST: the first of two hops
 const PERSON = 'zzdrk10';
 const PERSON_NAME = 'zzdrk11';
 const PERSON_SURNAME = 'zzdrk12';
+const PERSON_TITLE = 'zzdrk13'; // translatable
 const ENTITY = 'zzdrk20';
 const ENTITY_NAME = 'zzdrk21';
 const ELEMENT = 'zzdrk42';
 
-const locator = (sectionTipo: string, sectionId: number, id: number) => ({
+const locator = (sectionTipo: string, sectionId: number, id: number, from = PORTAL) => ({
 	type: 'dd151',
 	section_tipo: sectionTipo,
 	section_id: sectionId,
-	from_component_tipo: PORTAL,
+	from_component_tipo: from,
 	id,
 });
 
@@ -71,6 +79,24 @@ const fieldNode = (
 	order_number: order,
 });
 
+const farField = (tipo: string, name: string, parser: Record<string, unknown>, order: number) => ({
+	...fieldNode(
+		tipo,
+		name,
+		{
+			parser: [parser],
+			ddo_map: [
+				{ tipo: RELATED, section_tipo: 'self' },
+				{ tipo: PORTAL, parent: RELATED },
+				{ id: 'a', tipo: PERSON_TITLE, parent: PORTAL, section_tipo: PERSON },
+				{ id: 'b', tipo: PERSON_SURNAME, parent: PORTAL, section_tipo: PERSON },
+			],
+		},
+		order,
+	),
+	relations: [{ tipo: RELATED }],
+});
+
 const SITUATION = situation({
 	name: 'zzdrk diffusion record slot key',
 	tld: 'zzdrk',
@@ -82,6 +108,13 @@ const SITUATION = situation({
 			model: 'component_portal',
 			term: { 'lg-spa': 'zzdrk agents' },
 			order_number: 1,
+		},
+		{
+			tipo: RELATED,
+			parent: HOST,
+			model: 'component_portal',
+			term: { 'lg-spa': 'zzdrk related hosts' },
+			order_number: 2,
 		},
 		{ tipo: PERSON, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdrk person' } },
 		{
@@ -97,6 +130,14 @@ const SITUATION = situation({
 			model: 'component_input_text',
 			term: { 'lg-spa': 'zzdrk surname' },
 			order_number: 2,
+		},
+		{
+			tipo: PERSON_TITLE,
+			parent: PERSON,
+			model: 'component_input_text',
+			term: { 'lg-spa': 'zzdrk title' },
+			is_translatable: true,
+			order_number: 3,
 		},
 		{ tipo: ENTITY, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdrk entity' } },
 		{
@@ -194,6 +235,19 @@ const SITUATION = situation({
 			},
 			3,
 		),
+		// two hops: the people of the related hosts
+		farField(
+			'zzdrk48',
+			'far_format',
+			{ fn: 'parser_text::text_format', options: { pattern: '${b}, ${a}' } },
+			4,
+		),
+		farField(
+			'zzdrk49',
+			'far_merge',
+			{ fn: 'parser_helper::merge', options: { merge: 'string' } },
+			5,
+		),
 	],
 	records: [
 		// COLLISION: person #3 and entity #3 behind one portal.
@@ -213,6 +267,40 @@ const SITUATION = situation({
 			section_id: 3,
 			columns: { string: { [PERSON_NAME]: text('Juan'), [PERSON_SURNAME]: text('Pérez') } },
 		},
+		// two hops: host 4 → host 5 → two people, one of them with an untranslated title
+		{
+			section_tipo: HOST,
+			section_id: 4,
+			columns: { relation: { [RELATED]: [locator(HOST, 5, 1, RELATED)] } },
+		},
+		{
+			section_tipo: HOST,
+			section_id: 5,
+			columns: { relation: { [PORTAL]: [locator(PERSON, 4, 1), locator(PERSON, 5, 2)] } },
+		},
+		{
+			section_tipo: PERSON,
+			section_id: 4,
+			columns: {
+				string: {
+					[PERSON_SURNAME]: text('Gil'),
+					[PERSON_TITLE]: [
+						{ id: 1, lang: 'lg-spa', value: 'Doctora' },
+						{ id: 1, lang: 'lg-eng', value: 'Doctor' },
+					],
+				},
+			},
+		},
+		{
+			section_tipo: PERSON,
+			section_id: 5,
+			columns: {
+				string: {
+					[PERSON_SURNAME]: text('Ruiz'),
+					[PERSON_TITLE]: [{ id: 1, lang: 'lg-spa', value: 'Maestra' }],
+				},
+			},
+		},
 		{ section_tipo: ENTITY, section_id: 3, columns: { string: { [ENTITY_NAME]: text('Museo') } } },
 		{
 			section_tipo: ENTITY,
@@ -227,8 +315,11 @@ let plan: PublicationPlan;
 
 async function run(hostId: number): Promise<{
 	columns: Record<string, string | null>;
+	/** Each published language's row. */
+	byLang: Map<string | null, Record<string, string | null>>;
 	errors: FieldResolutionError[];
 }> {
+	const byLang = new Map<string | null, Record<string, string | null>>();
 	let columns: Record<string, string | null> | null = null;
 	const errors: FieldResolutionError[] = [];
 	for await (const batch of resolvePublication(plan, {
@@ -242,15 +333,19 @@ async function run(hostId: number): Promise<{
 		},
 	})) {
 		errors.push(...batch.errors);
-		for (const row of batch.rows) if (columns === null) columns = row.columns;
+		for (const row of batch.rows) {
+			byLang.set(row.lang, row.columns);
+			if (columns === null) columns = row.columns;
+		}
 	}
 	if (columns === null) throw new Error(`host record ${hostId} produced no row`);
-	return { columns, errors };
+	return { columns, byLang, errors };
 }
 
 describe.if(DB_READY)('a linked record is (section_tipo, section_id) in diffusion parsers', () => {
 	let collision: Awaited<ReturnType<typeof run>>;
 	let control: Awaited<ReturnType<typeof run>>;
+	let far: Awaited<ReturnType<typeof run>>;
 
 	beforeAll(async () => {
 		await assertTestDatabase('diffusion_record_slot_native');
@@ -260,9 +355,12 @@ describe.if(DB_READY)('a linked record is (section_tipo, section_id) in diffusio
 		const built = await buildVirtualDiffusionTree(DOMAIN_NAME);
 		if (built === null) throw new Error(`no dd1190 domain node is named '${DOMAIN_NAME}'`);
 		tree = built;
-		plan = await compileElementPlan(ELEMENT, { tree });
+		const compiled = await compileElementPlan(ELEMENT, { tree });
+		// the languages this situation's texts are written in, whatever the installation publishes
+		plan = { ...compiled, langPolicy: { langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' } };
 		collision = await run(1);
 		control = await run(2);
+		far = await run(4);
 	}, 120_000);
 
 	afterAll(async () => {
@@ -300,5 +398,45 @@ describe.if(DB_READY)('a linked record is (section_tipo, section_id) in diffusio
 	test('a parser on one handle does not move its record to the front', () => {
 		expect(collision.columns.agents_own_parser).toBe('Pérez, Juan | Museo');
 		expect(control.columns.agents_own_parser).toBe('Pérez, Juan | Archivo');
+	});
+
+	test('RDF-19: two people below the first hop fall back alone, each beside their own name', () => {
+		expect(far.errors).toEqual([]);
+		const cells = (lang: string) => {
+			const { far_format, far_merge } = far.byLang.get(lang) ?? {};
+			return [far_format, far_merge];
+		};
+		expect(cells('lg-spa')).toEqual([
+			'Gil, Doctora | Ruiz, Maestra',
+			'Doctora | Maestra, Gil | Ruiz',
+		]);
+		expect(cells('lg-eng')).toEqual([
+			'Gil, Doctor | Ruiz, Maestra',
+			'Doctor | Maestra, Gil | Ruiz',
+		]);
+	});
+});
+
+test('RDF-19: the labels of several sections are several sources — an untranslated one stays in every row', async () => {
+	// both labels are in the run's cache: nothing is read
+	const sectionLabelCache = new Map<string, Record<string, string> | null>([
+		[PERSON, { 'lg-spa': 'Personas', 'lg-eng': 'People' }],
+		[ENTITY, { 'lg-spa': 'Entidades' }],
+	]);
+	const links = [PERSON, ENTITY].map((sectionTipo) => ({
+		sectionTipo,
+		sectionId: 1,
+		fromComponentTipo: PORTAL,
+		model: 'component_portal',
+	}));
+	const atoms = await sectionLabelAtoms({ sectionLabelCache }, links, PORTAL, 'a');
+	const column = fieldValuesToColumn(
+		atoms,
+		{ transform: [{ fn: 'parser_helper::merge', options: { merge: 'unique', implode: true } }] },
+		{ langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' },
+	);
+	expect(Object.fromEntries(column)).toEqual({
+		'lg-spa': 'Personas | Entidades',
+		'lg-eng': 'People | Entidades',
 	});
 });

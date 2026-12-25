@@ -70,6 +70,13 @@ export interface ValueMeta {
 	/** Originating record section_tipo. */
 	sectionTipo?: string | null;
 	/**
+	 * The record this value was READ from, when it lies below the field's first hop ("tipo_id").
+	 * `sectionId`/`sectionTipo` are the FIRST-hop record there, the one the cell's rows group by, so
+	 * two authors of one linked publication share them. A language fallback needs this one
+	 * (parsers/lang_views.ts, rule 1).
+	 */
+	leafRecord?: string;
+	/**
 	 * SOURCE-GROUP ORDINAL. v6's resolve_value loops the field's own locator
 	 * list and json_encodes EACH source's result separately, imploding the
 	 * encoded arrays with ' | ' (class.diffusion_sql.php :5241-5299) — so one
@@ -123,6 +130,8 @@ export interface ParserItem {
 	 * shape is a pinned edge — WC-2026-08-10-section-id-int-canonical. */
 	section_id: string | number | null;
 	section_tipo: string | null;
+	/** See ValueMeta.leafRecord — the record the value was read from, below the first hop. */
+	leafRecord?: string;
 	/** Source-group ordinal — see ValueMeta.chainGroup. Carried through the
 	 * bridge so the collapse step can rebuild v6's per-source arrays. */
 	chainGroup?: number;
