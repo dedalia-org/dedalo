@@ -2068,6 +2068,12 @@ removes it, another user's instance logs `… this user may not take it over` an
 busy. Instances running as different users must
 share one group that owns the dir. A directory the operator created beforehand
 keeps its own mode: give it that group and `chmod 2770`.
+Under the shipped units the engine cannot set the setgid bit itself:
+`RestrictSUIDSGID=yes` refuses any mode that names it. The folder is then `0770`, the
+start goes on and the log says `directory_mode_not_kept`; one user needs nothing more.
+**Instances of several users: make the processes dir before the first start**
+(`install -d -g <group> -m 2770 <dir>`): what the engine makes inside inherits the bit
+and the group from the kernel (the units' `UMask=0007` keeps it group-writable).
 
 **Crash residue cleans itself — on the next attempts, not by a timer.** A dead
 holder's lock is reclaimed by an acquire once the rule above says so: on the

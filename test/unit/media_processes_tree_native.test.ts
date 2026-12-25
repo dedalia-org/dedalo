@@ -80,6 +80,75 @@ describe('the processes tree is group-writable (RCY-352)', () => {
 		expect(PROCESSES_DIR_MODE & 0o2070).toBe(0o2070);
 	});
 
+	/** The kernel's answer under a unit's RestrictSUIDSGID=yes: EPERM to a mode that names the bit. */
+	function underTheUnitFilter<T>(body: () => T): T {
+		const realMkdir = fs.mkdirSync;
+		const realChmod = fs.chmodSync;
+		const refuse = (mode: unknown): void => {
+			if ((Number(mode ?? 0) & 0o6000) !== 0)
+				throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+		};
+		const mkdir = spyOn(fs, 'mkdirSync').mockImplementation(((
+			path: string,
+			options?: { mode?: number },
+		) => {
+			refuse(options?.mode);
+			return realMkdir(path, options);
+		}) as never);
+		const chmod = spyOn(fs, 'chmodSync').mockImplementation(((path: string, mode: number) => {
+			refuse(mode);
+			realChmod(path, mode);
+		}) as never);
+		try {
+			return body();
+		} finally {
+			mkdir.mockRestore();
+			chmod.mockRestore();
+		}
+	}
+
+	test('under a systemd unit that refuses setgid the tree is still made, open to the group', () => {
+		const top = join(ROOT, 'under_unit');
+		underTheUnitFilter(() => {
+			// the filter really is in the way: naming the bit is refused
+			expect(() => fs.mkdirSync(join(ROOT, 'named'), { mode: PROCESSES_DIR_MODE })).toThrow(
+				'EPERM',
+			);
+			makeProcessesTreeDir(join(top, 'component_locks'), true);
+			makeProcessesTreeDir(join(top, 'component_locks', 'share'), false);
+		});
+		for (const dir of [top, join(top, 'component_locks'), join(top, 'component_locks', 'share')])
+			expect(statSync(dir).mode & 0o777, dir).toBe(0o770);
+	});
+
+	test('a folder that took the setgid bit from its parent keeps it when the filter refuses the chmod', () => {
+		const shared = join(ROOT, 'operator_shared');
+		mkdirSync(shared);
+		fs.chmodSync(shared, 0o2770);
+		underTheUnitFilter(() => makeProcessesTreeDir(join(shared, 'locks'), true));
+		if (process.platform === 'linux')
+			expect(statSync(join(shared, 'locks')).mode & 0o2000).toBe(0o2000);
+		expect(statSync(shared).mode & 0o777).toBe(0o770);
+	});
+
+	test('no other engine file names a setuid or setgid mode: the units refuse every such mkdir and chmod', () => {
+		const root = join(import.meta.dir, '../..');
+		const naming = (text: string): boolean => /\b0o[2-7][0-7]{3}\b/.test(text);
+		expect([naming('0o2770'), naming('0o4755'), naming('0o770'), naming('0o7777')]).toEqual([
+			true,
+			true,
+			false,
+			true,
+		]);
+		const named = [...new Bun.Glob('src/**/*.ts').scanSync({ cwd: root })].filter((file) =>
+			fs
+				.readFileSync(join(root, file), 'utf8')
+				.split('\n')
+				.some((line) => naming(line.replace(/^\s*(\*|\/\/).*/, '').replace(/& 0o7777\b/g, ''))),
+		);
+		expect(named).toEqual(['src/core/media/component_lock.ts']);
+	});
+
 	test('the lock door creates component_locks group-writable', () => {
 		const manager = new MediaJobManager({ instanceId: 'tree-a', lockHeartbeatMs: 0 });
 		const target: JobTarget = {

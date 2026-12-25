@@ -1031,8 +1031,16 @@ function linkIntoShare(lock: string, entry: string): RegisterOutcome {
  * than the creator's primary one. Nothing outside the group gets anything.
  * Applied with chmod after the mkdir: mkdir's mode is masked by the umask
  * (a 022 umask turned 0o2770 into 0o2750, the very defect).
+ *
+ * THE SETGID BIT IS A WISH, NEVER A CONDITION. The shipped systemd units set
+ * RestrictSUIDSGID=yes, whose filter answers EPERM to any mkdir or chmod whose mode names
+ * the bit, and exFAT refuses it to everybody. So the mkdir never names it (Linux ignores it
+ * there anyway: a directory made inside a setgid one takes the bit and the group from the
+ * kernel), and a refused chmod falls back to {@link PROCESSES_DIR_MODE_PLAIN}. Instances of
+ * several users then need the processes dir made by the operator (PRODUCTION §8.1).
  */
 export const PROCESSES_DIR_MODE = 0o2770;
+const PROCESSES_DIR_MODE_PLAIN = 0o770;
 
 /**
  * THE MODE OF ITS FILES (lock, heartbeat; a registration and a tombstone are links to the
@@ -1052,13 +1060,13 @@ const PROCESSES_FILE_MODE = 0o660;
  */
 export function makeProcessesTreeDir(dir: string, recursive: boolean): void {
 	const first = createDirTolerant(dir, recursive);
-	if (first !== null) chmodCreatedChain(dir, first);
+	if (first !== null) openCreatedChain(dir, first, recursive);
 }
 
 /** mkdir; the first directory it CREATED, or null when everything existed. */
 function createDirTolerant(dir: string, recursive: boolean): string | null {
 	try {
-		const created = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE });
+		const created = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE_PLAIN });
 		return recursive ? (created ?? null) : dir;
 	} catch (error) {
 		if (errnoOf(error) !== 'EEXIST') throw error;
@@ -1067,41 +1075,72 @@ function createDirTolerant(dir: string, recursive: boolean): string | null {
 }
 
 /**
- * chmod every directory from `dir` up to `first` (the first one created) — never
- * above it: an ancestor that existed keeps its operator's mode. A directory that
- * VANISHED in between is not an error: a share dir is rmdir'd by a whole holder
+ * Give {@link PROCESSES_DIR_MODE} to every directory from `dir` up to `first` (the first one
+ * created) — never above it: an ancestor that existed keeps its operator's mode. A directory
+ * that VANISHED in between is not an error: a share dir is rmdir'd by a whole holder
  * finding it vacant, and the share protocol makes it again on its next step.
  */
-function chmodCreatedChain(dir: string, first: string): void {
+function openCreatedChain(dir: string, first: string, tellRefusal: boolean): void {
 	const top = resolve(first);
 	for (let at = resolve(dir); ; at = dirname(at)) {
-		if (!chmodIfPresent(at)) return;
+		if (!openToGroup(at, tellRefusal)) return;
 		if (at === top || at === dirname(at)) return;
 	}
 }
 
 /**
- * chmod to PROCESSES_DIR_MODE; false when the path is gone (ENOENT). exFAT and FAT on Linux
- * refuse setgid even to the owner of a directory just made (EPERM): the mode is then the
- * mount's, said in the log, and the first `link()` gives the reason that matters there
- * (createLock). Thrown, a raw errno hid it, and at boot it stopped the start.
+ * One directory this process just made: false when the path is gone (ENOENT). Left alone when
+ * it inherited the whole mode. Where setgid is refused (EPERM: the unit's filter, exFAT and FAT)
+ * the group still gets its access, and the refusal is logged for the tree's own folders
+ * (`tellRefusal`: made once in an installation's life, not one per lock) and for any folder the
+ * group cannot write. Thrown, it stopped the start of every systemd installation.
  */
-function chmodIfPresent(path: string): boolean {
+function openToGroup(path: string, tellRefusal: boolean): boolean {
 	try {
+		if (hasMode(path, PROCESSES_DIR_MODE)) return true;
 		chmodSync(path, PROCESSES_DIR_MODE);
 		return true;
 	} catch (error) {
-		// swallow:probe ENOENT is the answer 'gone'; a mode the file system refuses is logged below
+		// swallow:probe ENOENT is the answer 'gone'; a refused mode is logged by its own rule
 		if (errnoOf(error) === 'ENOENT') return false;
 		if (!isNoHardLinkError(error)) throw error;
+		return openWithoutSetgid(path, tellRefusal, error);
+	}
+}
+
+function hasMode(path: string, mode: number): boolean {
+	return (statSync(path).mode & mode) === mode;
+}
+
+/** The mode without the refused bit, and the refusal said when somebody can act on it. */
+function openWithoutSetgid(path: string, tellRefusal: boolean, refusal: unknown): boolean {
+	const groupMayWrite = giveGroupAccess(path);
+	if (groupMayWrite === null) return false;
+	if (tellRefusal || !groupMayWrite)
 		emit({
 			severity: 'warn',
 			subsystem: 'media_lock',
 			event: 'directory_mode_not_kept',
-			fields: { path },
-			error,
+			fields: { path, group_may_write: groupMayWrite },
+			error: refusal,
 		});
-		return true;
+	return true;
+}
+
+/**
+ * May the group write there now? null = the folder is gone. One that took setgid from its
+ * parent is left as it is: a chmod without the bit would drop it.
+ */
+function giveGroupAccess(path: string): boolean | null {
+	try {
+		if (!hasMode(path, PROCESSES_DIR_MODE_PLAIN) && !hasMode(path, 0o2000))
+			chmodSync(path, PROCESSES_DIR_MODE_PLAIN);
+		return hasMode(path, PROCESSES_DIR_MODE_PLAIN);
+	} catch (error) {
+		// swallow:probe gone, or a file system that keeps no mode at all: the caller logs it
+		if (errnoOf(error) === 'ENOENT') return null;
+		if (!isNoHardLinkError(error)) throw error;
+		return false;
 	}
 }
 
