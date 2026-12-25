@@ -765,6 +765,11 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 			reason:
 				"the ONE ranking engine, two callers: save-time sort_data_by_column (re-orders a record's OWN stored locators) and the read-time portal view_order (relation_core rankedForView). It returns only the caller's items in a new order — no row or value leaves — and the read path is safe only because assertViewOrder pair-checks every order-path step (column offered + readable) and scopedPortalPage ranks only the ADMITTED locators",
 		},
+		'src/core/components/component_input_text/hidden_duplicate.ts#anyRecordHolds': {
+			sites: 1,
+			reason:
+				"the hidden half of the `unique` warning (owner ruling RDA-1497, WC-2026-12-25-unique-hidden-duplicate): it runs once with the caller's principal and once as nobody, and only ONE BOOLEAN leaves the module — never an id, a project or a count; the caller's write permission is checked by the API door",
+		},
 	};
 
 	/** Every buildSearchSql call of `source` without a principal (or the function used as a value). */

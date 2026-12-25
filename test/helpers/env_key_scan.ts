@@ -73,6 +73,9 @@ const NOT_ENV_KEYS = new Set([
 	// An Activity ACTION name (dd42 'SAVE'), passed as the first argument of
 	// password_reset.ts logResetActivity('SAVE', …). A log row's verb, not a setting.
 	'SAVE',
+	// A TLS failure CODE of the runtime, looked up in a list of an error's codes
+	// (src/core/ontology/master_failure.ts `includes(…)`). Never a setting.
+	'UNSUPPORTED_CONSTRAINT_TYPE',
 ]);
 
 /**
