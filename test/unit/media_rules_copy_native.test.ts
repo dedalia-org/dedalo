@@ -1077,6 +1077,32 @@ exec "$@"
 		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
 	});
 
+	for (const [flavour, refusesWait] of [
+		['util-linux', false],
+		['BusyBox', true],
+	] as const)
+		test(`in its own session with ${flavour}'s setsid${refusesWait ? ' (no -w: refused, so never passed)' : ' (-w: waited for)'}`, () => {
+			const { shims, log } = asRoot('ded_demo');
+			writeFileSync(
+				join(shims, 'setsid'),
+				`#!/bin/sh
+echo "setsid $*" >> '${log}'
+if [ "$1" = -w ]; then ${refusesWait ? 'exit 1' : 'shift'}; fi
+exec "$@"
+`,
+			);
+			chmodSync(join(shims, 'setsid'), 0o755);
+			const r = run(files(), [], undefined, { pathFirst: shims });
+			expect(r.code, r.err).toBe(0);
+			expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
+			const reads = readFileSync(log, 'utf8')
+				.split('\n')
+				.filter((call) => /^setsid .*runuser/.test(call));
+			expect(reads.length).toBe(2);
+			for (const call of reads)
+				expect(call.startsWith(`setsid ${refusesWait ? '' : '-w '}runuser -u ded_demo`)).toBe(true);
+		});
+
 	test('a media root owned by root: refused, nothing read, nothing installed', () => {
 		const { shims, log } = asRoot('root');
 		const r = run(files(), [], undefined, { pathFirst: shims });

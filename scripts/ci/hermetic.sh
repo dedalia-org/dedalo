@@ -566,6 +566,8 @@ daemon_status=0
 sb_log="$(mktemp "${TMPDIR:-/tmp}/dedalo_daemon_sb.XXXXXX")"
 pa_log="$(mktemp "${TMPDIR:-/tmp}/dedalo_daemon_pa.XXXXXX")"
 ha_log="$(mktemp "${TMPDIR:-/tmp}/dedalo_daemon_ha.XXXXXX")"
+# dump_log removes each once it is printed; this is for the run that ends before it gets there.
+trap 'rm -f "$sb_log" "$pa_log" "$ha_log"' EXIT
 
 daemon_gate publication/site_builder > "$sb_log" 2>&1 &
 sb_pid=$!

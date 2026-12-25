@@ -82,6 +82,59 @@ function jobImages(job: unknown): string[] {
 	return [job.container, ...services].filter((value) => value !== undefined).map(declaredImage);
 }
 
+/** The `docker run` / `docker pull` options that take their value as the NEXT word. */
+const DOCKER_VALUE_OPTIONS = new Set(
+	'-v --volume -e --env --env-file --entrypoint --name --network -u --user -w --workdir -p --publish --platform --mount --tmpfs -h --hostname -l --label --add-host'.split(
+		' ',
+	),
+);
+
+/** The image word of a docker command's arguments: the first that is neither an option nor its value. */
+function dockerImageWord(words: readonly string[]): string {
+	for (let at = 0; at < words.length; at++) {
+		const word = words[at] as string;
+		if (!word.startsWith('-')) return word;
+		if (DOCKER_VALUE_OPTIONS.has(word)) at++;
+	}
+	return '';
+}
+
+/** A shell word: quoted parts (a `$(…)` in double quotes included) glued to bare ones. */
+const SHELL_WORD = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g;
+
+/** Every value `env:` gives a name, at any level of the workflow. */
+function envValues(node: unknown, name: string): string[] {
+	if (Array.isArray(node)) return node.flatMap((item) => envValues(item, name));
+	if (!isYamlMap(node)) return [];
+	const own = isYamlMap(node.env) && typeof node.env[name] === 'string' ? [node.env[name]] : [];
+	return [...(own as string[]), ...Object.values(node).flatMap((value) => envValues(value, name))];
+}
+
+/**
+ * The images a workflow's own scripts run (`docker run|pull|create <image>` in a `run:`), an
+ * `"$NAME"` read as the value `env:` gives it. Only a value that is a workflow expression (an image
+ * this run built, addressed by the runner) is left out. A shell variable no `env:` declares comes
+ * back as written, so the caller reads it as unpinned. RDA-1781 — the secret scanner's pin is one of these.
+ */
+export function scriptImages(src: string): string[] {
+	const doc = parseWorkflow(src);
+	const images = valuesOfKey(doc, 'run').flatMap((script) =>
+		[
+			...script
+				.replace(/\\\n/g, ' ')
+				.replace(/^[ \t]*#.*$/gm, '')
+				.matchAll(/\bdocker (?:run|pull|create)[ \t]([^\n]*)/g),
+		].flatMap((match) => {
+			const word = dockerImageWord((match[1] as string).match(SHELL_WORD) ?? []);
+			const bare = word.replace(/["']/g, '');
+			const variable = /^\$\{?(\w+)\}?$/.exec(bare)?.[1];
+			const declared = variable === undefined ? [] : envValues(doc, variable);
+			return declared.length === 0 ? [bare] : declared;
+		}),
+	);
+	return [...new Set(images)].filter((image) => image !== '' && !image.includes('${{'));
+}
+
 /**
  * Every container image the runner pulls for a workflow, in whatever spelling GitHub honours:
  * `jobs.<id>.container` (a string or its `.image`), `jobs.<id>.services.<name>.image`, a step

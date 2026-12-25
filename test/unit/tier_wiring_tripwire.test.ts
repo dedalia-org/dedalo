@@ -64,9 +64,11 @@
  *      legs A–F green; so did `on: workflow_dispatch` alone.
  *   H. Every STAGE line (`bun …`, `bunx …`, `bash scripts/ci/…`) of every reached
  *      script carries its exit status to the verdict: bare under `set -e`, or
- *      `|| x_rc=$?` + `[ "$x_rc" -eq 0 ] || … tier_status=1`, or a `|| {` block that
+ *      `|| x_rc=$?` + a LATER `[ "$x_rc" -eq 0 ] || … tier_status=1`, or a `|| {` block that
  *      raises, or under `set +e` a `V=$?` capture that reaches `exit "$V"`. `|| true`,
- *      `; true`, `|| echo`, a pipe, an `_rc` nobody checks: red. No exemption exists:
+ *      `; true`, `|| echo`, a pipe, an `_rc` nobody checks, a `&` nobody waits for, a bare
+ *      line in a function called in a condition: red, in any command position (`timeout`,
+ *      `env`, `if`). No exemption exists:
  *      the ADVISORY_STAGES row that excused the unit tier was deleted with its raise
  *      restored (2026-10-02). Measured: `bun run test:update || true` in
  *      instance_tier.sh left legs A–F green (leg D credits the invocation, leg E only
@@ -87,6 +89,7 @@
  *      its run must end with `suite_mariadb.ts stop`, and a second run SIGTERMed at its
  *      first start must still reach the stop. Measured (C6/C7): deleting the EXIT-trap
  *      stop left every other gate green; a later `trap … EXIT` replaces it silently.
+ *      The same runs must leave nothing in the temp directory they were given.
  *   K. In every tier root that runs the MariaDB stage (`bun run scripts/ci/mariadb_tier.ts`)
  *      the stage runs LAST: in the same executed, stubbed run as leg J, the only command
  *      recorded after it is the EXIT trap's `suite_mariadb.ts stop`. Its re-runs (8 set
@@ -102,6 +105,12 @@
  *      line; this leg measures the OUTCOME, so a raise spelled into a variable nobody
  *      reads, or an `exit 0` after it, is red too. Mutation (2026-10-02): commenting out
  *      db_tier.sh's unit raise reds this leg.
+ *
+ *   M. EVERY stage a tier root runs — in each directory it runs it — made to exit 1 turns
+ *      the root's exit non-zero (the same executed, stubbed run). Leg H reads the lines and
+ *      covers what one run does not execute; this leg measures the outcome, the daemon
+ *      packages' background jobs included (RDA-1621, 1763). VERDICTLESS_COMMANDS names the
+ *      commands that judge nothing.
  *
  * WHAT IS NOT GATED, and said so rather than pretended: GitHub branch protection is
  * owner-only and unobservable from the repo. The required checks (`ci / hermetic`,
@@ -121,6 +130,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	rmdirSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -694,6 +704,34 @@ const LOCAL_ONLY_SCRIPTS: ReadonlyMap<string, string> = new Map([
 	],
 ]);
 
+/**
+ * SHRINK-ONLY. Test files whose Docker-only cases run in NO CI job, each with the reason. Every
+ * tier runs inside the CI image, which has no Docker: there such a case skips, green (RDA-1580).
+ * One that is not here runs in ci.yml's docker_stack job, where a skip is red.
+ */
+const DOCKER_CASES_LOCAL_ONLY: ReadonlyMap<string, string> = new Map([
+	[
+		'test/unit/install_host_ip_claims_native.test.ts',
+		'Its real nginx and Apache run in the CI image itself (dedalo-ci:local, built by ci:local --docker); the bare runner of docker_stack has no such image, and the rules it measures are also held textually on every tier.',
+	],
+	[
+		'test/unit/install_host_render_tripwire.test.ts',
+		'Its Apache case pulls httpd:2.4-alpine by TAG: a CI job runs no image without a digest (ci_workflow_tripwire rule 12), and no stack of ours ships an httpd image to take one from.',
+	],
+]);
+
+/** Test files with a case that runs only where Docker answers: a `docker` spawn and a `skipIf`. */
+function dockerCaseFiles(): string[] {
+	return readdirSync(join(ROOT, 'test', 'unit'))
+		.filter((name) => name.endsWith('.test.ts'))
+		.map((name) => `test/unit/${name}`)
+		.filter((rel) => {
+			const text = readFileSync(join(ROOT, rel), 'utf8');
+			return /\bskipIf\(/.test(text) && /[sS]pawn(?:Sync)?\(\s*\[?\s*'docker'/.test(text);
+		})
+		.sort();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Leg I — executable scripts/ci/*.ts stage modules.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -809,6 +847,8 @@ interface DrillRun {
 	invocations: DrillInvocation[];
 	/** The run's last output lines (stdout then stderr): a red drill must say WHY it exited. */
 	tail: string;
+	/** Did the script leave anything in its TMPDIR (which held nothing else)? */
+	left: boolean;
 }
 
 /** ` — last output: …` for a fault line, so a red drill names its cause instead of only its code. */
@@ -838,7 +878,7 @@ if [ -n "\${DRILL_KILL_ON:-}" ] && [ "$*" = "$DRILL_KILL_ON" ] && [ ! -e "$DRILL
 	: > "$DRILL_LOG.killed"
 	kill -TERM "$DRILL_TARGET_PID"
 fi
-[ -n "\${DRILL_FAIL_ON:-}" ] && [ "$*" = "$DRILL_FAIL_ON" ] && exit 1
+[ -n "\${DRILL_FAIL_ON:-}" ] && [ "$*" = "$DRILL_FAIL_ON" ] && [ "$PWD" = "\${DRILL_FAIL_IN:-$PWD}" ] && exit 1
 exit 0
 `;
 
@@ -858,7 +898,8 @@ function drillScript(
 	try {
 		const bin = join(dir, 'bin');
 		const log = join(dir, 'drill.log');
-		Bun.spawnSync(['/bin/mkdir', bin]);
+		const tmp = join(dir, 'tmp');
+		Bun.spawnSync(['/bin/mkdir', bin, tmp]);
 		for (const name of STUBBED_COMMANDS) {
 			writeFileSync(join(bin, name), DRILL_STUB);
 			chmodSync(join(bin, name), 0o755);
@@ -872,7 +913,7 @@ function drillScript(
 				env: {
 					...process.env,
 					PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
-					TMPDIR: dir,
+					TMPDIR: tmp,
 					DRILL_LOG: log,
 					DRILL_PIN: join(ROOT, '.bun-version'),
 					// The drill measures the tier AS THE RUNNER RUNS IT: an exported record-mode
@@ -915,7 +956,14 @@ function drillScript(
 				const [command, cwd, ...argv] = record.split('\x1f').slice(0, -1);
 				return { command: command as string, cwd: cwd as string, argv };
 			});
-		return { code: result.exitCode ?? -1, invocations, tail };
+		let left = false;
+		try {
+			rmdirSync(tmp); // removes only an EMPTY directory
+		} catch {
+			// swallow:probe ENOTEMPTY is the answer
+			left = true;
+		}
+		return { code: result.exitCode ?? -1, invocations, tail, left };
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -969,6 +1017,9 @@ const isSuiteStop = (inv: DrillInvocation): boolean =>
 	inv.argv[1] === 'scripts/ci/suite_mariadb.ts' &&
 	inv.argv[2] === 'stop';
 
+const leftFault = (rel: string, run: string): string =>
+	`${rel}: ${run} leaves something in the temp directory — the EXIT trap must remove what the script made (hosted_env.sh: drop_ci_run_tmp)`;
+
 /** The drill's verdict on one script (both runs). `starters` is empty for a non-starting root. */
 function exitTrapFaults(
 	rel: string,
@@ -993,6 +1044,7 @@ function exitTrapFaults(
 		faults.push(
 			`${rel}: the stubbed run exited ${normal.code} — the drill could not walk its stages, so nothing it starts is proven stopped${drillTail(normal)}`,
 		);
+	if (normal.left) faults.push(leftFault(rel, 'its run'));
 	const starters = normal.invocations.filter(starts).map((inv) => inv.argv.join(' '));
 	if (starters.length === 0) return { starters, faults };
 	const shown = (argv: string) => (argv.length > 100 ? `${argv.slice(0, 100)}…` : argv);
@@ -1014,6 +1066,7 @@ function exitTrapFaults(
 		faults.push(
 			`${rel}: terminated at its FIRST server start (\`bun ${shown(killOn)}\`), nothing ran \`suite_mariadb.ts stop\` — the EXIT trap is set after that line, or not at all`,
 		);
+	if (killed.left) faults.push(leftFault(rel, 'a terminated run'));
 	return { starters, faults };
 }
 
@@ -1120,6 +1173,44 @@ function baselineCheckFaults(rel: string, script: string): { checks: string[]; f
 			);
 	}
 	return { checks, faults };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Leg M — every stage a tier root runs, made to fail, fails the root (executed, stubbed).
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The commands a root runs that judge nothing, each with the reason its failure may be green. */
+const VERDICTLESS_COMMANDS: ReadonlyMap<string, string> = new Map([
+	['run scripts/ci/suite_mariadb.ts stop', "the EXIT trap's cleanup, after the verdict (leg J)"],
+	['-e', "env_guard.sh's service report: what answers is printed, the gates that need it are red"],
+]);
+const judgesNothing = (argv: readonly string[]): boolean =>
+	argv[0] === '--version' ||
+	[...VERDICTLESS_COMMANDS.keys()].some((k) => k === argv[0] || k === argv.join(' '));
+
+/**
+ * Drill `script` once as is, then once per command it ran — per directory: the daemon packages
+ * run the same `bun test` in their own — with that ONE command exiting 1. A fault: the root
+ * still exits 0. `stages`: the commands judged, `<directory under the repo>: <argv>`.
+ */
+function swallowedStages(rel: string, script: string): { stages: string[]; faults: string[] } {
+	const clean = drillScript(script);
+	if (clean.code !== 0)
+		return {
+			stages: [],
+			faults: [`${rel}: the clean stubbed run exited ${clean.code}${drillTail(clean)}`],
+		};
+	const stages = new Map<string, DrillInvocation>();
+	for (const inv of clean.invocations) {
+		if (!['bun', 'bunx'].includes(inv.command) || judgesNothing(inv.argv)) continue;
+		const where = inv.cwd.replace(ROOT, '.');
+		stages.set(`${where}: ${inv.command} ${inv.argv.join(' ')}`, inv);
+	}
+	const faults: string[] = [];
+	for (const [stage, { argv, cwd }] of stages)
+		if (drillScript(script, undefined, argv.join(' '), { DRILL_FAIL_IN: cwd }).code === 0)
+			faults.push(`${rel}: \`${stage}\` exited 1 and the root still exited 0`);
+	return { stages: [...stages.keys()], faults };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1617,6 +1708,20 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		]);
 	});
 
+	// Leg D, the Docker cases
+	test('D. every test file with a Docker-only case runs in the docker_stack job, or is local-only with a reason', () => {
+		const files = dockerCaseFiles();
+		const gate = readFileSync(join(ROOT, 'scripts/docker_stack_gate.sh'), 'utf8');
+		const ran = /^TESTS=\(([^)]+)\)$/m.exec(gate)?.[1]?.split(' ') ?? [];
+		expect(ran.length).toBeGreaterThanOrEqual(2);
+		const declared = [...ran, ...DOCKER_CASES_LOCAL_ONLY.keys()].sort();
+		expect(declared, 'a Docker case nobody runs, a row run by the gate, or a stale row').toEqual(
+			files,
+		);
+		for (const [rel, reason] of DOCKER_CASES_LOCAL_ONLY)
+			expect(reason.length, rel).toBeGreaterThan(60);
+	});
+
 	// Leg J
 	test('J. a tier root that starts the suite MariaDB stops it on exit — run to the end, and SIGTERMed at the first start (executed, stubbed)', async () => {
 		const ctx = await realStarterContext();
@@ -1673,6 +1778,14 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 			expect(plant('late', start + stop + after).faults).toEqual([
 				expect.stringMatching(/^plant\/late\.sh: terminated at its FIRST server start/),
 			]);
+			// Whatever a script makes in the temp directory goes at its exit, terminated or not.
+			const make = 'made="$(mktemp -d "$TMPDIR/zz_made_XXXXXX")"\n';
+			expect(plant('leaves', make + stop + start + after).faults).toEqual([
+				expect.stringMatching(/^plant\/leaves\.sh: its run leaves something/),
+				expect.stringMatching(/^plant\/leaves\.sh: a terminated run leaves something/),
+			]);
+			const sweeps = stop.replace("'bun", `'rm -rf "$made"; bun`);
+			expect(plant('sweeps', make + sweeps + start + after).faults).toEqual([]);
 			// A starter through an acquiring test file, not only the explicit start.
 			expect(plant('by_gate', `bun test ${acquirer}\n`).faults).toHaveLength(2);
 			expect(plant('broken', `${stop + start}false\n`).faults).toEqual([
@@ -1862,6 +1975,41 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 			'run scripts/parity_baseline.ts --check',
 		]);
 	}, 120_000);
+
+	// Leg M
+	test('M. controls: a verdict lost anywhere on its way is reported, per directory', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'tier_wiring_lost_plant_'));
+		try {
+			const faultsOf = (body: string) => {
+				const path = join(dir, 'plant.sh');
+				writeFileSync(
+					path,
+					`set -euo pipefail\ntier_status=0\n${body}[ "$tier_status" -eq 0 ] || exit 1\n`,
+				);
+				return swallowedStages('plant.sh', path).faults;
+			};
+			const gate = 'gate() { (cd "$1" && bun test); }\n';
+			const both = (second: string) =>
+				`${gate}gate src & a=$!\ngate test & b=$!\nwait "$a" || tier_status=1\nwait "$b" || ${second}\n`;
+			expect(faultsOf(both('tier_status=1'))).toEqual([]);
+			expect(faultsOf(both('echo RED'))).toEqual([
+				'plant.sh: `./test: bun test` exited 1 and the root still exited 0',
+			]);
+			const lane = 'lane() {\n\tbun run x\n\treturn "$tier_status"\n}\n';
+			expect(faultsOf(`${lane}lane\n`)).toEqual([]);
+			expect(faultsOf(`${lane}lane || tier_status=1\n`)).toHaveLength(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
+	for (const rel of [...REAL.roots].sort())
+		test(`M. ${rel}: every stage made to fail fails the root (executed, stubbed)`, () => {
+			const { stages, faults } = swallowedStages(rel, join(ROOT, rel));
+			expect(faults).toEqual([]);
+			expect(stages.length, stages.join('\n')).toBeGreaterThanOrEqual(7);
+			const daemons = stages.filter((stage) => /^\.\/publication\/\S+: bun test$/.test(stage));
+			if (rel === 'scripts/ci/hermetic.sh') expect(daemons.length).toBe(daemonPackages().length);
+		}, 120_000);
 
 	// Leg E
 	test('E. every tier root keeps the independent-stage accumulator, and every suite-building job has its own service', () => {
@@ -2180,6 +2328,28 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 				'bash scripts/ci/client_gate.sh || client_rc=$?\n[ "$client_rc" -eq 0 ] || tier_status=1\n',
 			),
 		).toEqual([]);
+		// RDA-1763: any command position, the background, and a check that judges another value.
+		for (const swallowed of [
+			'timeout 60 bun run test:update || true\n',
+			'env A=1 bun run test:update || true\n',
+			'MSG="a b" bun run test:update || true\n',
+			'if bun run test:update; then echo ok; fi\n',
+			'bun run test:update &\n',
+			'bun run test:update &\nx_pid=$!\nx_rc=0; wait "$x_pid" || x_rc=$?\n',
+			'bun run x || x_rc=$?\nx_rc=0\n[ "$x_rc" -eq 0 ] || tier_status=1\n',
+			'[ "$x_rc" -eq 0 ] || tier_status=1\nbun run x || x_rc=$?\n',
+			// RDA-1621: errexit is off in a function called on the left of `||`.
+			'lane_a() {\n\tbun run x\n\treturn "$tier_status"\n}\nlane_a || tier_status=1\n',
+		])
+			expect(ok(swallowed), swallowed).toHaveLength(1);
+		for (const carried of [
+			'timeout 60 bun run test:update || tier_status=1\n',
+			'bun run x &\nx_pid=$!\nx_rc=0; wait "$x_pid" || x_rc=$?\n[ "$x_rc" -eq 0 ] || tier_status=1\n',
+			'lane_a() {\n\tbun run x\n\techo done\n}\nlane_a\n',
+			'gate() {\n\tif (cd "$1" && bun test) | tee log; then\n\t\treturn 0\n\tfi\n\treturn 1\n}\n',
+			'echo "(bun run x)"\n',
+		])
+			expect(ok(carried), carried).toEqual([]);
 		// No exemption: db_tier.sh's unit check without its raise (the old ADVISORY shape)
 		// is red like any other swallowed stage; with the raise, green.
 		const unitCheck = 'bun run scripts/unit_baseline.ts --check || unit_rc=$?\n';
@@ -2579,8 +2749,59 @@ function gitlabFaults(text: string, roots: ReadonlySet<string>): string[] {
 // Leg H — every stage a reached script runs reaches the verdict.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** A line that starts a STAGE: a bun / bunx / scripts/ci invocation, after optional KEY=value prefixes. */
-const STAGE_LINE = /^(?:[A-Z0-9_]+=\S*\s+)*(?:bun|bunx|bash scripts\/ci\/)\b/;
+/** What starts a STAGE: a bun / bunx / scripts/ci invocation. */
+const STAGE_COMMAND = /^(?:bun|bunx|bash scripts\/ci\/)\b/;
+/** One word (or assignment) that runs the command after it, status and all. */
+const COMMAND_PREFIX =
+	/^(?:if|while|until|!|env|exec|command|time|nohup|[A-Za-z0-9_]+=\S*|timeout (?:-\S+ ){0,4}\S+) +/;
+
+/** Does a line run a stage in ANY command position (RDA-1763)? Quoted text is no command. */
+function runsStage(line: string): boolean {
+	return line
+		.replace(/"[^"]*"|'[^']*'/g, 'Q')
+		.split(/&&|[|;({]/)
+		.some((segment) => {
+			let command = segment.trim();
+			while (COMMAND_PREFIX.test(command)) command = command.replace(COMMAND_PREFIX, '');
+			return STAGE_COMMAND.test(command);
+		});
+}
+
+/**
+ * The code lines (codeLines indexes) of every function the script CALLS IN A CONDITION
+ * (`lane || tier_status=1`, `if lane; then`): bash ignores `set -e` in there, so a bare stage
+ * that fails is walked past (RDA-1621).
+ */
+function errexitIgnored(text: string): Set<number> {
+	const lines = codeLines(text);
+	const ignored = new Set<number>();
+	for (const [, name, body] of text.matchAll(/^([a-z_]+)\(\) \{\n([\s\S]*?)^\}/gm)) {
+		const conditional = new RegExp(
+			`^(?:(?:if|while|until|!) .*)?${name}\\b(?:.*(?:\\|\\||&&)|; then)`,
+		);
+		if (!lines.some((line) => conditional.test(line))) continue;
+		const inside = codeLines(body as string);
+		const start = lines.findIndex((_, at) => inside.every((line, i) => lines[at + i] === line));
+		for (let i = 0; i < inside.length; i++) ignored.add(start + i);
+	}
+	return ignored;
+}
+
+/** The `x_rc` a backgrounded stage's own `wait` captures: `cmd &` · `x_pid=$!` · `wait "$x_pid" || x_rc=$?`. */
+function waitedInto(lines: readonly string[], at: number): string | undefined {
+	const pid = lines[at + 1]?.match(/^([a-z_]+)=\$!$/)?.[1];
+	if (pid === undefined) return undefined;
+	const wait = new RegExp(`\\bwait "\\$${pid}" \\|\\| ([a-z_]+_rc)=\\$\\?$`);
+	return lines.map((line) => line.match(wait)?.[1]).find((rc) => rc !== undefined);
+}
+
+/** Is the stage an `if`'s condition in a function that ends `return 1` when the branch is not taken? */
+function returnsRed(text: string, line: string): boolean {
+	const bodies = [...text.matchAll(/^[a-z_]+\(\) \{\n([\s\S]*?)^\}/gm)].map((m) =>
+		codeLines(m[1] as string),
+	);
+	return bodies.some((body) => body.includes(line) && body.at(-1) === 'return 1');
+}
 
 /**
  * The faults of a reached script's stage lines: each stage's exit status must reach
@@ -2592,7 +2813,11 @@ const STAGE_LINE = /^(?:[A-Z0-9_]+=\S*\s+)*(?:bun|bunx|bash scripts\/ci\/)\b/;
  *   - `cmd || {` … `tier_status=…` … `}` (the multi-line block);
  *   - `cmd || … tier_status=1 …` inline;
  *   - under `set +e`, a bare `cmd` whose NEXT code line is `V=$?` and whose `exit "$V"`
- *     (or `[ "$V" … ] || exit`) follows.
+ *     (or `[ "$V" … ] || exit`) follows;
+ *   - `cmd &` whose pid is waited into a checked `<v>_rc`;
+ *   - an `if` condition in a function that ends `return 1`.
+ * "Under `set -e`" is false inside a function called in a condition (errexitIgnored), and a
+ * check counts only AFTER its stage, with no reassignment between.
  * Anything else — `|| true`, `; true`, `|| echo`, a captured `_rc` nobody checks — is
  * a swallowed verdict. `stagesSeen` is the leg's floor.
  */
@@ -2606,21 +2831,42 @@ function stageVerdictFaults(rel: string, text: string): string[] & { stagesSeen:
 	}
 	const raises = (rhs: string): boolean =>
 		[...accumulators].some((acc) => new RegExp(`\\b${acc}=(?:1|\\$\\?)`).test(rhs));
-	const rcChecked = (v: string): boolean =>
-		lines.some((l) => {
-			const m = l.match(new RegExp(`^\\[ "\\$${v}" -eq 0 \\] \\|\\| (.*)$`));
+	const rcChecked = (v: string, stage: number): boolean => {
+		const check = new RegExp(`^\\[ "\\$${v}" -eq 0 \\] \\|\\| (.*)$`);
+		const later = lines.slice(stage + 1);
+		const at = later.findIndex((l) => {
+			const m = l.match(check);
 			return m !== null && raises(m[1] as string);
 		});
+		return at !== -1 && !later.slice(0, at).some((l) => l.startsWith(`${v}=`));
+	};
+	const ignored = errexitIgnored(text);
 	let errexit = /^set -[a-z]*e/m.test(text);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
 		if (/^set \+e\b/.test(line)) errexit = false;
 		if (/^set -[a-z]*e\b/.test(line)) errexit = true;
-		if (!STAGE_LINE.test(line)) continue;
+		if (!runsStage(line)) continue;
 		faults.stagesSeen++;
 		const key = `${rel}: ${line}`;
+		if (/^if /.test(line)) {
+			if (!returnsRed(text, line))
+				faults.push(`${key} — the \`if\` decides on its status and nothing returns or raises it`);
+			continue;
+		}
+		if (/[^&]&$/.test(line)) {
+			const rc = waitedInto(lines, i);
+			const from = lines.findIndex((l) => l.endsWith(`|| ${rc}=$?`));
+			if (rc === undefined || !rcChecked(rc, from))
+				faults.push(`${key} — in the background, and no wait carries its status to the verdict`);
+			continue;
+		}
 		const tolerated = /(\|\||&&|;|\|)/.test(line);
 		if (!tolerated) {
+			if (errexit && ignored.has(i)) {
+				faults.push(`${key} — bare in a function called in a condition: bash ignores set -e there`);
+				continue;
+			}
 			if (errexit) continue;
 			const next = lines[i + 1] ?? '';
 			const v = next.match(/^([A-Z_a-z]+)=\$\?$/)?.[1];
@@ -2636,7 +2882,7 @@ function stageVerdictFaults(rel: string, text: string): string[] & { stagesSeen:
 		}
 		const captured = line.match(/ \|\| ([a-z_]+_rc)=\$\?$/)?.[1];
 		if (captured !== undefined) {
-			if (rcChecked(captured)) continue;
+			if (rcChecked(captured, i)) continue;
 			faults.push(`${key} — captures $${captured} but no line raises an accumulator from it`);
 			continue;
 		}

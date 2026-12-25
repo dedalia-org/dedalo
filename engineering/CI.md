@@ -1158,7 +1158,8 @@ as unavailable. Gate: `image_registries_tripwire`.
   trailing comment; Dependabot (`github-actions`) proposes bumps. It scans only
   `.github/workflows/` — bump `workflows-selfhosted/` by hand in the same change
   (rule: one action, one SHA across both tiers).
-- **Pinned images** (rule 12): every `image:`, `container:` and `uses: docker://…` is
+- **Pinned images** (rule 12): every `image:`, `container:` and `uses: docker://…`, and
+  every image a `run:` script names to `docker run` / `pull` (the gitleaks scanner), is
   digest-pinned, read from the parsed YAML.
 - **CodeQL init and analyze move TOGETHER** (rule 9): one SHA. Dependabot models them as
   two and WILL propose the split (it did, PR #77); take the version, bump both.
@@ -1193,6 +1194,7 @@ Externally provided values win over `test/preload/session_db.ts` defaults and ov
 | `DEDALO_TS_STATE_PATH` | scratch json (runner) | real maintenance-mode state |
 | `DEDALO_IMAGE_UPDATE_DIR` | scratch dir (`bun test` preload; per-run in every suite server) | the installation's image-update channel (a pending request, the host updater's heartbeat) |
 | `DEDALO_UPDATE_RUNS_DIR` | scratch dir (`bun test` preload; per-run in every suite server) | the installation's update run journals (an open run blocks the update door; a gate's run lands beside the real ones) |
+| `TMPDIR` | a directory of the run's own (`test/preload/run_tmp.ts`), removed at its end; the one it was started with stays reachable as `osTmpDir()` (`test/helpers/scratch_dir.ts`) | the machine's temp directory: what a gate leaves behind |
 | `DB_NAME` / `DEDALO_DATABASE_CONN` | the SUITE database (runner) | the application's records |
 | `DEDALO_TEST_MEDIA_ROOT` | `../private/test_media/<suite db>` (runner and preload) | the installation's media tree; the key also ARMS the `.dedalo_test_media` refusal |
 | `DEDALO_RECONCILE_SCHEDULER_ENABLED` | `false` (runner's server) | the installation's publication hosts and their private runtime file: the scheduled reconciles and the media-copy worker never run from a suite server |

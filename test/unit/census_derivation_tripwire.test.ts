@@ -389,7 +389,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/dependency_integrity_tripwire.test.ts':
 		'ROOTS: `.` — `git ls-files` for every tracked package.json; the committed third-party census is the shared lister scripts/lib/third_party_census.ts (registered below), and the scratch trees the positive controls build resolve to no repo directory.',
 	'test/unit/deploy_env_contract_tripwire.test.ts':
-		'ROOTS: `.`; `deploy` ×2 — the compose stacks at the repo root (leg G, by pattern), the deploy/ units and scripts (legs A-F), and the recursive deploy/** walk leg G reads for mirrors.',
+		'ROOTS: `.`; `deploy` — the compose stacks at the repo root (leg G, by pattern), and the one recursive deploy/** walk every other leg reads.',
 	'test/unit/diffusion_boundaries.test.ts': 'ROOTS: `src`.',
 	'test/unit/diffusion_queue_stream_tripwire.test.ts':
 		'ROOTS: `client/dedalo/core/area_maintenance`; `client/dedalo/core/area_maintenance/widgets` — the area JS, and the widget LESS one level down.',
@@ -474,7 +474,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/tier_assignment_tripwire.test.ts': 'ROOTS: `scripts`; `scripts/ci` ×2; `test`.',
 	'test/unit/tier_execution_tripwire.test.ts': 'ROOTS: `scripts/ci`.',
 	'test/unit/tier_wiring_tripwire.test.ts':
-		'ROOTS: `.github/workflows`; `.github/workflows-selfhosted`; `scripts/ci` ×2; `test` ×3.',
+		'ROOTS: `.github/workflows`; `.github/workflows-selfhosted`; `scripts/ci` ×2; `test` ×3; `test/unit` — the last one lists the test files with a Docker case.',
 	'test/unit/tm_epoch_tripwire.test.ts': 'ROOTS: `src` `tools` — CENSUS_ROOTS.',
 	'test/unit/tm_lang_slice_restore_native.test.ts': 'ROOTS: `tools/tool_time_machine/server`.',
 	'test/unit/tm_mode_retired_tripwire.test.ts': 'ROOTS: `client/dedalo` `src` `tools`.',

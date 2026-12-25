@@ -208,6 +208,7 @@ import {
 	jobRunnerLabels,
 	parseWorkflow,
 	runnerLabels,
+	scriptImages,
 	valuesOfKey,
 	workflowEvents,
 	workflowJobs,
@@ -2100,9 +2101,11 @@ describe('CI workflow tripwire', () => {
 	// line regexes this replaced saw neither a quoted key, `image :`, a flow mapping nor a
 	// step's `uses: docker://…`, which rule 8 skips — an unpinned container beside the
 	// checkout was judged by no rule at all.
-	test('every image a workflow pulls (container, service, docker:// step) is pinned by digest, never a tag', () => {
+	test('every image a workflow pulls (container, service, docker:// step, docker run in a script) is pinned by digest, never a tag', () => {
 		const unpinned = (src: string): string[] =>
-			containerImages(src).filter((image) => !/@sha256:[0-9a-f]{64}$/.test(image));
+			[...containerImages(src), ...scriptImages(src)].filter(
+				(image) => !/@sha256:[0-9a-f]{64}$/.test(image),
+			);
 		const job = (body: string) => `on: push\njobs:\n  a:\n    ${body}\n`;
 		const digest = `@sha256:${'0'.repeat(64)}`;
 		for (const [spelling, tag] of [
@@ -2114,11 +2117,22 @@ describe('CI workflow tripwire', () => {
 			['services: {pg: {image: "IMAGE"}}', 'postgres:latest'],
 			['steps:\n      - uses: docker://IMAGE', 'alpine:latest'],
 			['steps: [{"uses": "docker://IMAGE"}]', 'alpine'],
+			['steps: [{run: "docker run --rm -v /a:/b IMAGE sh -c x"}]', 'x/y:1'],
+			['env: {TOOL: IMAGE}\n    steps: [{run: "docker pull \\"$TOOL\\""}]', 'x/y:1'],
 		] as const) {
 			expect(unpinned(job(spelling.replace('IMAGE', tag))), spelling).toEqual([tag]);
 			expect(unpinned(job(spelling.replace('IMAGE', `${tag}${digest}`))), spelling).toEqual([]);
 		}
 		expect(allWorkflows.flatMap(({ src }) => containerImages(src)).length).toBeGreaterThan(0);
+		// An image kept in a shell variable cannot be read here: unpinned, never skipped.
+		expect(unpinned(job('steps: [{run: "T=x/y:1; docker run $T"}]'))).toEqual(['$T']);
+		expect(unpinned(job('steps: [{run: "docker pull x/y:$V"}]'))).toEqual(['x/y:$V']);
+		// RDA-1781: the pin this rule's convention comes from is one a SCRIPT runs — read, and red on a tag.
+		const security = read('.github/workflows/security.yml');
+		expect(scriptImages(security)).toEqual([expect.stringContaining('gitleaks/gitleaks@sha256:')]);
+		expect(
+			unpinned(security.replace(/(gitleaks\/gitleaks)@sha256:[0-9a-f]{64}/, '$1:latest')),
+		).toEqual(['ghcr.io/gitleaks/gitleaks:latest']);
 		const offenders = allWorkflows.flatMap(({ rel, src }) =>
 			unpinned(src).map((image) => `${rel}: image: ${image || '(unreadable)'}`),
 		);
@@ -4022,8 +4036,11 @@ for a in "$@"; do case "$a" in --reporter-outfile=*) echo '${totals}' > "\${a#*=
 			expect(whole.code, whole.said).toBe(0);
 			const pin = read('docker-compose.yml').match(/image: (nginx:\S+)/)?.[1] as string;
 			expect(whole.calls).toContain(`docker pull ${pin}`);
+			// RDA-1580: the image's own base, for the media root's mode.
+			const base = read('Dockerfile').match(/^FROM (\S+)/m)?.[1] as string;
+			expect(whole.calls).toContain(`docker pull ${base}`);
 			expect(whole.calls).toContain(
-				'bun test --timeout=30000 test/unit/install_stack_nginx_native.test.ts',
+				'bun test --timeout=30000 test/unit/install_stack_nginx_native.test.ts test/unit/install_stack_steps_native.test.ts ',
 			);
 			for (const blind of [suites(40, 1), suites(0, 0), '<empty/>']) {
 				const ran = run(blind);
