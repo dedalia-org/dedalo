@@ -374,8 +374,11 @@ Note what does **not** need a reload: a new session's cookie value (§5).
   no flag and cannot leak into a real deployment: it answers **only** on the TCP dev listener
   (production is socket-only) and **only** while protection is unconfigured. Setting a mode
   stands the engine down — the generated rules become authoritative, and the engine must never
-  serve the same bytes with weaker checks. `MEDIA_DEV_ROUTE_ENABLED=true` overrides that and
-  forces the fallback on for EVERY listener, socket included: never do it on a shared host.
+  serve the same bytes with weaker checks. `MEDIA_DEV_ROUTE_ENABLED=true` does not override
+  that: it is ignored under a chosen mode, and under the unchosen default the socket still
+  refuses. It opens EVERY listener, socket included, only where protection is explicitly
+  `false`: never do it on a shared host. One decision, which the boot line also reports:
+  `src/core/media/engine_fallback.ts`.
   It exists because the dev listener has no web server in front, so without it a fresh install
   set up exactly per `docs/install/dev_quickstart.md` 404s every image, video and PDF.
   Gate: `test/unit/media_fallback_listener.test.ts`.

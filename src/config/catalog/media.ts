@@ -1577,7 +1577,7 @@ DEDALO_UPLOAD_TMP_SUBDIR="upload/service_upload/tmp"
 
 Unset, the fallback is bound to conditions a production install cannot meet, so it needs no flag: it answers ONLY on the development TCP listener (production serves through a unix socket) and ONLY while media protection is unconfigured (once it is, the generated rules are authoritative and the engine must never undercut them).
 
-Set the key only to override that decision. \`true\` FORCES the fallback on for every listener, the production socket included, serving every file under the media root to any logged-in session with no per-record or per-project check — never do this on a shared or public host; the server logs a loud warning when you do. \`false\` forces it off even in development.
+Set the key only to override that decision. \`true\` forces the fallback on for every logged-in session with no per-record or per-project check, but it never reopens a gate: once a media access mode is chosen the key is ignored, and while none is chosen the default still keeps the route off the production socket. It reaches the socket only where protection is switched off (\`DEDALO_MEDIA_ACCESS_MODE=false\`) — never do this on a shared or public host; the server logs a loud warning then. \`false\` forces it off even in development.
 
 \`\`\`bash
 MEDIA_DEV_ROUTE_ENABLED=false

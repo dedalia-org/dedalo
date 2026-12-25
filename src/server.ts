@@ -88,6 +88,7 @@ import {
 import { serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
+import { cacheChannelState } from './core/db/postgres.ts';
 import { edgeFailureResponse } from './core/edge/failure.ts';
 import { finalizeEdgeResponse } from './core/edge/finalize.ts';
 import {
@@ -119,6 +120,11 @@ import {
 } from './core/install/legacy_dir_sticky.ts';
 import { refuseBootOutsideWritableRoots } from './core/install/writable_roots.ts';
 import { killActiveMediaSubprocesses } from './core/media/engine/spawn.ts';
+import {
+	engineServesMedia,
+	type MediaFallbackFacts,
+	mediaFallbackBootLine,
+} from './core/media/engine_fallback.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
 	MEDIA_AUTH_COOKIE,
@@ -261,39 +267,19 @@ function MEDIA_TYPE_FOLDERS(): Set<string> {
  *  2. Dev TCP listener only. Production is socket-only (SERVER_TCP_PORT is unset there —
  *     docs/install/production.md), so the fallback does not exist for it.
  *
- * MEDIA_DEV_ROUTE_ENABLED therefore only moves the needle while protection is UNCONFIGURED:
- * 'true' forces the fallback on for every listener (loud boot warning — it reaches the
- * socket), 'false' forces it off even in dev. With protection configured it is inert.
+ * MEDIA_DEV_ROUTE_ENABLED therefore only moves the needle where no gate is in force:
+ * 'false' forces the route off even in dev; 'true' reaches the socket only while protection
+ * is switched off explicitly (loud boot warning). With a mode chosen it is inert, and under
+ * the unchosen default ('publication') the socket still refuses. The decision, and the boot
+ * line derived from it: core/media/engine_fallback.ts.
  */
 function mediaFallbackAllowed(context: RequestContext): boolean {
-	// (1) A CONFIGURED gate is never bypassable — check it before the flag, so the flag
-	// cannot re-open what an admin closed. Cheap on the hot path: the mode read only
-	// happens for requests actually addressed to the media prefix (see the call site).
-	//
-	// (!) 'CONFIGURED', not 'on'. Since 2026-08-24 an install that configured nothing
-	// resolves to the fail-closed default 'publication', and reading that as "a gate is
-	// in place" would stand this route down on every install with NO WEB SERVER in front
-	// of its media — the documented dev_quickstart flow — so every image, video and PDF
-	// would 404 for logged-in editors, with MEDIA_DEV_ROUTE_ENABLED unable to help
-	// (it is inert once a mode is set). A security default whose first effect is that
-	// teaches operators exactly one thing: how to switch it off. The DEFAULT stands this
-	// route down only where the generated rules are actually being read — i.e. where an
-	// operator made the choice.
-	const { mode, source } = resolveMediaAccessModeDetail();
-	if (mode !== false && source !== 'default') return false;
-	if (mode !== false && source === 'default' && context.devListener !== true) {
-		// The unconfigured default still refuses the SOCKET listener: there a web server
-		// IS in front, reading rules that now gate the tree, and this route would serve
-		// the same bytes with weaker checks.
-		return false;
-	}
+	return engineServesMedia(mediaFallbackFacts(), context.devListener === true);
+}
 
-	const explicit = readEnv('MEDIA_DEV_ROUTE_ENABLED');
-	if (explicit === 'true') return true; // force-on, unprotected installs only
-	if (explicit === 'false') return false;
-
-	// (2) Default: the one listener a browser can reach with no web server in front.
-	return context.devListener === true;
+/** The configuration both the gate above and the boot report read. */
+function mediaFallbackFacts(): MediaFallbackFacts {
+	return { access: resolveMediaAccessModeDetail(), flag: readEnv('MEDIA_DEV_ROUTE_ENABLED') };
 }
 
 /**
@@ -1413,6 +1399,8 @@ async function serveHealth(context: RequestContext): Promise<Response> {
 		// Re-counted at most once a minute (boot_state.ts), so it follows the
 		// out-of-process fix without a restart; never asked of a database that is down.
 		legacyPasswordAccounts: dbOk ? await currentLegacyPasswordAccounts() : legacyPasswordAccounts(),
+		// Whether this process hears the other processes' cache notices (RDA-1445) — a notice.
+		cacheChannel: cacheChannelState(),
 	});
 	return jsonResponse(anonymousHealthView(payload), payload.result === 'ok' ? 200 : 503);
 }
@@ -1831,23 +1819,26 @@ function echoRuntimeVersion(): void {
 	//
 	// With it on, `{exception, stack, coordinates, cause_chain}` is attached to
 	// EVERY failure body — the PRE-AUTH ones included, where an unauthenticated
-	// caller reads stack frames, absolute paths and Postgres error text. And
-	// `toFailureRecord` shares the builder, so those blocks are PERSISTED into job
-	// rows and SURVIVE turning the switch back off: the artefacts outlive the
-	// setting that produced them.
+	// caller reads stack frames, absolute paths and Postgres error text. Nothing
+	// STORED carries them (convert.ts toErrorBody).
 	//
 	// The directly comparable switch one block below (MEDIA_DEV_ROUTE_ENABLED)
 	// has had a loud [security] line for a year. This one had no tripwire, no boot
 	// warning and no dashboard row — the most powerful disclosure control in the
 	// engine, and nothing said it was on.
 	if ((readEnv('DEDALO_DEBUG_API_ERRORS') ?? '') === 'true') {
-		console.warn(
-			'[security] DEDALO_DEBUG_API_ERRORS=true — every API failure now carries its ' +
-				'exception, stack, coordinates and cause chain, INCLUDING pre-authentication ' +
-				'failures an anonymous caller can trigger. Job failure records share the same ' +
-				'builder, so these blocks are PERSISTED and survive turning this back off. ' +
-				'Development only; never on a shared or production install.',
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'security',
+			event: 'debug_api_errors',
+			fields: {
+				state:
+					'DEDALO_DEBUG_API_ERRORS=true: every API failure now carries its exception, stack, ' +
+					'coordinates and cause chain, INCLUDING pre-authentication failures an anonymous ' +
+					'caller can trigger',
+				advice: 'Development only; never on a shared or production install',
+			},
+		});
 	}
 
 	// MEDIA-04: the engine media fallback applies NO per-record ACL — any authenticated
@@ -1858,32 +1849,18 @@ function echoRuntimeVersion(): void {
 	//
 	// Report the fallback's ACTUAL state, never its configured intent — a warning that
 	// shouts about a setting which is in fact inert teaches operators to ignore warnings.
-	const mediaFlag = readEnv('MEDIA_DEV_ROUTE_ENABLED');
-	const protectionOn = resolveMediaAccessMode() !== false;
-	if (protectionOn) {
-		// Protection outranks the flag. Say so when someone set it, so a stale `true`
-		// carried between .env files is visible rather than silently ignored.
-		if (mediaFlag === 'true') {
-			console.log(
-				'[media] MEDIA_DEV_ROUTE_ENABLED=true is IGNORED: media protection is configured, so ' +
-					'the web server enforces the generated rules and the engine never serves media. ' +
-					'Remove the key.',
-			);
-		}
-	} else if (mediaFlag === 'true') {
-		console.warn(
-			'[security] MEDIA_DEV_ROUTE_ENABLED=true — the engine media fallback is FORCED ON for ' +
-				'every listener, the production unix socket included. It serves files with NO ' +
-				'per-record/per-project access control. NEVER force this on in a shared or production ' +
-				'environment (foundation audit MEDIA-04) — unset it and let the dev listener decide.',
-		);
-	} else if (mediaFlag !== 'false' && (readEnv('SERVER_TCP_PORT') ?? '') !== '') {
-		console.log(
-			'[media] serving media from the engine on the DEV listener only (session-gated, no ' +
-				'per-record ACL) — media protection is not configured and no web server is in the ' +
-				'path. The unix socket never serves media. Configure DEDALO_MEDIA_ACCESS_MODE + a ' +
-				'web server (engineering/MEDIA_PROTECTION.md) for anything shared.',
-		);
+	// Derived from the gate's own decision, never from a second reading of the mode (RDA-1178).
+	const mediaLine = mediaFallbackBootLine(
+		mediaFallbackFacts(),
+		(readEnv('SERVER_TCP_PORT') ?? '') !== '',
+	);
+	if (mediaLine !== null) {
+		emit({
+			severity: mediaLine.severity,
+			subsystem: 'media',
+			event: 'engine_fallback',
+			fields: { state: mediaLine.state, advice: mediaLine.advice },
+		});
 	}
 }
 

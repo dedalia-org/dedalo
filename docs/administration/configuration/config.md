@@ -2244,7 +2244,7 @@ MEDIA_DEV_ROUTE_ENABLED `true || false` *optional — unset is NOT the same as `
 
 Unset, the fallback is bound to conditions a production install cannot meet, so it needs no flag: it answers ONLY on the development TCP listener (production serves through a unix socket) and ONLY while media protection is unconfigured (once it is, the generated rules are authoritative and the engine must never undercut them).
 
-Set the key only to override that decision. `true` FORCES the fallback on for every listener, the production socket included, serving every file under the media root to any logged-in session with no per-record or per-project check — never do this on a shared or public host; the server logs a loud warning when you do. `false` forces it off even in development.
+Set the key only to override that decision. `true` forces the fallback on for every logged-in session with no per-record or per-project check, but it never reopens a gate: once a media access mode is chosen the key is ignored, and while none is chosen the default still keeps the route off the production socket. It reaches the socket only where protection is switched off (`DEDALO_MEDIA_ACCESS_MODE=false`) — never do this on a shared or public host; the server logs a loud warning then. `false` forces it off even in development.
 
 ```bash
 MEDIA_DEV_ROUTE_ENABLED=false
@@ -7198,8 +7198,8 @@ minimum `1`.
 
 Raise it on a machine with spare cores and database connections; each runner opens its
 own database connections, as many as the server itself:
-`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` (18 with the defaults). Multiply that by
-`1 + DEDALO_DIFFUSION_MAX_RUNNERS` (54 with the defaults) and keep it below the PostgreSQL
+`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5` (19 with the defaults). Multiply that by
+`1 + DEDALO_DIFFUSION_MAX_RUNNERS` (57 with the defaults) and keep it below the PostgreSQL
 server's `max_connections`; with semantic search on, add what `DB_POOL_MAX` says it needs.
 
 ```bash

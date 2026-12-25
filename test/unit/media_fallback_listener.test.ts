@@ -15,14 +15,18 @@
  *   - media protection unconfigured (once private/publication is set, the web-server rules
  *     are authoritative and the engine must never serve the same bytes with weaker checks).
  *
- * MEDIA_DEV_ROUTE_ENABLED still overrides both ways. This gate pins all four branches; the
- * load-bearing one is "the unix-socket path never serves media".
+ * MEDIA_DEV_ROUTE_ENABLED overrides only where no gate is in force. This gate pins the
+ * branches; the load-bearing one is "the unix-socket path never serves media". The last
+ * block pins that the BOOT LINE says what the route does, state by state (RDA-1178).
  */
 
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { FIELD_VALUE_MAX } from '../../src/core/log/sanitize.ts';
+import { mediaFallbackBootLine } from '../../src/core/media/engine_fallback.ts';
+import { resolveMediaAccessModeDetail } from '../../src/core/media/protection.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
 import { createSession, SESSION_COOKIE } from '../../src/core/security/session_store.ts';
 import { createRequestContext, handleRequest } from '../../src/server.ts';
@@ -204,4 +208,47 @@ describe.skipIf(mediaRoot === null)('engine media fallback ↔ listener binding'
 		expect(await get(false)).toBe(404);
 		setServerState({ media_access_mode: null });
 	});
+
+	/**
+	 * THE BOOT LINE against the route itself: in every state, what the operator reads at
+	 * start is what a request gets. It said "the engine never serves media" on an install
+	 * that was serving it, because it read the mode without who chose it (RDA-1178).
+	 */
+	for (const chosen of [null, false, 'private', 'publication'] as const) {
+		for (const flag of ['', 'true', 'false']) {
+			test(`boot line = behaviour: mode ${chosen ?? 'not chosen'}, flag '${flag}'`, async () => {
+				const saved = process.env.DEDALO_MEDIA_ACCESS_MODE;
+				process.env.DEDALO_MEDIA_ACCESS_MODE = '';
+				process.env.DEDALO_PROTECT_MEDIA_FILES = '';
+				process.env.MEDIA_DEV_ROUTE_ENABLED = flag;
+				setServerState({ media_access_mode: chosen });
+				try {
+					const onDev = (await get(true)) === 200;
+					const onSocket = (await get(false)) === 200;
+					// The route's own contract, state by state.
+					expect(onDev).toBe((chosen === null || chosen === false) && flag !== 'false');
+					expect(onSocket).toBe(chosen === false && flag === 'true');
+
+					const facts = { access: resolveMediaAccessModeDetail(), flag };
+					for (const hasDevListener of [true, false]) {
+						const line = mediaFallbackBootLine(facts, hasDevListener);
+						const text = line?.state ?? '';
+						// whole in the log: a longer field is cut
+						for (const said of [text, line?.advice ?? '']) {
+							expect(said.length).toBeLessThanOrEqual(FIELD_VALUE_MAX);
+						}
+						expect(text.includes('FORCED ON for every listener')).toBe(onSocket);
+						expect(line?.severity === 'warn').toBe(onSocket);
+						const devOnly = hasDevListener && onDev && !onSocket;
+						expect(text.includes('on the DEV listener only')).toBe(devOnly);
+						expect(text.includes('IGNORED')).toBe(flag === 'true' && !onSocket && !devOnly);
+					}
+				} finally {
+					if (saved === undefined) delete process.env.DEDALO_MEDIA_ACCESS_MODE;
+					else process.env.DEDALO_MEDIA_ACCESS_MODE = saved;
+					delete process.env.DEDALO_PROTECT_MEDIA_FILES;
+				}
+			});
+		}
+	}
 });

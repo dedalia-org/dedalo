@@ -274,12 +274,14 @@ conditions production cannot meet, so it needs no flag and cannot leak:
 | Situation | Engine serves media? |
 |---|---|
 | TCP dev listener (`SERVER_TCP_PORT`) **and** no `DEDALO_MEDIA_ACCESS_MODE` | **yes** — session-gated, no per-record ACL |
-| Unix socket (production is socket-only) | **no**, always |
+| Unix socket (production is socket-only) | **no** — unless protection is `false` **and** this key is `true` |
 | Any listener, once protection is `private`/`publication` | **no** — the generated rules are authoritative and the engine must not undercut them |
 
-Set the key only to override: `true` forces the fallback on for **every** listener, the
-production socket included (the server logs a loud warning — do not do this on a shared
-host); `false` forces it off even in development. Gate:
+Set the key only to override: `false` forces the fallback off even in development. `true`
+never reopens a gate: with a mode chosen it is ignored, and with none chosen the default still
+keeps the route off the socket. It reaches **every** listener, the production socket included,
+only where protection is switched off (`DEDALO_MEDIA_ACCESS_MODE=false`): the server logs a
+loud warning — do not do this on a shared host. Gate:
 `test/unit/media_fallback_listener.test.ts`.
 
 ## The generated rule files
