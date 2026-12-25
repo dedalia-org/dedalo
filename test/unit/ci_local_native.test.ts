@@ -106,6 +106,7 @@ import {
 	recordEnv,
 	recordNewFiles,
 	recordRefFault,
+	resolveLedgerBases,
 	runStreaming,
 	type Stage,
 	statRunDir,
@@ -1127,6 +1128,7 @@ describe('--record-unit-baseline — the unit baseline is recorded IN THE IMAGE,
 				branch: 'master',
 				base: undefined,
 				auditBase: '',
+				ledgerBase: '',
 				overlay: false,
 				args: args([], { '--unit-bins': '3' }),
 				mounts: [],
@@ -1433,6 +1435,37 @@ describe('tier logs leave the container before /ci-out is removed (keepRunLogs)'
 	});
 });
 
+describe('the crap ledger base is resolved on the host (RDF-43)', () => {
+	test('a named audit base is it; otherwise the newest commit a remote master holds; none is said as none', () => {
+		const repo = mkdtempSync(join(scratch, 'ledger-base-'));
+		const commit = (message: string) => {
+			sh(['commit', '--quiet', '--allow-empty', '-m', message], repo);
+			return gitOut(repo, ['rev-parse', 'HEAD']).trim();
+		};
+		sh(['init', '--quiet', '-b', 'master'], repo);
+		const older = commit('on both remotes');
+		const newer = commit('on one remote');
+		commit('push 1/2');
+		const tip = commit('push 2/2');
+		const zeros = '0'.repeat(40);
+
+		// No remote-tracking master: said as `none` (the stage is red), never HEAD^. The
+		// LOCAL master — what the container sees as origin/master — is not an answer.
+		expect(resolveLedgerBases(undefined, zeros, tip, repo)).toBe('none');
+		sh(['update-ref', 'refs/remotes/mirror/master', older], repo);
+		sh(['update-ref', 'refs/remotes/origin/master', newer], repo);
+		for (const auditBase of [zeros, ''])
+			expect(resolveLedgerBases(undefined, auditBase, tip, repo)).toBe(newer);
+		expect(resolveLedgerBases(undefined, older, tip, repo)).toBe(older);
+		// The hook's list wins, every entry kept; a rev is resolved, an unknown sha kept so
+		// that the stage refuses it.
+		const unknown = 'f'.repeat(40);
+		expect(resolveLedgerBases(`${older},HEAD~2,${unknown}`, zeros, tip, repo)).toBe(
+			`${older},${newer},${unknown}`,
+		);
+	});
+});
+
 describe('a docker run: the compose env, the end of the run, the driver hands /ci-out back', () => {
 	const facts = (outputs: string) => ({
 		image: 'img@sha256:x',
@@ -1442,12 +1475,26 @@ describe('a docker run: the compose env, the end of the run, the driver hands /c
 		branch: 'master',
 		base: undefined,
 		auditBase: '',
+		ledgerBase: '',
 		overlay: false,
 		args: { flags: new Set<string>() },
 		mounts: [
 			{ host: '/h/src', container: CONTAINER_SRC },
 			{ host: '/h/git', container: CONTAINER_GIT },
 		],
+	});
+
+	test('the ledger base reaches the tier beside the audit base', () => {
+		const env = dockerComposeEnv({
+			...facts('/tmp/o'),
+			auditBase: '0'.repeat(40),
+			ledgerBase: 'a,b',
+		});
+		expect(env.DEDALO_CI_AUDIT_BASE).toBe('0'.repeat(40));
+		expect(env.DEDALO_CI_LEDGER_BASE).toBe('a,b');
+		expect(readFileSync(join(REPO_ROOT, 'ci', 'compose.yml'), 'utf8')).toMatch(
+			/^ {2}DEDALO_CI_LEDGER_BASE: \$\{DEDALO_CI_LEDGER_BASE:-\}$/m,
+		);
 	});
 
 	test('the env maps the tier log dir to the container log dir, under the writable mount', () => {

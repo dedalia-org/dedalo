@@ -682,8 +682,15 @@ fi
 #                       audit's own rule), so EVERY commit of the push is judged.
 #                       Never the first parent alone: a line rewritten in an
 #                       earlier commit is already in HEAD^ (RDA-1006).
+#   DEDALO_CI_LEDGER_BASE  ci:local --docker: the commits, comma-separated, resolved
+#                       on the HOST — one per ref tip the push moves, EACH judged
+#                       (a line added between two tips and rewritten since shows
+#                       only against the newer). `none` = the host found none: red.
 #   no such commit      (a new branch, a tag, a dispatch) the merge-base with the
-#                       landing branch.
+#                       landing branch — on a runner only. A caller that names an
+#                       all-zero DEDALO_CI_AUDIT_BASE and no ledger base is
+#                       unresolved: in its clone origin/master IS the pushed sha,
+#                       so the answer would be HEAD^ (RDF-43).
 #   that base is HEAD   (a re-run, a tag on the landing branch): nothing is ahead
 #                       of it, so the tip commit is judged against its parent.
 # A `before` that is named and cannot be fetched is unresolved: red.
@@ -695,6 +702,7 @@ fi
 # The `|| CI_REFERENCE=""` is load-bearing: a bare `x="$(f)"` whose f fails
 # EXITS under `set -e`, which would abort the tier here instead of handing the
 # stage the empty value it already treats safely (crap_baseline refuses it).
+# Prints one commit per line.
 crap_ledger_reference() {
 	local target="${GITHUB_BASE_REF:-${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}}" base=""
 	if [ -n "$target" ]; then
@@ -702,11 +710,26 @@ crap_ledger_reference() {
 		git rev-parse --verify --quiet FETCH_HEAD || return 1
 		return 0
 	fi
+	if [ -n "${DEDALO_CI_LEDGER_BASE:-}" ]; then
+		for base in ${DEDALO_CI_LEDGER_BASE//,/ }; do
+			base="$(push_commit "$base")" || return 1
+			ledger_commit "$base" || return 1
+		done
+		return 0
+	fi
 	base="$(push_before)" || return 1
 	case "$base" in
 		*[!0]*) base="$(push_commit "$base")" || return 1 ;;
-		*) base="$(landing_merge_base)" || return 1 ;;
+		*)
+			[ -z "${DEDALO_CI_AUDIT_BASE:-}" ] || return 1
+			base="$(landing_merge_base)" || return 1
+			;;
 	esac
+	ledger_commit "$base"
+}
+# The commit itself, or HEAD's parent when it is HEAD.
+ledger_commit() {
+	local base="$1"
 	if [ "$base" = "$(git rev-parse HEAD)" ]; then
 		git rev-parse --verify --quiet 'HEAD^' || return 1
 		return 0
@@ -746,9 +769,14 @@ push_commit() {
 	git rev-parse --verify --quiet "$1^{commit}" || return 1
 }
 CI_REFERENCE="$(crap_ledger_reference)" || CI_REFERENCE=""
-echo "== hermetic: crap ledger (append-only vs the reference${CI_REFERENCE:+ ${CI_REFERENCE:0:12}})"
+echo "== hermetic: crap ledger (append-only vs the reference)"
 cl_rc=0
-bun run scripts/crap_baseline.ts --check --reference "$CI_REFERENCE" || cl_rc=$?
+# One check per commit. An EMPTY CI_REFERENCE is still one line, so the check runs once
+# with an empty reference and refuses it.
+while IFS= read -r ledger_reference; do
+	echo "   reference: ${ledger_reference:-<unresolved>}"
+	bun run scripts/crap_baseline.ts --check --reference "$ledger_reference" </dev/null || cl_rc=$?
+done <<<"$CI_REFERENCE"
 [ "$cl_rc" -eq 0 ] || { echo "== hermetic: RED in crap ledger (exit $cl_rc)"; tier_status=1; }
 
 # THE AUDIT'S BASE IS THE WHOLE PUSH, NOT ITS TIP (2026-09-26). The dependency

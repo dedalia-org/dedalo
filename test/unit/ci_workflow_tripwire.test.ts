@@ -3395,6 +3395,7 @@ describe('CI workflow tripwire', () => {
 			'push_commit',
 			'landing_merge_base',
 			'crap_ledger_reference',
+			'ledger_commit',
 			'audit_reference',
 		]
 			.map((name) => {
@@ -3403,6 +3404,7 @@ describe('CI workflow tripwire', () => {
 				return body;
 			})
 			.join('\n');
+		expect(hermetic).toMatch(/^CI_REFERENCE="\$\(crap_ledger_reference\)" \|\| CI_REFERENCE=""$/m);
 		expect(hermetic).toMatch(/^AUDIT_REFERENCE="\$\(audit_reference\)" \|\| AUDIT_REFERENCE=""$/m);
 		expect(hermetic).toMatch(
 			/^bun run scripts\/ci\/audit\.ts --changed-since "\$AUDIT_REFERENCE"( |$)/m,
@@ -3439,9 +3441,9 @@ describe('CI workflow tripwire', () => {
 					.join('');
 				const script =
 					'set -euo pipefail\n' +
-					'unset GITHUB_BASE_REF CI_MERGE_REQUEST_TARGET_BRANCH_NAME DEDALO_CI_AUDIT_BASE ' +
+					'unset GITHUB_BASE_REF CI_MERGE_REQUEST_TARGET_BRANCH_NAME DEDALO_CI_AUDIT_BASE DEDALO_CI_LEDGER_BASE ' +
 					'GITHUB_EVENT_NAME GITHUB_EVENT_PATH CI_COMMIT_BEFORE_SHA\n' +
-					`${exports}CI_REFERENCE=""\n${fn}\n${call} || true\n`;
+					`${exports}CI_REFERENCE=""\n${fn}\nout="$(${call})" || out=""\nprintf '%s\\n' "$out"\n`;
 				const r = Bun.spawnSync(['bash', '-c', script], {
 					cwd: scratch,
 					stdout: 'pipe',
@@ -3497,6 +3499,47 @@ describe('CI workflow tripwire', () => {
 			expect(ledger(event({}))).toBe(before);
 			// a re-run of the tip already pushed still judges that commit against its parent
 			expect(ledger({ DEDALO_CI_AUDIT_BASE: tip })).toBe(git('rev-parse', 'HEAD^'));
+
+			// THE LOCAL GATE'S CONTAINER (RDF-43): the clone's origin/master IS the pushed sha,
+			// and a push of several refs, or of a new one, names an all-zero audit base.
+			git('update-ref', 'refs/remotes/origin/master', tip);
+			const forced = { DEDALO_CI_AUDIT_BASE: '0'.repeat(40) };
+			// with nothing else to go on: unresolved (red), never the tip's parent
+			expect(ledger(forced)).toBe('');
+			expect(ledger({ ...forced, DEDALO_CI_LEDGER_BASE: 'none' })).toBe('');
+			// the host's answer is taken, one reference per remote tip the push moves
+			const bases = (list: string[]) =>
+				ledger({ ...forced, DEDALO_CI_LEDGER_BASE: list.join(',') }).split('\n');
+			expect(bases([before])).toEqual([before]);
+			const second = git('rev-parse', 'HEAD~2');
+			expect(bases([before, second])).toEqual([before, second]);
+			expect(bases([tip])).toEqual([git('rev-parse', 'HEAD^')]);
+			// one that cannot be read fails the whole answer, whatever the others say
+			expect(bases([before, 'f'.repeat(40)])).toEqual(['']);
+			// … and the audit still runs: the ledger's base never becomes its skip base
+			expect(resolve({ ...forced, DEDALO_CI_LEDGER_BASE: before })).toBe('');
+
+			// The stage itself checks EACH reference, and refuses an empty answer.
+			const stage = hermetic.match(/^cl_rc=0\n[\s\S]*?^done <<<"\$CI_REFERENCE"$/m)?.[0];
+			expect(stage, 'hermetic.sh: no crap ledger loop').toBeDefined();
+			const judged = (reference: string) =>
+				Bun.spawnSync(
+					[
+						'bash',
+						'-c',
+						'set -euo pipefail\nbun() { echo "judged[$5]"; [ "$5" = good ]; }\n' +
+							`CI_REFERENCE="$1"\n${stage}\necho "rc $cl_rc"`,
+						'stage',
+						reference,
+					],
+					{ cwd: scratch, stdout: 'pipe', stderr: 'pipe' },
+				)
+					.stdout.toString()
+					.split('\n')
+					.filter((line) => /^(judged|rc)/.test(line));
+			expect(judged('good\ngood')).toEqual(['judged[good]', 'judged[good]', 'rc 0']);
+			expect(judged('bad\ngood')).toEqual(['judged[bad]', 'judged[good]', 'rc 1']);
+			expect(judged('')).toEqual(['judged[]', 'rc 1']);
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}

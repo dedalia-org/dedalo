@@ -76,6 +76,10 @@ x-github-env: &github-env
   # container's clone cannot know what the remote had. hermetic.sh's dependency audit
   # diffs against it; empty or all zeros → the audit runs (see resolveAuditBase).
   DEDALO_CI_AUDIT_BASE: ${DEDALO_CI_AUDIT_BASE:-}
+  # What hermetic.sh's crap ledger is compared with (comma-separated commits, or `none`),
+  # resolved on the HOST too: in the clone origin/master is the pushed sha itself
+  # (see resolveLedgerBases).
+  DEDALO_CI_LEDGER_BASE: ${DEDALO_CI_LEDGER_BASE:-}
   GITHUB_WORKSPACE: /home/runner/work/dedalo/dedalo
   RUNNER_OS: Linux
   RUNNER_TEMP: /home/runner/work/_temp

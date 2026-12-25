@@ -128,6 +128,7 @@ re-recorded. The same verdict now happens on the desk.
         [--build]            # build ci/Dockerfile locally, not the locked image
         [--base <branch>]    # behave as a pull_request against <branch>
         [--audit-base <sha>] # the push's `before` (the audit's skip base)
+        [--ledger-base <sha>[,<sha>…]]   # what the crap ledger is compared with
     any mode: [--fail-fast]  # stop after the first red tier; the rest report `not_run`
               [--summary <file.json>]
     bun run ci:local --docker --record-unit-baseline [--ref HEAD]
@@ -173,6 +174,13 @@ compose themselves (`scripts/ci/hosted_env.sh`), which is the property under tes
   (the safe direction); default: merge-base of the tree under test with the host
   branch's `@{upstream}`, none → the audit runs. Never HEAD/HEAD^. Refused together
   with `--base` (a PR diffs against its target).
+- **The crap ledger's bases** (`--docker`, push shape only): the commits the append-only
+  check compares with, EACH judged (`DEDALO_CI_LEDGER_BASE`). Resolved on the host, since
+  in the container's clone `origin/master` is the pushed sha itself. `--ledger-base` wins;
+  default: the audit base when it names a commit, else the newest commit the tree shares
+  with any remote's `master`. None of them → `none`, and the stage is RED: unlike the
+  audit, "no base" has no safe answer, and HEAD^ hides a line rewritten in an earlier
+  commit of the push.
 - **Verdicts.** Each tier is `green`, `red` or `not_run`; stages are parsed from the tier
   scripts' own `== <tier>: …` lines (`green`/`red`/`skipped`; a red stage carries its fix
   hint). `--fail-fast`: once a tier is red the run is red whatever follows, so
@@ -377,7 +385,12 @@ against local bare remotes with stubbed bank/ci:local). For the pushed refs it:
 this clone has → that sha; a new branch (`000…`), an unfetched remote tip, or gated refs
 whose remote tips differ → FORCED (`--audit-base 000…`, the audit runs, as GitHub runs
 it for a new branch). Never ci:local's `@{upstream}` fallback, which is another remote's
-state.
+state. **The crap ledger's bases** are never forced away: `--ledger-base` carries the remote
+sha of EVERY gated ref (a new ref, or a remote tip this clone never fetched: where the
+pushed commit left that remote's `master`, as of the last fetch), so a rewritten line is
+seen in any commit of the push, however many refs it moves. A remote whose `master` this
+clone does not track (a push by URL) leaves the answer to `ci:local`'s default above, where
+a commit any remote's `master` already holds counts as judged.
 
 **The repository is discovered, never inherited**: git exports `GIT_DIR` into a hook run
 from a LINKED worktree, and a caller may export its own; once the pushing checkout is
@@ -386,9 +399,10 @@ diff/add/commit act on the bank worktree, never on the pushing branch. A checkou
 cannot then rediscover the same git dir is refused.
 
 A GREEN verdict is remembered in `$(git rev-parse --git-path dedalo-prepush-green)` as
-`<sha> <level> audit:<forced|base>` (last 50): reused only for the same sha, a covering
-level (full answers hermetic) and the SAME audit base — or a forced audit, which answers
-any base — and only on a clean tree. A red is re-measured every time. So a sha pushed to
+`<sha> <level> audit:<forced|base> ledger:<sha,…>` (last 50): reused only for the same
+sha, a covering level (full answers hermetic), the SAME audit base — or a forced audit,
+which answers any base — and a ledger judged against every base this push needs, and only
+on a clean tree. A red is re-measured every time. So a sha pushed to
 several remotes (or two refs in one push) is gated once — an internal (hermetic) green
 never answers for a public push. **Docker is required** — there is no silent skip; the
 visible bypass is `git push --no-verify` (on a public mirror CI still runs; on the
@@ -1175,9 +1189,9 @@ as unavailable. Gate: `image_registries_tripwire`.
   `ledger`, born at `LEDGER_BIRTH`, last line = `summary`, every non-shrink line
   reasoned. `crap_baseline.ts --check --reference <rev>` proves append-only line for
   line against a reference: `verify.ts`'s `crap:ledger` (merge-base with the base) and
-  `hermetic.sh` (the base tip on a PR; on a push what the remote held before it, the
-  dependency audit's own rule, so every commit of the push is judged; the merge-base with
-  the landing branch when there is no such commit), paired by leg C. An unresolvable reference is red, never a comparison against the index.
+  `hermetic.sh` (the base tip on a PR; on a push what the remote held before it, so every
+  commit of the push is judged — each remote tip, when a local push moves several refs; the
+  merge-base with the landing branch when there is no such commit), paired by leg C. An unresolvable reference is red, never a comparison against the index.
 
 ## CI seam environment (why CI never collides with interactive dev)
 
