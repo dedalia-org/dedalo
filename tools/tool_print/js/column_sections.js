@@ -59,6 +59,31 @@ export const related_sections = (component) => {
 }; //end related_sections
 
 /**
+ * CHAIN_SECTIONS
+ * The sections each step of a deep column may be in (RDF-25). A step keeps the ONE
+ * section it was picked in, while the relation before it may point at several (one
+ * toponymy per country): a step is asked for in all of them, or the rows of the others
+ * print blank. A relation that points at its own section does so in each sibling.
+ * @param {Function} targets_of - async (section_tipo, tipo) => the relation's targets
+ * @param {Object} root - {section_tipo, tipo} the relation the column hangs from
+ * @param {Array<Object>} path - the column's steps, [{section_tipo, tipo}]
+ * @returns {Promise<Array<Array<string>>>} one list per step, its own section first
+ */
+export const chain_sections = async (targets_of, root, path) => {
+	const chain = [];
+	let relation = { tipo: root.tipo, sections: section_list(root.section_tipo) };
+	for (const step of path) {
+		const [asked] = relation.sections;
+		const targets = section_list(await targets_of(asked, relation.tipo));
+		const siblings = targets.includes(asked) ? relation.sections : [];
+		const sections = section_list([...section_list(step?.section_tipo), ...targets, ...siblings]);
+		chain.push(sections);
+		relation = { tipo: step?.tipo, sections };
+	}
+	return chain;
+}; //end chain_sections
+
+/**
  * RELATED_COLUMNS
  * The component columns of a relation table: every ddo of the config's show that
  * serves at least one of the sections pointed at. The others are paired to the

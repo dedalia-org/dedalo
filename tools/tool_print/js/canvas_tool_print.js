@@ -21,7 +21,7 @@
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {ui} from '../../../core/common/js/ui.js'
-	import {is_relation_model, column_key, ensure_portal_meta} from './render_box_tool_print.js'
+	import {is_table_block, column_key, ensure_portal_meta} from './render_box_tool_print.js'
 	import {section_list} from './column_sections.js'
 	import {make_editor_ctx, layout_flow} from './flow_engine.js'
 
@@ -731,7 +731,7 @@ const apply_columns = function(self, box, cols) {
 */
 export const add_table_column = async function(self, box, ddo, path) {
 
-	if (!box.component_ref || !is_relation_model(box.component_ref.model)) return false
+	if (!is_table_block(box)) return false
 
 	const layout	= self.layout
 	const col		= await dropped_column(self, box, ddo, path)
@@ -1389,7 +1389,7 @@ export const decorate_editor = function(self) {
 			// returns false for a non-matching section → fall through to replace).
 			const cell	= find_cell(self, row_id, cell_id)
 			const b		= cell && cell.block
-			const is_table = !!(b && b.type==='component' && b.component_ref && is_relation_model(b.component_ref.model))
+			const is_table = !!(b && b.type==='component' && is_table_block(b))
 			if (is_table && await add_table_column(self, b, parsed.ddo, parsed.path)) return
 			set_cell_block(self, row_id, cell_id, component_block(parsed))
 		})

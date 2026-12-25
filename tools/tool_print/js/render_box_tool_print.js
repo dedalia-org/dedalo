@@ -29,6 +29,7 @@
 *  - column_key
 *  - load_all_entries
 *  - is_relation_model
+*  - is_table_block
 *  - full_value_mode
 */
 
@@ -60,6 +61,18 @@ import {column_covers, entries_by_section, related_columns, related_sections} fr
 	// Relations render via the table path (edit mode, exposes the full column grid
 	// of related records); literals render in list mode (flat value).
 	export const is_relation_model = (model) => RELATION_MODELS.has(model)
+
+	// STORED_RELATION_MODELS: relations printed as their own flat value (the project
+	// names, the frame's value). Their records are taken from the stored relation: the
+	// list read of Projects answers labels, and that of a slot inside another relation
+	// answers the frames paired with that relation, not the related record's own.
+	const STORED_RELATION_MODELS = new Set(['component_filter', 'component_dataframe'])
+
+	// IS_TABLE_BLOCK: does this component block print a table of related records? Every
+	// relation does; Projects and a dataframe slot do when the block shows fields of
+	// their records (a drilled field, RDF-26) — without columns they print their value.
+	export const is_table_block = (box) => is_relation_model(box.component_ref?.model)
+		|| (STORED_RELATION_MODELS.has(box.component_ref?.model) && box.table_columns?.length>0)
 
 	// FULL_VALUE_MODELS: component models that must render in edit mode even for
 	// the print path, because their list-mode response is server-side truncated
@@ -378,7 +391,8 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 		// portal's FULL relation grid (list mode + limit:0): the rows are those, NO
 		// extra read. When it also carries the COLUMNS (build_print_ddo_map knew
 		// them) the cells render from it too; otherwise they are read below.
-		const pdatum = self._print_datum
+		// (not Projects or a dataframe slot: STORED_RELATION_MODELS)
+		const pdatum = is_relation_model(ref.model) ? self._print_datum : null
 		const pentry = pdatum ? get_datum_entry(pdatum, { tipo: ref.tipo, section_tipo: ref.section_tipo, section_id: preview_id, mode: 'list' }) : null
 		const known_cols = (Array.isArray(box.table_columns) && box.table_columns.length) ? box.table_columns : box.available_columns
 		let total = relation_total(pentry)
@@ -455,7 +469,9 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 
 	// fetch ONLY the columns whose cells are not cached yet (e.g. a just-added one).
 	// DEEP columns (col.path) traverse the chain through the print datum; they need
-	// the full single-read datum (self._print_datum), which carries the chain.
+	// the full single-read datum (self._print_datum), which carries the chain — except
+	// that of Projects or a dataframe slot, walked in the stored relations.
+	const chain_datum = is_relation_model(ref.model) ? self._print_datum : null
 	for (let c = 0; c < cols.length; c++) {
 		const col = cols[c]
 		if (col.type==='id') continue
@@ -465,7 +481,7 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 			const is_deep = Array.isArray(col.path) && col.path.length > 1
 			for (let r = 0; r < entries.length; r++) {
 				matrix[ck].push(is_deep
-					? await render_deep_cell_value(self, col, entries[r].section_id, entries[r].section_tipo, lang, self._print_datum)
+					? await render_deep_cell_value(self, col, entries[r].section_id, entries[r].section_tipo, lang, chain_datum)
 					: await render_cell_value(self, col, entries[r].section_id, entries[r].section_tipo, lang, portal_datum))
 			}
 		}
@@ -528,7 +544,7 @@ const add_cut_row = function(table, shown, total) {
 */
 export const ensure_portal_meta = async function(self, box, section_id_override) {
 	if (!box || box.type!=='component' || !box.component_ref) return false
-	if (!is_relation_model(box.component_ref.model)) return false
+	if (!is_table_block(box)) return false
 	if (Array.isArray(box.available_columns) && box.related_section_tipos?.length) return true   // cached
 	const ref			= box.component_ref
 	const section_id	= section_id_override || self.preview_section_id
@@ -751,19 +767,27 @@ const render_cell_value = async function(self, col, section_id, section_tipo, la
 
 
 
+/** One relation of a deep column on one record: {entries}, from the bulk datum or, without one, as stored. */
+const step_entry = async (datum, tipo, { section_tipo, section_id }) => datum
+	? get_datum_entry(datum, { tipo, section_tipo, section_id, mode: 'list' })
+	: { entries: await fetch_relation_locators(section_tipo, tipo, section_id) }
+
+
+
 /**
 * RENDER_DEEP_CELL_VALUE
 * Renders a DEEP portal column (col.path = a chain through nested portals, e.g.
 * Bibliografía → Publicación → Título). Walks the chain in the single-read datum:
 * each intermediate portal segment fans out to its related locators; the leaf
 * segment renders one value per terminal locator and they are joined with " | ".
-* Requires self._print_datum (which carries the whole chain). Returns null when
-* there is nothing to show.
+* The print read carries the whole chain; without it, and beyond a step through
+* Projects or a dataframe slot (STORED_RELATION_MODELS), the stored relations are
+* read. Returns null when there is nothing to show.
 * @returns {Promise<HTMLElement|null>}
 */
 const render_deep_cell_value = async function(self, col, root_section_id, root_section_tipo, lang, datum) {
 
-	if (!datum || !Array.isArray(col.path) || col.path.length<2) return null
+	if (!Array.isArray(col.path) || col.path.length<2) return null
 
 	// fan out through the intermediate portal segments to the terminal locators
 	let current = [{ section_id: root_section_id, section_tipo: root_section_tipo }]
@@ -771,12 +795,12 @@ const render_deep_cell_value = async function(self, col, root_section_id, root_s
 	for (let i = 0; i < col.path.length - 1; i++) {
 		const seg	= col.path[i]
 		const next	= []
+		if (STORED_RELATION_MODELS.has(seg.model)) datum = null
 		for (const loc of current) {
-			const entry = get_datum_entry(datum, { tipo: seg.tipo, section_tipo: loc.section_tipo, section_id: loc.section_id, mode: 'list' })
-			if (entry && Array.isArray(entry.entries)) {
-				if (relation_total(entry) > entry.entries.length) cut.push(cut_text(entry.entries.length, relation_total(entry)))
-				for (const e of entry.entries) next.push({ section_id: e.section_id, section_tipo: e.section_tipo })
-			}
+			const entry		= await step_entry(datum, seg.tipo, loc)
+			const entries	= Array.isArray(entry?.entries) ? entry.entries : []
+			if (relation_total(entry) > entries.length) cut.push(cut_text(entries.length, relation_total(entry)))
+			for (const e of entries) next.push({ section_id: e.section_id, section_tipo: e.section_tipo })
 		}
 		current = next
 		if (!current.length) break
@@ -1064,7 +1088,7 @@ export const render_box_content = async function(self, box) {
 
 			let value_node = null
 
-			if (is_relation_model(ref.model)) {
+			if (is_table_block(box)) {
 
 				// RELATION/PORTAL → cached table. The portal is built (API) only once
 				// per record; column remove/reorder/resize and return-from-print reuse

@@ -29,8 +29,8 @@ import {request_failed, response_data} from '../../../core/common/js/api_error.j
 import {common} from '../../../core/common/js/common.js'
 import {tool_common, wire_tool} from '../../../core/tools_common/js/tool_common.js'
 import {render_tool_print, PRINT_MAX} from './render_tool_print.js'
-import {ensure_portal_meta, is_relation_model} from './render_box_tool_print.js'
-import {section_list} from './column_sections.js'
+import {ensure_portal_meta, is_relation_model, is_table_block} from './render_box_tool_print.js'
+import {chain_sections, section_list} from './column_sections.js'
 import {on_dragstart} from '../../tool_export/js/drag_tool_export.js'
 
 
@@ -420,6 +420,51 @@ const portal_column_sections = function(block, col) {
 
 
 /**
+* DEEP_COLUMN_SECTIONS
+* The sections every step of the template's deep columns is asked for in the bulk
+* read (column_sections.js chain_sections). A relation whose targets cannot be read
+* keeps the section its step was picked in.
+* @param {Object} self
+* @param {Array<Object>} blocks - the template's component blocks
+* @returns {Promise<Map<Object, Array<Array<string>>>>} by column descriptor
+*/
+const deep_column_sections = async function(self, blocks) {
+
+	const targets_of = async (section_tipo, tipo) => {
+		try {
+			const elements = await self.get_section_elements_context({
+				section_tipo			: section_tipo,
+				ar_components_exclude	: self.section_elements_components_exclude
+			})
+			return elements?.find(el => el.tipo===tipo)?.target_section_tipo
+		} catch (e) {
+			console.warn('tool_print: the targets of a relation could not be read', section_tipo, tipo, e)
+			return []
+		}
+	}
+
+	const sections = new Map()
+	for (const b of blocks) {
+		for (const col of b.table_columns || []) {
+			if (Array.isArray(col?.path) && col.path.length) {
+				sections.set(col, await chain_sections(targets_of, b.component_ref, col.path))
+			}
+		}
+	}
+	return sections
+}//end deep_column_sections
+
+
+
+/** The template's component blocks, in order. */
+const component_blocks = (self) => (self.layout?.flow?.rows || [])
+	.flatMap(r => Array.isArray(r.cells) ? r.cells : [])
+	.map(c => c && c.block)
+	.filter(b => b && b.type==='component' && b.component_ref && b.component_ref.tipo)
+
+
+
+/**
 * PRINT_DDO_MAP
 * Builds a `show.ddo_map` from the current template's component blocks — the set
 * of components whose values the bulk read must hydrate. Each entry mirrors the
@@ -428,13 +473,11 @@ const portal_column_sections = function(block, col) {
 * what the datum lookup keys on later (see render_box_tool_print.get_datum_entry).
 * @param {Object} self
 * @param {string} target - target_section_tipo
+* @param {Map} deep_sections - deep_column_sections()
 * @returns {Array<Object>} ddo_map entries (de-duplicated by section_tipo|tipo|mode)
 */
-const build_print_ddo_map = function(self, target) {
-	const blocks = (self.layout?.flow?.rows || [])
-		.flatMap(r => Array.isArray(r.cells) ? r.cells : [])
-		.map(c => c && c.block)
-		.filter(b => b && b.type==='component' && b.component_ref && b.component_ref.tipo)
+const build_print_ddo_map = function(self, target, deep_sections) {
+	const blocks = component_blocks(self)
 	const seen = new Set()
 	const ddo_map = []
 	const RELATION = /portal|relation|autocomplete/
@@ -474,10 +517,10 @@ const build_print_ddo_map = function(self, target) {
 				if (!col || col.type!=='component') return
 				if (Array.isArray(col.path) && col.path.length) {
 					let parent = ref.tipo
-					for (const seg of col.path) {
+					for (const [i, seg] of col.path.entries()) {
 						if (!seg || !seg.tipo || !seg.section_tipo) break
 						const e = {
-							section_tipo	: seg.section_tipo,
+							section_tipo	: deep_sections.get(col)?.[i] || seg.section_tipo,
 							tipo			: seg.tipo,
 							parent			: parent,
 							model			: seg.model,
@@ -503,6 +546,10 @@ const build_print_ddo_map = function(self, target) {
 			})
 			continue
 		}
+
+		// a table over Projects or a dataframe slot: render_relation_table reads the
+		// stored relation (STORED_RELATION_MODELS), so this read has nothing to add
+		if (is_table_block(b)) continue
 
 		// LITERAL: mode matches render_box_content's full_value_mode lookup
 		// (edit for text_area to avoid truncation, list otherwise).
@@ -544,17 +591,14 @@ tool_print.prototype.fetch_print_datum = async function(record_ids) {
 	// before the ddo_map is built, so the single read includes those columns (else
 	// they'd fall back to slow per-cell builds, or render empty). Cached on the box,
 	// so configured portals and repeat fetches skip this.
-	const blocks = (self.layout?.flow?.rows || [])
-		.flatMap(r => Array.isArray(r.cells) ? r.cells : [])
-		.map(c => c && c.block)
-		.filter(b => b && b.type==='component' && b.component_ref && is_relation_model(b.component_ref.model))
-	for (const b of blocks) {
+	const blocks = component_blocks(self)
+	for (const b of blocks.filter(b => is_relation_model(b.component_ref.model))) {
 		if (!(Array.isArray(b.table_columns) && b.table_columns.length)) {
 			await ensure_portal_meta(self, b, record_ids[0])
 		}
 	}
 
-	const ddo_map = build_print_ddo_map(self, target)
+	const ddo_map = build_print_ddo_map(self, target, await deep_column_sections(self, blocks))
 	if (!ddo_map.length) return null
 
 	// LIST mode: returns ALL the requested records in one read (edit mode is

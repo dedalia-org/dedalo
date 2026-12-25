@@ -25,6 +25,31 @@ let template: Record<string, unknown> | null = null;
 const drawn: any[] = [];
 /** The fields a new template record is saved with. */
 const assembled: { tipo: string; model: string; changed_data: { value: unknown }[] }[] = [];
+/** The stored relations the server answers from: `section/id/field` → `section/id` rows. */
+let stored: Record<string, string[]> = {};
+// biome-ignore lint/suspicious/noExplicitAny: the request bodies the tool sent
+const sent: any[] = [];
+const rowsOf = (key: string) =>
+	(stored[key] ?? []).map((row) => {
+		const [section_tipo, section_id] = row.split('/');
+		return { section_tipo, section_id };
+	});
+type Ddo = { tipo: string; section_tipo: string | string[] };
+/**
+ * A read, as the server cuts one: a field is answered only in the sections it was asked
+ * for, and SLOT (Projects, a dataframe slot) by something that is not its records.
+ */
+const SLOT = 'test102';
+const readData = (ddo_map: Ddo[], home: string) =>
+	Object.keys(stored).flatMap((key) => {
+		const [section_tipo = '', section_id, tipo] = key.split('/');
+		const asks = ddo_map.some((ddo) => {
+			const sections = [ddo.section_tipo].flat().map((el) => (el === 'self' ? home : el));
+			return ddo.tipo === tipo && sections.includes(section_tipo);
+		});
+		const entries = tipo === SLOT ? stored[key]?.map(() => 'a label') : rowsOf(key);
+		return asks ? [{ tipo, section_tipo, section_id, mode: 'list', entries }] : [];
+	});
 const COLUMNS = [
 	{ tipo: 'test17', label: 'Year', section_tipo: RELATED, model: 'component_input_text' },
 	{ tipo: 'test18', label: 'Place', section_tipo: RELATED, model: 'component_input_text' },
@@ -39,7 +64,18 @@ const served = serveToolClient(
 		get_target_choices: (el: { target_section_tipo: string[] }) =>
 			el.target_section_tipo.map((id) => ({ id, section_tipo: id })),
 		clone: structuredClone,
-		data_manager: { request: async () => ({ ok: true, data: { context: [], data: [] } }) },
+		data_manager: {
+			// biome-ignore lint/suspicious/noExplicitAny: a request body
+			request: async ({ body }: any) => {
+				sent.push(body);
+				if (body.action !== 'read_raw') {
+					const data = readData(body.show?.ddo_map ?? [], body.source?.section_tipo);
+					return { ok: true, data: { context: [], data } };
+				}
+				const { section_tipo, section_id } = body.sqo.filter_by_locators[0];
+				return { ok: true, data: [rowsOf(`${section_tipo}/${section_id}/${body.options.tipo}`)] };
+			},
+		},
 		request_once: async () => ({ ok: true, data: 41 }),
 		is_earlier_creation: () => false,
 		assemble_record: async (record: { fields: typeof assembled }) => {
@@ -106,6 +142,8 @@ beforeEach(() => {
 	alerts.length = 0;
 	drawn.length = 0;
 	assembled.length = 0;
+	sent.length = 0;
+	stored = {};
 	template = null;
 	portalAnswers = true;
 });
@@ -206,6 +244,132 @@ describe('a field reached through a relation (RDA-906)', () => {
 		]);
 	});
 });
+
+/** The block printed for record 25 with the values Print reads, beside `others`. */
+const print = async (
+	block: Record<string, unknown>,
+	targets: Record<string, string[]> = {},
+	others: Record<string, unknown>[] = [],
+) => {
+	const { tool_print } = await served.load('tools/tool_print/js/tool_print.js');
+	Object.assign(block, { id: 'c', content_node: new FakeNode() });
+	const tool = toolWith(block, {
+		target_section_tipo: MAIN,
+		section_elements_components_exclude: ['component_password'],
+		caller: { rqo: { action: 'read', source: { section_tipo: MAIN }, sqo: {} } },
+		get_section_elements_context: async ({ section_tipo }: { section_tipo: string }) =>
+			Object.entries(targets)
+				.filter(([key]) => key.startsWith(`${section_tipo}/`))
+				.map(([key, to]) => ({ tipo: key.split('/')[1], target_section_tipo: to })),
+	});
+	tool.layout.flow.rows[0]?.cells.push(...others.map((el) => ({ id: 'o', block: el })));
+	await tool_print.prototype.fetch_print_datum.call(tool, [25]);
+	await box.render_box_content(tool, block);
+	return tool;
+};
+
+describe('a field reached through two relations, over sibling sections (RDF-25)', () => {
+	const SIBLING = 'test2';
+	const COUNTRY = 'test101';
+	const deep = [
+		toPortal,
+		step(RELATED, NESTED, 'Country', 'component_portal'),
+		step(COUNTRY, NAME, 'Name', 'component_input_text'),
+	];
+	const rows = {
+		[`${MAIN}/25/${PORTAL}`]: [`${RELATED}/4`, `${SIBLING}/9`],
+		[`${RELATED}/4/${NESTED}`]: [`${COUNTRY}/1`],
+		[`${SIBLING}/9/${NESTED}`]: [`${COUNTRY}/2`],
+	};
+	const block = () =>
+		canvas.component_block({ ddo: { ...ddo, section_tipo: COUNTRY }, path: deep });
+
+	test('prints for the rows of every section the relation points at', async () => {
+		stored = rows;
+		await print(block(), {
+			[`${MAIN}/${PORTAL}`]: [RELATED, SIBLING],
+			[`${RELATED}/${NESTED}`]: [COUNTRY],
+		});
+		expect(asked).toEqual([`${COUNTRY}/1/${NAME}`, `${COUNTRY}/2/${NAME}`]);
+		expect(sent, 'one bulk read').toHaveLength(1);
+	});
+
+	test('a relation that points at its own section does so in each sibling', async () => {
+		stored = {
+			...rows,
+			[`${RELATED}/4/${NESTED}`]: [`${RELATED}/5`],
+			[`${SIBLING}/9/${NESTED}`]: [`${SIBLING}/7`],
+			[`${RELATED}/5/test103`]: [`${COUNTRY}/1`],
+			[`${SIBLING}/7/test103`]: [`${COUNTRY}/2`],
+		};
+		const within = step(RELATED, NESTED, 'Within', 'component_portal');
+		const of = step(RELATED, 'test103', 'Of', 'component_portal');
+		const path = [toPortal, within, of, step(COUNTRY, NAME, 'Name', 'component_input_text')];
+		await print(canvas.component_block({ ddo, path }), {
+			[`${MAIN}/${PORTAL}`]: [RELATED, SIBLING],
+			[`${RELATED}/${NESTED}`]: [RELATED],
+			[`${RELATED}/test103`]: [COUNTRY],
+		});
+		expect(asked).toEqual([`${COUNTRY}/1/${NAME}`, `${COUNTRY}/2/${NAME}`]);
+	});
+
+	test('a relation whose sections cannot be read still prints the section picked', async () => {
+		stored = rows;
+		await print(block());
+		expect(asked).toEqual([`${COUNTRY}/1/${NAME}`]);
+	});
+});
+
+describe.each(['component_filter', 'component_dataframe'])(
+	'a field reached through a %s (RDF-26)',
+	(model) => {
+		const toSlot = step(MAIN, SLOT, 'Projects', model);
+		const slot = () => canvas.component_block({ ddo, path: [toSlot, toName] });
+
+		test('prints the field of each related record, not the relation as text', async () => {
+			stored = { [`${MAIN}/25/${SLOT}`]: [`${RELATED}/4`, `${RELATED}/6`] };
+			await print(slot());
+			expect(asked).toEqual([`${RELATED}/4/${NAME}`, `${RELATED}/6/${NAME}`]);
+			const read = sent.flatMap((body) => body.show?.ddo_map ?? []).map((el: Ddo) => el.tipo);
+			expect(read, 'the slot itself is not asked for').toEqual([NAME]);
+		});
+
+		test('a second field is ADDED as a column', async () => {
+			const block = slot();
+			const code = { ...ddo, tipo: 'test17', label: 'Code' };
+			const path = [toSlot, step(RELATED, 'test17', 'Code', 'component_input_text')];
+			expect(await canvas.add_table_column(toolWith(block), block, code, path)).toBe(true);
+			expect(block.table_columns.map((col: { tipo: string }) => col.tipo)).toEqual([
+				NAME,
+				'test17',
+			]);
+		});
+
+		test('it is walked wherever it is in the chain, first or between two relations', async () => {
+			stored = {
+				[`${MAIN}/25/${SLOT}`]: [`${RELATED}/4`],
+				[`${MAIN}/25/${PORTAL}`]: [`${RELATED}/4`],
+				[`${RELATED}/4/${NESTED}`]: ['test2/8'],
+				[`${RELATED}/4/${SLOT}`]: ['test2/9'],
+			};
+			const leaf = step('test2', NAME, 'Name', 'component_input_text');
+			const first = [toSlot, step(RELATED, NESTED, 'Country', 'component_portal'), leaf];
+			const between = [toPortal, step(RELATED, SLOT, 'Projects', model), leaf];
+			const other = canvas.component_block({ ddo, path: between });
+			await print(canvas.component_block({ ddo, path: first }), {}, [other]);
+			expect(asked.splice(0)).toEqual([`test2/8/${NAME}`]);
+			await print(other);
+			expect(asked).toEqual([`test2/9/${NAME}`]);
+		});
+
+		test('the relation dropped itself still prints its own value', async () => {
+			const own = { ...ddo, tipo: SLOT, section_tipo: MAIN, model };
+			await print(canvas.component_block({ ddo: own, path: [toSlot] }));
+			expect(asked).toEqual([`${MAIN}/25/${SLOT}`]);
+			expect(sent.at(-1).show.ddo_map).toMatchObject([{ tipo: SLOT, section_tipo: 'self' }]);
+		});
+	},
+);
 
 describe('a field dropped on a relation table (RDA-1382)', () => {
 	const table = (): Record<string, unknown> => ({

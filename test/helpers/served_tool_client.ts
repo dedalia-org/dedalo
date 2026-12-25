@@ -94,6 +94,9 @@ export class FakeNode {
 			return on;
 		},
 	};
+	get childNodes(): FakeNode[] {
+		return this.children;
+	}
 	set textContent(text: string) {
 		this.text = text;
 		this.children = [];

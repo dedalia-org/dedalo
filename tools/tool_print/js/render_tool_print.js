@@ -76,7 +76,7 @@
 		repair_block
 	} from './canvas_tool_print.js'
 	import {make_print_ctx, layout_flow} from './flow_engine.js'
-	import {render_box_content, is_relation_model, column_key, ensure_portal_meta} from './render_box_tool_print.js'
+	import {render_box_content, is_table_block, column_key, ensure_portal_meta} from './render_box_tool_print.js'
 	import {
 		query_layouts,
 		load_layout,
@@ -1104,7 +1104,7 @@ const sync_inspector = function(self, sel) {
 	const defs	= self.layout.style_defaults || {}
 	const block	= (cell && cell.block) ? cell.block : null
 	const is_component	= !!(block && block.type==='component')
-	const is_table		= !!(is_component && block.component_ref && is_relation_model(block.component_ref.model))
+	const is_table		= !!(is_component && is_table_block(block))
 
 	// cell width (%) + row gap (or spacer height for a spacer row)
 	const is_spacer = row.kind==='spacer'
