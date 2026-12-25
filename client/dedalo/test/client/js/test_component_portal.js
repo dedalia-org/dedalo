@@ -2,13 +2,13 @@
 /*global it, describe, assert, page_globals, DD_TIPOS */
 /*eslint no-undef: "error"*/
 
-import {assert_saved, stored_entries} from './save_outcome.js'
 import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 import {clone, pause} from '../../../core/common/js/utils/util.js'
 import {last_page_offset} from '../../../core/component_portal/js/component_portal.js'
 import {get_buttons_by_permissions} from '../../../core/component_portal/js/render_edit_component_portal.js'
+import {assert_saved, stored_entries} from './save_outcome.js'
 
 
 

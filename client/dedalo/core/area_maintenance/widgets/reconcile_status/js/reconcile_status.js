@@ -11,8 +11,8 @@ import {
 } from '../../../../common/js/api_error.js';
 // imports
 import { data_manager } from '../../../../common/js/data_manager.js';
-import { render_run_failure } from '../../../js/move_transform.js';
 import { widget_common } from '../../../../widgets/widget_common/js/widget_common.js';
+import { render_run_failure } from '../../../js/move_transform.js';
 import { render_reconcile_status } from './render_reconcile_status.js';
 
 /**

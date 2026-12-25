@@ -6,10 +6,10 @@
 
 // imports
 	import {format_label} from '../../common/js/common.js'
-	import {has_pending_edit} from '../../component_common/js/component_common.js'
 	import {deregister_uncommitted_input, deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
 	import {error_text} from '../../common/js/render_api_error.js'
 	import {ui} from '../../common/js/ui.js'
+	import {has_pending_edit} from '../../component_common/js/component_common.js'
 	import {save_password} from './component_password.js'
 	import {check_password} from './password_policy.js'
 

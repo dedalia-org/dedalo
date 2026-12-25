@@ -21,8 +21,8 @@
  */
 
 import {data_manager} from '../../../core/common/js/data_manager.js'
+import {reset_error_dispatch_state, set_relogin_renderer_for_test } from '../../../core/common/js/error_dispatch.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
-import {set_relogin_renderer_for_test, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
 import {render_configuration_options, render_matching_options, render_target_field_selector, update_process_status} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
 import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
 import {follow_scripted_job, session_refused_frame} from './acquisition_harness.js'

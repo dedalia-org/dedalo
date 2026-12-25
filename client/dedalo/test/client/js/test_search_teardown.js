@@ -422,12 +422,15 @@ describe('SEARCH_TEARDOWN', function () {
 		it('never puts the filter of the list into a preset; the restored one is unwrapped', () => {
 			const caller = make_caller({ filter: active_filter });
 			const self = make_bound_search(caller);
-			self.json_filter = { id: 4, value: { $and: [{ q: 'stored', path: [] }], semantic: { q: 'old' } } };
+			self.json_filter = {
+				id: 4,
+				value: { $and: [{ q: 'stored', path: [] }], semantic: { q: 'old' } },
+			};
 			const { filter } = self.parse_dom_to_json_filter({ mode: 'default' });
 			assert.deepEqual(filter, { $and: [{ q: 'stored', path: [] }] });
 		});
 
-		it("Show all keeps the page size; Max, once changed, wins once", async () => {
+		it('Show all keeps the page size; Max, once changed, wins once', async () => {
 			const caller = make_caller({ filter: active_filter, limit: 50 });
 			const self = make_bound_search(caller);
 			const button = document.createElement('button');
@@ -584,7 +587,11 @@ describe('SEARCH_TEARDOWN', function () {
 		};
 		const header_wrapper = document.createElement('div');
 		const path = [{ section_tipo, component_tipo: 'test52', model: 'component_input_text' }];
-		const arrow = ui.add_column_order_set(caller, { tipo: 'test52', path, sortable: true }, header_wrapper);
+		const arrow = ui.add_column_order_set(
+			caller,
+			{ tipo: 'test52', path, sortable: true },
+			header_wrapper,
+		);
 		header_wrapper.sort_nodes = [arrow];
 		arrow.click();
 		for (let i = 0; i < 50 && arrow.classList.contains('loading'); i++) {
@@ -696,8 +703,14 @@ describe('SEARCH_TEARDOWN', function () {
 
 	it('Reset empties a condition whose build failed too (RDA-1267)', async () => {
 		const self = make_bound_search(make_caller());
-		const stand_in = { data: { entries: [{ value: 'hidden' }], q_operator: '=', q_lang: 'lg-spa' } };
-		self.filter_model = root_of({ node_type: 'group', operator: '$or', children: [leaf_model(stand_in)] });
+		const stand_in = {
+			data: { entries: [{ value: 'hidden' }], q_operator: '=', q_lang: 'lg-spa' },
+		};
+		self.filter_model = root_of({
+			node_type: 'group',
+			operator: '$or',
+			children: [leaf_model(stand_in)],
+		});
 		await self.reset();
 		const { filter } = self.parse_dom_to_json_filter({ mode: 'search' });
 		assert.deepEqual(filter, { $and: [{ $or: [] }] }, 'nothing hidden is searched');
@@ -767,7 +780,14 @@ describe('SEARCH_TEARDOWN', function () {
 					data: {
 						context: [],
 						data: found
-							? [{ tipo: 'dd625', section_tipo: 'dd623', section_id: found.id, entries: [found.entry] }]
+							? [
+									{
+										tipo: 'dd625',
+										section_tipo: 'dd623',
+										section_id: found.id,
+										entries: [found.entry],
+									},
+								]
 							: [],
 					},
 				};
@@ -795,7 +815,10 @@ describe('SEARCH_TEARDOWN', function () {
 		});
 
 		it('a preset with no stored filter is null, never an empty tree (RDA-948)', async () => {
-			for (const data of [[], [{ tipo: 'dd625', section_tipo: 'dd623', section_id: 5, entries: [] }]]) {
+			for (const data of [
+				[],
+				[{ tipo: 'dd625', section_tipo: 'dd623', section_id: 5, entries: [] }],
+			]) {
 				const original_request = data_manager.request;
 				data_manager.request = async () => ({
 					ok: true,
@@ -851,7 +874,11 @@ describe('SEARCH_TEARDOWN', function () {
 				assert.strictEqual(applied, false);
 				assert.ok(kept.parentNode, 'the conditions on screen stay');
 				assert.strictEqual(redrawn, 0);
-				assert.strictEqual(self.user_preset_section_id, 4, 'Save changes writes to the same preset');
+				assert.strictEqual(
+					self.user_preset_section_id,
+					4,
+					'Save changes writes to the same preset',
+				);
 				assert.ok(list.firstChild.classList.contains('selected'), 'the mark stays');
 				assert.lengthOf(notes, 1);
 				assert.strictEqual(notes[0].type, 'warning');
@@ -911,7 +938,10 @@ describe('SEARCH_TEARDOWN', function () {
 		document.addEventListener('keydown', page_listener);
 		const container = build_semantic_quick_input({
 			section_tipo,
-			filter: { target_section_tipo: [section_tipo], exec_semantic_search: async (q) => asked.push(q) },
+			filter: {
+				target_section_tipo: [section_tipo],
+				exec_semantic_search: async (q) => asked.push(q),
+			},
 		});
 		document.body.appendChild(container);
 		try {

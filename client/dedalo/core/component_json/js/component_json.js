@@ -6,8 +6,8 @@
 
 // imports
 	import {common} from '../../common/js/common.js'
-	import {component_common, has_pending_edit} from '../../component_common/js/component_common.js'
 	import {deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
+	import {component_common, has_pending_edit} from '../../component_common/js/component_common.js'
 	import {render_edit_component_json} from '../../component_json/js/render_edit_component_json.js'
 	import {render_list_component_json} from '../../component_json/js/render_list_component_json.js'
 

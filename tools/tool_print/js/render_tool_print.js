@@ -335,7 +335,8 @@ const render_palette = async function(self) {
 	const section_tipo	= level.choice ? level.choice.section_tipo : self.target_section_tipo
 
 	// the last level or section asked for is the one shown, however late an earlier answers
-	const run = self.palette_run = (self.palette_run || 0) + 1
+	const run = (self.palette_run || 0) + 1
+	self.palette_run = run
 
 	const container = ui.create_dom_element({ element_type:'div', class_name:'components_list_container' })
 

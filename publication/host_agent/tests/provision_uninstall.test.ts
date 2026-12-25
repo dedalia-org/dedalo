@@ -72,10 +72,7 @@ class Host extends FakeInitHost {
 
 type WebServer = HostDeclaration['web']['server'];
 
-function declaration(
-	server: WebServer = 'apache',
-	family: Family = 'debian',
-): HostDeclaration {
+function declaration(server: WebServer = 'apache', family: Family = 'debian'): HostDeclaration {
 	const { os_family: _family, ...site } = v2OnlySiteDeclaration().site ?? { domain: 'example.org' };
 	return {
 		...v2OnlySiteDeclaration(),
@@ -135,8 +132,7 @@ function bench({
 }: BenchOptions = {}): Bench {
 	const decl = { ...declaration(server, family), instance };
 	// The configuration test's binary as the host has it: EL ships apachectl, and no apache2ctl.
-	const configtestBin =
-		server === 'apache' && family === 'el' ? '/usr/sbin/apachectl' : undefined;
+	const configtestBin = server === 'apache' && family === 'el' ? '/usr/sbin/apachectl' : undefined;
 	const layout = derive(
 		decl,
 		configtestBin === undefined ? {} : { isRealFile: (path) => path === configtestBin },

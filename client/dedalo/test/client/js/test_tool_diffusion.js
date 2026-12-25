@@ -273,7 +273,7 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 			} finally {
 				window.fetch = original_fetch
 				event_manager.unsubscribe(token)
-				panels.forEach(panel => panel.remove())
+				panels.forEach(panel => { panel.remove() })
 			}
 		})
 

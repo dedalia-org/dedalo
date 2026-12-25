@@ -1574,7 +1574,7 @@ const close_term_editor = function(self, components) {
 			// build failed is not its component's own node)
 			Array.from(self.data_container?.children || [])
 				.filter(node => components.includes(node.instance))
-				.forEach(node => node.remove())
+				.forEach(node => { node.remove() })
 			components.forEach((component) => {
 				component.destroy(true, true, true)
 			});
@@ -2411,7 +2411,7 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 		const tipos			= Array.isArray(tipo) ? tipo : tipo.split(',') // handle always as array
 
 	// delete the previous registered events
-		self.events_tokens.forEach(token => event_manager.unsubscribe(token))
+		self.events_tokens.forEach(token => { event_manager.unsubscribe(token) })
 		self.events_tokens = []
 
 	// data_contanier
@@ -2463,7 +2463,7 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 	// actually in the container at swap time, not a stale entry snapshot.
 		const detach_outgoing = function() {
 			const outgoing = [...element_data_contanier.children]
-			outgoing.forEach(component_wrapper => component_wrapper.remove())
+			outgoing.forEach(component_wrapper => { component_wrapper.remove() })
 			return outgoing
 		}
 
@@ -2579,7 +2579,7 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 		set_swapping(false)
 		const outgoing = detach_outgoing()
 		const incoming_fragment = new DocumentFragment()
-		component_nodes.forEach(component_node => incoming_fragment.appendChild(component_node))
+		component_nodes.forEach(component_node => { incoming_fragment.appendChild(component_node) })
 		element_data_contanier.appendChild(incoming_fragment)
 
 	// animate the honest height delta (outgoing layout → incoming layout)

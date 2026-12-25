@@ -464,7 +464,12 @@ describe('CLIENT_ACTION_OUTCOME', function () {
 			const emptied = make_field(41);
 			const other = make_field(42);
 			const self = Object.create(section.prototype);
-			Object.assign(self, { model: 'section', tipo: 'test3', section_tipo: 'test3', section_id: 41 });
+			Object.assign(self, {
+				model: 'section',
+				tipo: 'test3',
+				section_tipo: 'test3',
+				section_id: 41,
+			});
 
 			const native_request = data_manager.request;
 			const native_active = page_globals.component_active;
@@ -543,7 +548,10 @@ describe('CLIENT_ACTION_OUTCOME', function () {
 				});
 				try {
 					assert.lengthOf([...modal.querySelectorAll('button.remove')], buttons, tipo);
-					assert.isOk(modal.querySelector('button.danger.remove'), `${tipo}: the record delete stays`);
+					assert.isOk(
+						modal.querySelector('button.danger.remove'),
+						`${tipo}: the record delete stays`,
+					);
 					assert.lengthOf([...modal.querySelectorAll('.published_copy_note')], buttons, tipo);
 				} finally {
 					modal.remove();

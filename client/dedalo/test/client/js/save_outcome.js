@@ -14,7 +14,11 @@
  * `assert.isOk(answer)` / `assert.notEqual(answer, null)` on such an answer.
  */
 
-import { request_failed, request_skipped, response_data } from '../../../core/common/js/api_error.js';
+import {
+	request_failed,
+	request_skipped,
+	response_data,
+} from '../../../core/common/js/api_error.js';
 import { get_instance } from '../../../core/common/js/instances.js';
 
 /**

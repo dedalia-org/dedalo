@@ -555,7 +555,7 @@ remote's level from its URL.
   publication-host AGENT (`publication/host_agent`) booted for real over mTLS
   (openssl-issued private CA; no client cert, a rogue-CA client cert and a wrong server CA
   are refused; a missing client CA refuses to BOOT, and so does `NODE_ENV=production` on
-  the drill's unprovisioned tree — the audit preflight), on nginx the HOST-WIDE map
+  the drill's unprovisioned tree — the state root the agent owns), on nginx the HOST-WIDE map
   (`NGINX_MAP_MODE=conf_d`, never a hand-written map: the main conf includes the provisioned
   zero-match glob of `<HOST_BASE>/nginx_map/`) pushed through `rules.map` — the agent's
   contribution, then `systemctl start dedalo-pubhost-map.service`, which the stand-in answers

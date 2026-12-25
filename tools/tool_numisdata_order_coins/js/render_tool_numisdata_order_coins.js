@@ -4,7 +4,6 @@
 
 
 
-	import {lock_rows} from '../../../core/common/js/common.js'
 /**
 * RENDER_TOOL_NUMISDATA_ORDER_COINS
 * Client-side render module for the numisdata_order_coins tool.
@@ -38,12 +37,13 @@
 */
 // imports
 	import {a11y} from '../../../core/common/js/a11y.js'
+	import {lock_rows} from '../../../core/common/js/common.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import * as touch_pick from '../../../core/common/js/touch_pick.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {prepend_bubble, render_node_info} from '../../../core/common/js/utils/notifications.js'
-	import {ticked_coins} from './coin_ticks.js'
 	import {row_of} from '../../../core/section_record/js/record_window.js'
+	import {ticked_coins} from './coin_ticks.js'
 
 
 

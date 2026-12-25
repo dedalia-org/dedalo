@@ -888,7 +888,7 @@ describe(`COMPONENT_IMAGE VECTOR EDITOR`, function() {
 			assert.isFalse(is_unsaved(), 'nothing is left to lose after the undo')
 		} finally {
 			editor.destroy()
-			component.events_tokens.forEach(token => event_manager.unsubscribe(token))
+			component.events_tokens.forEach(token => { event_manager.unsubscribe(token) })
 			node.remove()
 		}
 	})

@@ -1432,12 +1432,13 @@ const get_content_data = (self) => {
 							: '';
 				// a printed weight or diameter that can be read two ways ("1,234 g")
 				const unread = result.fields_unread || [];
-				const unread_bit = unread.length > 0
-					? (
-							self.get_tool_label('lot_fields_unread') ||
-							' — not imported, cannot be read for certain: {fields}'
-						).replace('{fields}', unread.join(', '))
-					: '';
+				const unread_bit =
+					unread.length > 0
+						? (
+								self.get_tool_label('lot_fields_unread') ||
+								' — not imported, cannot be read for certain: {fields}'
+							).replace('{fields}', unread.join(', '))
+						: '';
 				const line =
 					(self.get_tool_label('lot_imported') || 'Lot #{id} (fields: {fields})')
 						.replace('{id}', result.section_id)

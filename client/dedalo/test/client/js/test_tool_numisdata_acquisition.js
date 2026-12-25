@@ -202,8 +202,13 @@ describe('TOOL_NUMISDATA_ACQUISITION CLIENT TEST', function () {
 		const SALE = (sale) => 'https://www.numisbids.com/sale/' + sale;
 		const choose_page = async (m, sale, head) => {
 			const input = m.content_data.querySelector('.html_file_input');
-			const html = '<html><head>' + (head ?? '<link rel="canonical" href="' + SALE(sale) + '">') + '</head>'
-				+ '<body>sale ' + sale + '</body></html>';
+			const html =
+				'<html><head>' +
+				(head ?? '<link rel="canonical" href="' + SALE(sale) + '">') +
+				'</head>' +
+				'<body>sale ' +
+				sale +
+				'</body></html>';
 			const transfer = new DataTransfer();
 			transfer.items.add(new File([html], sale + '.html', { type: 'text/html' }));
 			input.files = transfer.files;
@@ -243,9 +248,16 @@ describe('TOOL_NUMISDATA_ACQUISITION CLIENT TEST', function () {
 				await choose_page(m, sale);
 				await click_preview(m);
 			}
-			assert.deepEqual(pages_sent(m), [[SALE('1'), '1'], [SALE('2'), '2']]);
+			assert.deepEqual(pages_sent(m), [
+				[SALE('1'), '1'],
+				[SALE('2'), '2'],
+			]);
 			await choose_page(m, '3', '');
-			assert.strictEqual(url_input_of(m.content_data).value, '', 'a page that gives no URL leaves none');
+			assert.strictEqual(
+				url_input_of(m.content_data).value,
+				'',
+				'a page that gives no URL leaves none',
+			);
 		});
 
 		it('a URL the operator typed is never changed', async () => {

@@ -22,9 +22,9 @@ import {client_refusal} from '../../../core/common/js/api_error.js'
 import {delete_instances} from '../../../core/common/js/instances.js'
 import {component_radio_button} from '../../../core/component_radio_button/js/component_radio_button.js'
 import {component_relation_related} from '../../../core/component_relation_related/js/component_relation_related.js'
+import {ticked_coins} from '../../../tools/tool_numisdata_order_coins/js/coin_ticks.js'
 import {order_coin_entries} from '../../../tools/tool_numisdata_order_coins/js/render_tool_numisdata_order_coins.js'
 import {ORDER_COINS_TIPOS, tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
-import {ticked_coins} from '../../../tools/tool_numisdata_order_coins/js/coin_ticks.js'
 import {discard_coin_status, render_column_original_copy} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
 
 

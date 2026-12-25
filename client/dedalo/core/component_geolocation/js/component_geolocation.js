@@ -383,7 +383,7 @@ const fn_collect_positions = function(coordinates, out) {
 		return out
 	}
 
-	coordinates.forEach((item) => fn_collect_positions(item, out))
+	coordinates.forEach((item) => { fn_collect_positions(item, out) })
 
 	return out
 }//end fn_collect_positions
@@ -420,7 +420,7 @@ const fn_geometry_positions = function(lib_data) {
 		if (!Array.isArray(features)) {
 			return
 		}
-		features.forEach((feature) => fn_geometry(feature?.geometry))
+		features.forEach((feature) => { fn_geometry(feature?.geometry) })
 	})
 
 	return out
@@ -684,7 +684,7 @@ component_geolocation.prototype.release_map = function() {
 		self.theme_observer = null
 	}
 	if (Array.isArray(self.resize_observers)) {
-		self.resize_observers.forEach(observer => observer.disconnect())
+		self.resize_observers.forEach(observer => { observer.disconnect() })
 		self.resize_observers = []
 	}
 	if (self.map) {
@@ -2975,7 +2975,7 @@ component_geolocation.prototype.set_active_layer = function(layer_id) {
 component_geolocation.prototype.take_out_of_layers = function(shape) {
 
 	const held_by = Object.values(this.FeatureGroup).filter(group => group.hasLayer(shape))
-	held_by.forEach(group => group.removeLayer(shape))
+	held_by.forEach(group => { group.removeLayer(shape) })
 
 	return held_by.map(group => group.dedalo_layer_id)
 }//end take_out_of_layers

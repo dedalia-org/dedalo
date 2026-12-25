@@ -339,7 +339,7 @@ export const get_content_value = (i, stored_entry, self) =>{
 					// no stored value → restore absence (camera FIRST, see above)
 						fn_move_camera()
 						inputs_container.querySelectorAll('input[data-name]').forEach(
-							(input) => show_coordinate(input, null)
+							(input) => { show_coordinate(input, null) }
 						)
 						self.discard_edit(i)
 					return

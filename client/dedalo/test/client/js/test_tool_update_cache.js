@@ -19,10 +19,10 @@
  * Layer 2 (below): following a run whose stream is cut or refused.
  */
 
-import {tool_update_cache} from '../../../tools/tool_update_cache/js/tool_update_cache.js'
-import {update_process_status} from '../../../tools/tool_update_cache/js/render_tool_update_cache.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
-import {set_relogin_renderer_for_test, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
+import {reset_error_dispatch_state, set_relogin_renderer_for_test } from '../../../core/common/js/error_dispatch.js'
+import {update_process_status} from '../../../tools/tool_update_cache/js/render_tool_update_cache.js'
+import {tool_update_cache} from '../../../tools/tool_update_cache/js/tool_update_cache.js'
 import {follow_scripted_job, session_refused_frame} from './acquisition_harness.js'
 
 

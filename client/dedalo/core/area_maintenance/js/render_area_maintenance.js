@@ -65,7 +65,7 @@
 	import {ui} from '../../common/js/ui.js'
 	import {append_text_lines} from '../../common/js/utils/index.js'
 	import {widget_common} from '../../widgets/widget_common/js/widget_common.js'
-	import {OPEN_WIDGET_EVENT, WIDGET_ACTION_DONE_EVENT, publish_action_done} from './maintenance_events.js'
+	import {OPEN_WIDGET_EVENT, publish_action_done, WIDGET_ACTION_DONE_EVENT } from './maintenance_events.js'
 
 
 
@@ -1360,7 +1360,8 @@ export const build_map_view = function(self, widgets, opts={}) {
 		const run_probe = (id) => {
 			const probe = MAP_PROBES[id]
 			if (!probe || !by_id[probe.widget]) { return }
-			const round = probe_round[id] = (probe_round[id] || 0) + 1
+			const round = (probe_round[id] || 0) + 1
+			probe_round[id] = round
 			dd_request_idle_callback(async () => {
 				const verdict = await probe.read()
 				if (verdict && probe_round[id]===round) {
@@ -1374,7 +1375,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 		}
 		// bubbles from the panel mounted in the context (maintenance_events.js)
 		context.addEventListener(WIDGET_ACTION_DONE_EVENT, () => {
-			MAP_NODES.filter(n => n.tools.includes(mounted_tool)).forEach(n => run_probe(n.id))
+			MAP_NODES.filter(n => n.tools.includes(mounted_tool)).forEach(n => { run_probe(n.id) })
 		})
 
 	// ---- command palette (⌘K) ----

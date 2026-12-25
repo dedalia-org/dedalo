@@ -64,7 +64,8 @@
  * runtime differences: rules.apply's third (in process under test) is undone by the scene's
  * preload, which puts it back on the production oneshot path (and gives the v2 unit's account
  * the passwd row a bare uid lacks: renderAgentPreload). The production door is still exercised: one row boots NODE_ENV=production
- * on this unprovisioned tree and asserts it REFUSES at the audit preflight.
+ * on this unprovisioned tree and asserts it REFUSES: the root checks its owner before the
+ * audit trail is reached (RDA-1769).
  *
  * Needs: openssl, git, bash, Apache 2.4 + apxs, nginx, MariaDB (mariadbd,
  * mariadb-install-db, mariadb — the suite MariaDB lane), publication/host_agent's
@@ -238,15 +239,16 @@ async function refusalRows(scene: Scene): Promise<void> {
 		},
 	);
 	await row(
-		'[transport] NODE_ENV=production on an unprovisioned state root (agent-owned audit/, no chattr +a) → refuses to BOOT at the audit preflight',
+		'[transport] NODE_ENV=production on an unprovisioned state root (the agent owns it) → refuses to BOOT, naming the root and `provision apply`',
 		async () => {
 			const envFile = writeAgentEnv(scene, 'agent_production.env', { NODE_ENV: 'production' });
 			const { code, log } = await bootRefusal(scene, envFile, 'agent_production.log');
 			if (code === null) return 'still running after 15 s';
 			if (code === 0) return 'exited 0';
 			return problems([
-				!log.includes('[preflight] assertAuditTrail') &&
-					`the refusal is not the audit preflight's:\n${log}`,
+				!/\[preflight\] assertOwnerAndMode: STATE_ROOT .*must be owned by root/.test(log) &&
+					`the refusal is not the state root's owner:\n${log}`,
+				!log.includes("Run 'provision apply'") && `the refusal names no way out:\n${log}`,
 				await refused(agentFetch(scene, WIRE.health, { bearer: null })),
 			]);
 		},

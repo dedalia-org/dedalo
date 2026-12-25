@@ -687,7 +687,11 @@ describe('TS_OBJECT sibling order', function () {
 			assert.deepEqual(stored_ids(), [4, 1, 2, 3], 'precondition: the server ran it');
 			assert.deepEqual(held_ids(parent), [4, 1, 2, 3], 'the level is what is stored');
 			assert.deepEqual(rows_of(parent), [4, 1, 2, 3], 'and so are the rows');
-			assert.deepEqual(told.map((el) => el.type), ['warning'], 'not told as a failure');
+			assert.deepEqual(
+				told.map((el) => el.type),
+				['warning'],
+				'not told as a failure',
+			);
 
 			data_manager.request = before;
 			await type_order(await child_of(parent, 3), 3);
@@ -732,7 +736,10 @@ describe('TS_OBJECT sibling order', function () {
 		data_manager.request = async (options) =>
 			options.body?.action === 'get_children_data' &&
 			Number(options.body.source.section_id) === 7100
-				? { ok: true, data: { ar_children_data: [], pagination: { total: 0, limit: 300, offset: 0 } } }
+				? {
+						ok: true,
+						data: { ar_children_data: [], pagination: { total: 0, limit: 300, offset: 0 } },
+					}
 				: answer_level(options);
 		lose_answer_of('update_parent_data', () => stored.push(row(50, { order: 3 })));
 		const { told, stop } = listen();
@@ -743,7 +750,10 @@ describe('TS_OBJECT sibling order', function () {
 			assert.deepEqual(held_ids(target), [1, 2, 50]);
 			assert.deepEqual(rows_of(target), [1, 2, 50], 'under the new parent');
 			assert.deepEqual(rows_of(old_parent), [], 'and no longer under the old one');
-			assert.deepEqual(told.map((el) => el.type), ['warning']);
+			assert.deepEqual(
+				told.map((el) => el.type),
+				['warning'],
+			);
 		} finally {
 			stop();
 		}
@@ -768,7 +778,10 @@ describe('TS_OBJECT sibling order', function () {
 			});
 			assert.deepEqual(held_ids(parent), [1, 2, 3]);
 			assert.deepEqual(rows_of(parent), [1, 2, 3]);
-			assert.deepEqual(told.map((el) => el.type), ['warning']);
+			assert.deepEqual(
+				told.map((el) => el.type),
+				['warning'],
+			);
 		} finally {
 			stop();
 		}

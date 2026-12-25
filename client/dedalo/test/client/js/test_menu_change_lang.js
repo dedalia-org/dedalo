@@ -25,10 +25,7 @@
  */
 
 import { event_manager } from '../../../core/common/js/event_manager.js';
-import {
-	register_unsaved_instance,
-	reset_unsaved_data,
-} from '../../../core/common/js/events.js';
+import { register_unsaved_instance, reset_unsaved_data } from '../../../core/common/js/events.js';
 import { get_instance } from '../../../core/common/js/instances.js';
 import { login } from '../../../core/login/js/login.js';
 import { menu } from '../../../core/menu/js/menu.js';
@@ -236,7 +233,10 @@ describe('menu language selectors (re-review item 2)', function () {
 			try {
 				for (const prompted of [false, true]) {
 					const { asked, stored, calls } = await pick_language(true, prompted);
-					assert.deepEqual({ asked, stored, calls }, { asked: 1, stored: true, calls: ['api', 'reload'] });
+					assert.deepEqual(
+						{ asked, stored, calls },
+						{ asked: 1, stored: true, calls: ['api', 'reload'] },
+					);
 					await new Promise((resolve) => setTimeout(resolve, 1200));
 					// a slow reload keeps the page closed: an edit made now would be lost
 					assert.strictEqual(main.classList.contains('loading'), !prompted);
@@ -260,7 +260,11 @@ describe('menu language selectors (re-review item 2)', function () {
 				lang: page_globals.dedalo_application_lang,
 				id_variant: 'quit_pending_edit',
 			});
-			Object.assign(instance, { data: { username: 'zz', tree_datalist: [] }, context: {}, status: 'built' });
+			Object.assign(instance, {
+				data: { username: 'zz', tree_datalist: [] },
+				context: {},
+				status: 'built',
+			});
 			try {
 				const button = (await instance.render()).querySelector('#quit');
 				for (const [answer, expected] of [

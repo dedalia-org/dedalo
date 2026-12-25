@@ -7,8 +7,8 @@
 // imports
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {ui} from '../../../core/common/js/ui.js'
-	import {component_common, retire_component} from '../../../core/component_common/js/component_common.js'
 	import {prepend_bubble, render_node_info} from '../../../core/common/js/utils/notifications.js'
+	import {component_common, retire_component} from '../../../core/component_common/js/component_common.js'
 
 
 

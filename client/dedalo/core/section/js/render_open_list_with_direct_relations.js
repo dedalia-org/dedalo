@@ -3,11 +3,11 @@
 /*eslint no-undef: "error"*/
 
 
+	import {a11y} from '../../common/js/a11y.js'
 // import
 	import { request_failed, response_data } from '../../common/js/api_error.js'
 	import { data_manager } from '../../common/js/data_manager.js'
 	import { error_text } from '../../common/js/render_api_error.js'
-	import {a11y} from '../../common/js/a11y.js'
 	import { ui } from '../../common/js/ui.js'
 	import {
 		clone,

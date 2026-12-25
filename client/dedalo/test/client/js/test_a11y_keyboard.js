@@ -14,8 +14,8 @@
  */
 
 import { build_dashboard } from '../../../core/area_common/js/dashboard.js';
-import { data_manager } from '../../../core/common/js/data_manager.js';
 import { a11y } from '../../../core/common/js/a11y.js';
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { tr } from '../../../core/common/js/tr.js';
 import { ui } from '../../../core/common/js/ui.js';
 import { view_text_list_3d } from '../../../core/component_3d/js/view_text_list_3d.js';

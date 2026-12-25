@@ -45,9 +45,9 @@
 * @module render_edit_descriptors
 */
 
+	import {a11y} from '../../../../common/js/a11y.js'
 // imports
 	import {get_instance} from '../../../../common/js/instances.js'
-	import {a11y} from '../../../../common/js/a11y.js'
 	import {ui} from '../../../../common/js/ui.js'
 
 

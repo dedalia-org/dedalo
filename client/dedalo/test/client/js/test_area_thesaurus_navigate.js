@@ -73,7 +73,8 @@ describe('AREA_THESAURUS NAVIGATE (search / show all door)', function () {
 		// as the list render leaves it
 		area.keydown_handler = () => pressed++;
 		document.addEventListener('keydown', area.keydown_handler);
-		const press = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }));
+		const press = () =>
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }));
 
 		await area.destroy(false, true, false);
 		press();

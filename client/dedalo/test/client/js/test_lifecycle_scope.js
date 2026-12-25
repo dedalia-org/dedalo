@@ -448,7 +448,9 @@ describe('LIFECYCLE SCOPE (lifecycle.js)', function () {
 						section_tipo: tipo,
 						model: 'area',
 						label: 'zz area',
-						request_config: [{ api_engine: 'dedalo', type: 'main', sqo: {}, show: { ddo_map: [] } }],
+						request_config: [
+							{ api_engine: 'dedalo', type: 'main', sqo: {}, show: { ddo_map: [] } },
+						],
 					},
 				],
 				data: [{ tipo, section_tipo: tipo, value: [], typologies: [] }],
