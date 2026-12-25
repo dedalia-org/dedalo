@@ -745,7 +745,7 @@ Merged since the last release; these ship with the next one.
 
 - **A long task whose connection is lost is no longer shown as finished.**
 
-    While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one and its *Import* button stays disabled, so that the same files are not imported twice: open the tool again to follow the import or to see how it ended. An acquisition keeps its button disabled until *Check again* finds how the task ended.
+    While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The list of running tasks no longer shows such a task as failed. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one and its *Import* button stays disabled, so that the same files are not imported twice: open the tool again to follow the import or to see how it ended. An acquisition keeps its button disabled until *Check again* finds how the task ended.
 
 - **The media versions panel says what an action did, and Cancel does nothing.**
 
@@ -851,7 +851,9 @@ Merged since the last release; these ship with the next one.
     **Delete** left the value in place wherever a record held it at another position and still
     reported success, and **Replace** could leave the label or qualifier of the old value
     attached to the new one, or drop it although the value had not changed. The value is now
-    matched by what it says, never by its number. If you ran a Delete over text, date, number or
+    matched by what it says, never by its number. In a text kept per language, a new value takes
+    its place as the translation of the text the other languages hold at that position, together
+    with the label or qualifier of that entry. If you ran a Delete over text, date, number or
     link fields, search for the value again: some records may still hold it.
 
 - **Quit and the language selectors save or ask about pending changes first.**
@@ -986,7 +988,7 @@ Merged since the last release; these ship with the next one.
 
 - **The text typed just before leaving a formatted text field is saved.**
 
-    What was typed in the last half second in a formatted text, or in a JSON field, was not yet counted as a change: closing a tool or changing page right after typing lost it without a question. It now counts, and is saved when you leave the field. If you decide to stay when asked about unsaved changes, the page buttons of the list work again; before, they stayed blocked. The display settings of the 3D viewer (background, lights) no longer count as unsaved text of the record.
+    What was typed in the last half second in a formatted text, or in a JSON field, was not yet counted as a change: closing a tool or changing page right after typing lost it without a question. It now counts, and is saved when you leave the field. JSON that is not yet valid cannot be saved: you are asked before it is lost, also when an earlier change of the same field was just saved. If you decide to stay when asked about unsaved changes, the page buttons of the list work again; before, they stayed blocked. The display settings of the 3D viewer (background, lights) no longer count as unsaved text of the record.
 
 - **Restoring a whole record from its history keeps what it replaced.**
 
@@ -2443,7 +2445,7 @@ Merged since the last release; these ship with the next one.
 
 - **A reviewer removed from a site’s draft loses access with the next run.**
 
-    With the password file of one reviewer missing, `provision apply` left the whole preview password file as it was, so a reviewer who had been removed, or whose password had been replaced, could go on opening the drafts. Now that run writes the file for the others, and only the reviewer whose file is missing has to wait. See [Site Builder](./administration/site_builder.md).
+    With the password file of one reviewer missing, `provision apply` left the whole preview password file as it was, so a reviewer who had been removed, or whose password had been replaced, could go on opening the drafts. Now that run writes the file for the reviewers you declare. One who already had a login keeps it, also when their password file is no longer there; only a new reviewer has to wait for theirs. See [Site Builder](./administration/site_builder.md).
 
 - **An outside AI model can no longer test values in a restricted section through a link field that also points to a public one.**
 
@@ -2490,6 +2492,8 @@ Merged since the last release; these ship with the next one.
     now written to the record's publication history.
 
     The same reconcile also finds the XML files the previous version left for a record that is no longer public.
+    A section whose ontology node names a record table this version does not have no longer stops the reconcile: the section is
+    listed under `unjudgeable`, nothing of it is removed, and the other sections are compared.
 
     Wire contract: `WC-2026-12-23-diffusion-withdrawal-doors`.
 
@@ -4031,7 +4035,7 @@ Merged since the last release; these ship with the next one.
 
 - **Docker: a backup service that cannot run its scripts is reported as unhealthy.**
 
-    A checkout made with a restrictive umask (027 or 077) closed the backup scripts to the container. Nothing was copied, and `docker compose ps` still showed the service as healthy. It is now unhealthy from its start and `BACKUP_FAILED` names the script; the installer refuses such a checkout. [Backups from a container](./install/docker.md#backups-from-a-container) says how to look at the result.
+    A checkout made with a restrictive umask (027 or 077) closed the backup scripts to the container. Nothing was copied, and `docker compose ps` still showed the service as healthy. It is now unhealthy from its start and `BACKUP_FAILED` names the script; the installer refuses such a checkout. A release archive passed to `install.sh --release` is unpacked so that the containers can read it, whatever your umask. [Backups from a container](./install/docker.md#backups-from-a-container) says how to look at the result.
 
 - **Docker: raised request-body limits, and other edits of the nginx site, survive an image update.**
 

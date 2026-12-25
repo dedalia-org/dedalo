@@ -6,7 +6,7 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1567,
-		"functions": 31065,
+		"functions": 31073,
 		"functionsOverCap": 1221,
 		"filesOverCap": 402,
 		"functionsOverLength": 192,
