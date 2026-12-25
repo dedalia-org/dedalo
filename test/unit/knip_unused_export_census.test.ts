@@ -22,7 +22,9 @@
  *     test reaching it keeps it alive for dead_module_tripwire, not here) and an export
  *     behind a knip escape tag (`tagged:<name>`; knip never reports a tagged export).
  *   - `__test`: a `const` object literal of LOCAL references (an imported binding would
- *     keep another module's export alive); a test imports it and reads EACH member.
+ *     keep another module's export alive); a test imports it and reads EACH member, and
+ *     the module's OWN code uses each one: a member only a test runs is dead production
+ *     code with a green test (RDA-1588). TEST_ONLY_MEMBERS names the inspectors.
  *   - planted: knip over a scratch package goes red on a dead export, type and enum member,
  *     and stays clean on a used one and on `__test`; the `__test` judge's reds and cleans.
  */
@@ -44,7 +46,7 @@ import {
 } from '../../scripts/lib/per_file_ratchet.ts';
 import { type CensusRun, perFileCensus, runCensus } from '../../scripts/lib/source_census.ts';
 import { CLIENT_LIBS } from '../../src/core/client_libs/registry.ts';
-import { type AstNode, walkAst } from '../helpers/ast_walk.ts';
+import { type AstNode, isNameOnly, walkAst } from '../helpers/ast_walk.ts';
 import { trackedRepoFiles } from '../helpers/deploy_artifact_corpus.ts';
 import {
 	ENGINE_SERVER_FLOOR,
@@ -68,6 +70,41 @@ const FIX = `bun run scripts/source_census_baseline.ts ${CENSUS.id} --update`;
 
 /** Below the measured count of corpus files holding a finding (896 at the freeze). */
 const FILES_WITH_FINDINGS_FLOOR = 400;
+
+/**
+ * SHRINK-ONLY. `__test` members only a test uses, `file:member` → why production cannot be the one
+ * that uses it. An inspector or a reset of module state belongs here; logic never does.
+ */
+const TEST_ONLY_MEMBERS: ReadonlyMap<string, string> = new Map([
+	[
+		'src/core/area_maintenance/widgets/legacy_passwords.ts:resetLegacyPasswordsThrottleForTest',
+		'reset of module state between cases: a server clears the throttle only by restarting',
+	],
+	[
+		'src/core/edge/routes.ts:edgePrecedenceProblems',
+		'the judge of the table beside it: the table is a constant, so its gate runs it, not a boot',
+	],
+	[
+		'src/core/edge/routes.ts:edgeReadDoors',
+		'lists what the constant table declares, for the read-door gate to compare with the engine',
+	],
+	[
+		'src/core/edge/routes.ts:unclassifiedReadDoors',
+		'the judge of the table beside it: the type holds it for the real table, the gate for a planted one',
+	],
+	[
+		'src/core/harvest/pacing.ts:personLoad',
+		'inspector of the private queue state: what one person holds, read, never decided on',
+	],
+	[
+		'src/core/harvest/robots.ts:inFlightRobotsCount',
+		'inspector of the private in-flight map: its size, read, never decided on',
+	],
+	[
+		'src/core/security/session_store.ts:loadPasswordReset',
+		'inspector of a stored reset: production only reserves an attempt, which a gate must not spend to look',
+	],
+]);
 
 // ── the `__test` judge ─────────────────────────────────────────────────────────
 
@@ -162,6 +199,35 @@ function testExportShape(
 	return { members, problems };
 }
 
+/** The names a statement declares at module level (through its `export`, when it has one). */
+function declaredBy(statement: AstNode): string[] {
+	const exported = statement.type === 'ExportNamedDeclaration';
+	const node = (exported ? statement.declaration : statement) as AstNode | null | undefined;
+	if (node?.type === 'VariableDeclaration') {
+		return (node.declarations as AstNode[]).map((d) => String((d.id as AstNode).name ?? '?'));
+	}
+	return node?.id === undefined || node.id === null ? [] : [String((node.id as AstNode).name)];
+}
+
+/**
+ * The bindings a module's OWN code uses: referenced outside the statement that declares them and
+ * outside `__test`, or exported (knip judges those). A `__test` member that is not one of them is
+ * production code only a test runs (RDA-1588).
+ */
+function usedByTheModule(program: AstNode): Set<string> {
+	const used = new Set<string>();
+	for (const statement of program.body as AstNode[]) {
+		const own = declaredBy(statement);
+		if (own.includes(TEST_EXPORT_NAME) || statement.type === 'ImportDeclaration') continue;
+		if (statement.type === 'ExportNamedDeclaration') for (const name of own) used.add(name);
+		walkAst(statement, [], (node, ancestors) => {
+			if (node.type !== 'Identifier' || isNameOnly(node, ancestors.at(-1))) return;
+			if (!own.includes(String(node.name))) used.add(String(node.name));
+		});
+	}
+	return used;
+}
+
 /** The `__test` members one test reads from each module it imports `__test` from. */
 function membersReadByTest(
 	file: string,
@@ -210,12 +276,31 @@ function membersReadByTest(
 /** Every `__test` problem over a path → text map (engine modules + test files). */
 function testExportProblems(sources: ReadonlyMap<string, string>): string[] {
 	const problems: string[] = [];
+	const spent = new Set<string>();
 	const declared = new Map<string, TestMember[]>();
 	for (const [file, source] of sources) {
 		if (!isEngineServerPath(file) || !source.includes(TEST_EXPORT_NAME)) continue;
 		const shape = testExportShape(file, parseModule(file, source).program);
 		problems.push(...shape.problems);
+		const used = usedByTheModule(parseModule(file, source).program);
+		for (const { name, line, root } of shape.members ?? []) {
+			if (root === null || used.has(root)) continue;
+			if (TEST_ONLY_MEMBERS.has(`${file}:${name}`)) {
+				spent.add(`${file}:${name}`);
+			} else {
+				problems.push(
+					`${file}:${line}: \`${TEST_EXPORT_NAME}.${name}\` is used by no code of its module — production never runs it: delete it, and test what production does run`,
+				);
+			}
+		}
 		if (shape.members !== null) declared.set(file, shape.members);
+	}
+	for (const row of TEST_ONLY_MEMBERS.keys()) {
+		if (sources.has(row.slice(0, row.lastIndexOf(':'))) && !spent.has(row)) {
+			problems.push(
+				`TEST_ONLY_MEMBERS names ${row}, which is gone or used by its module: delete the row`,
+			);
+		}
 	}
 	const declaring = new Set(declared.keys());
 	const reads = new Map<string, Set<string>>();
@@ -450,15 +535,23 @@ describe('knip unused-export census — planted', () => {
 			{
 				name: '__test imported by a test that reads each member',
 				files: {
-					[module]: `function a() {}\nfunction b() {}\nexport const ${TEST_EXPORT_NAME} = { a, b };`,
+					[module]: `function a() {}\nfunction b() {}\nexport const go = () => [a(), b()];\nexport const ${TEST_EXPORT_NAME} = { a, b };`,
 					'test/unit/planted.test.ts': `${reader}\n${TEST_EXPORT_NAME}.a();\nconst { b } = ${TEST_EXPORT_NAME};\nb();`,
 				},
 				expect: 'clean',
 			},
 			{
+				name: '__test member a test reads and production never runs (its last caller is gone)',
+				files: {
+					[module]: `function a() {}\nfunction b(n) { return n > 0 ? b(n - 1) : 0; }\nexport const go = () => a();\nexport const ${TEST_EXPORT_NAME} = { a, b };`,
+					'test/unit/planted.test.ts': `${reader}\n${TEST_EXPORT_NAME}.a();\n${TEST_EXPORT_NAME}.b(1);`,
+				},
+				expect: 'red',
+			},
+			{
 				name: '__test member no test reads (a parking place inside the object)',
 				files: {
-					[module]: `function a() {}\nfunction dead() {}\nexport const ${TEST_EXPORT_NAME} = { a, dead };`,
+					[module]: `function a() {}\nfunction dead() {}\nexport const go = () => [a(), dead()];\nexport const ${TEST_EXPORT_NAME} = { a, dead };`,
 					'test/unit/planted.test.ts': `${reader}\n${TEST_EXPORT_NAME}.a();`,
 				},
 				expect: 'red',
