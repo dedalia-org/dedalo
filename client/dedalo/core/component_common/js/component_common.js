@@ -1026,7 +1026,7 @@ const run_save = async function(self, new_changed_data, own) {
 	// and the user saw orange-then-green instead of the green line alone.
 	// The error branch below re-adds it, so a failed save still flags unsaved data.
 		if (self.node) {
-			self.node.classList.remove('error', 'save_success', 'modified')
+			self.node.classList.remove('error', 'save_failed', 'save_success', 'modified')
 			self.node.classList.add('saving')
 		}
 
@@ -1174,10 +1174,11 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// close the opener's 'saving' (open_window on_blur watch): nothing to refresh
 				broadcast_record_save('failed', self)
 			// restore 'modified': the data is still unsaved, so the orange marker
-			// must come back (it was cleared when the request started)
+			// must come back (it was cleared when the request started). 'save_failed' tells
+			// this 'error' from a value the component refused (events.js is_refused_field)
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
-				self.node.classList.add('error', 'modified')
+				self.node.classList.add('error', 'save_failed', 'modified')
 			}
 
 			console.error('component save error:', api_response.error)
@@ -1208,7 +1209,7 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			const {recovered} = await recover_save_error(self, api_response.error)
 			if (recovered===true) {
 				// restore styles
-				self.node?.classList.remove('error')
+				self.node?.classList.remove('error', 'save_failed')
 				// release the concurrency guard BEFORE repeating the call, or the
 				// retry hits the "already saving" short-circuit at the top. The
 				// repeated save publishes its own 'save' event.
@@ -1510,7 +1511,7 @@ const replay_unknown_save = async function(self, new_changed_data, own) {
 		if (!is_replayable(held)) {
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
-				self.node.classList.add('error', 'modified')
+				self.node.classList.add('error', 'save_failed', 'modified')
 			}
 			const msg = 'Ignored save. An earlier save of this field has an unknown outcome; reload the page and check the record before editing it again.'
 			console.warn(`[component_common] ${self.model} ${self.tipo}: ${msg}`)
@@ -1526,7 +1527,7 @@ const replay_unknown_save = async function(self, new_changed_data, own) {
 
 	// 3. replay
 		if (self.node) {
-			self.node.classList.remove('error', 'save_success', 'modified')
+			self.node.classList.remove('error', 'save_failed', 'save_success', 'modified')
 			self.node.classList.add('saving', 'loading')
 		}
 		broadcast_record_save('saving', self)

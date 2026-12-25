@@ -1353,6 +1353,8 @@ export const ui = {
 			if (error) {
 
 				wrapper.classList.add('error')
+				// a refused value now, whatever an earlier save left (events.js is_refused_field)
+				wrapper.classList.remove('save_failed')
 
 				const input_node = is_field
 					? input_wrap

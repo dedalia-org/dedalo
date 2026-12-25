@@ -1523,6 +1523,86 @@ else {
 	});
 
 	// ──────────────────────────────────────────────────────────────────────────
+	describe('F. RDF-22: a field of a failed save, and one the component refused', () => {
+		type Listener = { type: string; capture: boolean; handler: (e: unknown) => void };
+		const listeners: Listener[] = [];
+		const saved_document = globals.document;
+		beforeAll(() => {
+			globals.document = {
+				contains: () => true,
+				addEventListener: (type: string, handler: Listener['handler'], options?: Any) =>
+					listeners.push({ type, handler, capture: options?.capture === true }),
+			};
+			events.events_init();
+		});
+		afterAll(() => {
+			if (saved_document === undefined) Reflect.deleteProperty(globals, 'document');
+			else globals.document = saved_document;
+		});
+
+		/** an edit-mode component of one input, as the guard's listeners see it */
+		const make_field = () => {
+			const self = make_instance();
+			const wrapper = self.node;
+			wrapper.classList.add('wrapper_component', 'edit');
+			const field: Any = { nodeType: 1, tagName: 'INPUT' };
+			field.closest = (query: string) =>
+				[field, wrapper].find((node) => node.classList?.contains(query.slice(1))) ?? null;
+			wrapper.contains = (node: unknown) => node === field || node === wrapper;
+			/** the browser's order: capture, the view's own handler, bubble */
+			const fire = (type: string, view = () => {}) => {
+				const run = (capture: boolean) => {
+					for (const el of listeners) {
+						if (el.type === type && el.capture === capture) el.handler({ target: field });
+					}
+				};
+				run(true);
+				view();
+				run(false);
+			};
+			return { self, wrapper, fire };
+		};
+		const failed_field = async () => {
+			const made = make_field();
+			responders.push(() => failure('client.aborted'));
+			await made.self.change_value({ changed_data: EDIT('typed'), refresh: false });
+			expect(made.wrapper.classList.contains('error')).toBe(true);
+			return made;
+		};
+
+		test('F1. typed into and undone after a failed save: the retry that succeeds leaves nothing unsaved', async () => {
+			const { self, fire } = await failed_field();
+			for (const type of ['input', 'input', 'focusout']) fire(type);
+			expect(globals.unsaved_data, 'the failed edit itself is unsaved').toBe(true);
+			await self.save();
+			expect(globals.unsaved_data, 'everything is stored').toBe(false);
+		});
+
+		test('F2. and so does another value typed over the failed one', async () => {
+			const { self, fire } = await failed_field();
+			fire('input');
+			fire('change', () => self.change_value({ changed_data: EDIT('again'), refresh: false }));
+			fire('focusout');
+			await self.settle();
+			expect(requests.at(-1).data.changed_data[0].value).toBe('again');
+			expect(globals.unsaved_data).toBe(false);
+		});
+
+		test('F3. a refused text stays guarded, also when another value of the component fails to save', async () => {
+			const { self, wrapper, fire } = make_field();
+			fire('input');
+			fire('change', () => wrapper.classList.add('error'));
+			fire('focusout');
+			expect(globals.unsaved_data).toBe(true);
+			responders.push(() => failure('client.aborted'));
+			await self.change_value({ changed_data: EDIT('other'), refresh: false });
+			fire('focusout'); // visited, not changed
+			await self.save();
+			expect(globals.unsaved_data, 'only the field holds the refused text').toBe(true);
+		});
+	});
+
+	// ──────────────────────────────────────────────────────────────────────────
 	describe('W. orphaned_unsaved writers are confined', () => {
 		// (the source census over the browser trees lives in
 		// orphaned_unsaved_writers_tripwire.test.ts — an indexed tripwire on the
@@ -2037,6 +2117,81 @@ else {
 			['zzflt3', [8]],
 		]);
 		expect(self.data.changed_data ?? []).toEqual([]);
+	});
+
+	test('L3. RDF-23: a row emptied with nothing stored asks and says nothing; one still being stored is removed', async () => {
+		const { component_filter_records } = await import(
+			join(CLIENT_ROOT, 'core', 'component_filter_records', 'js', 'component_filter_records.js')
+		);
+		const alerts: string[] = [];
+		const saved_alert = globals.alert;
+		globals.alert = (text: string) => alerts.push(text);
+		try {
+			const self = make_instance({ model: 'component_filter_records' });
+			Object.setPrototypeOf(self, component_filter_records.prototype);
+			self.data.entries = [];
+			self.db_data.entries = [];
+			const type = (value: string) => self.change_handler({ value, tipo: 'zzflt1', row: 0 });
+
+			events.set_before_unload(true); // the keystrokes (view_default_edit_filter_records)
+			expect(await type('abc')).toBe(false);
+			expect(await type('')).toBe(true);
+			expect(alerts).toEqual([]);
+			expect(requests).toEqual([]);
+			expect(globals.unsaved_data, 'nothing is left to save').toBe(false);
+
+			// emptied before the answer that stores its entry
+			responders.push((body) => {
+				body.data.entries = [{ ...body.data.changed_data[0].value, id: 7 }];
+				return success_for(body);
+			});
+			await Promise.all([type('12'), type('')]);
+			expect(alerts).toEqual([]);
+			expect(requests.map(({ data }) => data.changed_data[0])).toMatchObject([
+				{ action: 'update', id: null },
+				{ action: 'remove', id: 7 },
+			]);
+			expect(self.data.entries).toEqual([]);
+
+			// the save that would have stored it failed, and so does its retry: nothing is stored
+			const fail = () => failure('data.invalid_value');
+			requests.length = 0;
+			responders.push(fail, fail);
+			await type('12');
+			expect(globals.unsaved_data).toBe(true);
+			expect(await type('')).toBe(true);
+			expect(alerts).toEqual([]);
+			expect(requests.map(({ data }) => data.changed_data[0].action)).toEqual(['update', 'update']);
+			expect(self.data.entries).toEqual([]);
+			expect(self.node.classList.contains('error')).toBe(false);
+			expect(globals.unsaved_data).toBe(false);
+
+			// no answer comes back, to the save, its replay or the probe: the row shows the ids
+			// again, still not saved
+			const lost = (body: Any) => ({
+				ok: false,
+				error: new ApiError({ code: 'client.timeout', transport: true }),
+				replay: {
+					body: JSON.stringify(body),
+					options: {},
+					idempotency_key: 'k',
+					generation: 'g',
+					created: Date.now(),
+				},
+			});
+			responders.push(lost, lost, lost);
+			await type('12');
+			const input_node = { value: '', hasAttribute: () => false };
+			const emptied = { value: '', tipo: 'zzflt1', row: 0, input_node };
+			expect(await self.change_handler(emptied)).toBe(true);
+			expect(responders).toEqual([]);
+			expect(input_node.value).toBe('12');
+			expect(self.node.classList.contains('error')).toBe(true);
+			expect(globals.unsaved_data).toBe(true);
+			expect(alerts).toEqual([]);
+		} finally {
+			globals.alert = saved_alert;
+		}
 	});
 
 	test('L2. RDA-1335: a stored restriction outside the reviewer’s own profile is shown, read only', async () => {
@@ -3129,6 +3284,13 @@ else {
 			expect(box.paste('1\n\nx\n-3\n4,\n')).toBe('1,4');
 			expect(box.paste('1\t2 \n')).toBe('1,2');
 			expect(box.paste('5\n6', '4')).toBe('4,5,6');
+			// a spreadsheet cell is a whole id, never the end of the one before it (RDF-24)
+			expect(box.paste('5\n', '1,2')).toBe('1,2,5');
+			expect(box.paste('5\r\n', '4')).toBe('4,5');
+			expect(box.paste('5', '4')).toBe('45');
+			// after an operator or a range the id is its limit, not one more id
+			expect(box.paste('5\n', '>=')).toBe('>=5');
+			expect(box.paste('5\n', '1...')).toBe('1...5');
 			expect(box.paste('x\n', '4')).toBe(null);
 		});
 	});

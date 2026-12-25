@@ -207,10 +207,10 @@ const searchable_lines = (paste) => paste
 *
 * Paste handler (`paste_handler`):
 *   Intercepts the paste event to normalise clipboard text from spreadsheet or import
-*   workflows (`searchable_lines`). Several lines are joined with `,` and inserted at the
-*   caret/selection (existing value preserved; `,` separators added against adjacent values).
-*   One line is inserted at the caret/selection like a native paste, then falls through to
-*   the normal `change_handler`.
+*   workflows (`searchable_lines`). A text with a line break is a cell or a column of ids: its
+*   lines, one or several, are joined with `,` and inserted at the caret/selection (existing
+*   value preserved; `,` separators added against adjacent ids). A text without one is
+*   inserted at the caret/selection like a native paste. Both run the normal `change_handler`.
 *
 * Change handler (`change_handler`):
 *   - Reads `input.value`; an empty string is treated as `null` (remove action) to
@@ -267,26 +267,29 @@ const get_input_element_search = (i, data_item, self) => {
 
 					const lines = searchable_lines(paste)
 
-					// One line: treat it like a normal typed value.
-					// (setRangeText does not fire 'input', so the filter was applied above)
-					if (lines.length<2) {
-						if (lines.length===1) {
-							input.setRangeText(lines[0], start, end, 'end')
-							change_handler()
-						}
+					if (lines.length===0) {
 						return
 					}
 
-					// several lines (a column of ids from an import): one comma-separated list
+					// No line break: treat it like a normal typed value.
+					// (setRangeText does not fire 'input', so the filter was applied above)
+					if (!/[\r\n]/.test(paste)) {
+						input.setRangeText(lines[0], start, end, 'end')
+						change_handler()
+						return
+					}
+
+					// a spreadsheet cell or a column of ids: whole ids, one comma-separated list
 					let value = lines.join(',')
 
-					// Add separators against adjacent existing values.
+					// Add separators against adjacent existing ids. After an operator or a
+					// range (`>=`, `1...`) the pasted id is its limit: no separator.
 					const before	= input.value.slice(0, start).trim()
 					const after		= input.value.slice(end).trim()
-					if (before.length>0 && !before.endsWith(',')) {
+					if (/\d$/.test(before)) {
 						value = ',' + value
 					}
-					if (after.length>0 && !after.startsWith(',')) {
+					if (/^[^,.]/.test(after)) {
 						value = value + ','
 					}
 

@@ -486,13 +486,27 @@ export const events_init = function() {
 		// is_refused_field. The component did not take the field's value (an address
 		// without http://, a text that is no number) and marked the field, its group
 		// or its wrapper: no instance holds that text, only the field does.
+		// (!) A save that FAILED marks the wrapper too ('error save_failed', RDF-22). That is
+		// no refusal: the instance holds the edit and stays registered until it is stored. A
+		// field the component did refuse stays refused through a later failed save.
+		const refused_nodes = new WeakSet()
 		const is_refused_field = (node) => {
-			return is_guarded_edit_field(node)
-				&& node.closest('.wrapper_component').contains(node.closest('.error'))
+			if (!is_guarded_edit_field(node)) {
+				return false
+			}
+			const wrapper	= node.closest('.wrapper_component')
+			const mark		= node.closest('.error')
+			if (!wrapper.contains(mark)) {
+				return false
+			}
+			return refused_nodes.has(node)
+				|| mark!==wrapper
+				|| !wrapper.classList.contains('save_failed')
 		}
 		// BUBBLE phase: runs after the view's own 'change' handler gave its verdict
 		const refused_handler = (e) => {
 			if (is_refused_field(e.target)) {
+				refused_nodes.add(e.target)
 				register_uncommitted_input(e.target)
 			}
 		}
@@ -505,6 +519,7 @@ export const events_init = function() {
 			// 'change' → the view's own handler (running after this capture-phase
 			// listener) hands the verdict to the component registry;
 			// 'focusout'  → covers type-then-revert, where 'change' never fires.
+			refused_nodes.delete(e.target)
 			deregister_uncommitted_input(e.target)
 		}
 		document.addEventListener('input', input_handler, {capture: true})
