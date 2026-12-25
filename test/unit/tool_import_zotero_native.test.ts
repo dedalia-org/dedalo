@@ -76,6 +76,7 @@ import { CSV_INGEST_MAX_BYTES } from '../../src/core/tools/import_csv.ts';
 import { lockLinkNames } from '../../src/core/tools/import_link.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
+import { REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
 import { readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
 import {
 	type AddressedItem,
@@ -84,6 +85,7 @@ import {
 	refusalNotices,
 	screenAddresses,
 } from '../../tools/tool_import_zotero/server/call_number_address.ts';
+import { __test as zoteroServer } from '../../tools/tool_import_zotero/server/index.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -163,16 +165,17 @@ interface Report {
 	errors: string[];
 	notices: string[];
 	attachments: string[];
+	attachments_total: number;
 	bulk_process_id: number | null;
 	stopped: boolean;
 	/** Records created AT their call-number id. */
-	created_at_id: number[];
+	created_at_id: (number | string)[];
 	/** Records updated at their call-number id. */
-	updated_at_id: number[];
+	updated_at_id: (number | string)[];
 	/** How many records were TAKEN OVER (never also counted in `updated`). */
 	taken_over: number;
 	/** Records taken over at their call-number id: they had no Zotero key and hold the item's now. */
-	taken_over_at_id: number[];
+	taken_over_at_id: (number | string)[];
 	/** Items the run refused, typed: the item, the refusal's code, its sentence. */
 	refused: { item: string; code: string; message: string }[];
 }
@@ -482,6 +485,58 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 			'orphan.pdf: not imported — no imported item names this file',
 		]);
 		expect(report.summary).toContain('1 files not read');
+	});
+
+	test('RDA-1098: every list of the answer is a sample, the attachments counted exactly', async () => {
+		const [empty] = stage('empty.json', '[]');
+		const orphans = Array.from({ length: 250 }, (_, index) => ({
+			name: `orphan-${index}.pdf`,
+			tmp_name: `orphan-${index}.pdf`,
+		}));
+		const report = await run({ files_data: [empty, ...orphans] });
+		expect(report.attachments_total).toBe(250);
+		expect(report.attachments).toHaveLength(REPORT_LINES_MAX + 1);
+		expect(report.attachments.at(-1)).toBe('150 more attachments omitted — only 100 are listed');
+	});
+
+	test('RDA-1098: …and the lists of the records written at their call number, whatever their length', () => {
+		const ids = Array.from({ length: 250 }, (_, index) => index + 1);
+		const lines = ids.map((id) => `line ${id}`);
+		const issues = ids.map((id) => ({
+			section_id: id,
+			component_tipo: 'test52',
+			data: '',
+			msg: 'x',
+		}));
+		const payload = zoteroServer.reportPayload(
+			{
+				created: 250,
+				updated: 500,
+				failed: issues,
+				warnings: issues,
+				createdIds: ids,
+				records: [],
+				bulkProcessId: null,
+				notReached: 0,
+			},
+			{ errors: [], notices: lines, refusals: refusalLedger() },
+			{
+				items: [],
+				atId: { createdAtId: ids, updatedAtId: ids, takenOverAtId: ids },
+				attachments: lines,
+				notReached: 0,
+				stopped: false,
+			},
+		);
+		const long = Object.entries(payload).filter(
+			([, value]) => Array.isArray(value) && value.length > REPORT_LINES_MAX + 1,
+		);
+		expect(long.map(([key]) => key)).toEqual([]);
+		for (const key of ['created_at_id', 'updated_at_id', 'taken_over_at_id']) {
+			expect((payload[key] as unknown[]).at(-1)).toBe(
+				'150 more records omitted — only 100 are listed',
+			);
+		}
 	});
 
 	test('C51: an export over the 64 MB ingest ceiling is refused at the door — nothing read, the file stays staged', async () => {

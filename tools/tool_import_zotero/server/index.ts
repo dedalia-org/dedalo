@@ -587,7 +587,7 @@ async function readBatch(
 }
 
 /** The run's notices: the per-item ones (named by the item's key) and the unmapped variables, once. */
-function runNotices(batch: ReadBatch, items: readonly AddressedItem[]): string[] {
+function runNotices(batch: Pick<ReadBatch, 'notices'>, items: readonly AddressedItem[]): string[] {
 	const notices = [...batch.notices];
 	const unmapped = new Set<string>();
 	for (const { who, mapped } of items) {
@@ -1084,11 +1084,13 @@ function counted(count: number, what: string): string {
  * the call-number addresses came to, SEPARATELY (owner ruling 2026-11-17, rule
  * 7); `errors` stays the per-FILE list. A record TAKEN OVER (it had no Zotero
  * key and holds the item's now — owner ruling 2026-11-18, c) is counted in
- * `taken_over`, never in `updated`: the three counts are disjoint.
+ * `taken_over`, never in `updated`: the three counts are disjoint. Every list is a
+ * sample (run_report.ts): a library of thousands of references whose PDFs were not
+ * uploaded must not put thousands of lines in the answer and the job's frame (RDA-1098).
  */
 function reportPayload(
 	report: ImportReport,
-	batch: ReadBatch,
+	batch: Pick<ReadBatch, 'errors' | 'notices' | 'refusals'>,
 	run: {
 		items: readonly AddressedItem[];
 		atId: AddressOutcome;
@@ -1111,9 +1113,9 @@ function reportPayload(
 		created: report.created,
 		updated,
 		taken_over: takenOver,
-		created_at_id: run.atId.createdAtId,
-		updated_at_id: run.atId.updatedAtId,
-		taken_over_at_id: run.atId.takenOverAtId,
+		created_at_id: sampledLines(run.atId.createdAtId, 'records'),
+		updated_at_id: sampledLines(run.atId.updatedAtId, 'records'),
+		taken_over_at_id: sampledLines(run.atId.takenOverAtId, 'records'),
 		refused,
 		refused_total: batch.refusals.refused.length,
 		failed: lists.failed,
@@ -1132,7 +1134,8 @@ function reportPayload(
 		],
 		stopped: run.stopped,
 		notices: sampledLines(runNotices(batch, run.items), 'notices'),
-		attachments: run.attachments,
+		attachments: sampledLines(run.attachments, 'attachments'),
+		attachments_total: run.attachments.length,
 		bulk_process_id: report.bulkProcessId,
 	};
 }
@@ -1180,3 +1183,6 @@ export const tool: ToolServerModule = {
 	// A bulk import — operator work (PERF-11 lane declaration).
 	backgroundLanes: { import_files: 'maintenance' },
 };
+
+/** Reached by the gate only: 250 records at a call number are 250 real writes otherwise. */
+export const __test = { reportPayload };

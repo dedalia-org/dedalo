@@ -116,3 +116,12 @@
   that expand past 20 MiB in all refuse the document (`tool.rdf_graph_too_large`). An entity nobody declares, or an
   external one, stays as written.
 - **Gate reconciliation:** `tier1_parsers_native.test.ts`, `rdf_graph.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1098) — the other Zotero lists are samples too
+
+- **Shape after (TS), Zotero:** `attachments`, `created_at_id`, `updated_at_id` and `taken_over_at_id` hold
+  at most 100 entries, then one line that says how many are omitted (a string, also in the id lists);
+  `attachments_total` (new) is the exact number of attachment lines.
+- **Shape before:** they were whole: one line for every reference whose PDF was not uploaded.
+- **Client:** unchanged; the shared import report prints the last line as it is.
+- **Gate:** `test/unit/tool_import_zotero_native.test.ts` (RDA-1098). No fixture change.
