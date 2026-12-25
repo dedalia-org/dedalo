@@ -100,12 +100,22 @@ describe('temporal scratch store — round trip', () => {
 		expect(await readTemporalScratch(USER_A, a, opts)).toBeNull();
 	});
 
-	testIfDb('an oversize payload is refused without throwing, and stores nothing', async () => {
-		const a = addr({ componentTipo: 'test55' });
-		const big = [{ value: 'x'.repeat(5000) }];
-		expect(await writeTemporalScratch(USER_A, a, big, { ...opts, maxBytes: 512 })).toBe(false);
-		expect(await readTemporalScratch(USER_A, a, opts)).toBeNull();
-	});
+	testIfDb(
+		'an oversize payload is refused without throwing, and drops the older value of its address only',
+		async () => {
+			const a = addr({ componentTipo: 'test55' });
+			const neighbour = addr({ componentTipo: 'test56' });
+			const older = [{ value: 'older' }];
+			for (const address of [a, neighbour]) {
+				expect(await writeTemporalScratch(USER_A, address, older, opts)).toBe(true);
+				expect(await readTemporalScratch(USER_A, address, opts)).toEqual(older);
+			}
+			const big = [{ value: 'x'.repeat(5000) }];
+			expect(await writeTemporalScratch(USER_A, a, big, { ...opts, maxBytes: 512 })).toBe(false);
+			expect(await readTemporalScratch(USER_A, a, opts), 'the older value restored').toBeNull();
+			expect(await readTemporalScratch(USER_A, neighbour, opts)).toEqual(older);
+		},
+	);
 });
 
 describe('temporal scratch store — isolation (the tenancy boundary)', () => {

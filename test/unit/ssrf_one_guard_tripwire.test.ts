@@ -1960,10 +1960,10 @@ function exposurePass(state: CensusState): boolean {
 	let grew = false;
 	for (const [file, source] of state.sources) {
 		// Only a module whose text spells a carrier's name can bind to it — which is
-		// what keeps this from parsing the whole tree.
-		// what keeps this from parsing the whole tree. A seed is always read (RCZ-300).
+		// what keeps this from parsing the whole tree. A seed is always read, the guard
+		// included (RCZ-300, RDA-1540).
 		const seeded = state.seeds[file] !== undefined;
-		if (file === GUARD || (!seeded && !stems.some((stem) => source.includes(stem)))) continue;
+		if (!seeded && !stems.some((stem) => source.includes(stem))) continue;
 		const links = state.links.get(file) ?? parseLinks(file, source);
 		state.links.set(file, links);
 		// A seeded door module hands out its seed AND whatever it re-exports or aliases
@@ -5760,6 +5760,33 @@ describe('a seed module’s own re-export or alias hands its door out (RCZ-300, 
 			expect([...(census.get('tools/tool_x/server/index.ts') ?? [])], follow).toEqual([
 				'fetchPinnedHop',
 			]);
+		}
+	});
+
+	test('the guard handing a raw door out under a second name: the tool that imports it is refused (RDA-1540)', () => {
+		const TOOL = 'tools/tool_x/server/index.ts';
+		const viaBarrel = 'src/core/planted/barrel.ts';
+		for (const [renamed, door] of [
+			['export { fetchPinnedHop as sendHop };', 'fetchPinnedHop'],
+			['export const sendHop = fetchPinnedHop;', 'fetchPinnedHop'],
+			['const again = fetchBoundedText;\nexport { again as sendHop };', 'fetchBoundedText'],
+			['export const sendHop = fetchGuardedText;', 'fetchGuardedText'],
+			['export { isPrivateIp as sendHop };', null], // control: no door
+		] as const) {
+			const census = doorCensus(
+				new Map([
+					[GUARD, `${guardStub}\n${renamed}`],
+					[viaBarrel, "export { sendHop as go } from '../security/ssrf_guard.ts';"],
+					[TOOL, `import { sendHop } from '${up}/security/ssrf_guard.ts';`],
+					['tools/tool_y/server/index.ts', `import { go } from '${up}/planted/barrel.ts';`],
+				]),
+			);
+			for (const file of [TOOL, 'tools/tool_y/server/index.ts']) {
+				expect([...(census.get(file) ?? [])], `${file}: ${renamed}`).toEqual(door ? [door] : []);
+			}
+			expect(doorViolations(census).some((line) => line.startsWith(`${TOOL}:`))).toBe(
+				door !== null,
+			);
 		}
 	});
 

@@ -133,6 +133,7 @@ const EXTRA_WRITE_DOORS: Readonly<Record<string, string>> = {
 	'src/core/db/matrix_write.ts#allocateComponentItemIds':
 		'an item-id counter UPDATE, a block of ids (a resend would burn another block)',
 	'src/core/db/matrix_write.ts#absorbComponentItemIds': 'an item-id counter UPDATE',
+	'src/core/db/matrix_write.ts#raiseSectionCounterTo': 'a section-id counter raise',
 	'src/core/db/matrix_write.ts#carryCounterHighWaterMark':
 		'a section-id counter high-water mark UPSERT',
 	'src/core/db/time_machine.ts#recordTimeMachine': 'a Time Machine row',
@@ -483,19 +484,27 @@ describe('LEG 1 — the loader checks the declaration (both ways)', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * The classified non-DML exports of a (comment-stripped) matrix_write.ts whose
- * body issues INSERT / UPDATE / DELETE. An UPDATE is `UPDATE <table> SET`: a
+ * The classified non-DML exports of a (comment-stripped) matrix_write.ts that
+ * issue INSERT / UPDATE / DELETE, in their own body or in a same-module declaration
+ * they reach by name: a helper, a helper's helper, a constant holding the statement
+ * (RDA-1536). An UPDATE is `UPDATE <table> SET`: a
  * `FOR UPDATE` row lock on a SELECT (or the bare word `'UPDATE'` naming a lock
  * strength) is not a write.
  */
 function nonDmlExportsThatWrite(source: string, classified: Record<string, string>): string[] {
 	const dml =
 		/\b(?:INSERT\s+INTO|DELETE\s+FROM)\b|\bUPDATE\s+(?:ONLY\s+)?(?:"[^"]+"|\$\{[^}]*\}|[A-Za-z_][\w.]*)\s+SET\b/;
-	return topLevelBlocks(source)
-		.filter(
-			(block) => block.exported && classified[block.name] !== undefined && dml.test(block.body),
-		)
-		.map((block) => block.name)
+	const blocks = topLevelBlocks(source).filter((block) => block.name !== '<module>');
+	const names = (body: string, name: string) =>
+		new RegExp(`(?<![.\\w$])${RegExp.escape(name)}(?![\\w$])`).test(body);
+	const writers = new Set(blocks.filter((block) => dml.test(block.body)).map(({ name }) => name));
+	// a Set visits what is added while it is walked: the callers of callers follow
+	for (const writer of writers) {
+		for (const block of blocks) if (names(block.body, writer)) writers.add(block.name);
+	}
+	return blocks
+		.filter(({ name, exported }) => exported && classified[name] !== undefined && writers.has(name))
+		.map(({ name }) => name)
 		.sort();
 }
 
@@ -596,8 +605,9 @@ describe('LEG 3 — the scope and its doors', () => {
 		'insertMatrixRowSequenceId',
 		'insertMatrixRowsSequenceId',
 		'appendMatrixUpdateRow',
-		// allocateComponentItemId is its count-1 form and carries no DML of its own
 		'allocateComponentItemIds',
+		'allocateComponentItemId', // its count-1 form
+		'raiseSectionCounterTo',
 		'absorbComponentItemIds',
 		'carryCounterHighWaterMark',
 	] as const;
@@ -609,10 +619,14 @@ describe('LEG 3 — the scope and its doors', () => {
 				MATRIX_WRITE_NON_DML[name],
 				`${name} is no longer a classified non-DML export`,
 			).toBeDefined();
+			expect(
+				EXTRA_WRITE_DOORS[`${MATRIX_WRITE}#${name}`],
+				`${name}: the static walk does not know it as a write door (EXTRA_WRITE_DOORS)`,
+			).toBeDefined();
 		}
 	});
 
-	test('every non-DML export whose body carries DML is a CLASSIFIED writer, and nothing else is', () => {
+	test('every non-DML export that issues DML, itself or through a helper, is a CLASSIFIED writer, and nothing else is', () => {
 		const source = stripComments(readFileSync(join(REPO_ROOT, MATRIX_WRITE), 'utf8'));
 		const writing = nonDmlExportsThatWrite(source, MATRIX_WRITE_NON_DML);
 		expect(
@@ -642,6 +656,20 @@ describe('LEG 3 — the scope and its doors', () => {
 			'export function zzPure(): string {',
 			"\treturn 'x';",
 			'}',
+			'export async function zzViaHelper(): Promise<void> {',
+			'\tawait zzMiddle(1);',
+			'}',
+			'async function zzMiddle(n: number): Promise<void> {',
+			'\tawait zzHelper(n);',
+			'}',
+			'async function zzHelper(n: number): Promise<void> {',
+			'\tawait sql.unsafe(`INSERT INTO t (a) VALUES ($1)`, [n]);',
+			'}',
+			'const ZZ_STATEMENT = `UPDATE t SET a = 1`;',
+			'export const zzViaConstant = () => sql.unsafe(ZZ_STATEMENT);',
+			'export function zzOther(o: Other): unknown {',
+			'\treturn o.zzHelper;',
+			'}',
 		].join('\n');
 		const classified = {
 			zzCounter: 'r',
@@ -649,12 +677,17 @@ describe('LEG 3 — the scope and its doors', () => {
 			zzDelete: 'r',
 			zzInsert: 'r',
 			zzPure: 'r',
+			zzViaHelper: 'r',
+			zzViaConstant: 'r',
+			zzOther: 'r',
 		};
 		// zzPrimitive is not classified non-DML (it IS a primitive): not this list's business
 		expect(nonDmlExportsThatWrite(control, classified)).toEqual([
 			'zzCounter',
 			'zzDelete',
 			'zzInsert',
+			'zzViaConstant',
+			'zzViaHelper',
 		]);
 	});
 

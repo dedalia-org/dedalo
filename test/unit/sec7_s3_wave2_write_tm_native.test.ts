@@ -15,12 +15,12 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { compareLocators } from '../../src/core/concepts/locator.ts';
-import { sanitizeClientSqo, sqoSchema } from '../../src/core/concepts/sqo.ts';
+import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
+import { MAX_REFERENCED_BY_DEPTH, sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { pruneMatrixIndexes } from '../../src/core/db/db_assets.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	getColumnNameByModel,
 	getModelByTipo,
@@ -41,9 +41,6 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
-
-const ROOT = join(import.meta.dir, '../..');
-const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 
 const PROFILE_ALIAS = 'zzswtm1';
 const NAME_ALIAS = 'zzswtm2';
@@ -284,11 +281,61 @@ describe('SEC7 S3 Wave 2 — B03_write_tm invariants', () => {
 		expect(await getModelByTipo('constructor')).toBeNull();
 	});
 
-	test('SEC7-104: sqoSchema declares fixed_children_filter and sanitizeClientSqo budgets/validates it', () => {
-		expect(sqoSchema.shape.fixed_children_filter).toBeDefined();
-		const src = read('src/core/concepts/sqo.ts');
-		expect(src).toContain('assertReferencedByTree(stripped.fixed_children_filter)');
-		expect(src).toContain('assertReferencesTree(stripped.fixed_children_filter)');
+	test('SEC7-104: fixed_children_filter passes the same gate as filter, and shares its term budget', () => {
+		const answer = (part: Record<string, unknown>) => {
+			try {
+				return sanitizeClientSqo({ section_tipo: ['test3'], ...part });
+			} catch (error) {
+				return error instanceof DedaloError ? error.code : error;
+			}
+		};
+		const leaf = (q: string) => ({
+			q,
+			path: [{ section_tipo: 'test3', component_tipo: 'test52' }],
+		});
+		const pin = { section_tipo: 'test3', section_id: 1 };
+		const nested = (depth: number): Record<string, unknown> => ({
+			$and: [
+				{
+					referenced_by: {
+						section_tipo: ['test3'],
+						...(depth > 1 ? { filter: nested(depth - 1) } : {}),
+					},
+				},
+			],
+		});
+		const refused: [Record<string, unknown>, string][] = [
+			[{ $and: [{ referenced_by: {} }] }, 'request.invalid_options'],
+			[nested(MAX_REFERENCED_BY_DEPTH + 1), 'request.invalid_options'],
+			[{ $and: [{ references: { locators: [] } }] }, 'request.invalid_options'],
+			[
+				{ $and: [{ references: { locators: [{ ...pin, type: 'dd151' }] } }] },
+				'request.invalid_options',
+			],
+			[{ $and: [leaf('a')], $or: [leaf('b')] }, 'search.invalid_sqo'],
+		];
+		for (const [filter, code] of refused) {
+			expect(answer({ filter }), `filter ${JSON.stringify(filter)}`).toBe(code);
+			expect(answer({ fixed_children_filter: filter }), JSON.stringify(filter)).toBe(code);
+		}
+		for (const filter of [
+			{ $and: [leaf('a')] },
+			nested(MAX_REFERENCED_BY_DEPTH),
+			{ $and: [{ references: { locators: [pin] } }] },
+		]) {
+			expect(answer({ fixed_children_filter: filter })).toMatchObject({
+				fixed_children_filter: filter,
+			});
+		}
+		// The budget is one for the search, not one per tree.
+		const terms = (count: number) => ({ $or: Array.from({ length: count }, () => leaf('a')) });
+		const half = SCALAR_BOUNDS.searchTermsPerSqo / 2;
+		expect(answer({ filter: terms(half), fixed_children_filter: terms(half) })).toHaveProperty(
+			'fixed_children_filter',
+		);
+		expect(answer({ filter: terms(half), fixed_children_filter: terms(half + 1) })).toBe(
+			'search.invalid_sqo',
+		);
 	});
 
 	test.if(DB_READY)(
