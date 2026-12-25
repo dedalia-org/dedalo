@@ -3302,7 +3302,8 @@ export const run_browser_transcription = async function(self, run_options, lang,
 		before_save(response)
 	}
 	const html	= response[0] || ''
-	const saved	= self.edited_since(started_from)
+	const edited = await self.edited_since(started_from)
+	const saved	= edited
 		? confirm_replace_edited(self, lang).then(function(accepted){
 			if (accepted!==true) {
 				const kept = new Error(

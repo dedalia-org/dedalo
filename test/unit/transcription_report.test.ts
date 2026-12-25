@@ -542,3 +542,96 @@ describe('the settings panel, from its controls', () => {
 		expect(verified).toEqual(['zz/seg']);
 	});
 });
+
+describe('a browser run that ends over an edit asks before it replaces it', () => {
+	const globals = globalThis as unknown as Record<string, unknown>;
+	const before = ['get_label', 'SHOW_DEBUG', 'page_globals'].map(
+		(key) => [key, globals[key]] as const,
+	);
+	let served: ServedToolClient;
+	let asked = 0;
+	let answer = false;
+	type Edited = { data: { changed_data?: unknown[] } };
+
+	beforeAll(() => {
+		Object.assign(globals, { get_label: {}, SHOW_DEBUG: false, page_globals: {} });
+		served = serveToolClient(
+			['tool_transcription'],
+			{
+				ui: {
+					confirm: async () => {
+						asked++;
+						return answer;
+					},
+				},
+				common: function common() {},
+				tool_common: function tool_common() {},
+				has_pending_edit: ({ data }: Edited) => (data.changed_data?.length ?? 0) > 0,
+			},
+			['core/common/js/api_error.js'],
+		);
+	});
+	afterAll(() => {
+		for (const [key, value] of before) {
+			if (value === undefined) Reflect.deleteProperty(globals, key);
+			else globals[key] = value;
+		}
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	/** A run during which `typed` was typed, the editor still waiting for a pause at its end. */
+	const run_over = async (typed: string | null) => {
+		const { tool_transcription } = await served.load(
+			'tools/tool_transcription/js/tool_transcription.js',
+		);
+		const { run_browser_transcription } = await served.load(
+			'tools/tool_transcription/js/render_tool_transcription.js',
+		);
+		const written: string[] = [];
+		let waiting: string | null = null;
+		const data: Record<string, unknown[]> = {
+			entries: [{ id: 1, lang: 'lg-spa', value: '<p>stored</p>' }],
+		};
+		const component = {
+			lang: 'lg-spa',
+			status: 'rendered',
+			data,
+			// component_text_area: hands over what its editor still debounces
+			commit_typing: async () => {
+				if (waiting !== null) data.changed_data = [{ action: 'update', value: waiting }];
+				waiting = null;
+			},
+			change_value: async ({ changed_data }: { changed_data: { value: { value: string } }[] }) => {
+				written.push(changed_data[0]?.value.value ?? '');
+				return { ok: true, data: {} };
+			},
+		};
+		const self = Object.assign(Object.create(tool_transcription.prototype), {
+			transcription_component: component,
+			get_tool_label: () => null,
+			automatic_transcription: async () => {
+				waiting = typed;
+				return ['<p>run</p>'];
+			},
+		});
+		asked = 0;
+		const { saved } = await run_browser_transcription(self, {}, 'lg-spa');
+		const kept = await saved.then(
+			() => false,
+			(error: { kept_edits?: boolean }) => error.kept_edits === true,
+		);
+		return { asked, kept, written };
+	};
+
+	test('text typed in the last half second of the run is an edit (RDF-49)', async () => {
+		answer = false;
+		expect(await run_over('<p>typed</p>')).toEqual({ asked: 1, kept: true, written: [] });
+		answer = true;
+		expect(await run_over('<p>typed</p>')).toEqual({
+			asked: 1,
+			kept: false,
+			written: ['<p>run</p>'],
+		});
+		expect(await run_over(null)).toEqual({ asked: 0, kept: false, written: ['<p>run</p>'] });
+	});
+});

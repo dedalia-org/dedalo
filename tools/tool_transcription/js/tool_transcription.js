@@ -1886,12 +1886,15 @@ tool_transcription.prototype.holds_transcription = function() {
 * shown_transcription().value captured when a run started) — saved by the
 * archivist in the editor, or still pending in it? A browser run that ends
 * over such an edit must not replace it silently (RCY-112).
+* What was typed a moment ago is pending too: the editor hands it over only after a
+* pause, so it is asked for it first.
 * @param {string} started_from
-* @returns {boolean}
+* @returns {Promise<boolean>}
 */
-tool_transcription.prototype.edited_since = function(started_from) {
+tool_transcription.prototype.edited_since = async function(started_from) {
 
 	const component = this.transcription_component || null
+	await component?.commit_typing?.()
 	if (component && has_pending_edit(component)) {
 		return true
 	}
