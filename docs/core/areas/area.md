@@ -187,8 +187,9 @@ A dashboard-behavior area serves an aggregate view over the sections inside it.
   instances — grouping by day, section and user over a rolling 30-day window, and
   filling empty days so a chart is continuous. The component tipos it reads are
   `dd543` (who — the user) and `dd546` (where — the target section tipo). Its day
-  window is derived in `DEDALO_TIMEZONE` wall-clock, not the host timezone, so a
-  runner in another zone cannot shift the window by a day.
+  window ends on the last full day of the **database's** clock, the one that dates
+  every activity row (`activityToday()`), whatever `DEDALO_TIMEZONE` or the host's
+  own clock says.
 - `recent_7d` is derived from the already-computed `activity_30d` payload (no
   extra SQL) and attached to each section item.
 - `color` is `dashboardColor(section_tipo)` (`src/core/area/color.ts`): a CRC-32

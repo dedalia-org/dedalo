@@ -216,7 +216,9 @@ component's items.
     that value's `id` — the update targets the existing item, not a new one. A
     `set_data` that names no ids follows the same rule: a value the language already
     holds keeps its `id`, a changed one keeps the `id` of the item it replaces at its
-    position, and a new one takes the `id` the other languages hold at that position.
+    position when a translation shares that `id`, and any other takes the `id` the other
+    languages hold at that position. With no translation there, it is a new value with a
+    new `id`: name the `id` to edit an item in place.
 
 ---
 
