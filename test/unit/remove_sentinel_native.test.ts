@@ -59,6 +59,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { parse } from '@babel/parser';
 import { saveComponentValue } from '../../src/ai/mcp/tools/records_write.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -74,6 +75,7 @@ import {
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -765,18 +767,13 @@ describe('H. the door census — every door that can carry a remove', () => {
 /**
  * I — THE CALLER CENSUS: derived, and TOTAL over `client/`, `tools/`, `src/`.
  *
- * THE SCAN. Every object literal that carries an `action` and an `id` key is
- * matched; a site counts when the action CAN be a remove (the literal, a
- * ternary containing it, or a bare identifier passed in from the caller — the
- * `action : action` idiom the renderers use) AND the id expression can be null:
- *
- *   DIRECT          the id is built in place with `|| null` / `?? null` / null.
- *   INDIRECT-local  the id is a local const assigned such an expression.
- *   INDIRECT-param  the id is a parameter of the enclosing function — the
- *                   `_do_remove(id, key, …)` shape, whose caller supplies
- *                   `entries[key]?.id || null`.
- *   UNPROVEN        a bare identifier that resolves to neither: it cannot be
- *                   shown non-null in this file, so it must be classified.
+ * THE SCAN. Every object literal that carries an `action` and an `id` key — in
+ * any order, shorthand included — is read from the AST; a site counts when the
+ * action CAN be a remove (the literal, a ternary containing it, or a name or
+ * member passed in from the caller — the `action : action` idiom the renderers
+ * use) AND the id is not a literal string or number. Any other expression
+ * (`x.id`, `x?.id || null`, a parameter, a call) cannot be shown non-null
+ * here, so its author has to say, in this file, what it is.
  *
  * WHY THE SET IS PINNED RATHER THAN FORBIDDEN. Refusing the idiom outright is
  * not possible today — every one of these sites is a real widget whose id
@@ -794,6 +791,7 @@ type Verdict =
 	| 'unresolved-id'
 	| 'search-local'
 	| 'locator-named'
+	| 'not-an-item'
 	| 'suite-fixture';
 
 interface CensusRow {
@@ -840,6 +838,7 @@ interface CensusRow {
  *                  names_record_locator), and the server write-through refuses a
  *                  remove naming no record (request.invalid_data —
  *                  relation_children_write_through_native).
+ *   not-an-item    the literal is no component item: its `action` names something else.
  *   suite-fixture  a client-suite fixture, derived by path (see below).
  */
 const CENSUS: Record<string, CensusRow> = {
@@ -849,6 +848,19 @@ const CENSUS: Record<string, CensusRow> = {
 		verdict: 'guarded-door',
 		reason:
 			'`id: input.item_id ?? null` is the construction the agent door still uses for update/insert; the remove case is refused above it, before the permission probe (test E) — except on a component_relation_children field, where the null id is the shape the write-through expects (removal BY LOCATOR in value; an id-less remove naming no record refuses there, request.invalid_data).',
+	},
+
+	'src/core/relations/children_write.ts': {
+		sites: 2,
+		verdict: 'guarded-door',
+		reason:
+			'unlinkChild: `Number(link.id)` of links that passed hasItemId; when one has no id the whole change is a `set_data` of the links that stay.',
+	},
+	'src/core/tools/job_status.ts': {
+		sites: 2,
+		verdict: 'not-an-item',
+		reason:
+			'the status frame of a background job: `action` is the tool method it runs and `id` the job id, no component item.',
 	},
 
 	// --- clear-pending: EMPTY on 2026-08-30. Every deliberate wipe was ported
@@ -923,9 +935,16 @@ const CENSUS: Record<string, CensusRow> = {
 			'the reset button reads `self.data.entries?.[0]?.id ?? null` — deliberate in intent, but it addresses ONE row, so it is the unresolved shape, not a clear.',
 	},
 	'client/dedalo/core/component_portal/js/component_portal.js': {
+		sites: 2,
+		verdict: 'unresolved-id',
+		reason:
+			'link_records replaces one locator with an entry_id resolved from the loaded (paginated) page; get_unlink_changed_data sends `el.id` of the locators it is handed, which a locator stored without an item id does not have (drag_and_drop checks it before unlinking).',
+	},
+	'client/dedalo/core/component_iri/js/render_edit_component_iri.js': {
 		sites: 1,
 		verdict: 'unresolved-id',
-		reason: 'unlink one locator with an entry_id resolved from the loaded (paginated) page.',
+		reason:
+			'_do_remove_iri_entry sends `current_value.id`: the row drawn for an empty component (`[{}]`) has a remove button and no id.',
 	},
 
 	// --- locator-named (no item ids exist; the locator IS the name) --------
@@ -973,10 +992,12 @@ const CENSUS: Record<string, CensusRow> = {
  * test_component_common_changed_data.js was rewritten to FENCE the id-less
  * remove (a refusal case, a key case and the search carve-out) instead of
  * asserting the wipe it used to bless; 13 -> 14 on 2026-10-02 when
- * test_component_relation_children.js pinned the by-locator unlink shape.
+ * test_component_relation_children.js pinned the by-locator unlink shape;
+ * 14 -> 21 on 2026-12-24, no fixture changed: the scan now counts a member id
+ * (`target.id`, `entry_to_remove.id || 1`).
  */
 const FIXTURE_TREE = 'client/dedalo/test/';
-const FIXTURE_SITES = 14;
+const FIXTURE_SITES = 21;
 
 /** Walk the three trees; the same file set the scan below reports on. */
 function scanFiles(trees: readonly string[]): string[] {
@@ -993,37 +1014,86 @@ function scanFiles(trees: readonly string[]): string[] {
 	return out.sort();
 }
 
-/** An object literal carrying an `action` and, within two keys, an `id`. */
-const ITEM_LITERAL =
-	/action\s*:\s*([^,\n]+),\s*(?:\/\/[^\n]*\n\s*)?(?:[a-z_]+\s*:\s*[^,\n]+,\s*){0,2}?id\s*:\s*([^,\n]+)/g;
-const NULLABLE = /\|\|\s*null|\?\?\s*null|:\s*null|^null$|^undefined$/;
+const NAMED_ACTION = new Set(['Identifier', 'MemberExpression', 'OptionalMemberExpression']);
+const LITERAL_ID = new Set(['StringLiteral', 'NumericLiteral']);
+
+/** The value of one plain key of an object literal, whatever its spelling or place. */
+function propertyValue(literal: AstNode, key: string): AstNode | null {
+	const properties = literal.properties as AstNode[];
+	const found = properties.find(
+		(property) =>
+			property.type === 'ObjectProperty' &&
+			property.computed !== true &&
+			nameOf(property.key) === key,
+	);
+	return (found?.value as AstNode | undefined) ?? null;
+}
+
+/** Can this `action` be a remove: a name the caller fills, or an expression holding 'remove'. */
+function canRemove(action: AstNode): boolean {
+	if (NAMED_ACTION.has(action.type)) return true;
+	// `a ?? 'update'`, `x ? action : 'insert'`, `action as T`: the value of any arm
+	const arms = ['left', 'right', 'consequent', 'alternate', 'expression']
+		.map((slot) => action[slot] as AstNode | undefined)
+		.filter((arm) => arm !== undefined);
+	if (action.type !== 'BinaryExpression' && arms.some(canRemove)) return true;
+	return action.type === 'StringLiteral' && action.value === 'remove';
+}
+
+/** How many literals of one source can build a remove whose id is not shown to be there. */
+function countNullableRemoveSites(source: string, typescript: boolean): number {
+	if (!/\baction\b/.test(source) || !/\bid\b/.test(source)) return 0;
+	const { program } = parse(source, {
+		sourceType: 'unambiguous',
+		errorRecovery: true,
+		plugins: typescript ? ['typescript'] : [],
+	});
+	let sites = 0;
+	walkAst(program, [], (node) => {
+		if (node.type !== 'ObjectExpression') return;
+		const action = propertyValue(node, 'action');
+		const id = propertyValue(node, 'id');
+		if (action === null || id === null || LITERAL_ID.has(id.type)) return;
+		if (canRemove(action)) sites += 1;
+	});
+	return sites;
+}
 
 function scanNullableRemoveSites(): Map<string, number> {
 	const found = new Map<string, number>();
 	for (const file of scanFiles(['client', 'tools', 'src'])) {
 		const source = readFileSync(join(ROOT, file), 'utf8');
-		for (const match of source.matchAll(ITEM_LITERAL)) {
-			const action = (match[1] ?? '').trim();
-			const id = (match[2] ?? '').trim();
-			// A remove is possible when the action names it, or when it is a bare
-			// identifier the CALLER supplies (the `action : action` renderer idiom).
-			if (!(/remove/.test(action) || /^[A-Za-z_$][\w$.?]*$/.test(action))) continue;
-			let nullable = NULLABLE.test(id);
-			if (!nullable && /^[A-Za-z_$][\w$]*$/.test(id)) {
-				const assignment = new RegExp(`(?:const|let|var)\\s+${id}\\s*=([^\\n]*)`).exec(source);
-				// INDIRECT-local, INDIRECT-param and UNPROVEN alike: a bare identifier
-				// cannot be shown non-null here, so the site is classified, not assumed.
-				nullable = assignment ? NULLABLE.test(assignment[1] ?? '') : true;
-				if (!nullable) nullable = new RegExp(`\\([^)]*\\b${id}\\b[^)]*\\)`).test(source);
-			}
-			if (nullable) found.set(file, (found.get(file) ?? 0) + 1);
-		}
+		const sites = countNullableRemoveSites(source, file.endsWith('.ts'));
+		if (sites > 0) found.set(file, sites);
 	}
 	return found;
 }
 
 describe('I. the caller census — derived, total over client/, tools/, src/', () => {
 	const found = scanNullableRemoveSites();
+
+	test('positive control: every spelling of an unproven id is seen (RDA-1597)', () => {
+		const sites = (source: string): number => countNullableRemoveSites(source, false);
+		for (const seen of [
+			"send({action: 'remove', id: item.id, value: null})",
+			"const id = item.id; send({action: 'remove', id, value: null})",
+			"send({id: item.id, key: i, value: null, action: 'remove'})",
+			"send({'action': 'remove', 'id': read_id(item)})",
+			"send({action: value === null ? 'remove' : 'update', id: item?.id || null})",
+			'const _do = (action, id) => send({action, id})',
+			"const _do = (options) => send({action: options.action ?? 'update', id: options.id})",
+		]) {
+			expect(sites(seen), seen).toBe(1);
+		}
+		for (const passed of [
+			"send({action: 'remove', id: 7})",
+			"send({action: 'update', id: item.id})",
+			"send({action: 'remove_host', id: item.id})",
+			"// send({action: 'remove', id: item.id})",
+		]) {
+			expect(sites(passed), passed).toBe(0);
+		}
+	});
 
 	test('every site that can build a remove with a nullable id is CLASSIFIED', () => {
 		const unclassified: string[] = [];
@@ -1066,7 +1136,8 @@ describe('I. the caller census — derived, total over client/, tools/, src/', (
 		const residuals = Object.values(CENSUS).filter(
 			(row) => row.verdict === 'clear-pending' || row.verdict === 'unresolved-id',
 		);
-		expect(residuals.length).toBe(13);
+		// 13 -> 14 on 2026-12-24: the IRI delete, unseen while the scan read only bare names.
+		expect(residuals.length).toBe(14);
 	});
 
 	test('the client-suite fixture tree is derived by path, and its total is pinned', () => {

@@ -66,6 +66,9 @@
  *     does; every argument of a push counts, a spread one is dynamic; every
  *     value that MAY reach the sink is folded in, whether or not that branch
  *     or callback actually ran before it;
+ *   - a sink is read in every spelling of its literal name: the usual ones by
+ *     SINK_RE, the shorthand, quoted, computed-literal and `Object.assign` ones
+ *     from the AST (`respelledSinks`); a name computed at runtime is not;
  *   - the ONE structural blind spot: data flow through an OBJECT or an
  *     ARRAY SLOT (`o.out = raw`, `list[0] = raw` on a list that was not
  *     built empty) is not tracked — the scan
@@ -85,7 +88,13 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from '@babel/parser';
-import { type AstNode, patternNames, walkAst } from '../helpers/ast_walk.ts';
+import {
+	type AstNode,
+	literalSpecifier,
+	nameOf,
+	patternNames,
+	walkAst,
+} from '../helpers/ast_walk.ts';
 import { firstPartyClientFiles } from '../helpers/browser_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -1185,9 +1194,80 @@ function helperSinks(file: string, src: string): Sink[] {
 	return sinks;
 }
 
+const OPTION_SINKS = new Set(['inner_html', 'value_string']);
+const NODE_SINKS = new Set(['innerHTML', 'outerHTML']);
+/** Parser method → the index of its markup argument. */
+const METHOD_SINKS: ReadonlyMap<string, number> = new Map([
+	['insertAdjacentHTML', 1],
+	['setHTMLUnsafe', 0],
+	['createContextualFragment', 0],
+]);
+const ANY_SINK_NAME =
+	/inner_html|value_string|innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|createContextualFragment/;
+
+/** `[node, kind]` of the markup an object property hands a sink, when SINK_RE cannot see it. */
+function propertySink(node: AstNode): [AstNode, Sink['kind']] | null {
+	const name = literalSpecifier(node.key) ?? (node.computed === true ? '' : nameOf(node.key));
+	if (NODE_SINKS.has(name)) return [node.value as AstNode, 'innerHTML'];
+	const plain = (node.key as AstNode).type === 'Identifier' && node.shorthand !== true;
+	if (!OPTION_SINKS.has(name) || plain) return null;
+	return [node.value as AstNode, name as Sink['kind']];
+}
+
+/** The same of an assignment: a quoted member, or an operator other than `=` / `+=`. */
+function assignmentSink(node: AstNode): [AstNode, Sink['kind']] | null {
+	const left = node.left as AstNode;
+	const quoted = literalSpecifier(left.property);
+	const name = quoted ?? nameOf(left.property);
+	const plain = quoted === null && /^\+?=$/.test(node.operator as string);
+	return NODE_SINKS.has(name) && !plain ? [node.right as AstNode, 'innerHTML'] : null;
+}
+
+/** The same of a call: the method named by a quoted member. */
+function callSink(node: AstNode): [AstNode, Sink['kind']] | null {
+	const name = literalSpecifier((node.callee as AstNode).property) ?? '';
+	const argument = (node.arguments as AstNode[])[METHOD_SINKS.get(name) ?? -1];
+	return argument === undefined ? null : [argument, 'insertAdjacentHTML'];
+}
+
+/**
+ * The primary sinks in the spellings SINK_RE does not read (RDA-1573): the shorthand
+ * `{ inner_html, … }`, a quoted or computed-literal key, `node['innerHTML'] =`, a logical
+ * assignment, `Object.assign(node, { innerHTML: x })`, `node['insertAdjacentHTML'](…)`.
+ * Read from the AST, so a parameter or a destructuring of the same name is not one.
+ */
+function respelledSinks(file: string, src: string): Sink[] {
+	if (!ANY_SINK_NAME.test(src)) return [];
+	const { program } = parse(src, {
+		sourceType: 'module',
+		allowAwaitOutsideFunction: true,
+		allowReturnOutsideFunction: true,
+	});
+	const sinks: Sink[] = [];
+	const add = (found: [AstNode, Sink['kind']] | null): void => {
+		if (found === null) return;
+		const [value, kind] = found;
+		const at = value.start as number;
+		const expr = src.slice(at, value.end as number);
+		const cls = classifyExpr(expr, src, at);
+		const concat = cls === 'dynamic' && concatenatesDynamic(expr, src, at);
+		sinks.push({ file, line: src.slice(0, at).split('\n').length, kind, expr, cls, concat });
+	};
+	walkAst(program, [], (node) => {
+		if (node.type === 'ObjectExpression') {
+			for (const property of node.properties as AstNode[]) {
+				if (property.type === 'ObjectProperty') add(propertySink(property));
+			}
+		}
+		if (node.type === 'AssignmentExpression') add(assignmentSink(node));
+		if (node.type === 'CallExpression') add(callSink(node));
+	});
+	return sinks;
+}
+
 function censusFile(file: string): Sink[] {
 	const src = read(file);
-	return [...censusSource(file, src), ...helperSinks(file, src)];
+	return [...censusSource(file, src), ...respelledSinks(file, src), ...helperSinks(file, src)];
 }
 
 // ---------------------------------------------------------------------------
@@ -1462,6 +1542,38 @@ describe('one escaper at the render boundary — the census', () => {
 			offenders,
 			'a value is spliced into markup: build the markup as nodes and pass the value as text_content',
 		).toEqual([]);
+	});
+
+	test('positive control: a sink is one in every spelling of its name (RDA-1573)', () => {
+		const spelled = (value: string): string[] => [
+			`const inner_html = ${value}\nui.create_dom_element({ element_type: 'span', inner_html, parent })`,
+			`const value_string = ${value}\nui.component.build_wrapper_list(self, { value_string })`,
+			`ui.create_dom_element({ 'inner_html': ${value} })`,
+			`ui.create_dom_element({ ['inner_html']: ${value} })`,
+			`node['innerHTML'] = ${value}`,
+			`node['outerHTML'] += ${value}`,
+			`node.innerHTML ??= ${value}`,
+			`Object.assign(node, { innerHTML: ${value} })`,
+			`node['insertAdjacentHTML']('beforeend', ${value})`,
+			`range['createContextualFragment'](${value})`,
+		];
+		const classes = (shape: string): Cls[] =>
+			respelledSinks('positive_control.js', shape).map((sink) => sink.cls);
+		for (const shape of spelled('item.label')) expect(classes(shape), shape).toEqual(['dynamic']);
+		const IMPORT = "import {render_value} from '../../common/js/utils/render_escape.js'\n";
+		for (const shape of spelled("render_value(item.label, 'text')")) {
+			expect(classes(IMPORT + shape), shape).toEqual(['escaped']);
+		}
+		// neither counted twice nor invented: SINK_RE's own spellings, a binding, a read
+		for (const shape of [
+			'ui.create_dom_element({ inner_html: item.label })',
+			'node.innerHTML = item.label',
+			"node.insertAdjacentHTML('beforeend', item.label)",
+			'const { inner_html, value_string } = options',
+			"const markup = node['innerHTML']",
+		]) {
+			expect(classes(shape), shape).toEqual([]);
+		}
 	});
 
 	test('positive control: the concatenation shapes CodeQL found are flagged, their fixes are not', () => {

@@ -364,6 +364,16 @@ describe('the Page panel shows the template that loaded (RDA-1338)', () => {
 	});
 });
 
+test('a stored page size cannot carry CSS into the print sheet (SEC7-167)', () => {
+	const dims = (width_mm: unknown, height_mm: unknown) =>
+		canvas.page_dims({ layout: { page_defaults: { size: 'custom', width_mm, height_mm } } }, null);
+	expect(dims(100, '150')).toEqual({ width_mm: 100, height_mm: 150 });
+	const hostile = '100mm; } body { background: url(//other.example.test) } @page { size: 1';
+	for (const value of [hostile, Number.POSITIVE_INFINITY, -5, 9_999_999, {}]) {
+		expect(dims(value, value), String(value)).toEqual({ width_mm: 210, height_mm: 297 });
+	}
+});
+
 describe('the palette opens every section a relation points to (RDA-1381)', () => {
 	const place = { tipo: PORTAL, label: 'Place', target_section_tipo: [RELATED, 'test2'] };
 

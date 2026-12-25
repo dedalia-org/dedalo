@@ -134,11 +134,10 @@ describe('SEC7-165: PDF.js QuickJS scripting assets and direct viewer navigation
 });
 
 describe('SEC7-159..168: client DOM/XSS and tool UI contracts', () => {
-	test('data_manager same-origin CSRF gate, css sink escaping, dynamic import validation, tool_print clamp, text_content sinks', () => {
-		const dm = read('client/dedalo/core/common/js/data_manager.js');
-		expect(dm).toContain('is_same_origin_url');
-		expect(dm).toContain('same_origin && json && typeof json.csrf_token');
-
+	// Proved by behaviour elsewhere: SEC7-159, the CSRF token and the page's origin
+	// (client_request_coalescing_tripwire, I); SEC7-167, the page size of a stored template
+	// (tool_print_client). An `inner_html` in any spelling: render_escape_tripwire.
+	test('css sink escaping, dynamic import validation, text_content sinks', () => {
 		expect(read('client/dedalo/core/page/js/css.js')).toContain('css_string_text(value)');
 		expect(
 			read('client/dedalo/core/section_record/js/view_default_list_section_record.js'),
@@ -160,7 +159,6 @@ describe('SEC7-159..168: client DOM/XSS and tool UI contracts', () => {
 		expect(read('client/dedalo/core/section_record/js/view_text_section_record.js')).not.toContain(
 			'inner_html\t\t: separator',
 		);
-		expect(read('tools/tool_print/js/canvas_tool_print.js')).toContain('clamp_page_mm');
 		expect(read('tools/tool_print/js/render_tool_print.js')).toContain(
 			"getElementById('tool_print_page_style')",
 		);

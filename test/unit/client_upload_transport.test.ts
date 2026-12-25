@@ -740,9 +740,8 @@ else {
 				callbacks: { on_progress: (p: { percent: number }) => percents.push(p.percent) },
 			});
 			await handle.start();
-			expect(percents.length).toBeGreaterThan(0);
-			expect(percents[0]).toBeLessThan(100);
-			expect(percents[percents.length - 1]).toBe(100);
+			// one part at a time: after the first, after the second, all accepted
+			expect(percents).toEqual([50, 99, 100]);
 			for (let i = 1; i < percents.length; i++) {
 				expect(percents[i]).toBeGreaterThanOrEqual(percents[i - 1] as number);
 			}

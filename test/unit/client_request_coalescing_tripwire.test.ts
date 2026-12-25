@@ -34,6 +34,9 @@
  *     break `request_failed(api_response)` — THE documented failure test.
  *  H. A local cache read that rejects (a stalled or aborted IndexedDB read) is a miss:
  *     the network is asked and an envelope resolves.
+ *  I. The session's CSRF token never leaves the page's own origin (SEC7-159,
+ *     RDA-1525): each of the three send doors attaches it to a same-origin URL
+ *     and to no other, and a token answered by another origin is not adopted.
  *
  * HARNESS. Same pattern as client_local_db_singleton_tripwire.test.ts: minimal
  * browser globals, ui.js masked (not importable from disk at all), everything
@@ -43,7 +46,7 @@
  * No DB, no server, no credentials.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { join } from 'node:path';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 
@@ -67,6 +70,8 @@ else {
 	type Envelope = { ok: boolean; result?: unknown; error?: unknown };
 	type DataManager = {
 		request: (options: Record<string, unknown>) => Promise<Envelope>;
+		request_stream: (options: Record<string, unknown>) => Promise<unknown>;
+		request_fetch_stream: (options: Record<string, unknown>) => Promise<unknown>;
 		get_local_db_data: (id: string, table: string) => Promise<unknown>;
 	};
 	/** The real localdb reader, put back in afterAll. */
@@ -390,6 +395,56 @@ else {
 			expect(r2.error instanceof ApiError).toBe(true);
 			expect(request_failed(r1)).toBe(true);
 			expect(request_failed(r2)).toBe(true);
+		});
+	});
+
+	describe('the CSRF token stays on the page’s own origin (I)', () => {
+		const PAGE_ORIGIN = 'https://dedalo.example.test';
+		const page = globals as { page_globals: Record<string, unknown> };
+		let sent: Headers[] = [];
+		/** One send door, and the token the page holds once it answered. */
+		const drive = async (
+			door: 'request' | 'request_stream' | 'request_fetch_stream',
+			url: string,
+		) => {
+			sent = [];
+			page.page_globals.csrf_token = 'page-token';
+			await data_manager[door]({ url, body: { action: 'probe' }, retries: 1, timeout: 2000 });
+			return [sent.map((one) => one.get('X-Dedalo-Csrf-Token')), page.page_globals.csrf_token];
+		};
+
+		beforeEach(() => {
+			globals.location = { origin: PAGE_ORIGIN, href: `${PAGE_ORIGIN}/dedalo/core/page/` };
+			globals.fetch = async (_url: string, init?: RequestInit) => {
+				sent.push(new Headers(init?.headers));
+				return Response.json({ ok: true, data: {}, csrf_token: 'answered-token' });
+			};
+		});
+		afterEach(() => {
+			Reflect.deleteProperty(globals, 'location');
+			Reflect.deleteProperty(page.page_globals, 'csrf_token');
+			globals.fetch = stub_fetch;
+		});
+
+		test('every send door attaches it to a same-origin URL and to no other', async () => {
+			for (const door of ['request', 'request_stream', 'request_fetch_stream'] as const) {
+				for (const url of ['/api/v1/json/', `${PAGE_ORIGIN}/api/v1/json/`]) {
+					expect((await drive(door, url))[0], `${door} ${url}`).toEqual(['page-token']);
+				}
+				for (const url of [
+					'https://other.example.test/api/v1/json/',
+					'//other.example.test/api/v1/json/',
+					'http://dedalo.example.test/api/v1/json/',
+					`${PAGE_ORIGIN}.other.example.test/api/v1/json/`,
+				]) {
+					expect(await drive(door, url), `${door} ${url}`).toEqual([[null], 'page-token']);
+				}
+			}
+		});
+
+		test('a token is adopted from the page’s own origin only', async () => {
+			expect((await drive('request', '/api/v1/json/'))[1]).toBe('answered-token');
+			expect((await drive('request', 'https://other.example.test/'))[1]).toBe('page-token');
 		});
 	});
 }
