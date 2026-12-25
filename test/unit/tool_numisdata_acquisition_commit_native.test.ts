@@ -628,10 +628,10 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		});
 		expect(result?.error).toBeNull();
 		const id = result?.section_id as number;
-		expect(await storedValue(id, TARGETS.publicRemark)).toBe(description);
-		expect(await storedValue(id, TARGETS.obverseDesign)).toBe('Escudo');
+		expect(await storedValue(id, TARGETS.publicRemark)).toBe(`<p>${description}</p>`);
+		expect(await storedValue(id, TARGETS.obverseDesign)).toBe('<p>Escudo</p>');
 		expect(await storedValue(id, TARGETS.reverseDesign)).toBe(
-			'VICTORIA AV G. Victoria a izquierda',
+			'<p>VICTORIA AV G. Victoria a izquierda</p>',
 		);
 		expect(await storedValue(id, TARGETS.diameter)).toBe(18);
 		expect(await storedValue(id, TARGETS.weight)).toBeNull();
@@ -639,6 +639,32 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		// 77b is another type than the curated 77: never linked, cited as printed
 		expect(result).toMatchObject({ type_section_id: null, type_citation: 'ZZCAT-77b' });
 		expect(await relationOf(TARGETS.object, id, TARGETS.typeRelation)).toEqual([]);
+	}, 120000);
+
+	test('(q2) a lot text is TEXT: what is in angle brackets is kept, one paragraph per line (RDF-21)', async () => {
+		const [result] = await commit({
+			lots: [
+				{
+					...lot('92'),
+					description: 'A/ Head <style> & star. R/ Eagle <plated>.\n\nRIC 3 <title page> and more',
+					datePeriod: 'AD < 100 & later',
+					images: [],
+				},
+			],
+			auction: AUCTION,
+			company_selection: { create: true, name: AUCTION.auctionHouse },
+		});
+		expect(result?.error).toBeNull();
+		const id = result?.section_id as number;
+		expect(await storedValue(id, TARGETS.publicRemark)).toBe(
+			'<p>A/ Head &lt;style&gt; &amp; star. R/ Eagle &lt;plated&gt;.</p><p></p><p>RIC 3 &lt;title page&gt; and more</p>',
+		);
+		expect(await storedValue(id, TARGETS.obverseDesign)).toBe(
+			'<p>Head &lt;style&gt; &amp; star</p>',
+		);
+		expect(await storedValue(id, TARGETS.reverseDesign)).toMatch(/^<p>Eagle &lt;plated&gt;/);
+		// a plain-text field keeps the text as it is
+		expect(await storedValue(id, TARGETS.dateText)).toBe('AD < 100 & later');
 	}, 120000);
 
 	test('(r) a lot that fails with an unexpected error: its cause is in the log, under the id its line carries (RDA-1257)', async () => {

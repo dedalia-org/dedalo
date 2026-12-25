@@ -77,7 +77,7 @@ import { lockLinkNames } from '../../src/core/tools/import_link.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
 import { REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
-import { readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
+import { mapCslItem, readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
 import {
 	type AddressedItem,
 	addressOutcome,
@@ -582,6 +582,27 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 		]);
 		expect((await itemsOf(b as number, 'relation', 'test88')).map((l) => l.section_id)).toEqual([
 			1, 2,
+		]);
+	});
+
+	test('a text of several lines keeps them in a formatted-text field, one paragraph each (RDF-21)', () => {
+		const cfg = readZoteroConfig({
+			map: [
+				{ name: 'id', ddo_map: [{ tipo: 'test52', section_tipo: 'test3' }] },
+				{ name: 'abstract', ddo_map: [{ tipo: 'test17', section_tipo: 'test3' }] },
+			],
+			main: [],
+		});
+		const abstract = 'First <title page> & more\nSecond';
+		const record = mapCslItem({ id: uri('PAR'), abstract }, cfg, {
+			kindOf: new Map([
+				['test52', 'text' as const],
+				['test17', 'html' as const],
+			]),
+		});
+		const field = record.fields.find(({ component_tipo }) => component_tipo === 'test17');
+		expect(field?.values).toEqual([
+			JSON.stringify([{ value: '<p>First &lt;title page&gt; &amp; more</p><p>Second</p>' }]),
 		]);
 	});
 

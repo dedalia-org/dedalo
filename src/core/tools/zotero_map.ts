@@ -44,7 +44,7 @@ import {
 	cslUnreadNameParts,
 	cslZoteroIdentity,
 } from './csl_json.ts';
-import { type ImportCodeTarget, textAsParagraph } from './import_code_lookup.ts';
+import { type ImportCodeTarget, textAsParagraphs } from './import_code_lookup.ts';
 import type { LinkField, MappedField } from './import_execute.ts';
 
 /** Where an admin fixes the config — named by every config refusal. */
@@ -377,7 +377,7 @@ interface ItemScope {
 /** Texts in the target's stored shape, or the refusal when the target holds no text. */
 function textItems(kind: TargetKind | undefined, texts: readonly string[]): unknown[] | string {
 	if (kind === 'iri') return texts.map((iri) => ({ iri }));
-	if (kind === 'html') return texts.map((text) => ({ value: textAsParagraph(text) }));
+	if (kind === 'html') return texts.map((text) => ({ value: textAsParagraphs(text) }));
 	if (kind === 'text') return texts.map((value) => ({ value }));
 	return `a text value cannot be stored in this component (${kind ?? 'unknown model'})`;
 }

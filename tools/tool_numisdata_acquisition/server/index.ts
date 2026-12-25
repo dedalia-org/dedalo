@@ -44,6 +44,7 @@ import type { Principal } from '../../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
 import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
+import { textAsStored } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	type ToolActionContext,
@@ -1665,15 +1666,21 @@ function lotFieldValues(lot: Record<string, unknown>, lotNumber: string): LotFie
 	];
 }
 
+/** A lot's value as its component stores it: the texts are plain, and some fields hold markup. */
+async function storedLotValue({ tipo, value }: LotField): Promise<string | number> {
+	return typeof value === 'string' ? textAsStored(tipo, value) : value;
+}
+
 /** Write a new lot record's scalars; the component tipos written. */
 async function writeLotFields(
 	context: CommitContext,
 	sectionId: number,
 	fields: readonly LotField[],
 ): Promise<string[]> {
-	for (const { tipo, value, translatable } of fields) {
-		const lang = translatable ? currentDataLang() : NO_LANG;
-		await writeField(sectionId, T().object, tipo, value, writerOf(context), lang);
+	for (const field of fields) {
+		const lang = field.translatable ? currentDataLang() : NO_LANG;
+		const value = await storedLotValue(field);
+		await writeField(sectionId, T().object, field.tipo, value, writerOf(context), lang);
 	}
 	return fields.map(({ tipo }) => tipo);
 }

@@ -24,7 +24,7 @@ Use it for bulk ingest and re-ingest of references curated in Zotero. For Dédal
     - a **link** entry (its second ddo is a child of the first: `container-title` → Series) → a link the executor resolves.
     - CSL **name** variables (author, editor, translator, container-author…) → one item per name (`literal`, else its parts in order: given, dropping particle, non-dropping particle, family, suffix: "Vincent van Gogh", "Martin Luther King Jr."). A text part the reader does not know is a notice.
     - CSL **date** variables (issued, accessed, original-date…) → `{start, end?}`: the end kept only for a `date_mode: range` component, a clock-time `season` as the time; a text date (`raw`/`literal`, no `date-parts`) is refused, never stored empty.
-    - `DOI` → `https://www.doi.org/<doi>` unless already a URL; any other variable → its text in the component's shape (an IRI component gets `{iri}`, an HTML one a paragraph).
+    - `DOI` → `https://www.doi.org/<doi>` unless already a URL; any other variable → its text in the component's shape (an IRI component gets `{iri}`, an HTML one the escaped text, one paragraph per line).
     - `archive` → the attachment request (never a field).
     - the `main.field_to_section_id` variable (default `call-number`) → the record's **address** (below), carried as the text the file holds (`ZoteroMappedRecord.address`). It names a Zotero field: no component is bound to it and nothing is written for it (a map entry of the same name, if an install adds one, is written by its ordinary handler); it is never listed as unmapped.
 5. **Identity.** Decided once, before any write (`resolveItems`), in three steps:

@@ -53,7 +53,7 @@ import { getLangSectionIdsByCodes } from '../relations/select_lang.ts';
 import { DATE_ITEM_FIELDS, holdsNoneOf } from '../resolve/data_item_emptiness.ts';
 import { PHP_NUMERIC } from '../section/record/value_shape.ts';
 import { countSeparators, type ImportCeiling, splitImportList } from './import_ceiling.ts';
-import { textAsParagraph } from './import_code_lookup.ts';
+import { textAsParagraphs } from './import_code_lookup.ts';
 import type { ConformFailure, ConformResult, IriLabelIntent } from './import_data.ts';
 import {
 	CappedLines,
@@ -82,7 +82,7 @@ export interface ImportConformContext {
 	 * The value is TEXT, not a cell (ConformInput.literal — MARC21): the CSV-cell
 	 * grammar guard (isPlainBracketString) does not apply, so a MARC supplied
 	 * title '["Cartas"] : selección' is stored as-is, as PHP stored it — and an
-	 * HTML component stores it escaped, `<` included (textAsParagraphs).
+	 * HTML component stores it escaped, `<` included (literalAsParagraphs).
 	 */
 	literal?: boolean;
 	/**
@@ -1186,8 +1186,8 @@ const LITERAL_BREAK = /\r\n|\r|\n|<\/p>\s*<p>|<br\s*\/?>/gi;
  * line. Unescaped, '<title page>' was cut out by the save's sanitizer with
  * everything after it, and '<http://…>' was stored and never shown (RDA-942).
  */
-function textAsParagraphs(text: string): string {
-	return textAsParagraph(text.replace(LITERAL_BREAK, '\n')).replaceAll('\n', '</p><p>');
+function literalAsParagraphs(text: string): string {
+	return textAsParagraphs(text.replace(LITERAL_BREAK, '\n'));
 }
 
 function normalizeTextAreaItems(items: unknown[]): unknown[] {
@@ -1252,7 +1252,7 @@ const conformTextArea: ImportConformFn = async (value, cell, ctx) => {
 		return fail(ctx, `IGNORED: malformed data ${asText(value)}`, value);
 	}
 	if (value === '') return ok(null);
-	if (ctx.literal === true) return ok([{ value: textAsParagraphs(value) }]);
+	if (ctx.literal === true) return ok([{ value: literalAsParagraphs(value) }]);
 	return ok(normalizeTextAreaItems([value]));
 };
 

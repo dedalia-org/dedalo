@@ -111,7 +111,8 @@ it, its button opens in a **modal** (not a separate window).
 !!! note "The lot's whole description is always kept"
     The obverse and reverse designs (`A/ … R/ …`) are copied to their own fields. The description
     itself, with the ruler, mint, denomination, references and grade, goes complete to **Public
-    remark**, whether the designs were found or not.
+    remark**, whether the designs were found or not. It keeps its lines, one paragraph each, and
+    what the page prints in angle brackets (`<title page>`).
 
 !!! warning "A weight the tool is not sure of is left empty"
     `3.110,35 g` and `3,110.35 g` are both 3110.35 grams, and `1.25 kg` is 1250. But `1,234 g` is

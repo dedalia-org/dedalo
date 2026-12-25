@@ -24,3 +24,13 @@
   `test/unit/numisdata_parser_linear_native.test.ts` (V), `test/unit/tool_import_rdf.test.ts`,
   `test/unit/tool_reason_keys_tripwire.test.ts` (toolErrorBody, the embedder gate). No parity fixture
   replays these actions; no fixture change.
+
+## Addendum 2026-12-25 — a lot's text is stored as text (RDF-21)
+
+| | Before | After |
+|---|---|---|
+| obverse design, reverse design, Public remark (formatted-text fields) | the plain text, raw: `<title page>` and all after it cut by the save, `<plated>` stored and never shown, the lines run together | escaped, one `<p>` per line (`src/core/tools/import_code_lookup.ts` `textAsStored`) |
+| a Zotero text of several lines in a formatted-text field | escaped, in one `<p>` | escaped, one `<p>` per line |
+
+Plain-text fields keep the text as it is. Records already stored are unchanged. Gates:
+`tool_numisdata_acquisition_commit_native` (q, q2), `tool_import_zotero_native` (RDF-21).

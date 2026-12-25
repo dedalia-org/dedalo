@@ -183,7 +183,10 @@ Shared helpers worth knowing: `writeField`/`writeField(..., lang)` is a thin wra
 `saveComponentData` for a bare `{id, value}` scalar write, throwing `record.save_failed` (never
 silently discarding a refusal) when the save itself fails; a handful of translatable fields
 (date text, obverse/reverse design, public remark) pass `currentDataLang()` explicitly rather than
-the default `NO_LANG`. `acquireDedupLock(scope, term)` (`server/lib/acquisition/lock.ts`) is a
+the default `NO_LANG`. The lot's texts are plain text, and the designs and the public remark are
+`component_text_area` (they store HTML): `writeLotFields` writes each through `textAsStored`
+(`src/core/tools/import_code_lookup.ts` — escaped, one paragraph per line, in a component that
+stores HTML; the text itself in any other). `acquireDedupLock(scope, term)` (`server/lib/acquisition/lock.ts`) is a
 transaction-scoped `pg_advisory_xact_lock(hashtext(scope || lower(f_unaccent(term))))`, both values
 bound — the same primitive as the engine's own node lock, just keyed on a find-or-create dedup key
 since the record doesn't exist yet when the race happens; it must run inside `withTransaction`,

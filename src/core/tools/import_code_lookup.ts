@@ -142,6 +142,31 @@ export function textAsParagraph(text: string): string {
 	return `<p>${escaped}</p>`;
 }
 
+/** Plain text of several lines as markup: escaped ({@link textAsParagraph}), one paragraph per line. */
+export function textAsParagraphs(text: string): string {
+	return textAsParagraph(text).replaceAll(/\r\n|\r|\n/g, '</p><p>');
+}
+
+/** How a component stores a text: an iri, markup (render 'html' — component_text_area), or the text itself. */
+async function textFormOf(componentTipo: string): Promise<'iri' | 'html' | 'text'> {
+	// lazy:cold only a text to store or to search needs the ontology (module header)
+	const { getModelByTipo } = await import('../ontology/resolver.ts');
+	// lazy:cold only a text to store or to search needs the registry (module header)
+	const { getComponentModel } = await import('../components/registry.ts');
+	const model = await getModelByTipo(componentTipo);
+	if (model === 'component_iri') return 'iri';
+	return model !== null && getComponentModel(model)?.render === 'html' ? 'html' : 'text';
+}
+
+/**
+ * Plain text as `componentTipo` stores it: markup in an HTML component, else the text itself.
+ * What an importer that does not know the model of its target writes: raw, the save's sanitizer
+ * cut '<title page>' out with all that followed, and line breaks did not show (RDF-21).
+ */
+export async function textAsStored(componentTipo: string, text: string): Promise<string> {
+	return (await textFormOf(componentTipo)) === 'html' ? textAsParagraphs(text) : text;
+}
+
 /**
  * The text of a stored HTML identifier: ONE wrapping paragraph removed and the
  * escaping {@link textAsParagraph} applies undone (plus the apostrophe forms an
@@ -193,13 +218,9 @@ interface CodeQuery {
  * below still decides, on the stored value's text.
  */
 async function codeQueryFor(componentTipo: string, wanted: string): Promise<CodeQuery> {
-	const { getModelByTipo } = await import('../ontology/resolver.ts');
-	const { getComponentModel } = await import('../components/registry.ts');
-	const model = await getModelByTipo(componentTipo);
-	if (model === 'component_iri') return { operator: '==', q: wanted, html: false };
-	if (model !== null && getComponentModel(model)?.render === 'html') {
-		return { operator: '==', q: textAsParagraph(wanted), html: true };
-	}
+	const form = await textFormOf(componentTipo);
+	if (form === 'iri') return { operator: '==', q: wanted, html: false };
+	if (form === 'html') return { operator: '==', q: textAsParagraph(wanted), html: true };
 	// '=' drops ONE pair of quotes around its term: a code of its own quotes gets another, and
 	// so does one with a star at an edge, which unquoted is the wildcard (RDA-1590)
 	const quoted = isLiteralQ(wanted) || wanted.startsWith('*') || wanted.endsWith('*');
