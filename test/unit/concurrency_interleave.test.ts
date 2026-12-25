@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { resolveGridColumns } from '../../src/core/components/component_info/widgets/grid.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { insertMatrixRecordWithExplicitId } from '../../src/core/db/matrix_write.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	currentApplicationLang,
@@ -49,6 +50,7 @@ import {
 } from '../../src/core/resolve/structure_context.ts';
 import { readSectionRows } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_CORPUS_TABLE } from '../../src/core/test_data/test_corpus/ensure.ts';
 import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 
 /** Repo root, for the ISO-02 key-shape pin at the end of this file. */
@@ -62,6 +64,7 @@ import { createSession, getSession } from '../../src/core/security/session_store
 import { getElementTools } from '../../src/core/tools/registry.ts';
 import { profileIdentities } from '../helpers/profile_identities.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
 const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
@@ -161,46 +164,99 @@ describe('request isolation — dispatch integration', () => {
 
 // --- Layer 3: resolver-level lang read (DB-backed) --------------------------
 
-function buildReadRqo(lang: string): Rqo {
+/** The generic mint section, its translatable name (component_input_text), and this gate's records. */
+const LANG_SECTION = 'testmint1';
+const LANG_COMPONENT = 'testmint1002';
+const LANG_RECORDS = [990201, 990202, 990203] as const;
+const valueIn = (lang: string, id: number) => `${lang} name of ${id}`;
+
+/** A list read of the three records; `lang` null = the RQO names none (the request scope decides). */
+function buildReadRqo(lang: string | null): Rqo {
+	const spoken = lang === null ? {} : { lang };
 	return {
 		action: 'read',
 		source: {
 			model: 'section',
-			tipo: 'testmint1',
-			section_tipo: 'testmint1',
+			tipo: LANG_SECTION,
+			section_tipo: LANG_SECTION,
 			mode: 'list',
-			lang,
 			action: 'search',
+			...spoken,
 		},
-		sqo: { section_tipo: ['testmint1'], limit: 3, offset: 0 },
+		sqo: {
+			section_tipo: [LANG_SECTION],
+			filter_by_locators: LANG_RECORDS.map((section_id) => ({
+				section_tipo: LANG_SECTION,
+				section_id,
+			})),
+			limit: 3,
+			offset: 0,
+		},
 		show: {
-			ddo_map: [{ tipo: 'testmint1002', section_tipo: 'self', parent: 'self', mode: 'list', lang }],
+			ddo_map: [
+				{ tipo: LANG_COMPONENT, section_tipo: 'self', parent: 'self', mode: 'list', ...spoken },
+			],
 		},
 	} as unknown as Rqo;
 }
 
 describe('request isolation — resolver lang read', () => {
-	test('10 interleaved rounds of lg-spa vs lg-eng reads never cross-contaminate', async () => {
-		const rounds = Array.from({ length: 10 }, async () => {
-			const [spanishData, englishData] = await Promise.all([
-				readSectionRows(buildReadRqo('lg-spa')),
-				readSectionRows(buildReadRqo('lg-eng')),
-			]);
-			for (const item of spanishData.slice(1) as Record<string, unknown>[]) {
-				expect(item.lang).toBe('lg-spa');
-				for (const entry of (item.entries as { lang: string }[] | null) ?? []) {
-					expect(entry.lang).toBe('lg-spa');
-				}
-			}
-			for (const item of englishData.slice(1) as Record<string, unknown>[]) {
-				expect(item.lang).toBe('lg-eng');
-				for (const entry of (item.entries as { lang: string }[] | null) ?? []) {
-					expect(entry.lang).toBe('lg-eng');
-				}
-			}
-		});
-		await Promise.all(rounds);
-	}, 30000);
+	/** Only this gate's own records: the section belongs to other gates too. */
+	const sweepLangRecords = async () => {
+		for (const id of LANG_RECORDS) await cleanScratchRecord(LANG_SECTION, id, TEST_CORPUS_TABLE);
+	};
+
+	// The gate BUILDS its records, one value per language (RDA-1627): the suite database holds
+	// no corpus, and a loop over the rows of an empty section asserted nothing.
+	beforeAll(async () => {
+		await sweepLangRecords();
+		for (const id of LANG_RECORDS) {
+			await insertMatrixRecordWithExplicitId(TEST_CORPUS_TABLE, LANG_SECTION, id, {
+				data: { section_id: id, section_tipo: LANG_SECTION },
+				string: {
+					[LANG_COMPONENT]: ['lg-spa', 'lg-eng'].map((lang, index) => ({
+						id: index + 1,
+						lang,
+						value: valueIn(lang, id),
+					})),
+				},
+			});
+		}
+	});
+	afterAll(async () => {
+		await sweepLangRecords();
+	});
+
+	/** Every name the read emitted: record → [item lang, its values]. */
+	const namesOf = async (scope: string, rqoLang: string | null) => {
+		const items = await runWithRequestLangs({ applicationLang: scope, dataLang: scope }, () =>
+			readSectionRows(buildReadRqo(rqoLang)),
+		);
+		return (items as unknown as Record<string, unknown>[])
+			.filter((item) => item.tipo === LANG_COMPONENT)
+			.map((item) => [
+				Number(item.section_id),
+				item.lang,
+				(item.entries as { value: string }[]).map((entry) => entry.value),
+			])
+			.sort((a, b) => Number(a[0]) - Number(b[0]));
+	};
+	const expected = (lang: string) => LANG_RECORDS.map((id) => [id, lang, [valueIn(lang, id)]]);
+
+	// `explicit`: the RQO names the language; else only the request scope does, which is what a
+	// module-level language capture in the resolver would get wrong.
+	for (const explicit of [true, false]) {
+		test(`10 interleaved rounds of lg-spa vs lg-eng reads never cross-contaminate (${explicit ? 'the language in the RQO' : 'the language of the request scope'})`, async () => {
+			const rounds = Array.from({ length: 10 }, async () => {
+				const [spanish, english] = await Promise.all(
+					['lg-spa', 'lg-eng'].map((lang) => namesOf(lang, explicit ? lang : null)),
+				);
+				expect(spanish).toEqual(expected('lg-spa'));
+				expect(english).toEqual(expected('lg-eng'));
+			});
+			await Promise.all(rounds);
+		}, 30000);
+	}
 });
 
 // --- Layer 4: grid-columns cache — application-lang keyed + hub-cleared (S1-12) --
