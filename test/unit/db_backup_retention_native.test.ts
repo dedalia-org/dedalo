@@ -66,7 +66,10 @@ function toolchain(now = NOW): { dump: string; restore: string; bin: string } {
 	// The run's clock, pinned: the monthly arithmetic must not depend on today.
 	const date = join(bin, 'date');
 	writeFileSync(date, `#!/bin/sh\necho ${now}\n`);
-	for (const file of [dump, restore, date]) chmodSync(file, 0o755);
+	// The real one flushes every disk of the host: seconds each on a busy one, and a timeout here.
+	const sync = join(bin, 'sync');
+	writeFileSync(sync, '#!/bin/sh\nexit 0\n');
+	for (const file of [dump, restore, date, sync]) chmodSync(file, 0o755);
 	return { dump, restore, bin };
 }
 
@@ -255,6 +258,17 @@ describe('the run’s own dump: only its bytes disprove it (RDA-1718, RDA-1719)'
 				'Input/output error',
 			],
 			['killed_late', 'case "$1" in --list) exit 0 ;; esac; kill -9 $$', 'exited 137'],
+			// words of damage do not count when the HOST ended the read
+			[
+				'killed_after_damage_words',
+				'echo "pg_restore: error: could not read from input file: end of file" >&2; kill -9 $$',
+				'end of file',
+			],
+			[
+				'io_error_then_damage_words',
+				'echo "pg_restore: error: could not read from input file: Input/output error" >&2; echo "pg_restore: error: could not find block ID 9 -- possibly corrupt" >&2; exit 1',
+				'Input/output error',
+			],
 			['unknown', 'echo "pg_restore: error: words nobody listed" >&2; exit 1', 'nobody listed'],
 		] as const) {
 			const { files, result } = readBack(name, body);
@@ -305,17 +319,25 @@ describe('the dump connects with the engine’s TLS mode (RDA-872)', () => {
 		return readFileSync(join(dir, series(NOW)), 'utf8');
 	};
 
-	test('DB_SSLMODE, else the engine default; the vector store’s own key first; never the ambient value', () => {
-		const ambient = { PGSSLMODE: 'allow' };
-		const main = ['--db-key', 'DB_NAME'];
-		const rag = ['--db-key', 'DEDALO_RAG_DB_NAME'];
-		expect(modeOf(main, ambient)).toBe(String(CONFIG_CATALOG.DB_SSLMODE?.default));
-		expect(modeOf(main, { ...ambient, DB_SSLMODE: 'verify-full' })).toBe('verify-full');
-		const both = { ...ambient, DB_SSLMODE: 'verify-full', DEDALO_RAG_DB_SSLMODE: 'require' };
-		expect(modeOf(main, both)).toBe('verify-full');
-		expect(modeOf(rag, both)).toBe('require');
-		expect(modeOf(rag, { ...ambient, DB_SSLMODE: 'verify-full' })).toBe('verify-full');
-	}, 20_000);
+	// RDF-47: the backup unit has no PGSSLMODE. An inherited variable keeps its export
+	// attribute, so only a run WITHOUT one shows that the script exports the mode itself.
+	test.each([
+		['no PGSSLMODE in the environment (the backup unit)', {}],
+		['an ambient PGSSLMODE', { PGSSLMODE: 'allow' }],
+	])(
+		'DB_SSLMODE, else the engine default; the vector store’s own key first — %s',
+		(_name, ambient) => {
+			const main = ['--db-key', 'DB_NAME'];
+			const rag = ['--db-key', 'DEDALO_RAG_DB_NAME'];
+			expect(modeOf(main, ambient)).toBe(String(CONFIG_CATALOG.DB_SSLMODE?.default));
+			expect(modeOf(main, { ...ambient, DB_SSLMODE: 'verify-full' })).toBe('verify-full');
+			const both = { ...ambient, DB_SSLMODE: 'verify-full', DEDALO_RAG_DB_SSLMODE: 'require' };
+			expect(modeOf(main, both)).toBe('verify-full');
+			expect(modeOf(rag, both)).toBe('require');
+			expect(modeOf(rag, { ...ambient, DB_SSLMODE: 'verify-full' })).toBe('verify-full');
+		},
+		20_000,
+	);
 });
 
 describe('a later run reclaims what earlier failed runs left (RCX-247)', () => {

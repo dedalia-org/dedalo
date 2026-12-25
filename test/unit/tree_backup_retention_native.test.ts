@@ -155,6 +155,7 @@ describe('the media store copies what the museum has, or fails', () => {
 		});
 		return {
 			status: done.status,
+			stdout: done.stdout,
 			stderr: done.stderr,
 			generation: join(dest, stamp),
 			names: existsSync(dest) ? readdirSync(dest).filter((name) => /^\d{4}-/.test(name)) : [],
@@ -281,6 +282,8 @@ describe('the media store copies what the museum has, or fails', () => {
 			// RDA-937: the engine's boot fills the bare mount point with empty quality folders
 			mkdirSync(join(root, 'media', folder, 'original/0'), { recursive: true });
 			mkdirSync(join(root, 'media', folder, 'thumb'));
+			// …and what a volume's own check recovered is not the museum's file
+			put(join(root, 'media', folder, 'lost+found/#12'));
 			const booted = night(root, 4);
 			expect(booted.status).not.toBe(0);
 			expect(booted.stderr).toContain(`the media folder(s) ${folder} of`);
@@ -317,6 +320,7 @@ describe('the media store copies what the museum has, or fails', () => {
 			{ name: 'in_a_folder', dest: 'media/copies/media' },
 			{ name: 'at_the_root', dest: 'media/media' },
 			{ name: 'odd names', dest: 'media/my [old] *copies?/me\\dia' },
+			{ name: 'a backslash alone', dest: 'media/co\\pies/media' },
 			{ name: 'in_a_linked_folder', dest: 'volume/copies/media' },
 			{ name: 'reached_through_a_link', dest: 'media/copies/media', via: 'shortcut/media' },
 		];
@@ -328,12 +332,14 @@ describe('the media store copies what the museum has, or fails', () => {
 			symlinkSync(join(root, 'volume'), join(root, 'media/image'));
 			mkdirSync(join(root, dest), { recursive: true });
 			symlinkSync(join(root, 'media/copies'), join(root, 'shortcut'));
-			// a link in the media folder to the newest copy: that copy is not copied either
+			// links in the media folder to the newest copy, and to all of them: not copied either
 			symlinkSync(join(root, dest, 'latest'), join(root, 'media/newest'));
+			symlinkSync(join(root, dest), join(root, 'media/all_the_copies'));
 			const extra = ['--dest', join(root, via ?? dest)];
 			const listing = (day: number) => {
 				const run = night(root, day, extra);
 				expect(run.status, `${name}: ${run.stderr}`).toBe(0);
+				expect(run.stdout, name).toContain('— left out: ');
 				const stamp = `2026-12-0${day}_030000`;
 				// find follows no link, as rsync does
 				const found = spawnSync('find', ['.'], { cwd: join(root, dest, stamp), encoding: 'utf8' });
@@ -353,7 +359,38 @@ describe('the media store copies what the museum has, or fails', () => {
 			expect(listing(2), name).toEqual(first);
 			expect(listing(3), name).toEqual(first);
 		}
-	});
+	}, 30_000);
+
+	// RDF-48/56/58: the store NAME alone never leaves a folder out: what it holds does.
+	// Each name in turn is a real store, by another kind of evidence; the other four are the
+	// museum's own folders of that name.
+	test('beside a destination in the source only a real store is left out: a folder that just has the name of one is copied', () => {
+		const evidence = {
+			db: '2026-11-30_030000.dedalo.custom.backup',
+			rag: '.incomplete_2026-11-30_030000/x',
+			media: '2026-11-30_030000/a.jpg',
+			private: 'BACKUP_FAILED',
+			state: 'LAST_OK',
+		};
+		const names = Object.keys(evidence);
+		for (const [store, held] of Object.entries(evidence)) {
+			const root = join(ROOT, `only_${store}_is_a_store`);
+			put(join(root, 'media/av/original/x.mp4'));
+			put(join(root, 'media', store, held));
+			const own = names
+				.filter((name) => name !== store)
+				// a stamped name deeper down is the museum's too: a store has it at its first level
+				.flatMap((name) => [`${name}/plan.pdf`, `${name}/scans/2026-11-30_030000.jpg`]);
+			for (const file of own) put(join(root, 'media', file));
+			const run = night(root, 1, ['--dest', join(root, 'media/copies')]);
+			expect(run.status, `${store}: ${run.stderr}`).toBe(0);
+			const copy = join(root, 'media/copies/2026-12-01_030000');
+			expect(readdirSync(copy).sort(), store).toEqual(
+				['av', ...names.filter((name) => name !== store)].sort(),
+			);
+			for (const file of own) expect(existsSync(join(copy, file)), `${store}: ${file}`).toBe(true);
+		}
+	}, 30_000);
 
 	// Leaving out the destination must not leave out the only copy of the originals.
 	test('a linked media folder that lies in the destination folder, and is no backup, is copied', () => {
@@ -372,6 +409,18 @@ describe('the media store copies what the museum has, or fails', () => {
 		}
 	});
 
+	test('only the media store leaves the publication markers out: another tree keeps a folder of that name', () => {
+		const own = join(source, '.publication/x');
+		put(own);
+		try {
+			const result = run(join(ROOT, 'not_media'), 1);
+			expect(result.status, result.stderr).toBe(0);
+			expect(existsSync(join(ROOT, 'not_media', NOW, '.publication/x'))).toBe(true);
+		} finally {
+			rmSync(join(source, '.publication'), { recursive: true });
+		}
+	});
+
 	test('a destination that is a link: the other stores beside the link are left out too', () => {
 		const root = join(ROOT, 'linked_store');
 		put(join(root, 'media/av/original/x.mp4'));
@@ -386,6 +435,31 @@ describe('the media store copies what the museum has, or fails', () => {
 		expect(existsSync(join(copy, 'backups/ontology/kept.json'))).toBe(true);
 	});
 
+	test('a destination that is a link: the other stores beside its REAL folder are left out too', () => {
+		const root = join(ROOT, 'linked_from_outside');
+		put(join(root, 'media/av/original/x.mp4'));
+		put(join(root, 'media/backups/private/2026-11-30_030000/.env'));
+		put(join(root, 'media/backups/ontology/kept.json'));
+		mkdirSync(join(root, 'media/backups/media'));
+		symlinkSync(join(root, 'media/backups/media'), join(root, 'copies'));
+		const run = night(root, 1, ['--dest', join(root, 'copies')]);
+		expect(run.status, run.stderr).toBe(0);
+		const copy = join(root, 'media/backups/media/2026-12-01_030000');
+		expect(readdirSync(join(copy, 'backups'))).toEqual(['ontology']);
+	});
+
+	test('a link to the tree a failed night left is not followed: the run removes that tree', () => {
+		const root = join(ROOT, 'link_to_unfinished');
+		const unfinished = join(root, 'dest/.incomplete_2026-11-30_030000');
+		put(join(root, 'media/av/original/x.mp4'));
+		put(join(unfinished, 'av/original/x.mp4'));
+		symlinkSync(unfinished, join(root, 'media/unfinished'));
+		const run = night(root, 1);
+		expect(run.status, run.stderr).toBe(0);
+		expect(existsSync(unfinished)).toBe(false);
+		expect(lstatSync(join(run.generation, 'unfinished')).isSymbolicLink()).toBe(true);
+	});
+
 	test('a destination that IS the source is refused', () => {
 		const root = join(ROOT, 'same_folder');
 		put(join(root, 'media/av/original/x.mp4'));
@@ -394,6 +468,22 @@ describe('the media store copies what the museum has, or fails', () => {
 		expect(run.stderr).toContain('is the source itself');
 		expect(readdirSync(join(root, 'media'))).toEqual(['av']);
 	});
+
+	// root enters any folder, so there is no such case for it
+	test.skipIf(process.getuid?.() === 0)(
+		'a destination that cannot be entered is refused by name',
+		() => {
+			const root = join(ROOT, 'closed');
+			put(join(root, 'media/av/original/x.mp4'));
+			mkdirSync(join(root, 'dest'));
+			chmodSync(join(root, 'dest'), 0o600);
+			const run = night(root, 1);
+			chmodSync(join(root, 'dest'), 0o755);
+			expect(run.status).not.toBe(0);
+			expect(run.stderr).toContain('cannot enter the destination');
+			expect(readdirSync(join(root, 'dest'))).toEqual([]);
+		},
+	);
 
 	// The markers say what is public NOW: a copy of them, put back, opened again the media of
 	// a record unpublished since.

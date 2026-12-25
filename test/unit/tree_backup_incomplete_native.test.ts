@@ -116,18 +116,25 @@ describe('the tree backup keeps one failed tree at most (RCX-247)', () => {
 	test('RDA-769: a media volume unmounted mid-copy answers 24 too — never a generation', () => {
 		const media = join(scratch, 'media');
 		const mediaDest = join(scratch, 'media_dest');
-		mkdirSync(join(media, 'image'), { recursive: true });
+		// RDA-937: the empty quality folders a boot makes are no file, on either side
+		mkdirSync(join(media, 'image/original'), { recursive: true });
 		mkdirSync(join(media, 'av'));
-		writeFileSync(join(media, 'image', 'i.jpg'), 'i');
+		mkdirSync(join(media, 'pdf/original'), { recursive: true });
+		writeFileSync(join(media, 'image/original/i.jpg'), 'i');
 		writeFileSync(join(media, 'av', 'v.mp4'), 'v');
-		const said = runVanishing(
-			['--source-key', 'MEDIA_PATH', '--dest', mediaDest],
-			`rm '${join(media, 'image', 'i.jpg')}'`,
-			{ MEDIA_PATH: media },
-		);
+		const args = ['--source-key', 'MEDIA_PATH', '--dest', mediaDest];
+		const made = () => readdirSync(mediaDest).filter((name) => /^\d{4}-/.test(name));
+		const said = runVanishing(args, `rm '${join(media, 'image/original/i.jpg')}'`, {
+			MEDIA_PATH: media,
+		});
 		expect(said.status).not.toBe(0);
 		expect(said.stderr).toContain('DURING the copy (now empty or missing: image )');
-		expect(readdirSync(mediaDest).filter((name) => /^\d{4}-/.test(name))).toEqual([]);
+		expect(made()).toEqual([]);
+		// a museum with no pdf yet is not an outage
+		const healthy = runVanishing(args, ':', { MEDIA_PATH: media });
+		expect(healthy.status, healthy.stderr).toBe(0);
+		expect(healthy.stdout).toContain('one more pass');
+		expect(made()).toHaveLength(1);
 	}, 30_000);
 
 	test('RDA-769: the site-builder store takes a second pass on rsync 24; any other failure is said and the run fails', () => {
