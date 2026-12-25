@@ -65,6 +65,7 @@ import {
 	parseOsRelease,
 	unsupportedOsSentence,
 } from '../../src/core/install/host/os_support.ts';
+import { __test as preflight } from '../../src/core/install/host/stack/preflight.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const INSTALL_SH = join(REPO_ROOT, 'install.sh');
@@ -689,6 +690,45 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 			join(tree, 'deploy/x.sh'),
 		];
 		expect(paths.filter((path) => (statMode(path) & 0o022) !== 0)).toEqual([]);
+	});
+
+	test('a .tar.gz release staged under a closed umask stays readable and runnable by the containers’ account (RDF-1)', () => {
+		const archive = release('d'.repeat(64), (tree) => {
+			mkdirSync(join(tree, 'deploy'));
+			for (const name of preflight.BACKUP_SCRIPTS) {
+				writeFileSync(join(tree, 'deploy', name), '#!/bin/sh\n');
+				chmodSync(join(tree, 'deploy', name), 0o755);
+			}
+			writeFileSync(join(tree, 'deploy/plain.conf'), 'x\n');
+			chmodSync(join(tree, 'deploy/plain.conf'), 0o644);
+		});
+		for (const umask of ['077', '027']) {
+			const cache = dir(`closed_umask_${umask}`);
+			const staged = run(
+				[
+					'sh',
+					'-c',
+					`umask ${umask}; set -- --lib; . "${INSTALL_SH}"; resolve_sha256; stage_release "${archive}" "${sha256File(archive)}" "${cache}"`,
+				],
+				{ cwd: scratch },
+			);
+			expect(staged.code, staged.stderr).toBe(0);
+			const tree = staged.stdout.trim();
+			// the installer's own check of the tree it is about to mount
+			expect({ umask, problems: preflight.backupScriptProblems(tree) }).toEqual({
+				umask,
+				problems: [],
+			});
+			const modes = ['', 'deploy', `deploy/${preflight.BACKUP_SCRIPTS[0]}`, 'deploy/plain.conf'];
+			expect(modes.map((path) => (statMode(join(tree, path)) & 0o777).toString(8))).toEqual([
+				'755',
+				'755',
+				'755',
+				'644',
+			]);
+			// opened below the stage only: the cache above it stays the invoker's own
+			expect((statMode(join(cache, 'release')) & 0o077).toString(8)).toBe('0');
+		}
 	});
 
 	test('as root the umask is pinned to 022, whatever the login carries; another user keeps theirs (RDA-079)', () => {

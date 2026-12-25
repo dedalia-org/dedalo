@@ -418,8 +418,10 @@ stage_release() {
 	member_names_ok "$_work/members" || die 'the release archive names a member outside itself: refused'
 	private_dir "$_work/tree"
 	extract_members "$_kind" "$_archive" "$_work/tree"
-	# The archive's modes and the umask never leave a group/other-writable member.
-	chmod -R go-w "$_work/tree" || die "cannot make $_work/tree root's alone"
+	# Neither the archive's modes nor the umask leave a member a group or other can write, or one
+	# they cannot read: a stack bind-mounts deploy/ scripts its containers run as another account,
+	# and tar applies a 077 umask to them (RDF-1). The cache above stays the invoker's own.
+	chmod -R u+rwX,go+rX,go-w "$_work/tree" || die "cannot set the modes of $_work/tree"
 	_unpacked=$(tree_root "$_work/tree") || exit 3
 	# This run's own tree, <sha256>/tree/<one dir>: the shape every release's stage judge accepts
 	# (refresh_units_verb.ts isStageShape) — an older release may be staged by this file.
