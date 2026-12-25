@@ -898,9 +898,8 @@ export const render_column_component_info = function(options) {
 *    Requires two consecutive `confirm()` dialogs to prevent accidental
 *    deletion of shared authority records.  The record's published copy is withdrawn with it.
 *
-* Pagination guard: when the deleted row is the first item on a non-first page (`key===0`
-* and `offset>0`), the offset is decremented by one `limit` so the API returns the
-* correct page after the refresh.
+* Page: after an unlink the server answers the page the portal shows, or the last one
+* that is left when the removed row was the only one of its page.
 *
 * @param {Object} options - Options bag from the view module.
 * @param {Object} options.caller - The `component_portal` instance (`self`).
@@ -915,7 +914,6 @@ export const render_column_remove = function(options) {
 
 	// options
 		const self			= options.caller
-		const row_key		= options.row_key
 		const section_id	= options.section_id
 		const section_tipo	= options.section_tipo
 
@@ -1118,16 +1116,6 @@ export const render_column_remove = function(options) {
 					}
 					// when the modal will be ready in DOM fire the function to attach the event
 					when_in_dom(button_unlink_record, focus_the_button)
-
-				// data pagination offset. Check and update self data to allow save API request return the proper paginated data
-					const key = parseInt(row_key, 10)
-					if (key===0 && self.data.pagination?.offset>0) {
-						const next_offset = (self.data.pagination.offset - self.data.pagination.limit)
-						// set before exec API request on Save
-						self.data.pagination.offset = next_offset>0
-							? next_offset
-							: 0
-					}
 			})
 			// icon delete
 			ui.create_dom_element({

@@ -67,6 +67,7 @@ import { CLIENT_MAX_LOCATOR_PINS } from '../../concepts/sqo.ts';
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError, ok } from '../../errors/index.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	effectiveSaveLang,
 	getColumnNameByModel,
@@ -74,13 +75,16 @@ import {
 	getTranslatableByTipo,
 } from '../../ontology/resolver.ts';
 import { validateRelationInsertsInOrder } from '../../relations/save.ts';
+import { buildDataItem, type DataItem } from '../../resolve/component_data.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestId } from '../../security/request_context.ts';
 import { itemIdRefusalOf } from './item_id_law.ts';
 import {
 	currentChipsFromPayload,
 	mergeRelationChips,
+	pickedDataItem,
 	resolveRelationEcho,
+	savedAnswerIncompleteNotice,
 } from './resolve_echo.ts';
 import { type ChangedDataItem, isLangSlicedModel, unnamedRemoveRefusal } from './save_component.ts';
 import { saveRequestLang } from './save_request_lang.ts';
@@ -372,6 +376,13 @@ function sameScratchBase(
 	return encodeForJsonb([...left]) === encodeForJsonb([...right]);
 }
 
+/** What a stage leaves: the picked set, the record it created, and whether anything was stored. */
+interface StagedRelationSave {
+	picked: Record<string, unknown>[];
+	createdSectionId: number | null;
+	stored: boolean;
+}
+
 /**
  * STAGE a temporal relation save (P2-10): the picks judged against the stored
  * base ({@link judgeTemporalPicks}), then ONE transaction holding the address
@@ -384,9 +395,7 @@ function sameScratchBase(
  * transaction rolls back every record the batch created (RCZ-103) AND the
  * scratch write.
  */
-async function stageTemporalRelationSave(
-	save: TemporalRelationSave,
-): Promise<{ picked: Record<string, unknown>[]; createdSectionId: number | null }> {
+async function stageTemporalRelationSave(save: TemporalRelationSave): Promise<StagedRelationSave> {
 	// Once per save, whatever the attempts: a judging baseline, never the base
 	// the compare-and-set below compares (WC-059 addendum 2026-12-22).
 	const originItems = await readTemporalOriginItems(save.source, save.principal, save);
@@ -406,7 +415,7 @@ async function stageTemporalRelationSave(
 			// A stored chip freezes a label the next reader may want in another
 			// language, or may not be allowed to see; the read path re-resolves.
 			await persistTemporalScratch(scratch.address, save.principal, created.picked);
-			return created;
+			return { ...created, stored: scratch.address !== null || created.createdSectionId !== null };
 		});
 		if (staged !== null) return staged;
 	}
@@ -543,6 +552,52 @@ async function attachTemporalLiteralEchoDatalist(
 		{ section_tipo: sectionTipo, section_id: null },
 		items,
 	);
+}
+
+/** The picked set resolved into chips, with the datalist its editor re-renders from. */
+async function relationEchoWithDatalist(
+	rqo: Rqo,
+	principal: Principal,
+	mode: string,
+	target: Parameters<typeof attachTemporalEchoDatalist>[1],
+): Promise<ApiResult> {
+	const picked = [...target.picked] as Record<string, unknown>[];
+	const echo = await resolveRelationEcho({ rqo, principal, picked, mode, keepItemIds: true });
+	await attachTemporalEchoDatalist(echo, target);
+	return echo;
+}
+
+/**
+ * THE POST-COMMIT BOUNDARY of this door (RDA-1676, the persisted door's committedSaveEcho): once a
+ * record was created or a scratch row written, a failing answer may not say the save failed. It
+ * answers `item` as it was stored, no context, and the notice to reload. Nothing stored = the
+ * failure is the answer.
+ */
+async function answerOfStored(
+	stored: boolean,
+	item: DataItem,
+	build: () => Promise<ApiResult>,
+): Promise<ApiResult> {
+	if (!stored) return await build();
+	const answer = await attemptAnswer(build);
+	if (answer !== null) return answer;
+	return {
+		status: 200,
+		body: ok(
+			{ context: [], data: [item] },
+			{ requestId: currentRequestId(), notices: [savedAnswerIncompleteNotice()] },
+		),
+	};
+}
+
+/** The built answer; null (reported) when it cannot be built. */
+async function attemptAnswer(build: () => Promise<ApiResult>): Promise<ApiResult | null> {
+	try {
+		return await build();
+	} catch (error) {
+		reportDegraded('save', 'temporal_echo_failed', error);
+		return null;
+	}
 }
 
 /**
@@ -799,15 +854,11 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 			model,
 			lang,
 		});
-		const { picked, createdSectionId } = staged;
-		const echo = await resolveRelationEcho({
-			rqo,
-			principal,
-			picked,
-			mode: source.mode ?? 'edit',
-			keepItemIds: true,
-		});
-		await attachTemporalEchoDatalist(echo, { model, componentTipo, sectionTipo, picked });
+		const { picked, createdSectionId, stored } = staged;
+		const mode = source.mode ?? 'edit';
+		const echo = await answerOfStored(stored, pickedDataItem(source, picked, mode), () =>
+			relationEchoWithDatalist(rqo, principal, mode, { model, componentTipo, sectionTipo, picked }),
+		);
 		stampTemporalEchoCreatedSectionId(echo, createdSectionId);
 		return echo;
 	}
@@ -831,9 +882,9 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	// TEMPORAL SCRATCH (WC-079). `outcome.items` is the normalized, lang-stamped,
 	// id-minted array — the same value the client will hold as its next
 	// `self.data.entries`, so a reload restores exactly what the widget had.
-	await persistTemporalScratch(await temporalScratchAddressOf(source), principal, outcome.items);
+	const address = await temporalScratchAddressOf(source);
+	await persistTemporalScratch(address, principal, outcome.items);
 
-	const { buildDataItem } = await import('../../resolve/component_data.ts');
 	const dataItem = buildDataItem(
 		componentTipo,
 		sectionTipo,
@@ -846,16 +897,18 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	// save (view_default_edit_filter_records iterates it) — the read door
 	// attaches it (the component's emit hook), so the echo must too. The
 	// relation-column members are attached in attachTemporalEchoDatalist.
-	await attachTemporalLiteralEchoDatalist(dataItem, {
-		model,
-		componentTipo,
-		sectionTipo,
-		items: outcome.items,
+	return await answerOfStored(address !== null, dataItem, async () => {
+		await attachTemporalLiteralEchoDatalist(dataItem, {
+			model,
+			componentTipo,
+			sectionTipo,
+			items: outcome.items,
+		});
+		return {
+			status: 200,
+			body: ok({ context: [], data: [dataItem] }, { requestId: currentRequestId() }),
+		};
 	});
-	return {
-		status: 200,
-		body: ok({ context: [], data: [dataItem] }, { requestId: currentRequestId() }),
-	};
 }
 
 /**

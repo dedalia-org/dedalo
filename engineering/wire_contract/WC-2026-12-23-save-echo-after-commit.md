@@ -12,3 +12,13 @@
 - **Client:** `component_portal.js` does not apply an answer that carries no context: it reads the field again.
 - **Gate reconciliation:** TS-only; no fixture change. Gates:
   `test/unit/add_new_element_create_gate_native.test.ts` (RDA-659). The client branch has no gate.
+
+## Addendum 2026-12-24 (RDA-1676) — the temporal save follows the same rule
+
+- **Shape before:** a save with `source.is_temporal` created the "+" record and stored the staged value, then answered
+  the refusal of `source.properties` (400), or any failure of the read, as an error with no `created_section_id`.
+- **Shape after:** `request.config_override_refused` is answered before anything is staged. A failure after a record was
+  created or a scratch row written answers 200, `ok: true`, the picked locators unresolved, no context,
+  `created_section_id` when there is one, and the notice `record.saved_answer_incomplete`. When nothing was stored (no
+  `temporal_scope`, no "+") the failure is still the answer.
+- **Gates:** `test/unit/add_new_element_create_gate_native.test.ts` (both doors), `test/unit/temporal_door_native.test.ts`.

@@ -17,10 +17,11 @@
  *     only ever to the TARGET section.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as sectionRead from '../../src/core/section/read.ts';
 import { applyTemporalLiteralChanges } from '../../src/core/section/record/temporal.ts';
 import {
 	clearTemporalScratch,
@@ -515,6 +516,79 @@ describe('W5 review #16 — the created link takes the next position-local id (w
 			[existing?.sectionId, 1],
 			[created, 2],
 		]);
+	});
+});
+
+describe('RDA-1676 — the answer of a temporal save knows whether anything was stored', () => {
+	const SCOPE = 'rda1676_answer';
+	const source = {
+		model: 'component_portal',
+		tipo: PORTAL,
+		section_tipo: SECTION,
+		section_id: SENTINEL_ID,
+		mode: 'edit',
+		lang: 'lg-nolan',
+		is_temporal: true,
+	};
+	const pick = async (extra: Record<string, unknown>) => {
+		const value = {
+			type: 'dd151',
+			section_tipo: SECTION,
+			section_id: createdTargets[0]?.sectionId,
+			from_component_tipo: PORTAL,
+		};
+		const { status, body } = await dispatchRqo(
+			{
+				action: 'save',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				source: { ...source, ...extra },
+				data: { entries: [value], changed_data: [{ action: 'insert', id: null, value }] },
+			} as unknown as Rqo,
+			tsContext as never,
+		);
+		return { status, body } as {
+			status: number;
+			body: { ok: boolean; error?: { code: string }; notices?: { code: string }[] };
+		};
+	};
+	const scratch = async () => {
+		const address = await temporalScratchAddress({ ...source, temporal_scope: SCOPE } as never);
+		return (await readTemporalScratch(-1, address as never)) as unknown[] | null;
+	};
+	afterAll(async () => {
+		await clearTemporalScratch(-1, SCOPE);
+	});
+
+	test('refused source.properties stage nothing', async () => {
+		const answer = await pick({
+			temporal_scope: SCOPE,
+			properties: {
+				source: { request_config: [{ api_engine: 'dedalo', sqo: { section_tipo: ['test2'] } }] },
+			},
+		});
+		expect([answer.status, answer.body.error?.code]).toEqual([
+			400,
+			'request.config_override_refused',
+		]);
+		expect(await scratch()).toBeNull();
+	});
+
+	test('a failed echo: ok and a notice for a staged pick, the failure itself when nothing was kept', async () => {
+		const read = spyOn(sectionRead, 'buildGetDataContext').mockImplementation(async () => {
+			throw new Error('injected echo failure');
+		});
+		try {
+			expect((await pick({})).body.ok).toBe(false);
+			const staged = (await pick({ temporal_scope: SCOPE })).body;
+			expect([staged.ok, staged.notices?.map(({ code }) => code)]).toEqual([
+				true,
+				['record.saved_answer_incomplete'],
+			]);
+			expect(await scratch()).toHaveLength(1);
+		} finally {
+			read.mockRestore();
+		}
 	});
 });
 

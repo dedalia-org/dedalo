@@ -18,7 +18,6 @@ import { classifyWireSectionId, type WireSectionId } from '../../../concepts/wir
 import { readMatrixRecord } from '../../../db/matrix.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
-import { specOf } from '../../../errors/registry.ts';
 import type { ApiNotice } from '../../../errors/schema.ts';
 import { reportDegraded } from '../../../errors/swallow.ts';
 import {
@@ -39,6 +38,7 @@ import {
 } from '../../../resolve/component_data.ts';
 import { currentDataLang } from '../../../resolve/request_lang.ts';
 import { type ProducedData, readComponentDataEmission } from '../../../section/read.ts';
+import { savedAnswerIncompleteNotice } from '../../../section/record/resolve_echo.ts';
 import {
 	type ChangedDataItem,
 	isLangSlicedModel,
@@ -541,6 +541,8 @@ async function temporalSave(
 			},
 		});
 	}
+	// Judged before anything is staged, as on the persisted door (RDA-1676).
+	await assertRelationEchoProperties(rqo, source, principal);
 	return await resolveTemporalSave(rqo, principal);
 }
 
@@ -577,12 +579,10 @@ async function committedSaveEcho(save: CommittedSave): Promise<SaveEcho> {
 	const built: { item?: DataItem } = {};
 	const echo = await attemptedSaveEcho(save, built);
 	if (echo !== null) return echo;
-	const code = 'record.saved_answer_incomplete';
-	const { label_key, retryable } = specOf(code);
 	return {
 		context: [],
 		data: built.item === undefined ? [] : [built.item],
-		notices: [{ code, label_key, retryable }],
+		notices: [savedAnswerIncompleteNotice()],
 	};
 }
 
@@ -880,6 +880,43 @@ async function resolveNonRecordSave(
 	});
 }
 
+/**
+ * The page the echo reads (PHP dd_core_api::save :1453): a save rqo carries NO sqo, but the client
+ * ships its CURRENT pagination in `data` (clone of self.data). Its limit is the page size the
+ * portal shows (0/'show all' included); its offset is the page the user is on, kept by every
+ * save but one that appends, which answers the last page (RDA-1480).
+ */
+function echoPageRqo(rqo: Rqo, sectionTipo: string, appends: boolean): Rqo {
+	const shown = (rqo.data as { pagination?: { limit?: unknown; offset?: unknown } } | undefined)
+		?.pagination;
+	if (typeof shown?.limit !== 'number') return rqo;
+	const offset = !appends && typeof shown.offset === 'number' ? { offset: shown.offset } : {};
+	return {
+		...rqo,
+		sqo: { ...(rqo.sqo ?? {}), section_tipo: sectionTipo, limit: shown.limit, ...offset },
+	} as Rqo;
+}
+
+/**
+ * The LAST page, when the echo must answer it instead of the one read: after an ADD or a LINK
+ * (PHP :1459-1479: the appended locator lives there), and when the page read lies past the end
+ * (its only row was unlinked). Null = the page read is the answer.
+ */
+function otherPageAfterSave(
+	mainItem: unknown,
+	appends: boolean,
+): { limit: number; offset: number } | null {
+	const page = (
+		mainItem as { pagination?: { total?: number; limit?: number; offset?: number } } | undefined
+	)?.pagination;
+	if (page === undefined) return null;
+	const { total = 0, limit = 0, offset = 0 } = page;
+	if (!appends && offset < total) return null;
+	// 'Show all' (limit clamped above the total) is a single page → 0.
+	const last = limit > 0 && limit < total ? limit * (Math.ceil(total / limit) - 1) : 0;
+	return last === offset ? null : { limit, offset: last };
+}
+
 async function tryReadRelationEcho(args: {
 	rqo: Rqo;
 	source: { tipo: string; section_tipo: string };
@@ -892,6 +929,7 @@ async function tryReadRelationEcho(args: {
 	echoContextRqo: Rqo;
 } | null> {
 	const { rqo, source, sectionId, firstAction, savedDataItem } = args;
+	const appends = firstAction === 'add_new_element' || firstAction === 'insert';
 	try {
 		// The EMISSION variant: its notices ride this envelope (echoNotices).
 		const readEcho = async (echo: Rqo) => {
@@ -906,57 +944,19 @@ async function tryReadRelationEcho(args: {
 					// legacy string form until the repair sweep lands (WC-2026-08-10).
 					String((item as { section_id?: unknown }).section_id) === String(sectionId),
 			);
-		// PHP pagination sync (dd_core_api::save :1453): the save rqo carries
-		// NO sqo, so the read would page at the component's config limit —
-		// but the client ships its CURRENT pagination in `data` (clone of
-		// self.data), and its limit is the page size the portal is actually
-		// showing (0/'show all' included). Honour it, as PHP did.
-		const clientLimit = (rqo.data as { pagination?: { limit?: unknown } } | undefined)?.pagination
-			?.limit;
-		const echoRqo =
-			typeof clientLimit === 'number'
-				? ({
-						...rqo,
-						sqo: {
-							...(rqo.sqo ?? {}),
-							section_tipo: source.section_tipo,
-							limit: clientLimit,
-						},
-					} as Rqo)
-				: rqo;
-		const firstRead = await readEcho(echoRqo);
-		let fullData = firstRead.items;
-		let winningRead = firstRead;
-		let mainItem = findMain(fullData);
-		// PHP :1459-1479 — after an ADD or a LINK the echo must answer the
-		// LAST page, where the appended locator lives.
-		if ((firstAction === 'add_new_element' || firstAction === 'insert') && mainItem !== undefined) {
-			const pagination = (
-				mainItem as {
-					pagination?: { total?: number; limit?: number; offset?: number };
-				}
-			).pagination;
-			const total = pagination?.total ?? 0;
-			const pageLimit = pagination?.limit ?? 0;
-			// 'Show all' (limit clamped above the total) is a single page → 0.
-			const lastPageOffset =
-				pageLimit > 0 && pageLimit < total ? pageLimit * (Math.ceil(total / pageLimit) - 1) : 0;
-			if (lastPageOffset !== (pagination?.offset ?? 0)) {
-				const lastPageRead = await readEcho({
-					...echoRqo,
-					sqo: {
-						...(echoRqo.sqo ?? {}),
-						section_tipo: source.section_tipo,
-						limit: pageLimit,
-						offset: lastPageOffset,
-					},
-				} as Rqo);
-				const lastPageMain = findMain(lastPageRead.items);
-				if (lastPageMain !== undefined) {
-					fullData = lastPageRead.items;
-					winningRead = lastPageRead;
-					mainItem = lastPageMain;
-				}
+		const echoRqo = echoPageRqo(rqo, source.section_tipo, appends);
+		let winningRead = await readEcho(echoRqo);
+		let mainItem = findMain(winningRead.items);
+		const lastPage = otherPageAfterSave(mainItem, appends);
+		if (lastPage !== null) {
+			const lastPageRead = await readEcho({
+				...echoRqo,
+				sqo: { ...(echoRqo.sqo ?? {}), section_tipo: source.section_tipo, ...lastPage },
+			} as Rqo);
+			const lastPageMain = findMain(lastPageRead.items);
+			if (lastPageMain !== undefined) {
+				winningRead = lastPageRead;
+				mainItem = lastPageMain;
 			}
 		}
 		if (mainItem === undefined) return null;
@@ -965,7 +965,7 @@ async function tryReadRelationEcho(args: {
 			(mainItem as { datalist?: unknown }).datalist = carriedDatalist;
 		}
 		return {
-			savedData: fullData,
+			savedData: winningRead.items,
 			echoProduced: winningRead.produced,
 			echoContextRqo: winningRead.rqo,
 		};

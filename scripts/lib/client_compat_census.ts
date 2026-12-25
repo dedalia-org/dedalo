@@ -297,6 +297,12 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 			'ActivityRow.errors — a job row inside the `jobs` extension key (src/core/api/activity.ts).',
 	},
 	{
+		file: 'client/dedalo/core/page/js/job_tray.js',
+		pattern: /\bframe\.errors\b/g,
+		reason:
+			'JobStatusFrame.errors — the last job-events stream frame (src/core/api/job_stream.ts).',
+	},
+	{
 		file: 'client/dedalo/core/component_portal/js/view_line_edit_portal.js',
 		pattern: /\bself\.data\.errors\b/g,
 		reason:

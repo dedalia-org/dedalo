@@ -30,6 +30,7 @@ import { JOB_ID_PATTERN, type JobRecord, type JobStatusFrame, mediaJobs } from '
 import { getServerState } from '../resolve/server_state.ts';
 import type { Principal } from '../security/permissions.ts';
 import { isSessionActiveForUser } from '../security/session_gate.ts';
+import { activityStatusOf } from './activity.ts';
 import { type ApiResult, streamResult } from './response.ts';
 import { jobStreamSlots } from './stream_slots.ts';
 
@@ -211,6 +212,19 @@ function streamSink(
 }
 
 /**
+ * The last frame of a job that ENDED: it says how, in the words of get_activity (a stop, a
+ * deadline and a shutdown carry no typed error, so `is_running: false` alone does not tell).
+ */
+function endedFrame(jobId: string, frame: JobStatusFrame): Record<string, unknown> {
+	const record = mediaJobs.status(jobId);
+	return {
+		...frame,
+		job_id: jobId,
+		...(record === null ? {} : { status: activityStatusOf(record.status) }),
+	};
+}
+
+/**
  * The frame one wake-up sends and whether the stream ends on it: the refusal of a caller
  * who lost the right, the job's terminal frame, the hand-over at the lifetime limit
  * (`reconnect: true`), or an ordinary progress frame.
@@ -222,8 +236,8 @@ function nextStreamFrame(
 ): { frame: Record<string, unknown>; last: boolean } {
 	const refusal = plan.sessionRefusal();
 	if (refusal !== null) return { frame: refusalFrame(plan.jobId, refusal), last: true };
+	if (frame.is_running !== true) return { frame: endedFrame(plan.jobId, frame), last: true };
 	const sent = { ...frame, job_id: plan.jobId };
-	if (frame.is_running !== true) return { frame: sent, last: true };
 	if (atLifetime) return { frame: { ...sent, reconnect: true }, last: true };
 	return { frame: sent, last: false };
 }
@@ -295,6 +309,11 @@ function isOneFrameAnswer(frame: JobStatusFrame, snapshot: unknown): boolean {
 	return snapshot === true || frame.is_running !== true;
 }
 
+/** The one frame of such an answer: how the job ended, or its state of now. */
+function oneFrameOf(jobId: string, current: JobStatusFrame) {
+	return current.is_running === true ? { ...current, job_id: jobId } : endedFrame(jobId, current);
+}
+
 function resolveStreamJob(
 	rqo: Rqo,
 	principal: Principal,
@@ -313,7 +332,7 @@ function resolveStreamJob(
 	// asks for that one frame of a running job too, and takes no slot (stream_slots.ts).
 	const current = mediaJobs.frame(jobId);
 	if (current !== null && isOneFrameAnswer(current, rqoOptions.snapshot)) {
-		return { terminal: terminalStream({ ...current, job_id: jobId }) };
+		return { terminal: terminalStream(oneFrameOf(jobId, current)) };
 	}
 	return { jobId };
 }
@@ -326,7 +345,7 @@ function resolveStreamJob(
  * the poll wire emits, so the client's read_stream is unchanged) with `job_id`
  * added. The stream ENDS on the first frame whose `is_running` is false, which
  * is the frame that carries the job's return value in `data` — for an import,
- * the full report. A stream that reaches its own lifetime ends on a frame still
+ * the full report; its `status` says how the job ended, in get_activity's words. A stream that reaches its own lifetime ends on a frame still
  * running with `reconnect: true`: the job goes on, ask again with the same id
  * (WC-2026-12-22-job-events-reconnect-frame). `options.snapshot: true` answers the state
  * of now as one frame; past JOB_STREAMS_PER_USER open streams that is the one way

@@ -63,3 +63,13 @@ None: no frozen fixture carries a job event stream.
   the job, so the next one it reads is the current one. The last frame (job ended, `reconnect` or a refusal) is
   always sent.
 - **Gates:** `test/unit/job_stream.test.ts`, `test/unit/utils_process_status.test.ts`.
+
+## Addendum 2026-12-24 — the last frame of an ended job says how it ended
+
+- **Shape before:** `is_running: false`, with a typed `error` only for a job that failed. A stopped job, one past its
+  deadline and one a shutdown interrupted looked like a finished one: the activity tray asked `get_activity`.
+- **Shape after (additive):** the terminal frame of `get_job_events` also carries `status`, in the words of
+  `get_activity`: `done`, `error`, `cancelled` or `interrupted`. No other frame carries it: not a progress frame, not
+  the `reconnect` hand-over, not a refusal, not "job not found". `get_process_status` is unchanged.
+- **Client:** `job_tray.js` shows that outcome; it asks `get_activity` only for a frame without `status`.
+- **Gates:** `test/unit/job_stream.test.ts`, `test/unit/component_settle_native.test.ts` (Y4, Y5).

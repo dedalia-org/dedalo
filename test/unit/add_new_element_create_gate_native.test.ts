@@ -1272,38 +1272,41 @@ describe('CREATE_DOOR_PROBES is driven in full', () => {
 });
 
 describe('RDA-659: what a refused add leaves, and what a committed one answers', () => {
-	test('source.properties the client-config door refuses → refused BEFORE the write, nothing created', async () => {
-		const forged = {
-			source: { request_config: [{ api_engine: 'dedalo', sqo: { section_tipo: ['test2'] } }] },
-		};
-		const { observed } = await portalSave(ids.portalEditor, AUTHZ_SECTION, false, forged);
-		expectRefused(observed, 'request.config_override_refused', 400);
-	}, 60_000);
+	for (const temporal of [false, true]) {
+		const door = temporal ? 'temporal' : 'persisted';
+		test(`${door}: source.properties the client-config door refuses → refused BEFORE the write, nothing created`, async () => {
+			const forged = {
+				source: { request_config: [{ api_engine: 'dedalo', sqo: { section_tipo: ['test2'] } }] },
+			};
+			const { observed } = await portalSave(ids.portalEditor, AUTHZ_SECTION, temporal, forged);
+			expectRefused(observed, 'request.config_override_refused', 400);
+		}, 60_000);
 
-	test('a failure AFTER the commit answers ok with the created address and a notice', async () => {
-		const read = spyOn(sectionRead, 'buildGetDataContext').mockImplementation(async () => {
-			throw new Error('zzauthz injected echo failure');
-		});
-		try {
-			const { observed } = await portalSave(ids.portalEditor, AUTHZ_SECTION);
-			const created = expectCreatedOne(observed);
-			const body = (
-				observed.answer.value as {
-					body: {
-						ok: boolean;
-						data: { created_section_id?: unknown; data: { tipo?: string }[] };
-						notices?: { code: string }[];
-					};
-				}
-			).body;
-			expect(body.ok).toBe(true);
-			expect(Number(body.data.created_section_id)).toBe(created);
-			expect(body.data.data.map((item) => item.tipo)).toEqual([AUTHZ_PORTAL]);
-			expect(body.notices?.map((notice) => notice.code)).toEqual([
-				'record.saved_answer_incomplete',
-			]);
-		} finally {
-			read.mockRestore();
-		}
-	}, 60_000);
+		test(`${door}: a failure AFTER the commit answers ok with the created address and a notice`, async () => {
+			const read = spyOn(sectionRead, 'buildGetDataContext').mockImplementation(async () => {
+				throw new Error('zzauthz injected echo failure');
+			});
+			try {
+				const { observed } = await portalSave(ids.portalEditor, AUTHZ_SECTION, temporal);
+				const created = expectCreatedOne(observed);
+				const body = (
+					observed.answer.value as {
+						body: {
+							ok: boolean;
+							data: { created_section_id?: unknown; data: { tipo?: string }[] };
+							notices?: { code: string }[];
+						};
+					}
+				).body;
+				expect(body.ok).toBe(true);
+				expect(Number(body.data.created_section_id)).toBe(created);
+				expect(body.data.data.map((item) => item.tipo)).toEqual([AUTHZ_PORTAL]);
+				expect(body.notices?.map((notice) => notice.code)).toEqual([
+					'record.saved_answer_incomplete',
+				]);
+			} finally {
+				read.mockRestore();
+			}
+		}, 60_000);
+	}
 });

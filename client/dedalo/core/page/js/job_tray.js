@@ -220,9 +220,15 @@ export const render_job_tray = function() {
 					// failed transcode becomes something nobody ever learns about.
 					return
 				}
-				// The frame says the job ENDED, not how: a stopped job, one past its deadline
-				// and one a shutdown interrupted carry no typed error either. The server
-				// states the outcome, so it is asked instead of guessed.
+				// A stopped job, one past its deadline and one a shutdown interrupted carry no
+				// typed error either: the frame's `status` says how the job ended.
+				if (typeof frame.status==='string' && !is_live_status(frame.status)) {
+					row.errors = frame.errors
+					update(frame.status, frame.status==='done' ? 100 : null)
+					entry.retire()
+					return
+				}
+				// A frame without it: the server is asked instead of guessing.
 				entry.lost = true
 				refresh()
 			}

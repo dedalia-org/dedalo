@@ -25,9 +25,12 @@ import { isObjectLike } from '../../concepts/guards.ts';
 
 import type { ApiResult } from '../../api/response.ts';
 import { buildLocatorLookupKey } from '../../concepts/locator.ts';
-import type { Rqo } from '../../concepts/rqo.ts';
+import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
+import type { ApiNotice } from '../../errors/index.ts';
+import { specOf } from '../../errors/registry.ts';
+import { buildDataItem, type DataItem } from '../../resolve/component_data.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestContext } from '../../security/request_context.ts';
 import { isSaveAction, type SaveAction } from './change_items.ts';
@@ -226,6 +229,48 @@ export function currentChipsFromPayload(payload: {
 }
 
 /**
+ * One page with the whole set. The client's link_record duplicate-check reads pagination.total
+ * and requires it to exceed the pre-insert count (component_portal.js:1063).
+ */
+function wholeSetPagination(total: number): { total: number; limit: number; offset: number } {
+	return { total, limit: total, offset: 0 };
+}
+
+/**
+ * The picked locators as the component's data item, unresolved. Canonical emission
+ * (WC-2026-08-10-section-id-int-canonical): a record address goes out as an INT; an external
+ * remote id ('001338683', 'Q42') and a synthetic token survive VERBATIM — which is exactly what
+ * canonicalizeStoredSectionId does, and why the blanket String() cast (PHP class.locator.php
+ * set_section_id) is gone rather than inverted into a blanket Number().
+ */
+export function pickedDataItem(
+	source: RqoSource,
+	picked: readonly Record<string, unknown>[],
+	mode: string,
+): DataItem {
+	const item = buildDataItem(
+		source.tipo as string,
+		source.section_tipo as string,
+		source.section_id ?? null,
+		mode,
+		source.lang ?? 'lg-nolan',
+		picked.map((locator) =>
+			locator.section_id !== undefined && locator.section_id !== null
+				? { ...locator, section_id: canonicalizeStoredSectionId(locator.section_id) }
+				: locator,
+		),
+	);
+	return Object.assign(item, { pagination: wholeSetPagination(picked.length) });
+}
+
+/** The notice of a save that was stored and could not be read back (RDA-659, both save doors). */
+export function savedAnswerIncompleteNotice(): ApiNotice {
+	const code = 'record.saved_answer_incomplete';
+	const { label_key, retryable } = specOf(code);
+	return { code, label_key, retryable };
+}
+
+/**
  * Resolve a picked locator set into the response the client's relation widget
  * expects — chips with labels, plus the context — WITHOUT writing anything.
  *
@@ -252,7 +297,6 @@ export async function resolveRelationEcho(options: {
 		source: { ...source, action: 'resolve_data', value: picked },
 	} as typeof rqo;
 	const { resolveSearchDataEmission, buildGetDataContext } = await import('../read.ts');
-	const { buildDataItem } = await import('../../resolve/component_data.ts');
 	// The EMISSION variant: its notices (a record cycle, a depth-bound stop, a
 	// refused deep 'self') ride this envelope exactly as resolve_data's do.
 	const produced = await resolveSearchDataEmission(resolveRqo, principal, { keepItemIds });
@@ -275,33 +319,10 @@ export async function resolveRelationEcho(options: {
 	if (mainItem !== undefined) {
 		(mainItem as { section_id?: unknown }).section_id = source.section_id;
 	} else {
-		mainItem = buildDataItem(
-			source.tipo as string,
-			source.section_tipo as string,
-			source.section_id ?? null,
-			mode,
-			source.lang ?? 'lg-nolan',
-			// Canonical emission (WC-2026-08-10-section-id-int-canonical): a
-			// record address goes out as an INT; an external remote id
-			// ('001338683', 'Q42') and a synthetic token survive VERBATIM —
-			// which is exactly what canonicalizeStoredSectionId does, and why
-			// the blanket String() cast (PHP class.locator.php set_section_id)
-			// is gone rather than inverted into a blanket Number().
-			picked.map((locator) =>
-				locator.section_id !== undefined && locator.section_id !== null
-					? { ...locator, section_id: canonicalizeStoredSectionId(locator.section_id) }
-					: locator,
-			),
-		);
+		mainItem = pickedDataItem(source, picked, mode);
 		resolved.unshift(mainItem);
 	}
-	// The client's link_record duplicate-check reads pagination.total and
-	// requires it to exceed the pre-insert count (component_portal.js:1063).
-	(mainItem as { pagination?: unknown }).pagination = {
-		total: picked.length,
-		limit: picked.length,
-		offset: 0,
-	};
+	(mainItem as { pagination?: unknown }).pagination = wholeSetPagination(picked.length);
 	// The context is serialised from the SAME nodes the data was emitted from
 	// (section/node_contexts.ts); `resolved` IS produced.items (a synthesized
 	// main item was unshifted into it above and has no node — the main entry

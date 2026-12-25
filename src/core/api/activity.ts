@@ -124,6 +124,11 @@ const MEDIA_STATUS: Record<JobStatus, ActivityStatus> = {
 	stopped: 'cancelled',
 };
 
+/** The outcome of a media job in the tray's words (get_activity and the last job-events frame). */
+export function activityStatusOf(status: JobStatus): ActivityStatus {
+	return MEDIA_STATUS[status];
+}
+
 /**
  * Diffusion state → tray status. EXHAUSTIVE BY CONSTRUCTION: keyed by
  * `DiffusionJobState`, so adding a state to the CHECK constraint in
