@@ -19,11 +19,16 @@
  * only --source/--dest repointed. A positive control runs the same copy with the
  * --exclude arguments dropped and must SEE the artifacts, so the fixture cannot
  * pass by being empty.
+ *
+ * RDF-15/RDF-16: the same invocations with the backup folder INSIDE the private dir
+ * (`--backup-dir <install>/private/backups`, or any other folder there): no night copies an
+ * earlier one, nor the other stores of the set, and what RDA-1629 keeps stays copied.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -164,8 +169,8 @@ function buildPrivateTree(name: string): { source: string; job: string } {
 	return { source, job };
 }
 
-function runCopy(args: string[]): void {
-	const run = spawnSync('sh', [TREE_SCRIPT, ...args], { encoding: 'utf8' });
+function runCopy(args: string[], env: Record<string, string | undefined> = process.env): void {
+	const run = spawnSync('sh', [TREE_SCRIPT, ...args], { encoding: 'utf8', env });
 	expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
 }
 
@@ -197,6 +202,40 @@ describe('store 4 (the private tree) does not back up export artifacts', () => {
 			// …and no export byte reached the backup
 			expect(existsSync(join(latest, job, 'export.csv'))).toBe(false);
 			expect(existsSync(join(latest, artifactsRelative()))).toBe(false);
+		});
+
+		test(`${file}: a backup folder inside the private dir is not copied into itself`, () => {
+			for (const folder of ['backups', 'my copies']) {
+				const name = `inside_${folder}_${file}`.replace(/[^a-z0-9]+/gi, '_');
+				const { source } = buildPrivateTree(name);
+				const set = join(source, folder);
+				const bin = join(scratch, name, 'bin');
+				mkdirSync(bin);
+				writeFileSync(join(bin, 'date'), '#!/bin/sh\necho "$FAKE_NOW"\n');
+				chmodSync(join(bin, 'date'), 0o755);
+				const nights = [1, 2, 3].map((day) => {
+					const stamp = `2026-12-0${day}_030000`;
+					// what the other stores of the set wrote before this one, the same night
+					for (const other of [`db/${stamp}.dedalo.custom.backup`, `media/${stamp}/a.jpg`]) {
+						mkdirSync(join(set, other, '..'), { recursive: true });
+						writeFileSync(join(set, other), 'x');
+					}
+					mkdirSync(join(set, 'state'), { recursive: true });
+					writeFileSync(join(set, 'state/LAST_OK'), stamp);
+					const dest = join(set, 'private');
+					runCopy(repoint(repoint(args, '--source', `${source}/`), '--dest', dest), {
+						...process.env,
+						PATH: `${bin}:${process.env.PATH ?? ''}`,
+						FAKE_NOW: stamp,
+					});
+					return readdirSync(join(dest, stamp), { recursive: true }).map(String).sort();
+				});
+				for (const files of nights) {
+					for (const kept of ['.env', ...KEPT_FILES]) expect(files, folder).toContain(kept);
+					expect(files.join('\n'), folder).not.toMatch(/\d{4}-\d{2}-\d{2}_\d{6}|LAST_OK/);
+					expect(files, folder).toEqual(nights[0] as string[]);
+				}
+			}
 		});
 
 		test(`${file}: positive control — without its --exclude arguments the copy DOES carry them`, () => {

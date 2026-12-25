@@ -25,7 +25,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { mediaTypeFolderNames } from '../../src/core/media/type_folders.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -309,6 +309,90 @@ describe('the media store copies what the museum has, or fails', () => {
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.names).toHaveLength(day);
 		}
+	});
+
+	// RDF-15/16: the old copies were copied again, in full, every night.
+	test('a destination inside its own source is never copied, wherever it is and however it is named', () => {
+		const shapes: { name: string; dest: string; via?: string }[] = [
+			{ name: 'in_a_folder', dest: 'media/copies/media' },
+			{ name: 'at_the_root', dest: 'media/media' },
+			{ name: 'odd names', dest: 'media/my [old] *copies?/me\\dia' },
+			{ name: 'in_a_linked_folder', dest: 'volume/copies/media' },
+			{ name: 'reached_through_a_link', dest: 'media/copies/media', via: 'shortcut/media' },
+		];
+		for (const { name, dest, via } of shapes) {
+			const root = join(ROOT, `inside ${name}`);
+			put(join(root, 'media/av/original/x.mp4'));
+			put(join(root, 'media/av/copies/media/x.mp4'));
+			put(join(root, 'volume/original/a.jpg'));
+			symlinkSync(join(root, 'volume'), join(root, 'media/image'));
+			mkdirSync(join(root, dest), { recursive: true });
+			symlinkSync(join(root, 'media/copies'), join(root, 'shortcut'));
+			// a link in the media folder to the newest copy: that copy is not copied either
+			symlinkSync(join(root, dest, 'latest'), join(root, 'media/newest'));
+			const extra = ['--dest', join(root, via ?? dest)];
+			const listing = (day: number) => {
+				const run = night(root, day, extra);
+				expect(run.status, `${name}: ${run.stderr}`).toBe(0);
+				const stamp = `2026-12-0${day}_030000`;
+				// find follows no link, as rsync does
+				const found = spawnSync('find', ['.'], { cwd: join(root, dest, stamp), encoding: 'utf8' });
+				return found.stdout
+					.split('\n')
+					.map((path) => path.slice(2))
+					.sort();
+			};
+			mkdirSync(join(root, dest, '2026-11-30_030000'));
+			symlinkSync('2026-11-30_030000', join(root, dest, 'latest'));
+			const first = listing(1);
+			expect(first, name).toContain('av/original/x.mp4');
+			expect(first, name).toContain('image/original/a.jpg');
+			// RDA-1629: the same path deeper in the tree is not the backup folder
+			expect(first, name).toContain('av/copies/media/x.mp4');
+			expect(first.join('\n'), name).not.toMatch(/\d{4}-\d{2}-\d{2}_\d{6}/);
+			expect(listing(2), name).toEqual(first);
+			expect(listing(3), name).toEqual(first);
+		}
+	});
+
+	// Leaving out the destination must not leave out the only copy of the originals.
+	test('a linked media folder that lies in the destination folder, and is no backup, is copied', () => {
+		for (const dest of ['dest', 'media/copies']) {
+			const root = join(ROOT, `originals_beside_the_copies_${basename(dest)}`);
+			put(join(root, 'media/av/original/x.mp4'));
+			put(join(root, dest, 'image/original/a.jpg'));
+			symlinkSync(join(root, dest, 'image'), join(root, 'media/image'));
+			for (const day of [1, 2]) {
+				const run = night(root, day, ['--dest', join(root, dest)]);
+				expect(run.status, run.stderr).toBe(0);
+				const copy = join(root, dest, `2026-12-0${day}_030000/image`);
+				expect(lstatSync(copy).isDirectory(), dest).toBe(true);
+				expect(existsSync(join(copy, 'original/a.jpg')), dest).toBe(true);
+			}
+		}
+	});
+
+	test('a destination that is a link: the other stores beside the link are left out too', () => {
+		const root = join(ROOT, 'linked_store');
+		put(join(root, 'media/av/original/x.mp4'));
+		put(join(root, 'media/backups/private/2026-11-30_030000/.env'));
+		put(join(root, 'media/backups/ontology/kept.json'));
+		mkdirSync(join(root, 'volume/media'), { recursive: true });
+		symlinkSync(join(root, 'volume/media'), join(root, 'media/backups/media'));
+		const run = night(root, 1, ['--dest', join(root, 'media/backups/media')]);
+		expect(run.status, run.stderr).toBe(0);
+		const copy = join(root, 'volume/media/2026-12-01_030000');
+		expect(existsSync(join(copy, 'backups/private'))).toBe(false);
+		expect(existsSync(join(copy, 'backups/ontology/kept.json'))).toBe(true);
+	});
+
+	test('a destination that IS the source is refused', () => {
+		const root = join(ROOT, 'same_folder');
+		put(join(root, 'media/av/original/x.mp4'));
+		const run = night(root, 1, ['--dest', join(root, 'media/')]);
+		expect(run.status).not.toBe(0);
+		expect(run.stderr).toContain('is the source itself');
+		expect(readdirSync(join(root, 'media'))).toEqual(['av']);
 	});
 
 	// The markers say what is public NOW: a copy of them, put back, opened again the media of

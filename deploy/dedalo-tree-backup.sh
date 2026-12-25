@@ -58,6 +58,12 @@
 # that leads nowhere, or to an empty directory, is a refusal. Links deeper in the tree stay
 # links: the engine refuses to read or write behind them.
 #
+# THE BACKUP FOLDER MAY LIE INSIDE WHAT IS COPIED (RDF-15, RDF-16), e.g. <private>/backups.
+# Copied, each generation held all the earlier ones as full copies and the disk use doubled
+# every night. So a destination inside its source is always left out, with the set's other
+# stores beside it (db, rag, media, private, state — those that hold backups). They are found
+# by their real path and anchored: any other folder, whatever its name, is copied (RDA-1629).
+#
 # HARD LINKS ARE A LOAD-BEARING PROPERTY OF THE COPY, NOT OF THE DATA. Editing a
 # file in a generation in place would silently edit it in every generation that
 # shares the inode. Restore by COPYING OUT of a generation; never work inside one.
@@ -153,6 +159,11 @@ esac
 command -v rsync >/dev/null 2>&1 || fail "rsync is not installed; refusing to half-copy a museum's data"
 
 mkdir -p "$DEST" || fail "cannot create the destination '$DEST'"
+# The physical path of a directory; empty when there is none.
+real_path() { (CDPATH='' cd "$1" 2>/dev/null && pwd -P); }
+DEST_REAL=$(real_path "$DEST")
+[ -n "$DEST_REAL" ] || fail "cannot enter the destination '$DEST'"
+[ "$DEST_REAL" != "$(real_path "$SOURCE")" ] || fail "the destination '$DEST' is the source itself — NOTHING was copied"
 
 # ONE RUN PER DESTINATION (W8 review2 #6/#7). The nightly unit and a by-hand run
 # against the same --dest would otherwise interleave: the stale-tree sweep below
@@ -321,10 +332,17 @@ lost_type_folders() {
 	done
 }
 first_level_links() { find "$1/" -mindepth 1 -maxdepth 1 -type l 2>/dev/null | sed 's|.*/||'; }
-# Is what this link leads to already inside the source (an alias of a copied folder)?
+# The name of what a store writes, as a pattern: a generation, or a dump of that night.
+STAMPED='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]*'
+# Is what this link leads to already inside the source (an alias of a copied folder), or is it
+# the destination or a generation in it (copied, a generation would hold the earlier ones)?
+# Any other folder in there is somebody's data, with no other copy: it is copied.
 leads_inside() {
-	case "$(CDPATH='' cd "$SOURCE/$1" 2>/dev/null && pwd -P)/" in
-	"$(CDPATH='' cd "$SOURCE" && pwd -P)"/*) return 0 ;;
+	# The second pattern is STAMPED, written out: shellcheck refuses a variable there.
+	case "$(real_path "$SOURCE/$1")/" in
+	"$DEST_REAL"/ | "$DEST_REAL"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]* | "$DEST_REAL"/.incomplete_*) return 0 ;;
+	"$DEST_REAL"/*) return 1 ;;
+	"$(real_path "$SOURCE")"/*) return 0 ;;
 	esac
 	return 1
 }
@@ -395,11 +413,48 @@ second_pass() {
 	[ -z "$emptied" ] || fail "'$SOURCE' was emptied or unmounted DURING the copy (now empty or missing: $emptied) — '$WORK' was not promoted to a generation"
 }
 
+# Does this directory hold what a store of the backup set writes: generations, dumps, or
+# the state files? A folder that only has the name of a store is not one.
+is_store() {
+	[ -n "$(find "$1/" -mindepth 1 -maxdepth 1 \( -name "$STAMPED" -o -name '.incomplete_*' \
+		-o -name LAST_OK -o -name BACKUP_FAILED \) 2>/dev/null | head -n 1)" ]
+}
+# The destination, and the other stores of the set beside it: beside its real path, and beside
+# the path given, which is another folder when the destination is itself a link.
+backup_stores() {
+	printf '%s\n' "$DEST_REAL"
+	for parent in "${DEST_REAL%/*}" "$(real_path "$DEST/..")"; do
+		for name in db rag media private state; do
+			beside=$(real_path "$parent/$name")
+			[ -n "$beside" ] && is_store "$beside" && printf '%s\n' "$beside"
+		done
+	done
+}
+# Those of them inside <directory>, as rsync patterns anchored there, one per line. rsync
+# reads a backslash as an escape only in a pattern that has a wildcard.
+stores_inside() {
+	inside_of=$(real_path "$1")
+	backup_stores | sort -u | while IFS= read -r store; do
+		case "$store" in
+		"${inside_of%/}"/*) printf '%s\n' "${store#"${inside_of%/}"}" | sed '/[[*?]/s/[][*?\\]/\\&/g' ;;
+		esac
+	done
+}
+
 # copy_into <folder of the tree, '' for the whole> <generation to link against, or ''>
 copy_into() {
 	into=$1
 	against=$2
 	set -- --archive
+	own=$(stores_inside "$SOURCE/$into")
+	if [ -n "$own" ]; then
+		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: the backup folder lies inside '${SOURCE%/}${into:+/$into}' — left out: $(printf '%s\n' "$own" | tr '\n' ' ')"
+		while IFS= read -r pattern; do
+			set -- "$@" --exclude="$pattern"
+		done <<EOF
+$own
+EOF
+	fi
 	markers=''
 	[ "$SOURCE_KEY" != MEDIA_PATH ] || markers=/.publication # RDA-902: never copied (header)
 	for pattern in $markers $EXCLUDES; do

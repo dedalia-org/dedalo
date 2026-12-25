@@ -166,6 +166,10 @@ On a host set up by hand, install the scripts and render the units again. Only
 the current script with an old command line (a compose file or a hand-rendered
 unit without `--keep`) keeps the dump and then exits with status 3, which raises
 the alarm. The media and `private` copies keep 14 dated generations.
+When the backup directory lies inside the folder being copied
+(`<install folder>/private/backups`, for example), its backups (`db`, `rag`, `media`,
+`private`, `state`) are left out of the copy, so no generation holds earlier ones. Any
+other folder in it is copied.
 
 ## Backup the work system
 
