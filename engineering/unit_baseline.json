@@ -5,17 +5,16 @@
 		"fingerprint": "1fac0fd4aa3d673e9336df390b7662958f4b749840361a9820607039a700a4ac"
 	},
 	"measured": {
-		"tier_files": 1895,
-		"tier_tests": 30425,
-		"tier_pass": 30374,
+		"tier_files": 2038,
+		"tier_tests": 35334,
+		"tier_pass": 35284,
 		"tier_skip": 49,
 		"failing_files": 1,
-		"failing_tests": 2
+		"failing_tests": 1
 	},
 	"files": {
-		"test/unit/publication_host_el_drill_record.test.ts": [
-			"the EL drill record holds the tree > INPUTS: the record's digest is today's EL inputs' digest",
-			"the EL drill record holds the tree > LEG INPUTS: every host proved TODAY's bytes of the drill and of every declared leg input"
+		"test/unit/tier_wiring_tripwire.test.ts": [
+			"tier wiring — every gate is reached by a workflow that executes > B. every run: payload of the parked self-hosted tier is delivered by a hosted chain (or the workflow is exempt with a reason)"
 		]
 	},
 	"per_file": {
@@ -40,14 +39,14 @@
 			"assertions": 16
 		},
 		"test/unit/account_rank_guard_native.test.ts": {
-			"tests": 9,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 87
+			"assertions": 108
 		},
 		"test/unit/account_revocation_native.test.ts": {
-			"tests": 46,
+			"tests": 49,
 			"skipped": 0,
-			"assertions": 278
+			"assertions": 304
 		},
 		"test/unit/acl_identity_fixture_native.test.ts": {
 			"tests": 13,
@@ -65,14 +64,14 @@
 			"assertions": 36
 		},
 		"test/unit/acquisition_parsers.test.ts": {
-			"tests": 14,
+			"tests": 38,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 84
 		},
 		"test/unit/action_scope_binding_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 119
+			"assertions": 124
 		},
 		"test/unit/action_scope_binding_tripwire.test.ts": {
 			"tests": 6,
@@ -80,9 +79,9 @@
 			"assertions": 91
 		},
 		"test/unit/active_ontology_tlds.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 47
 		},
 		"test/unit/active_style_registry.test.ts": {
 			"tests": 7,
@@ -90,9 +89,9 @@
 			"assertions": 23
 		},
 		"test/unit/activity_aggregate_native.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 46
+			"assertions": 48
 		},
 		"test/unit/activity_deep_offset_flip.test.ts": {
 			"tests": 8,
@@ -120,9 +119,9 @@
 			"assertions": 31
 		},
 		"test/unit/activity_row_bound_native.test.ts": {
-			"tests": 9,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 153
+			"assertions": 376
 		},
 		"test/unit/activity_search_fields.test.ts": {
 			"tests": 7,
@@ -145,9 +144,9 @@
 			"assertions": 18
 		},
 		"test/unit/add_new_element_create_gate_native.test.ts": {
-			"tests": 59,
+			"tests": 64,
 			"skipped": 0,
-			"assertions": 172
+			"assertions": 203
 		},
 		"test/unit/added_relation_locators_native.test.ts": {
 			"tests": 11,
@@ -155,14 +154,14 @@
 			"assertions": 29
 		},
 		"test/unit/admin_allow_list_doors_native.test.ts": {
-			"tests": 11,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 179
 		},
 		"test/unit/advisory_lock_class_tripwire.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 11
 		},
 		"test/unit/agent_access_native.test.ts": {
 			"tests": 24,
@@ -180,14 +179,14 @@
 			"assertions": 19
 		},
 		"test/unit/agent_change_plan.test.ts": {
-			"tests": 11,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 47
+			"assertions": 89
 		},
 		"test/unit/agent_confinement_tripwire.test.ts": {
 			"tests": 53,
 			"skipped": 0,
-			"assertions": 484
+			"assertions": 487
 		},
 		"test/unit/agent_egress_door.test.ts": {
 			"tests": 18,
@@ -195,14 +194,14 @@
 			"assertions": 36
 		},
 		"test/unit/agent_egress_gate.test.ts": {
-			"tests": 19,
+			"tests": 43,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 114
 		},
 		"test/unit/agent_egress_tripwire.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 40
 		},
 		"test/unit/agent_image_flow.test.ts": {
 			"tests": 2,
@@ -210,24 +209,24 @@
 			"assertions": 11
 		},
 		"test/unit/agent_loop.test.ts": {
-			"tests": 11,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 58
+			"assertions": 94
 		},
 		"test/unit/agent_model_catalog.test.ts": {
-			"tests": 18,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 36
+			"assertions": 49
 		},
 		"test/unit/agent_multi_turn.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 101
 		},
 		"test/unit/agent_openai_compat_provider.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 48
 		},
 		"test/unit/agent_skills_tripwire.test.ts": {
 			"tests": 13,
@@ -235,9 +234,9 @@
 			"assertions": 31
 		},
 		"test/unit/agent_stream_protocol.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 57
+			"assertions": 59
 		},
 		"test/unit/agent_system_prompt.test.ts": {
 			"tests": 8,
@@ -255,44 +254,44 @@
 			"assertions": 47
 		},
 		"test/unit/ai_bounds_native.test.ts": {
-			"tests": 11,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 32
+			"assertions": 35
 		},
 		"test/unit/ai_capabilities_native.test.ts": {
-			"tests": 16,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 27
 		},
 		"test/unit/ai_egress_judge_tripwire.test.ts": {
 			"tests": 18,
 			"skipped": 0,
-			"assertions": 610
+			"assertions": 613
 		},
 		"test/unit/ai_model_fetch_native.test.ts": {
-			"tests": 36,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 95
+			"assertions": 98
 		},
 		"test/unit/ai_model_manifest.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 21
 		},
 		"test/unit/ai_model_store.test.ts": {
-			"tests": 32,
+			"tests": 30,
 			"skipped": 0,
 			"assertions": 68
 		},
 		"test/unit/ai_models_widget_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 21
 		},
 		"test/unit/ai_provider_body.test.ts": {
 			"tests": 23,
 			"skipped": 0,
-			"assertions": 91
+			"assertions": 92
 		},
 		"test/unit/ai_spend_budget_native.test.ts": {
 			"tests": 39,
@@ -315,14 +314,14 @@
 			"assertions": 6
 		},
 		"test/unit/ancestor_index_every_parent_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 16
 		},
 		"test/unit/api_action_docs_tripwire.test.ts": {
-			"tests": 14,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 99
 		},
 		"test/unit/api_gzip_native.test.ts": {
 			"tests": 5,
@@ -345,9 +344,9 @@
 			"assertions": 199
 		},
 		"test/unit/append_merge_linear_native.test.ts": {
-			"tests": 4,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 3732
+			"assertions": 9262
 		},
 		"test/unit/archive_docs_claim_tripwire.test.ts": {
 			"tests": 3,
@@ -360,14 +359,14 @@
 			"assertions": 7
 		},
 		"test/unit/archive_restore_observers_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 35
 		},
 		"test/unit/archive_restore_projection_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 38
 		},
 		"test/unit/archive_restore_reborn_epoch_native.test.ts": {
 			"tests": 2,
@@ -380,9 +379,9 @@
 			"assertions": 61
 		},
 		"test/unit/archive_structural_sections_native.test.ts": {
-			"tests": 13,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 158
 		},
 		"test/unit/area_activity_metric.test.ts": {
 			"tests": 6,
@@ -410,9 +409,9 @@
 			"assertions": 49
 		},
 		"test/unit/area_picker_mode_native.test.ts": {
-			"tests": 32,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 114
+			"assertions": 119
 		},
 		"test/unit/area_read_default_lang_native.test.ts": {
 			"tests": 6,
@@ -430,14 +429,14 @@
 			"assertions": 13
 		},
 		"test/unit/argon2_cost_bound_native.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 84
+			"assertions": 123
 		},
 		"test/unit/assistant_thread_store.test.ts": {
-			"tests": 8,
+			"tests": 45,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 246
 		},
 		"test/unit/atomic_json_native.test.ts": {
 			"tests": 29,
@@ -467,27 +466,27 @@
 		"test/unit/authz_door_matrix_native.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 338
+			"assertions": 348
 		},
 		"test/unit/authz_substring_gate_tripwire.test.ts": {
 			"tests": 17,
 			"skipped": 0,
-			"assertions": 252
+			"assertions": 270
 		},
 		"test/unit/av_component_operations_native.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 38
+			"assertions": 53
 		},
 		"test/unit/av_record_media_hold_native.test.ts": {
-			"tests": 11,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 65
+			"assertions": 84
 		},
 		"test/unit/av_upload_build_guard_native.test.ts": {
-			"tests": 24,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 87
+			"assertions": 97
 		},
 		"test/unit/backup_freshness_deep_native.test.ts": {
 			"tests": 31,
@@ -515,19 +514,19 @@
 			"assertions": 14
 		},
 		"test/unit/backup_site_builder_alert_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 77
+			"assertions": 126
 		},
 		"test/unit/baseline_registry_tripwire.test.ts": {
-			"tests": 14,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 50
+			"assertions": 94
 		},
 		"test/unit/baselines_bank_native.test.ts": {
-			"tests": 83,
+			"tests": 86,
 			"skipped": 0,
-			"assertions": 333
+			"assertions": 396
 		},
 		"test/unit/batch_scope_tripwire.test.ts": {
 			"tests": 5,
@@ -550,9 +549,9 @@
 			"assertions": 16
 		},
 		"test/unit/boot_marker_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 26
+			"assertions": 29
 		},
 		"test/unit/boot_schema_verdict_native.test.ts": {
 			"tests": 21,
@@ -560,9 +559,9 @@
 			"assertions": 51
 		},
 		"test/unit/boundary_seam_tripwire.test.ts": {
-			"tests": 4,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 45
 		},
 		"test/unit/breakpoint_record_tripwire.test.ts": {
 			"tests": 17,
@@ -570,9 +569,9 @@
 			"assertions": 54
 		},
 		"test/unit/build_context_secret_tripwire.test.ts": {
-			"tests": 137,
+			"tests": 139,
 			"skipped": 0,
-			"assertions": 559
+			"assertions": 567
 		},
 		"test/unit/build_stamp_native.test.ts": {
 			"tests": 11,
@@ -585,24 +584,24 @@
 			"assertions": 69
 		},
 		"test/unit/builder_shallow_snapshot.test.ts": {
-			"tests": 21,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 303
+			"assertions": 310
 		},
 		"test/unit/bulk_operation_atomicity_native.test.ts": {
 			"tests": 18,
 			"skipped": 0,
-			"assertions": 64
+			"assertions": 65
 		},
 		"test/unit/bulk_process_id_tripwire.test.ts": {
-			"tests": 19,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 59
 		},
 		"test/unit/bulk_revert_cascade_target_scope_native.test.ts": {
-			"tests": 17,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 196
+			"assertions": 232
 		},
 		"test/unit/bulk_revert_marker_index_native.test.ts": {
 			"tests": 2,
@@ -615,9 +614,9 @@
 			"assertions": 18
 		},
 		"test/unit/bulk_revert_undo_native.test.ts": {
-			"tests": 127,
+			"tests": 136,
 			"skipped": 0,
-			"assertions": 983
+			"assertions": 1054
 		},
 		"test/unit/bulk_undo_capture_native.test.ts": {
 			"tests": 32,
@@ -640,9 +639,9 @@
 			"assertions": 23
 		},
 		"test/unit/calculation_widget_native.test.ts": {
-			"tests": 37,
+			"tests": 39,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 84
 		},
 		"test/unit/caller_chain_ontology_only_native.test.ts": {
 			"tests": 3,
@@ -672,7 +671,7 @@
 		"test/unit/census_derivation_tripwire.test.ts": {
 			"tests": 48,
 			"skipped": 0,
-			"assertions": 737
+			"assertions": 724
 		},
 		"test/unit/change_lang.test.ts": {
 			"tests": 23,
@@ -700,9 +699,9 @@
 			"assertions": 23
 		},
 		"test/unit/check_config_diffusion_langs_native.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 34
 		},
 		"test/unit/children_bounds_native.test.ts": {
 			"tests": 7,
@@ -725,14 +724,14 @@
 			"assertions": 7
 		},
 		"test/unit/ci_local_native.test.ts": {
-			"tests": 66,
+			"tests": 69,
 			"skipped": 0,
-			"assertions": 327
+			"assertions": 344
 		},
 		"test/unit/ci_workflow_tripwire.test.ts": {
-			"tests": 53,
+			"tests": 66,
 			"skipped": 0,
-			"assertions": 1592
+			"assertions": 1871
 		},
 		"test/unit/client_a11y_budget_tripwire.test.ts": {
 			"tests": 13,
@@ -742,7 +741,7 @@
 		"test/unit/client_action_outcome_tripwire.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 84
+			"assertions": 83
 		},
 		"test/unit/client_build_failure.test.ts": {
 			"tests": 7,
@@ -800,9 +799,9 @@
 			"assertions": 12
 		},
 		"test/unit/client_error_contract_tripwire.test.ts": {
-			"tests": 26,
+			"tests": 35,
 			"skipped": 0,
-			"assertions": 169
+			"assertions": 195
 		},
 		"test/unit/client_error_signal.test.ts": {
 			"tests": 3,
@@ -822,12 +821,12 @@
 		"test/unit/client_gate_inventory_tripwire.test.ts": {
 			"tests": 43,
 			"skipped": 0,
-			"assertions": 509
+			"assertions": 517
 		},
 		"test/unit/client_idempotency_tripwire.test.ts": {
-			"tests": 100,
+			"tests": 105,
 			"skipped": 0,
-			"assertions": 444
+			"assertions": 643
 		},
 		"test/unit/client_identify_value_names.test.ts": {
 			"tests": 11,
@@ -835,9 +834,9 @@
 			"assertions": 53
 		},
 		"test/unit/client_import_report_render.test.ts": {
-			"tests": 4,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 58
 		},
 		"test/unit/client_instances_inflight_tripwire.test.ts": {
 			"tests": 4,
@@ -845,9 +844,9 @@
 			"assertions": 21
 		},
 		"test/unit/client_is_equal_empty_object.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 11
 		},
 		"test/unit/client_json_preview.test.ts": {
 			"tests": 1,
@@ -855,14 +854,14 @@
 			"assertions": 30
 		},
 		"test/unit/client_keyboard_activation_tripwire.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 18
 		},
 		"test/unit/client_labels_load.test.ts": {
 			"tests": 6,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 14
 		},
 		"test/unit/client_lib_versions_doc_tripwire.test.ts": {
 			"tests": 9,
@@ -875,14 +874,14 @@
 			"assertions": 42
 		},
 		"test/unit/client_lifecycle_census_tripwire.test.ts": {
-			"tests": 36,
+			"tests": 40,
 			"skipped": 0,
-			"assertions": 391
+			"assertions": 419
 		},
 		"test/unit/client_limit_zero_tripwire.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 59
+			"assertions": 58
 		},
 		"test/unit/client_local_db_singleton_tripwire.test.ts": {
 			"tests": 11,
@@ -895,9 +894,9 @@
 			"assertions": 17
 		},
 		"test/unit/client_media_url.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 5
+			"assertions": 9
 		},
 		"test/unit/client_modal_before_close_native.test.ts": {
 			"tests": 7,
@@ -905,9 +904,9 @@
 			"assertions": 26
 		},
 		"test/unit/client_mode_flip_native.test.ts": {
-			"tests": 12,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 37
 		},
 		"test/unit/client_no_dynamic_code_tripwire.test.ts": {
 			"tests": 5,
@@ -920,9 +919,9 @@
 			"assertions": 25
 		},
 		"test/unit/client_open_window_save_refresh.test.ts": {
-			"tests": 16,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 53
 		},
 		"test/unit/client_outcome_unknown_native.test.ts": {
 			"tests": 4,
@@ -970,9 +969,9 @@
 			"assertions": 1833672
 		},
 		"test/unit/client_relation_move_native.test.ts": {
-			"tests": 70,
+			"tests": 110,
 			"skipped": 0,
-			"assertions": 522
+			"assertions": 825
 		},
 		"test/unit/client_release_identity.test.ts": {
 			"tests": 17,
@@ -980,9 +979,9 @@
 			"assertions": 103
 		},
 		"test/unit/client_release_identity_wire.test.ts": {
-			"tests": 32,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 116
+			"assertions": 71
 		},
 		"test/unit/client_render_budget_native.test.ts": {
 			"tests": 12,
@@ -995,9 +994,9 @@
 			"assertions": 6
 		},
 		"test/unit/client_request_coalescing_tripwire.test.ts": {
-			"tests": 7,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 44
 		},
 		"test/unit/client_row_dom_tripwire.test.ts": {
 			"tests": 127,
@@ -1020,9 +1019,9 @@
 			"assertions": 16
 		},
 		"test/unit/client_section_terms_batch.test.ts": {
-			"tests": 1,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 41
 		},
 		"test/unit/client_section_total_census.test.ts": {
 			"tests": 2,
@@ -1032,12 +1031,12 @@
 		"test/unit/client_serve_code_render.test.ts": {
 			"tests": 20,
 			"skipped": 0,
-			"assertions": 391
+			"assertions": 398
 		},
 		"test/unit/client_serve_ontology_render.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 12
 		},
 		"test/unit/client_serving.test.ts": {
 			"tests": 9,
@@ -1045,9 +1044,9 @@
 			"assertions": 54
 		},
 		"test/unit/client_show_interface_ownership.test.ts": {
-			"tests": 5,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 29
 		},
 		"test/unit/client_situations_native.test.ts": {
 			"tests": 21,
@@ -1060,9 +1059,9 @@
 			"assertions": 12
 		},
 		"test/unit/client_suite_registration_tripwire.test.ts": {
-			"tests": 4,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 12
+			"assertions": 26
 		},
 		"test/unit/client_tm_list_destroy_race.test.ts": {
 			"tests": 8,
@@ -1070,9 +1069,9 @@
 			"assertions": 24
 		},
 		"test/unit/client_transport_deadline.test.ts": {
-			"tests": 11,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 57
 		},
 		"test/unit/client_ui_reveal.test.ts": {
 			"tests": 5,
@@ -1080,24 +1079,24 @@
 			"assertions": 14
 		},
 		"test/unit/client_unknown_outcome_save.test.ts": {
-			"tests": 11,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 53
 		},
 		"test/unit/client_unsaved_registry.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 32
+			"assertions": 31
 		},
 		"test/unit/client_update_code_render.test.ts": {
-			"tests": 107,
+			"tests": 111,
 			"skipped": 0,
-			"assertions": 542
+			"assertions": 553
 		},
 		"test/unit/client_update_ontology_tlds_input.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 54
 		},
 		"test/unit/client_upload_queue.test.ts": {
 			"tests": 32,
@@ -1105,14 +1104,14 @@
 			"assertions": 101
 		},
 		"test/unit/client_upload_queue_render.test.ts": {
-			"tests": 14,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 57
+			"assertions": 69
 		},
 		"test/unit/client_upload_transport.test.ts": {
-			"tests": 30,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 98
+			"assertions": 105
 		},
 		"test/unit/client_window_features.test.ts": {
 			"tests": 26,
@@ -1125,19 +1124,19 @@
 			"assertions": 41
 		},
 		"test/unit/code_build_native.test.ts": {
-			"tests": 66,
+			"tests": 67,
 			"skipped": 0,
-			"assertions": 303
+			"assertions": 310
 		},
 		"test/unit/code_files_dir_native.test.ts": {
 			"tests": 12,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 45
 		},
 		"test/unit/code_manifest.test.ts": {
-			"tests": 48,
+			"tests": 49,
 			"skipped": 0,
-			"assertions": 165
+			"assertions": 168
 		},
 		"test/unit/code_manifest_pin_native.test.ts": {
 			"tests": 6,
@@ -1150,14 +1149,14 @@
 			"assertions": 32
 		},
 		"test/unit/code_update.test.ts": {
-			"tests": 93,
+			"tests": 94,
 			"skipped": 0,
-			"assertions": 345
+			"assertions": 354
 		},
 		"test/unit/code_update_smoke_boot.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 22
 		},
 		"test/unit/coex_tag_tripwire.test.ts": {
 			"tests": 2,
@@ -1185,14 +1184,14 @@
 			"assertions": 36
 		},
 		"test/unit/column_gate_row_section_native.test.ts": {
-			"tests": 23,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 30
 		},
 		"test/unit/comment_doc_path_tripwire.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 11
 		},
 		"test/unit/commit_lane_native.test.ts": {
 			"tests": 7,
@@ -1200,9 +1199,9 @@
 			"assertions": 16
 		},
 		"test/unit/component_alias.test.ts": {
-			"tests": 15,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 61
+			"assertions": 122
 		},
 		"test/unit/component_alias_tool_ddo_map.test.ts": {
 			"tests": 5,
@@ -1270,9 +1269,9 @@
 			"assertions": 6
 		},
 		"test/unit/component_settle_native.test.ts": {
-			"tests": 58,
+			"tests": 117,
 			"skipped": 0,
-			"assertions": 254
+			"assertions": 662
 		},
 		"test/unit/component_teardown_tripwire.test.ts": {
 			"tests": 13,
@@ -1287,27 +1286,27 @@
 		"test/unit/component_value_gate_census_tripwire.test.ts": {
 			"tests": 12,
 			"skipped": 0,
-			"assertions": 58
+			"assertions": 59
 		},
 		"test/unit/compose_invocation_tripwire.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 48
 		},
 		"test/unit/concurrency_interleave.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 356
+			"assertions": 393
 		},
 		"test/unit/config_boolean_refusal_native.test.ts": {
-			"tests": 5,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 664
+			"assertions": 721
 		},
 		"test/unit/config_catalog_purity_tripwire.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 121
+			"assertions": 112
 		},
 		"test/unit/config_census_tripwire.test.ts": {
 			"tests": 11,
@@ -1315,9 +1314,9 @@
 			"assertions": 18
 		},
 		"test/unit/config_dead_field_tripwire.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 11
 		},
 		"test/unit/config_declaration_tripwire.test.ts": {
 			"tests": 5,
@@ -1325,9 +1324,9 @@
 			"assertions": 5
 		},
 		"test/unit/config_docs_tripwire.test.ts": {
-			"tests": 13,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 19
 		},
 		"test/unit/config_env_tripwire.test.ts": {
 			"tests": 3,
@@ -1340,19 +1339,19 @@
 			"assertions": 41
 		},
 		"test/unit/config_migration.test.ts": {
-			"tests": 31,
+			"tests": 46,
 			"skipped": 0,
-			"assertions": 486
+			"assertions": 599
 		},
 		"test/unit/config_number_reader_native.test.ts": {
-			"tests": 4,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 1974
+			"assertions": 2188
 		},
 		"test/unit/config_publication_api_users.test.ts": {
-			"tests": 10,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 61
 		},
 		"test/unit/conform_locator_existence_native.test.ts": {
 			"tests": 5,
@@ -1360,14 +1359,14 @@
 			"assertions": 83
 		},
 		"test/unit/connection_budget_prose_native.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 26
 		},
 		"test/unit/console_ratchet.test.ts": {
-			"tests": 6,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 44
 		},
 		"test/unit/consolidate_order_native.test.ts": {
 			"tests": 7,
@@ -1380,9 +1379,9 @@
 			"assertions": 64
 		},
 		"test/unit/container_watchdog_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 127
+			"assertions": 140
 		},
 		"test/unit/contrast_ratio_tripwire.test.ts": {
 			"tests": 11,
@@ -1390,9 +1389,9 @@
 			"assertions": 43
 		},
 		"test/unit/copy_law_lock_order_native.test.ts": {
-			"tests": 4,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 14
 		},
 		"test/unit/copy_program_shell_native.test.ts": {
 			"tests": 18,
@@ -1412,7 +1411,7 @@
 		"test/unit/core_tool_edge_tripwire.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 43
 		},
 		"test/unit/corpus_scope_ownership_tripwire.test.ts": {
 			"tests": 5,
@@ -1420,7 +1419,7 @@
 			"assertions": 15
 		},
 		"test/unit/cors_native.test.ts": {
-			"tests": 33,
+			"tests": 32,
 			"skipped": 0,
 			"assertions": 79
 		},
@@ -1440,9 +1439,9 @@
 			"assertions": 121
 		},
 		"test/unit/crap_complexity_ratchet.test.ts": {
-			"tests": 15,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 56
+			"assertions": 104
 		},
 		"test/unit/create_door_census_tripwire.test.ts": {
 			"tests": 29,
@@ -1460,19 +1459,19 @@
 			"assertions": 47
 		},
 		"test/unit/crop_50_processor.test.ts": {
-			"tests": 4,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 45
 		},
 		"test/unit/csl_json.test.ts": {
-			"tests": 27,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 122
+			"assertions": 155
 		},
 		"test/unit/csrf_exempt_json_only_native.test.ts": {
-			"tests": 12,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 84
+			"assertions": 144
 		},
 		"test/unit/csrf_handshake.test.ts": {
 			"tests": 4,
@@ -1505,9 +1504,9 @@
 			"assertions": 65
 		},
 		"test/unit/csv_ingest_ceiling_native.test.ts": {
-			"tests": 6,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 86
 		},
 		"test/unit/csv_parser_conformance_native.test.ts": {
 			"tests": 52,
@@ -1535,9 +1534,9 @@
 			"assertions": 10058
 		},
 		"test/unit/data_cache_generation_native.test.ts": {
-			"tests": 24,
+			"tests": 26,
 			"skipped": 0,
-			"assertions": 70
+			"assertions": 80
 		},
 		"test/unit/data_cache_staleness.test.ts": {
 			"tests": 8,
@@ -1560,9 +1559,9 @@
 			"assertions": 58
 		},
 		"test/unit/database_encoding_native.test.ts": {
-			"tests": 12,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 85
 		},
 		"test/unit/database_info_consolidate_native.test.ts": {
 			"tests": 15,
@@ -1577,7 +1576,7 @@
 		"test/unit/database_statistics_health.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 27
+			"assertions": 29
 		},
 		"test/unit/dataframe_cascade_removal.test.ts": {
 			"tests": 3,
@@ -1585,19 +1584,19 @@
 			"assertions": 16
 		},
 		"test/unit/dataframe_contract_tripwire.test.ts": {
-			"tests": 25,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 43
+			"assertions": 51
 		},
 		"test/unit/dataframe_control_scan_native.test.ts": {
 			"tests": 16,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 53
 		},
 		"test/unit/dataframe_delete_policy_native.test.ts": {
-			"tests": 48,
+			"tests": 63,
 			"skipped": 0,
-			"assertions": 267
+			"assertions": 348
 		},
 		"test/unit/dataframe_idkey_native.test.ts": {
 			"tests": 3,
@@ -1635,9 +1634,9 @@
 			"assertions": 24
 		},
 		"test/unit/datalist_build_native.test.ts": {
-			"tests": 20,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 123
+			"assertions": 128
 		},
 		"test/unit/datalist_cache_key_native.test.ts": {
 			"tests": 6,
@@ -1650,14 +1649,14 @@
 			"assertions": 41
 		},
 		"test/unit/datalist_projects_scope_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 32
+			"assertions": 35
 		},
 		"test/unit/datalist_record_filter_native.test.ts": {
-			"tests": 12,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 27
 		},
 		"test/unit/datalist_section_generation_native.test.ts": {
 			"tests": 12,
@@ -1672,12 +1671,12 @@
 		"test/unit/date_flat_value_single_source_tripwire.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 46
+			"assertions": 48
 		},
 		"test/unit/db_asset_rebuild_atomic_native.test.ts": {
 			"tests": 6,
 			"skipped": 0,
-			"assertions": 136
+			"assertions": 138
 		},
 		"test/unit/db_assets_definitions.test.ts": {
 			"tests": 4,
@@ -1685,9 +1684,9 @@
 			"assertions": 15
 		},
 		"test/unit/db_backup_retention_native.test.ts": {
-			"tests": 10,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 117
+			"assertions": 160
 		},
 		"test/unit/db_optimize_tables_native.test.ts": {
 			"tests": 9,
@@ -1700,9 +1699,9 @@
 			"assertions": 18
 		},
 		"test/unit/dd128_write_census_tripwire.test.ts": {
-			"tests": 28,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 1566
+			"assertions": 1744
 		},
 		"test/unit/dd_mcp_api.test.ts": {
 			"tests": 10,
@@ -1750,9 +1749,9 @@
 			"assertions": 61
 		},
 		"test/unit/dead_module_tripwire.test.ts": {
-			"tests": 6,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 53
 		},
 		"test/unit/dedalo_files_cache_key.test.ts": {
 			"tests": 29,
@@ -1790,9 +1789,9 @@
 			"assertions": 16
 		},
 		"test/unit/delete_data_virtual_exclude_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 50
 		},
 		"test/unit/delete_door_census_native.test.ts": {
 			"tests": 4,
@@ -1800,9 +1799,9 @@
 			"assertions": 12
 		},
 		"test/unit/delete_inverse_lost_update_native.test.ts": {
-			"tests": 21,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 94
+			"assertions": 100
 		},
 		"test/unit/delete_inverse_refs_native.test.ts": {
 			"tests": 4,
@@ -1810,9 +1809,9 @@
 			"assertions": 8
 		},
 		"test/unit/delete_multi_native.test.ts": {
-			"tests": 3,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 5
+			"assertions": 36
 		},
 		"test/unit/delete_record_tm_native.test.ts": {
 			"tests": 4,
@@ -1820,19 +1819,19 @@
 			"assertions": 23
 		},
 		"test/unit/dependency_integrity_tripwire.test.ts": {
-			"tests": 17,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 90
+			"assertions": 96
 		},
 		"test/unit/deploy_env_contract_tripwire.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 63
+			"assertions": 74
 		},
 		"test/unit/descriptor_completeness_tripwire.test.ts": {
-			"tests": 50,
+			"tests": 52,
 			"skipped": 0,
-			"assertions": 662
+			"assertions": 670
 		},
 		"test/unit/destructive_action_guards_native.test.ts": {
 			"tests": 16,
@@ -1840,9 +1839,9 @@
 			"assertions": 55
 		},
 		"test/unit/dev_listener_tls_native.test.ts": {
-			"tests": 17,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 81
+			"assertions": 95
 		},
 		"test/unit/developer_flags_native.test.ts": {
 			"tests": 5,
@@ -1875,14 +1874,14 @@
 			"assertions": 10
 		},
 		"test/unit/diffusion_compile_degrade_native.test.ts": {
-			"tests": 33,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 85
+			"assertions": 99
 		},
 		"test/unit/diffusion_computed_inverse_native.test.ts": {
-			"tests": 8,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 74
 		},
 		"test/unit/diffusion_connection_status.test.ts": {
 			"tests": 17,
@@ -1890,14 +1889,14 @@
 			"assertions": 85
 		},
 		"test/unit/diffusion_consolidated_withdrawn_native.test.ts": {
-			"tests": 9,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 88
+			"assertions": 185
 		},
 		"test/unit/diffusion_datum_replay.test.ts": {
-			"tests": 13,
+			"tests": 54,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 195
 		},
 		"test/unit/diffusion_dd1762_actor.test.ts": {
 			"tests": 2,
@@ -1905,9 +1904,9 @@
 			"assertions": 11
 		},
 		"test/unit/diffusion_ddo_fns.test.ts": {
-			"tests": 39,
+			"tests": 41,
 			"skipped": 0,
-			"assertions": 92
+			"assertions": 129
 		},
 		"test/unit/diffusion_ddo_hop_native.test.ts": {
 			"tests": 8,
@@ -1922,7 +1921,7 @@
 		"test/unit/diffusion_delete_chunked_native.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 16
 		},
 		"test/unit/diffusion_delete_outcomes_native.test.ts": {
 			"tests": 13,
@@ -1940,29 +1939,29 @@
 			"assertions": 45
 		},
 		"test/unit/diffusion_excluded_elements_native.test.ts": {
-			"tests": 22,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 166
+			"assertions": 182
 		},
 		"test/unit/diffusion_export_unified.test.ts": {
 			"tests": 21,
 			"skipped": 0,
-			"assertions": 343
+			"assertions": 344
 		},
 		"test/unit/diffusion_external_chain_native.test.ts": {
-			"tests": 16,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 46
+			"assertions": 52
 		},
 		"test/unit/diffusion_file_writers.test.ts": {
 			"tests": 61,
 			"skipped": 0,
-			"assertions": 268
+			"assertions": 267
 		},
 		"test/unit/diffusion_follow_stream_cap_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 34
 		},
 		"test/unit/diffusion_frontier_replay.test.ts": {
 			"tests": 11,
@@ -1972,12 +1971,12 @@
 		"test/unit/diffusion_frontier_scope_native.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 100
+			"assertions": 129
 		},
 		"test/unit/diffusion_geo_precedence.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 65
 		},
 		"test/unit/diffusion_global_row_one_writer_native.test.ts": {
 			"tests": 11,
@@ -1985,14 +1984,14 @@
 			"assertions": 59
 		},
 		"test/unit/diffusion_global_table_native.test.ts": {
-			"tests": 37,
+			"tests": 52,
 			"skipped": 0,
-			"assertions": 596
+			"assertions": 612
 		},
 		"test/unit/diffusion_graph_native.test.ts": {
-			"tests": 62,
+			"tests": 63,
 			"skipped": 0,
-			"assertions": 123
+			"assertions": 129
 		},
 		"test/unit/diffusion_iconography_chain_native.test.ts": {
 			"tests": 2,
@@ -2000,9 +1999,9 @@
 			"assertions": 6
 		},
 		"test/unit/diffusion_info_live_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 24
 		},
 		"test/unit/diffusion_info_parents.test.ts": {
 			"tests": 8,
@@ -2010,14 +2009,14 @@
 			"assertions": 17
 		},
 		"test/unit/diffusion_int4_row_ids_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 9
 		},
 		"test/unit/diffusion_jobs.test.ts": {
-			"tests": 12,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 70
+			"assertions": 92
 		},
 		"test/unit/diffusion_jobs_table_seam.test.ts": {
 			"tests": 4,
@@ -2030,9 +2029,9 @@
 			"assertions": 50
 		},
 		"test/unit/diffusion_lang_sweep_native.test.ts": {
-			"tests": 28,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 82
+			"assertions": 117
 		},
 		"test/unit/diffusion_lang_versions.test.ts": {
 			"tests": 11,
@@ -2050,9 +2049,9 @@
 			"assertions": 17
 		},
 		"test/unit/diffusion_map_custom_weight_native.test.ts": {
-			"tests": 9,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 46
+			"assertions": 69
 		},
 		"test/unit/diffusion_native_default.test.ts": {
 			"tests": 4,
@@ -2065,9 +2064,9 @@
 			"assertions": 19
 		},
 		"test/unit/diffusion_nested_table_columns.test.ts": {
-			"tests": 1,
+			"tests": 3,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 22
 		},
 		"test/unit/diffusion_norder_memo.test.ts": {
 			"tests": 3,
@@ -2085,9 +2084,9 @@
 			"assertions": 9
 		},
 		"test/unit/diffusion_parsers.test.ts": {
-			"tests": 93,
+			"tests": 94,
 			"skipped": 0,
-			"assertions": 179
+			"assertions": 190
 		},
 		"test/unit/diffusion_pending_addressless_native.test.ts": {
 			"tests": 1,
@@ -2100,9 +2099,9 @@
 			"assertions": 25
 		},
 		"test/unit/diffusion_plan_compile.test.ts": {
-			"tests": 24,
+			"tests": 26,
 			"skipped": 0,
-			"assertions": 142
+			"assertions": 150
 		},
 		"test/unit/diffusion_plan_uninstalled_tld.test.ts": {
 			"tests": 5,
@@ -2115,14 +2114,14 @@
 			"assertions": 14
 		},
 		"test/unit/diffusion_publication_gate_native.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 69
+			"assertions": 75
 		},
 		"test/unit/diffusion_publication_schema_native.test.ts": {
-			"tests": 11,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 46
 		},
 		"test/unit/diffusion_published_filename.test.ts": {
 			"tests": 22,
@@ -2140,14 +2139,14 @@
 			"assertions": 39
 		},
 		"test/unit/diffusion_rdf_graph_native.test.ts": {
-			"tests": 14,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 70
+			"assertions": 73
 		},
 		"test/unit/diffusion_rdf_link_depth.test.ts": {
-			"tests": 13,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 70
 		},
 		"test/unit/diffusion_rdf_template_single_pass.test.ts": {
 			"tests": 5,
@@ -2155,29 +2154,29 @@
 			"assertions": 5
 		},
 		"test/unit/diffusion_rdfxml_writers.test.ts": {
-			"tests": 54,
+			"tests": 55,
 			"skipped": 0,
-			"assertions": 644
+			"assertions": 650
 		},
 		"test/unit/diffusion_reached_target_frontier.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 177
+			"assertions": 189
 		},
 		"test/unit/diffusion_record_slot_native.test.ts": {
-			"tests": 5,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 19
 		},
 		"test/unit/diffusion_reference_inline.test.ts": {
-			"tests": 5,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 18
 		},
 		"test/unit/diffusion_report_model.test.ts": {
-			"tests": 23,
+			"tests": 30,
 			"skipped": 0,
-			"assertions": 79
+			"assertions": 106
 		},
 		"test/unit/diffusion_report_url_split_origin.test.ts": {
 			"tests": 3,
@@ -2187,37 +2186,37 @@
 		"test/unit/diffusion_resolver.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 54
 		},
 		"test/unit/diffusion_resume_ledger_native.test.ts": {
-			"tests": 12,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 105
 		},
 		"test/unit/diffusion_retry_queue_native.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 72
+			"assertions": 75
 		},
 		"test/unit/diffusion_row_size_native.test.ts": {
-			"tests": 4,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 40
 		},
 		"test/unit/diffusion_run_context_bounds_native.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 124
 		},
 		"test/unit/diffusion_runner_native.test.ts": {
-			"tests": 31,
+			"tests": 47,
 			"skipped": 0,
-			"assertions": 200
+			"assertions": 300
 		},
 		"test/unit/diffusion_scheduler_coalesced_pause.test.ts": {
-			"tests": 2,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 2
+			"assertions": 11
 		},
 		"test/unit/diffusion_scope_gate.test.ts": {
 			"tests": 4,
@@ -2245,9 +2244,9 @@
 			"assertions": 45
 		},
 		"test/unit/diffusion_server_control.test.ts": {
-			"tests": 11,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 66
+			"assertions": 74
 		},
 		"test/unit/diffusion_service_name_native.test.ts": {
 			"tests": 31,
@@ -2255,14 +2254,14 @@
 			"assertions": 45
 		},
 		"test/unit/diffusion_source_table_owner_native.test.ts": {
-			"tests": 8,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 48
 		},
 		"test/unit/diffusion_sql_key_cap.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 71
+			"assertions": 72
 		},
 		"test/unit/diffusion_sse.test.ts": {
 			"tests": 10,
@@ -2292,47 +2291,47 @@
 		"test/unit/diffusion_target_statement_lock_wait_native.test.ts": {
 			"tests": 9,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 34
 		},
 		"test/unit/diffusion_text_link_published.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 31
 		},
 		"test/unit/diffusion_unlink_fsync_native.test.ts": {
-			"tests": 2,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 14
 		},
 		"test/unit/diffusion_unpublish_fault_matrix_native.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 81
+			"assertions": 91
 		},
 		"test/unit/diffusion_unpublish_identity_native.test.ts": {
-			"tests": 18,
+			"tests": 40,
 			"skipped": 0,
-			"assertions": 79
+			"assertions": 665
 		},
 		"test/unit/diffusion_value_rejected.test.ts": {
-			"tests": 3,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 20
 		},
 		"test/unit/diffusion_xml_well_formed.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 706
+			"assertions": 930
 		},
 		"test/unit/dispatch_error_native.test.ts": {
-			"tests": 14,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 76
+			"assertions": 123
 		},
 		"test/unit/doc_example_tipo_tripwire.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 44
 		},
 		"test/unit/docs_account_sql_tripwire.test.ts": {
 			"tests": 5,
@@ -2340,9 +2339,9 @@
 			"assertions": 12
 		},
 		"test/unit/docs_current_engine_tripwire.test.ts": {
-			"tests": 10,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 89
+			"assertions": 134
 		},
 		"test/unit/docs_locator_shape_tripwire.test.ts": {
 			"tests": 11,
@@ -2350,9 +2349,9 @@
 			"assertions": 72
 		},
 		"test/unit/docs_manual_install_tripwire.test.ts": {
-			"tests": 34,
+			"tests": 46,
 			"skipped": 0,
-			"assertions": 139
+			"assertions": 191
 		},
 		"test/unit/docs_versioning_tripwire.test.ts": {
 			"tests": 11,
@@ -2375,9 +2374,9 @@
 			"assertions": 119
 		},
 		"test/unit/duplicate_record_media_verdict_native.test.ts": {
-			"tests": 15,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 146
+			"assertions": 189
 		},
 		"test/unit/duplicate_record_native.test.ts": {
 			"tests": 6,
@@ -2385,9 +2384,9 @@
 			"assertions": 32
 		},
 		"test/unit/duplicate_writable_only_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 25
 		},
 		"test/unit/durable_async_sync_path_native.test.ts": {
 			"tests": 4,
@@ -2395,24 +2394,24 @@
 			"assertions": 14
 		},
 		"test/unit/durable_observer_obligation_native.test.ts": {
-			"tests": 52,
+			"tests": 55,
 			"skipped": 0,
-			"assertions": 504
+			"assertions": 555
 		},
 		"test/unit/edge_routes_native.test.ts": {
-			"tests": 39,
+			"tests": 48,
 			"skipped": 0,
-			"assertions": 293
+			"assertions": 377
 		},
 		"test/unit/element_node_registry.test.ts": {
-			"tests": 26,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 100
+			"assertions": 103
 		},
 		"test/unit/embedding_failclosed_native.test.ts": {
-			"tests": 33,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 85
+			"assertions": 89
 		},
 		"test/unit/emission_budget_native.test.ts": {
 			"tests": 7,
@@ -2427,7 +2426,7 @@
 		"test/unit/engine_denied_boundary.test.ts": {
 			"tests": 2,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 15
 		},
 		"test/unit/engine_install_tld_tripwire.test.ts": {
 			"tests": 9,
@@ -2452,22 +2451,22 @@
 		"test/unit/env_retired_rename_native.test.ts": {
 			"tests": 15,
 			"skipped": 0,
-			"assertions": 87
+			"assertions": 86
 		},
 		"test/unit/environment_view.test.ts": {
 			"tests": 2,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 15
 		},
 		"test/unit/error_converter_native.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 66
+			"assertions": 70
 		},
 		"test/unit/error_envelope_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 3388
+			"assertions": 3586
 		},
 		"test/unit/error_registry_native.test.ts": {
 			"tests": 15,
@@ -2485,39 +2484,39 @@
 			"assertions": 23
 		},
 		"test/unit/error_swallow_doors.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 177
 		},
 		"test/unit/error_taxonomy_tripwire.test.ts": {
-			"tests": 29,
+			"tests": 136,
 			"skipped": 0,
-			"assertions": 401
+			"assertions": 324
 		},
 		"test/unit/error_throw_ratchet.test.ts": {
-			"tests": 8,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 34
 		},
 		"test/unit/explicit_id_ceiling_native.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 21
 		},
 		"test/unit/explicit_id_headroom_census_tripwire.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 89
 		},
 		"test/unit/export_artifact_download_native.test.ts": {
-			"tests": 20,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 106
+			"assertions": 120
 		},
 		"test/unit/export_artifacts_backup_exclusion_native.test.ts": {
-			"tests": 7,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 43
+			"assertions": 334
 		},
 		"test/unit/export_clean_text.test.ts": {
 			"tests": 42,
@@ -2565,9 +2564,9 @@
 			"assertions": 162
 		},
 		"test/unit/export_gate_b_native.test.ts": {
-			"tests": 16,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 49
 		},
 		"test/unit/export_hierarchy_deactivate_native.test.ts": {
 			"tests": 12,
@@ -2575,9 +2574,9 @@
 			"assertions": 20
 		},
 		"test/unit/export_hierarchy_export_native.test.ts": {
-			"tests": 26,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 88
+			"assertions": 95
 		},
 		"test/unit/export_hierarchy_gzip_count_native.test.ts": {
 			"tests": 3,
@@ -2615,9 +2614,9 @@
 			"assertions": 48
 		},
 		"test/unit/export_record_tally_native.test.ts": {
-			"tests": 12,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 36
+			"assertions": 59
 		},
 		"test/unit/export_relation_display_native.test.ts": {
 			"tests": 36,
@@ -2655,9 +2654,9 @@
 			"assertions": 56
 		},
 		"test/unit/external_client_render_tripwire.test.ts": {
-			"tests": 32,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 75
+			"assertions": 80
 		},
 		"test/unit/external_config_narrowing_census.test.ts": {
 			"tests": 12,
@@ -2667,7 +2666,7 @@
 		"test/unit/external_degradation_native.test.ts": {
 			"tests": 26,
 			"skipped": 0,
-			"assertions": 100
+			"assertions": 102
 		},
 		"test/unit/external_degradation_tripwire.test.ts": {
 			"tests": 44,
@@ -2695,9 +2694,9 @@
 			"assertions": 20
 		},
 		"test/unit/external_law_classify.test.ts": {
-			"tests": 32,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 102
+			"assertions": 114
 		},
 		"test/unit/external_law_registry_tripwire.test.ts": {
 			"tests": 16,
@@ -2710,9 +2709,9 @@
 			"assertions": 29
 		},
 		"test/unit/external_multi_source_native.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 43
+			"assertions": 65
 		},
 		"test/unit/external_outbound_tripwire.test.ts": {
 			"tests": 32,
@@ -2735,9 +2734,9 @@
 			"assertions": 22
 		},
 		"test/unit/external_refresh_ledgered_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 26
 		},
 		"test/unit/external_refresh_native.test.ts": {
 			"tests": 17,
@@ -2795,14 +2794,14 @@
 			"assertions": 20
 		},
 		"test/unit/external_transport_deadline_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 8
 		},
 		"test/unit/external_transport_native.test.ts": {
-			"tests": 28,
+			"tests": 30,
 			"skipped": 0,
-			"assertions": 84
+			"assertions": 100
 		},
 		"test/unit/external_write_refusal_tripwire.test.ts": {
 			"tests": 12,
@@ -2815,9 +2814,9 @@
 			"assertions": 83
 		},
 		"test/unit/feature_crawl_tripwire.test.ts": {
-			"tests": 29,
+			"tests": 36,
 			"skipped": 0,
-			"assertions": 165
+			"assertions": 196
 		},
 		"test/unit/ffmpeg_progress_native.test.ts": {
 			"tests": 13,
@@ -2840,19 +2839,19 @@
 			"assertions": 43
 		},
 		"test/unit/filter_projects_scope_native.test.ts": {
-			"tests": 8,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 62
 		},
 		"test/unit/filter_records_native.test.ts": {
-			"tests": 10,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 125
 		},
 		"test/unit/fixed_filter_expansion_native.test.ts": {
-			"tests": 33,
+			"tests": 38,
 			"skipped": 0,
-			"assertions": 60
+			"assertions": 74
 		},
 		"test/unit/fold_match_texts_codec_native.test.ts": {
 			"tests": 4,
@@ -2860,9 +2859,9 @@
 			"assertions": 12
 		},
 		"test/unit/frame_sibling_scope_native.test.ts": {
-			"tests": 3,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 41
 		},
 		"test/unit/frontier_class_native.test.ts": {
 			"tests": 10,
@@ -2870,19 +2869,19 @@
 			"assertions": 35
 		},
 		"test/unit/gate_vacuity_tripwire.test.ts": {
-			"tests": 5,
+			"tests": 90,
 			"skipped": 0,
-			"assertions": 155
+			"assertions": 309
 		},
 		"test/unit/generic_tld_tripwire.test.ts": {
-			"tests": 15,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 95
+			"assertions": 100
 		},
 		"test/unit/geo_contract_guards_native.test.ts": {
 			"tests": 32,
 			"skipped": 0,
-			"assertions": 252
+			"assertions": 253
 		},
 		"test/unit/geo_coordinate.test.ts": {
 			"tests": 45,
@@ -2895,9 +2894,9 @@
 			"assertions": 193
 		},
 		"test/unit/geo_layer_id_gate_native.test.ts": {
-			"tests": 5,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 57
 		},
 		"test/unit/geo_map_source_lookup_native.test.ts": {
 			"tests": 22,
@@ -2912,12 +2911,12 @@
 		"test/unit/geo_services_native.test.ts": {
 			"tests": 112,
 			"skipped": 0,
-			"assertions": 3455
+			"assertions": 3457
 		},
 		"test/unit/geo_sources_legend_diffusion_native.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 62
+			"assertions": 67
 		},
 		"test/unit/geo_sources_legend_import_native.test.ts": {
 			"tests": 13,
@@ -2930,14 +2929,14 @@
 			"assertions": 171
 		},
 		"test/unit/geoip_download_native.test.ts": {
-			"tests": 38,
+			"tests": 39,
 			"skipped": 0,
-			"assertions": 103
+			"assertions": 122
 		},
 		"test/unit/geoip_ensure_native.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 34
+			"assertions": 36
 		},
 		"test/unit/geoip_publish_identity_native.test.ts": {
 			"tests": 5,
@@ -2990,19 +2989,19 @@
 			"assertions": 108
 		},
 		"test/unit/harvest_door_native.test.ts": {
-			"tests": 199,
+			"tests": 202,
 			"skipped": 0,
-			"assertions": 1191
+			"assertions": 1200
 		},
 		"test/unit/harvest_foreground_abort_native.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 40
 		},
 		"test/unit/harvest_html_bounds_native.test.ts": {
-			"tests": 33,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 56
+			"assertions": 58
 		},
 		"test/unit/harvest_transport_arming_native.test.ts": {
 			"tests": 13,
@@ -3020,9 +3019,9 @@
 			"assertions": 25
 		},
 		"test/unit/health_payload_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 26
 		},
 		"test/unit/hermetic_parallel_safety_tripwire.test.ts": {
 			"tests": 5,
@@ -3045,9 +3044,9 @@
 			"assertions": 50
 		},
 		"test/unit/hierarchy_generate_native.test.ts": {
-			"tests": 3,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 50
 		},
 		"test/unit/hierarchy_import_atomic_native.test.ts": {
 			"tests": 13,
@@ -3077,22 +3076,22 @@
 		"test/unit/hierarchy_manifest_format.test.ts": {
 			"tests": 20,
 			"skipped": 0,
-			"assertions": 114
+			"assertions": 117
 		},
 		"test/unit/hierarchy_provision_native.test.ts": {
-			"tests": 14,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 48
 		},
 		"test/unit/hierarchy_rebuild_scope_native.test.ts": {
-			"tests": 27,
+			"tests": 30,
 			"skipped": 0,
-			"assertions": 113
+			"assertions": 121
 		},
 		"test/unit/hierarchy_reset_unpublish_debt_native.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 55
+			"assertions": 70
 		},
 		"test/unit/hierarchy_root_name_grant_native.test.ts": {
 			"tests": 12,
@@ -3100,9 +3099,9 @@
 			"assertions": 76
 		},
 		"test/unit/hierarchy_single_writer_tripwire.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 32
 		},
 		"test/unit/hierarchy_state_native.test.ts": {
 			"tests": 28,
@@ -3137,7 +3136,7 @@
 		"test/unit/history_lane_law_census_tripwire.test.ts": {
 			"tests": 2,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 19
 		},
 		"test/unit/host_agent_requested_mode_tripwire.test.ts": {
 			"tests": 6,
@@ -3145,9 +3144,9 @@
 			"assertions": 16
 		},
 		"test/unit/html_sanitize.test.ts": {
-			"tests": 94,
+			"tests": 113,
 			"skipped": 0,
-			"assertions": 1534
+			"assertions": 81789
 		},
 		"test/unit/html_selection.test.ts": {
 			"tests": 18,
@@ -3170,9 +3169,9 @@
 			"assertions": 18
 		},
 		"test/unit/id_widening_native.test.ts": {
-			"tests": 3,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 45022
+			"assertions": 45047
 		},
 		"test/unit/identify_api.test.ts": {
 			"tests": 20,
@@ -3180,19 +3179,19 @@
 			"assertions": 79
 		},
 		"test/unit/identify_by_image.test.ts": {
-			"tests": 26,
-			"skipped": 0,
-			"assertions": 100
-		},
-		"test/unit/identify_cluster.test.ts": {
 			"tests": 35,
 			"skipped": 0,
-			"assertions": 102
+			"assertions": 126
+		},
+		"test/unit/identify_cluster.test.ts": {
+			"tests": 42,
+			"skipped": 0,
+			"assertions": 125
 		},
 		"test/unit/identify_criteria.test.ts": {
-			"tests": 36,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 65
+			"assertions": 66
 		},
 		"test/unit/identify_graph_diameter.test.ts": {
 			"tests": 6,
@@ -3200,14 +3199,14 @@
 			"assertions": 1043
 		},
 		"test/unit/identify_match.test.ts": {
-			"tests": 34,
+			"tests": 41,
 			"skipped": 0,
-			"assertions": 88
+			"assertions": 911
 		},
 		"test/unit/identify_path_read.test.ts": {
-			"tests": 35,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 67
+			"assertions": 74
 		},
 		"test/unit/identify_preview.test.ts": {
 			"tests": 11,
@@ -3215,9 +3214,9 @@
 			"assertions": 16
 		},
 		"test/unit/identify_profile.test.ts": {
-			"tests": 20,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 90
 		},
 		"test/unit/identify_profile_source.test.ts": {
 			"tests": 16,
@@ -3225,29 +3224,29 @@
 			"assertions": 36
 		},
 		"test/unit/identify_promote_write_path.test.ts": {
-			"tests": 27,
-			"skipped": 0,
-			"assertions": 65
-		},
-		"test/unit/identify_proposals_api.test.ts": {
 			"tests": 26,
 			"skipped": 0,
-			"assertions": 94
+			"assertions": 62
+		},
+		"test/unit/identify_proposals_api.test.ts": {
+			"tests": 30,
+			"skipped": 0,
+			"assertions": 105
 		},
 		"test/unit/identify_propose.test.ts": {
-			"tests": 31,
+			"tests": 36,
 			"skipped": 0,
-			"assertions": 97
+			"assertions": 110
 		},
 		"test/unit/identify_query_budget_native.test.ts": {
-			"tests": 2,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 43
 		},
 		"test/unit/identify_scope_native.test.ts": {
-			"tests": 6,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 74
 		},
 		"test/unit/identify_type_link.test.ts": {
 			"tests": 25,
@@ -3255,9 +3254,9 @@
 			"assertions": 65
 		},
 		"test/unit/identify_vision.test.ts": {
-			"tests": 48,
+			"tests": 51,
 			"skipped": 0,
-			"assertions": 158
+			"assertions": 172
 		},
 		"test/unit/identify_vision_grant_native.test.ts": {
 			"tests": 11,
@@ -3272,27 +3271,27 @@
 		"test/unit/image_registries_tripwire.test.ts": {
 			"tests": 49,
 			"skipped": 0,
-			"assertions": 110
+			"assertions": 113
 		},
 		"test/unit/image_release_native.test.ts": {
-			"tests": 86,
+			"tests": 93,
 			"skipped": 0,
-			"assertions": 557
+			"assertions": 603
 		},
 		"test/unit/image_source_tripwire.test.ts": {
 			"tests": 9,
 			"skipped": 0,
-			"assertions": 136
+			"assertions": 138
 		},
 		"test/unit/image_update_channel_native.test.ts": {
-			"tests": 80,
+			"tests": 101,
 			"skipped": 0,
-			"assertions": 189
+			"assertions": 342
 		},
 		"test/unit/image_update_claim_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 26
 		},
 		"test/unit/image_update_dir_seam_native.test.ts": {
 			"tests": 2,
@@ -3310,14 +3309,14 @@
 			"assertions": 176
 		},
 		"test/unit/image_update_script_native.test.ts": {
-			"tests": 109,
+			"tests": 204,
 			"skipped": 0,
-			"assertions": 1657
+			"assertions": 2986
 		},
 		"test/unit/image_updater_host_native.test.ts": {
-			"tests": 31,
+			"tests": 44,
 			"skipped": 0,
-			"assertions": 185
+			"assertions": 277
 		},
 		"test/unit/implicit_children_view_native.test.ts": {
 			"tests": 14,
@@ -3325,9 +3324,9 @@
 			"assertions": 33
 		},
 		"test/unit/import_ceiling_native.test.ts": {
-			"tests": 17,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 93
+			"assertions": 150
 		},
 		"test/unit/import_code_claim_native.test.ts": {
 			"tests": 7,
@@ -3335,24 +3334,24 @@
 			"assertions": 39
 		},
 		"test/unit/import_code_lookup_alias_native.test.ts": {
-			"tests": 7,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 90
 		},
 		"test/unit/import_conform.test.ts": {
-			"tests": 51,
+			"tests": 83,
 			"skipped": 0,
-			"assertions": 124
+			"assertions": 416
 		},
 		"test/unit/import_conform_iri_native.test.ts": {
-			"tests": 40,
+			"tests": 42,
 			"skipped": 0,
-			"assertions": 110
+			"assertions": 127
 		},
 		"test/unit/import_create_door_native.test.ts": {
 			"tests": 23,
 			"skipped": 0,
-			"assertions": 104
+			"assertions": 112
 		},
 		"test/unit/import_csv.test.ts": {
 			"tests": 15,
@@ -3360,34 +3359,34 @@
 			"assertions": 36
 		},
 		"test/unit/import_csv_append_native.test.ts": {
-			"tests": 34,
+			"tests": 39,
 			"skipped": 0,
-			"assertions": 251
+			"assertions": 302
 		},
 		"test/unit/import_csv_chunked_plan_native.test.ts": {
-			"tests": 4,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 44
 		},
 		"test/unit/import_csv_door_bounds_native.test.ts": {
-			"tests": 12,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 50
+			"assertions": 72
 		},
 		"test/unit/import_csv_execute.test.ts": {
-			"tests": 23,
+			"tests": 30,
 			"skipped": 0,
-			"assertions": 139
+			"assertions": 171
 		},
 		"test/unit/import_csv_row_verdict_native.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 62
+			"assertions": 82
 		},
 		"test/unit/import_data.test.ts": {
-			"tests": 21,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 45
+			"assertions": 49
 		},
 		"test/unit/import_drive.test.ts": {
 			"tests": 2,
@@ -3400,9 +3399,9 @@
 			"assertions": 22
 		},
 		"test/unit/import_explicit_id_headroom_native.test.ts": {
-			"tests": 9,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 99
 		},
 		"test/unit/import_files_batch_progress_native.test.ts": {
 			"tests": 3,
@@ -3410,14 +3409,14 @@
 			"assertions": 22
 		},
 		"test/unit/import_files_field_letter.test.ts": {
-			"tests": 3,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 83
 		},
 		"test/unit/import_files_fill_when_empty_locked_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 15
 		},
 		"test/unit/import_files_members_linear_native.test.ts": {
 			"tests": 2,
@@ -3425,24 +3424,24 @@
 			"assertions": 3
 		},
 		"test/unit/import_files_role_preflight_native.test.ts": {
-			"tests": 9,
+			"tests": 35,
 			"skipped": 0,
-			"assertions": 65
+			"assertions": 233
 		},
 		"test/unit/import_iri_label_native.test.ts": {
-			"tests": 21,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 176
+			"assertions": 191
 		},
 		"test/unit/import_mapped_row_verdict_native.test.ts": {
-			"tests": 5,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 40
 		},
 		"test/unit/import_parser_linear_native.test.ts": {
 			"tests": 15,
 			"skipped": 0,
-			"assertions": 23419
+			"assertions": 23427
 		},
 		"test/unit/import_rdf_files_membership_native.test.ts": {
 			"tests": 21,
@@ -3455,24 +3454,24 @@
 			"assertions": 16
 		},
 		"test/unit/import_scc_tripwire.test.ts": {
-			"tests": 2,
+			"tests": 3,
 			"skipped": 0,
-			"assertions": 2
+			"assertions": 6
 		},
 		"test/unit/import_section_membership_native.test.ts": {
 			"tests": 12,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 34
 		},
 		"test/unit/indexation_grid_av_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 76
+			"assertions": 88
 		},
 		"test/unit/indexation_grid_media_folder_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 60
 		},
 		"test/unit/indexation_grid_prefetch_pairs_native.test.ts": {
 			"tests": 3,
@@ -3480,9 +3479,9 @@
 			"assertions": 13
 		},
 		"test/unit/indexation_grid_read_door_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 92
 		},
 		"test/unit/indexation_grid_tc_native.test.ts": {
 			"tests": 51,
@@ -3490,34 +3489,34 @@
 			"assertions": 71
 		},
 		"test/unit/indexation_grid_text_area_column_native.test.ts": {
-			"tests": 2,
-			"skipped": 0,
-			"assertions": 12
-		},
-		"test/unit/indexation_grid_text_prepared_native.test.ts": {
-			"tests": 4,
-			"skipped": 0,
-			"assertions": 5726
-		},
-		"test/unit/info_observer_native.test.ts": {
-			"tests": 2,
-			"skipped": 0,
-			"assertions": 68
-		},
-		"test/unit/info_widget_native.test.ts": {
-			"tests": 22,
-			"skipped": 0,
-			"assertions": 187
-		},
-		"test/unit/info_widget_ports.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 23
+		},
+		"test/unit/indexation_grid_text_prepared_native.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 5730
+		},
+		"test/unit/info_observer_native.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 83
+		},
+		"test/unit/info_widget_native.test.ts": {
+			"tests": 26,
+			"skipped": 0,
+			"assertions": 231
+		},
+		"test/unit/info_widget_ports.test.ts": {
+			"tests": 6,
+			"skipped": 0,
+			"assertions": 44
 		},
 		"test/unit/info_widget_registry_tripwire.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 11
 		},
 		"test/unit/ingest_door_tripwire.test.ts": {
 			"tests": 3,
@@ -3527,12 +3526,12 @@
 		"test/unit/ingest_encoding_tripwire.test.ts": {
 			"tests": 27,
 			"skipped": 0,
-			"assertions": 109
+			"assertions": 111
 		},
 		"test/unit/install_abort_removal_durability_native.test.ts": {
 			"tests": 2,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 13
 		},
 		"test/unit/install_backup_unit_retention_native.test.ts": {
 			"tests": 6,
@@ -3540,14 +3539,14 @@
 			"assertions": 90
 		},
 		"test/unit/install_bootstrap_fapolicyd.test.ts": {
-			"tests": 75,
+			"tests": 77,
 			"skipped": 0,
-			"assertions": 373
+			"assertions": 387
 		},
 		"test/unit/install_bootstrap_sh.test.ts": {
-			"tests": 28,
+			"tests": 38,
 			"skipped": 0,
-			"assertions": 168
+			"assertions": 244
 		},
 		"test/unit/install_child_env_tripwire.test.ts": {
 			"tests": 6,
@@ -3572,7 +3571,7 @@
 		"test/unit/install_db_reset_sessions_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 98
+			"assertions": 100
 		},
 		"test/unit/install_db_restore.test.ts": {
 			"tests": 7,
@@ -3582,12 +3581,12 @@
 		"test/unit/install_dev_dependencies_native.test.ts": {
 			"tests": 12,
 			"skipped": 0,
-			"assertions": 81
+			"assertions": 82
 		},
 		"test/unit/install_dev_route_listener_native.test.ts": {
 			"tests": 36,
 			"skipped": 0,
-			"assertions": 166
+			"assertions": 170
 		},
 		"test/unit/install_dev_serve_native.test.ts": {
 			"tests": 25,
@@ -3605,19 +3604,19 @@
 			"assertions": 98
 		},
 		"test/unit/install_env_catalog_native.test.ts": {
-			"tests": 14,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 55
 		},
 		"test/unit/install_executor_events_native.test.ts": {
-			"tests": 4,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 72
+			"assertions": 78
 		},
 		"test/unit/install_executor_native.test.ts": {
-			"tests": 41,
+			"tests": 42,
 			"skipped": 0,
-			"assertions": 270
+			"assertions": 276
 		},
 		"test/unit/install_existing_install_native.test.ts": {
 			"tests": 13,
@@ -3625,9 +3624,9 @@
 			"assertions": 42
 		},
 		"test/unit/install_flow_campaign3c_native.test.ts": {
-			"tests": 27,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 124
+			"assertions": 126
 		},
 		"test/unit/install_hierarchy_activate_native.test.ts": {
 			"tests": 20,
@@ -3655,19 +3654,19 @@
 			"assertions": 171
 		},
 		"test/unit/install_host_identity_native.test.ts": {
-			"tests": 61,
+			"tests": 71,
 			"skipped": 0,
-			"assertions": 372
+			"assertions": 411
 		},
 		"test/unit/install_host_ip_claims_native.test.ts": {
-			"tests": 69,
+			"tests": 73,
 			"skipped": 4,
-			"assertions": 302
+			"assertions": 330
 		},
 		"test/unit/install_host_local_ca_native.test.ts": {
-			"tests": 31,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 276
+			"assertions": 283
 		},
 		"test/unit/install_host_ocr_langpacks_native.test.ts": {
 			"tests": 8,
@@ -3675,14 +3674,14 @@
 			"assertions": 41
 		},
 		"test/unit/install_host_privilege_tripwire.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 54
 		},
 		"test/unit/install_host_render_tripwire.test.ts": {
-			"tests": 87,
+			"tests": 103,
 			"skipped": 2,
-			"assertions": 1067
+			"assertions": 1134
 		},
 		"test/unit/install_host_resume_drill.test.ts": {
 			"tests": 6,
@@ -3690,34 +3689,34 @@
 			"assertions": 21
 		},
 		"test/unit/install_host_runner_session.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 45
+			"assertions": 49
 		},
 		"test/unit/install_host_selinux_native.test.ts": {
-			"tests": 17,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 69
+			"assertions": 87
 		},
 		"test/unit/install_host_steps_native.test.ts": {
-			"tests": 164,
+			"tests": 179,
 			"skipped": 0,
-			"assertions": 1812
+			"assertions": 1881
 		},
 		"test/unit/install_injection_guards.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 62
 		},
 		"test/unit/install_instance_namespaces_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 55
+			"assertions": 56
 		},
 		"test/unit/install_lang_catalog.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 49
 		},
 		"test/unit/install_launcher_native.test.ts": {
 			"tests": 4,
@@ -3730,9 +3729,9 @@
 			"assertions": 24
 		},
 		"test/unit/install_mailer_probe.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 5
+			"assertions": 12
 		},
 		"test/unit/install_ontology_archive.test.ts": {
 			"tests": 4,
@@ -3745,9 +3744,9 @@
 			"assertions": 161
 		},
 		"test/unit/install_ontology_digest_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 42
 		},
 		"test/unit/install_ontology_door_native.test.ts": {
 			"tests": 8,
@@ -3795,19 +3794,19 @@
 			"assertions": 232
 		},
 		"test/unit/install_plan_parity_tripwire.test.ts": {
-			"tests": 59,
+			"tests": 60,
 			"skipped": 0,
-			"assertions": 565
+			"assertions": 601
 		},
 		"test/unit/install_probe_child.test.ts": {
-			"tests": 17,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 99
+			"assertions": 109
 		},
 		"test/unit/install_production_docs_native.test.ts": {
-			"tests": 21,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 113
+			"assertions": 114
 		},
 		"test/unit/install_public_host_native.test.ts": {
 			"tests": 82,
@@ -3815,24 +3814,29 @@
 			"assertions": 769
 		},
 		"test/unit/install_restart_supervisor_tripwire.test.ts": {
-			"tests": 38,
+			"tests": 56,
 			"skipped": 0,
-			"assertions": 341
+			"assertions": 533
 		},
 		"test/unit/install_resume_drill.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 474
+			"assertions": 475
+		},
+		"test/unit/install_resume_line_native.test.ts": {
+			"tests": 2,
+			"skipped": 0,
+			"assertions": 7
 		},
 		"test/unit/install_run_checkpoint_durability_native.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 20
 		},
 		"test/unit/install_run_files_secret_tripwire.test.ts": {
-			"tests": 11,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 95
+			"assertions": 112
 		},
 		"test/unit/install_run_transcript_native.test.ts": {
 			"tests": 2,
@@ -3875,9 +3879,9 @@
 			"assertions": 5
 		},
 		"test/unit/install_seed_manifest_tripwire.test.ts": {
-			"tests": 5,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 53
 		},
 		"test/unit/install_seeded_version_v6_native.test.ts": {
 			"tests": 3,
@@ -3885,9 +3889,9 @@
 			"assertions": 16
 		},
 		"test/unit/install_sh_image_source.test.ts": {
-			"tests": 31,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 220
+			"assertions": 225
 		},
 		"test/unit/install_sh_portability.test.ts": {
 			"tests": 6,
@@ -3895,19 +3899,19 @@
 			"assertions": 20
 		},
 		"test/unit/install_stack_nginx_native.test.ts": {
-			"tests": 22,
+			"tests": 32,
 			"skipped": 2,
-			"assertions": 69
+			"assertions": 139
 		},
 		"test/unit/install_stack_steps_native.test.ts": {
-			"tests": 89,
+			"tests": 99,
 			"skipped": 1,
-			"assertions": 575
+			"assertions": 651
 		},
 		"test/unit/install_state_boot.test.ts": {
-			"tests": 33,
+			"tests": 35,
 			"skipped": 0,
-			"assertions": 171
+			"assertions": 188
 		},
 		"test/unit/install_step_table_native.test.ts": {
 			"tests": 9,
@@ -3920,9 +3924,9 @@
 			"assertions": 12
 		},
 		"test/unit/install_system_check_native.test.ts": {
-			"tests": 27,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 88
+			"assertions": 105
 		},
 		"test/unit/install_table_write_tripwire.test.ts": {
 			"tests": 3,
@@ -3935,9 +3939,9 @@
 			"assertions": 33
 		},
 		"test/unit/install_tui_frames.test.ts": {
-			"tests": 37,
+			"tests": 38,
 			"skipped": 0,
-			"assertions": 551
+			"assertions": 557
 		},
 		"test/unit/install_tui_parity_tripwire.test.ts": {
 			"tests": 33,
@@ -3952,12 +3956,12 @@
 		"test/unit/install_tui_secrets_tripwire.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 36099
+			"assertions": 36294
 		},
 		"test/unit/install_validation_upfront_tripwire.test.ts": {
-			"tests": 106,
+			"tests": 110,
 			"skipped": 0,
-			"assertions": 520
+			"assertions": 572
 		},
 		"test/unit/install_value_box_native.test.ts": {
 			"tests": 4,
@@ -3987,12 +3991,12 @@
 		"test/unit/int4_row_id_bind_tripwire.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 111
+			"assertions": 120
 		},
 		"test/unit/int4_row_ids_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 12
 		},
 		"test/unit/inverse_hub_bounded_native.test.ts": {
 			"tests": 7,
@@ -4000,9 +4004,9 @@
 			"assertions": 25
 		},
 		"test/unit/inverse_read_bound_census.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 46
 		},
 		"test/unit/inverse_scope_page_native.test.ts": {
 			"tests": 4,
@@ -4030,19 +4034,19 @@
 			"assertions": 24
 		},
 		"test/unit/item_id_law_native.test.ts": {
-			"tests": 6,
-			"skipped": 0,
-			"assertions": 34
-		},
-		"test/unit/item_value.test.ts": {
-			"tests": 7,
-			"skipped": 0,
-			"assertions": 12
-		},
-		"test/unit/job_lane_budget_native.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 47
+			"assertions": 67
+		},
+		"test/unit/item_value.test.ts": {
+			"tests": 9,
+			"skipped": 0,
+			"assertions": 16
+		},
+		"test/unit/job_lane_budget_native.test.ts": {
+			"tests": 12,
+			"skipped": 0,
+			"assertions": 62
 		},
 		"test/unit/job_lane_census_tripwire.test.ts": {
 			"tests": 5,
@@ -4050,9 +4054,9 @@
 			"assertions": 14
 		},
 		"test/unit/job_stream.test.ts": {
-			"tests": 6,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 73
 		},
 		"test/unit/json_codec_roundtrip.test.ts": {
 			"tests": 3,
@@ -4065,9 +4069,9 @@
 			"assertions": 11
 		},
 		"test/unit/jsonb_probe_unstorable_native.test.ts": {
-			"tests": 12,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 22
 		},
 		"test/unit/knip_unused_export_census.test.ts": {
 			"tests": 9,
@@ -4075,14 +4079,14 @@
 			"assertions": 28
 		},
 		"test/unit/labels_resource_native.test.ts": {
-			"tests": 13,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 89
 		},
 		"test/unit/labels_tripwire.test.ts": {
-			"tests": 11,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 54103
+			"assertions": 56554
 		},
 		"test/unit/lang_alias.test.ts": {
 			"tests": 10,
@@ -4095,9 +4099,9 @@
 			"assertions": 125
 		},
 		"test/unit/lang_keys_renamed.test.ts": {
-			"tests": 14,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 30
 		},
 		"test/unit/lang_region.test.ts": {
 			"tests": 16,
@@ -4120,19 +4124,19 @@
 			"assertions": 48
 		},
 		"test/unit/legacy_password_migration.test.ts": {
-			"tests": 30,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 304
+			"assertions": 328
 		},
 		"test/unit/legacy_password_notice_native.test.ts": {
-			"tests": 14,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 204
+			"assertions": 215
 		},
 		"test/unit/linear_timing_helper.test.ts": {
-			"tests": 4,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 12
 		},
 		"test/unit/lint_scope_local_only_untracked_tripwire.test.ts": {
 			"tests": 3,
@@ -4140,9 +4144,9 @@
 			"assertions": 13
 		},
 		"test/unit/lint_scope_tripwire.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 59
 		},
 		"test/unit/list_cell_unresolvable_ddo_native.test.ts": {
 			"tests": 4,
@@ -4175,9 +4179,9 @@
 			"assertions": 5
 		},
 		"test/unit/locator_law.test.ts": {
-			"tests": 25,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 37
 		},
 		"test/unit/locator_scope_batch_native.test.ts": {
 			"tests": 3,
@@ -4200,9 +4204,9 @@
 			"assertions": 99
 		},
 		"test/unit/lock_section_tipo_grammar_native.test.ts": {
-			"tests": 29,
+			"tests": 46,
 			"skipped": 0,
-			"assertions": 107
+			"assertions": 199
 		},
 		"test/unit/log_id_keyset_bigint_native.test.ts": {
 			"tests": 3,
@@ -4210,14 +4214,14 @@
 			"assertions": 3
 		},
 		"test/unit/log_section_policy_tripwire.test.ts": {
-			"tests": 6,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 65
 		},
 		"test/unit/login_decision_binding_native.test.ts": {
-			"tests": 10,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 64
+			"assertions": 206
 		},
 		"test/unit/login_malformed_hash_native.test.ts": {
 			"tests": 6,
@@ -4255,19 +4259,19 @@
 			"assertions": 50
 		},
 		"test/unit/machine_name_outcome_native.test.ts": {
-			"tests": 14,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 51
 		},
 		"test/unit/machine_name_reconcile_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 64
+			"assertions": 72
 		},
 		"test/unit/machine_name_rung_ratchet_native.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 119
+			"assertions": 123
 		},
 		"test/unit/machine_name_save_rules.test.ts": {
 			"tests": 58,
@@ -4275,9 +4279,9 @@
 			"assertions": 146
 		},
 		"test/unit/magick_policy_tripwire.test.ts": {
-			"tests": 67,
+			"tests": 69,
 			"skipped": 0,
-			"assertions": 169
+			"assertions": 192
 		},
 		"test/unit/magick_resource_limits_native.test.ts": {
 			"tests": 7,
@@ -4295,14 +4299,14 @@
 			"assertions": 13
 		},
 		"test/unit/maintenance_door_doc_table_native.test.ts": {
-			"tests": 6,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 178
+			"assertions": 226
 		},
 		"test/unit/maintenance_door_unbounded_native.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 77
+			"assertions": 79
 		},
 		"test/unit/maintenance_job_owner_native.test.ts": {
 			"tests": 3,
@@ -4340,14 +4344,14 @@
 			"assertions": 19
 		},
 		"test/unit/maintenance_widget_secret_state_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 27
 		},
 		"test/unit/maintenance_write_actor_native.test.ts": {
-			"tests": 15,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 78
 		},
 		"test/unit/map_tile_geometry_native.test.ts": {
 			"tests": 83,
@@ -4357,27 +4361,27 @@
 		"test/unit/map_tile_proxy_native.test.ts": {
 			"tests": 77,
 			"skipped": 0,
-			"assertions": 3373
+			"assertions": 3384
 		},
 		"test/unit/marc21.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 25
 		},
 		"test/unit/marc21_ingest_ceiling_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 28
 		},
 		"test/unit/marc21_map.test.ts": {
 			"tests": 9,
 			"skipped": 0,
-			"assertions": 27
+			"assertions": 85
 		},
 		"test/unit/marc_identity_native.test.ts": {
-			"tests": 24,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 153
+			"assertions": 171
 		},
 		"test/unit/match_text.test.ts": {
 			"tests": 2,
@@ -4450,14 +4454,14 @@
 			"assertions": 14
 		},
 		"test/unit/mcp_discovery.test.ts": {
-			"tests": 14,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 164
+			"assertions": 270
 		},
 		"test/unit/mcp_fields_write.test.ts": {
-			"tests": 11,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 166
 		},
 		"test/unit/mcp_fill_budget_native.test.ts": {
 			"tests": 6,
@@ -4465,14 +4469,14 @@
 			"assertions": 25
 		},
 		"test/unit/mcp_find_or_create_race_native.test.ts": {
-			"tests": 1,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 23
 		},
 		"test/unit/mcp_link_type_native.test.ts": {
-			"tests": 7,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 45
 		},
 		"test/unit/mcp_maintenance_write_gate_native.test.ts": {
 			"tests": 7,
@@ -4490,9 +4494,9 @@
 			"assertions": 9
 		},
 		"test/unit/mcp_registry.test.ts": {
-			"tests": 9,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 277
+			"assertions": 315
 		},
 		"test/unit/mcp_stdio_request_context_native.test.ts": {
 			"tests": 4,
@@ -4507,7 +4511,7 @@
 		"test/unit/mcp_stdio_stdout_native.test.ts": {
 			"tests": 2,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 10
 		},
 		"test/unit/mcp_stdio_surface_tripwire.test.ts": {
 			"tests": 2,
@@ -4515,9 +4519,9 @@
 			"assertions": 47
 		},
 		"test/unit/mcp_stdio_write_hooks_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 78
+			"assertions": 102
 		},
 		"test/unit/mcp_tools.test.ts": {
 			"tests": 5,
@@ -4525,14 +4529,14 @@
 			"assertions": 19
 		},
 		"test/unit/mcp_upload_human_filename_native.test.ts": {
-			"tests": 3,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 22
 		},
 		"test/unit/mcp_write_scope_children_native.test.ts": {
-			"tests": 12,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 92
 		},
 		"test/unit/mcp_write_scope_duplicate_frames_native.test.ts": {
 			"tests": 4,
@@ -4555,24 +4559,24 @@
 			"assertions": 19
 		},
 		"test/unit/media_3d_glb_source_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 24
 		},
 		"test/unit/media_action_context_native.test.ts": {
-			"tests": 77,
+			"tests": 82,
 			"skipped": 0,
-			"assertions": 119
+			"assertions": 128
 		},
 		"test/unit/media_admission_native.test.ts": {
-			"tests": 21,
+			"tests": 26,
 			"skipped": 2,
-			"assertions": 77
+			"assertions": 97
 		},
 		"test/unit/media_alternate_versions.test.ts": {
-			"tests": 22,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 147
+			"assertions": 153
 		},
 		"test/unit/media_alternate_versions_tripwire.test.ts": {
 			"tests": 21,
@@ -4590,9 +4594,9 @@
 			"assertions": 10
 		},
 		"test/unit/media_av_writeback.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 34
 		},
 		"test/unit/media_bind_extension_native.test.ts": {
 			"tests": 41,
@@ -4600,9 +4604,9 @@
 			"assertions": 124
 		},
 		"test/unit/media_bucket_save_law_native.test.ts": {
-			"tests": 3,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 35
 		},
 		"test/unit/media_child_output_cap_native.test.ts": {
 			"tests": 8,
@@ -4610,19 +4614,19 @@
 			"assertions": 26
 		},
 		"test/unit/media_component_lock_native.test.ts": {
-			"tests": 69,
+			"tests": 72,
 			"skipped": 1,
-			"assertions": 232
+			"assertions": 244
 		},
 		"test/unit/media_config_doc_truth_native.test.ts": {
-			"tests": 7,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 27
 		},
 		"test/unit/media_conform_headers_native.test.ts": {
-			"tests": 2,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 64
 		},
 		"test/unit/media_contract.test.ts": {
 			"tests": 13,
@@ -4635,14 +4639,14 @@
 			"assertions": 20
 		},
 		"test/unit/media_control_mode_native.test.ts": {
-			"tests": 21,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 109
+			"assertions": 164
 		},
 		"test/unit/media_copy_apply_native.test.ts": {
-			"tests": 53,
+			"tests": 62,
 			"skipped": 0,
-			"assertions": 234
+			"assertions": 274
 		},
 		"test/unit/media_copy_mock_agent_guard.test.ts": {
 			"tests": 1,
@@ -4650,24 +4654,24 @@
 			"assertions": 5
 		},
 		"test/unit/media_copy_native.test.ts": {
-			"tests": 35,
+			"tests": 47,
 			"skipped": 0,
-			"assertions": 134
+			"assertions": 168
 		},
 		"test/unit/media_copy_pending_window_native.test.ts": {
-			"tests": 5,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 90
 		},
 		"test/unit/media_copy_reconcile_native.test.ts": {
-			"tests": 18,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 106
+			"assertions": 112
 		},
 		"test/unit/media_copy_store_identity_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 64
 		},
 		"test/unit/media_copy_target_lock_native.test.ts": {
 			"tests": 9,
@@ -4675,19 +4679,19 @@
 			"assertions": 19
 		},
 		"test/unit/media_copy_worker_native.test.ts": {
-			"tests": 27,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 78
+			"assertions": 84
 		},
 		"test/unit/media_counter_reconcile_native.test.ts": {
-			"tests": 26,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 145
+			"assertions": 150
 		},
 		"test/unit/media_deinterlace_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 14
 		},
 		"test/unit/media_deleted_versions_native.test.ts": {
 			"tests": 2,
@@ -4700,34 +4704,34 @@
 			"assertions": 15
 		},
 		"test/unit/media_encode_integrity_native.test.ts": {
-			"tests": 26,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 99
 		},
 		"test/unit/media_engine.test.ts": {
-			"tests": 49,
+			"tests": 56,
 			"skipped": 0,
-			"assertions": 438
+			"assertions": 799
 		},
 		"test/unit/media_export_base.test.ts": {
-			"tests": 10,
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 51
+		},
+		"test/unit/media_fallback_listener.test.ts": {
+			"tests": 25,
+			"skipped": 0,
+			"assertions": 187
+		},
+		"test/unit/media_file_date.test.ts": {
+			"tests": 37,
 			"skipped": 0,
 			"assertions": 47
 		},
-		"test/unit/media_fallback_listener.test.ts": {
-			"tests": 13,
-			"skipped": 0,
-			"assertions": 19
-		},
-		"test/unit/media_file_date.test.ts": {
-			"tests": 28,
-			"skipped": 0,
-			"assertions": 36
-		},
 		"test/unit/media_files_info.test.ts": {
-			"tests": 15,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 62
+			"assertions": 74
 		},
 		"test/unit/media_files_info_lost_update_native.test.ts": {
 			"tests": 15,
@@ -4740,9 +4744,9 @@
 			"assertions": 67
 		},
 		"test/unit/media_fragment_cut_native.test.ts": {
-			"tests": 23,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 73
+			"assertions": 87
 		},
 		"test/unit/media_fragment_name_native.test.ts": {
 			"tests": 2,
@@ -4755,24 +4759,24 @@
 			"assertions": 57
 		},
 		"test/unit/media_image_id_native.test.ts": {
-			"tests": 31,
+			"tests": 43,
 			"skipped": 0,
-			"assertions": 301
+			"assertions": 382
 		},
 		"test/unit/media_image_id_translatable_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 57
 		},
 		"test/unit/media_index_io_error_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 23
 		},
 		"test/unit/media_index_marker_durability_native.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 25
 		},
 		"test/unit/media_index_pub_transition_native.test.ts": {
 			"tests": 7,
@@ -4785,24 +4789,24 @@
 			"assertions": 47
 		},
 		"test/unit/media_index_store.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 56
+			"assertions": 58
 		},
 		"test/unit/media_index_union_race_native.test.ts": {
-			"tests": 2,
+			"tests": 3,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 154
 		},
 		"test/unit/media_ingest.test.ts": {
-			"tests": 24,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 86
+			"assertions": 152
 		},
 		"test/unit/media_ingest_component_hold_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 28
 		},
 		"test/unit/media_ingest_derivative_failure.test.ts": {
 			"tests": 4,
@@ -4810,14 +4814,14 @@
 			"assertions": 29
 		},
 		"test/unit/media_ingest_order_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 38
 		},
 		"test/unit/media_ingest_properties_native.test.ts": {
-			"tests": 27,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 90
+			"assertions": 95
 		},
 		"test/unit/media_ingestable_quality.test.ts": {
 			"tests": 11,
@@ -4825,19 +4829,19 @@
 			"assertions": 82
 		},
 		"test/unit/media_item_shape_native.test.ts": {
-			"tests": 14,
+			"tests": 26,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 36
 		},
 		"test/unit/media_job_index_native.test.ts": {
-			"tests": 16,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 26
+			"assertions": 38
 		},
 		"test/unit/media_job_target_tripwire.test.ts": {
-			"tests": 2,
+			"tests": 3,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 19
 		},
 		"test/unit/media_jobs_reconcile.test.ts": {
 			"tests": 8,
@@ -4850,14 +4854,14 @@
 			"assertions": 19
 		},
 		"test/unit/media_lifecycle_native.test.ts": {
-			"tests": 33,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 153
+			"assertions": 176
 		},
 		"test/unit/media_linear_scan_native.test.ts": {
-			"tests": 41,
+			"tests": 50,
 			"skipped": 0,
-			"assertions": 12038
+			"assertions": 12205
 		},
 		"test/unit/media_master_qualities_config.test.ts": {
 			"tests": 5,
@@ -4865,14 +4869,14 @@
 			"assertions": 10
 		},
 		"test/unit/media_master_rotation_native.test.ts": {
-			"tests": 3,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 27
 		},
 		"test/unit/media_name_index_native.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 36
 		},
 		"test/unit/media_path.test.ts": {
 			"tests": 9,
@@ -4880,9 +4884,9 @@
 			"assertions": 21
 		},
 		"test/unit/media_pdf_rendition_source_native.test.ts": {
-			"tests": 5,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 29
 		},
 		"test/unit/media_probe.test.ts": {
 			"tests": 18,
@@ -4890,19 +4894,19 @@
 			"assertions": 83
 		},
 		"test/unit/media_probe_cache_per_binary_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 27
 		},
 		"test/unit/media_processes_mount_native.test.ts": {
-			"tests": 21,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 62
+			"assertions": 76
 		},
 		"test/unit/media_processes_tree_native.test.ts": {
-			"tests": 8,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 26
+			"assertions": 45
 		},
 		"test/unit/media_processing.test.ts": {
 			"tests": 24,
@@ -4910,9 +4914,9 @@
 			"assertions": 120
 		},
 		"test/unit/media_protection.test.ts": {
-			"tests": 58,
+			"tests": 67,
 			"skipped": 0,
-			"assertions": 268
+			"assertions": 331
 		},
 		"test/unit/media_protection_cookies.test.ts": {
 			"tests": 9,
@@ -4927,12 +4931,12 @@
 		"test/unit/media_protection_served_drill.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 58
 		},
 		"test/unit/media_protection_tripwire.test.ts": {
-			"tests": 51,
+			"tests": 56,
 			"skipped": 0,
-			"assertions": 824
+			"assertions": 896
 		},
 		"test/unit/media_provenance_repair_native.test.ts": {
 			"tests": 18,
@@ -4955,39 +4959,39 @@
 			"assertions": 1
 		},
 		"test/unit/media_root_legacy_sticky_native.test.ts": {
-			"tests": 9,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 55
 		},
 		"test/unit/media_rules_copy_native.test.ts": {
-			"tests": 154,
+			"tests": 199,
 			"skipped": 0,
-			"assertions": 556
+			"assertions": 3021
 		},
 		"test/unit/media_serving.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 34
+			"assertions": 37
 		},
 		"test/unit/media_session_revocation_native.test.ts": {
-			"tests": 19,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 74
+			"assertions": 118
 		},
 		"test/unit/media_staging_ledger_native.test.ts": {
-			"tests": 22,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 57
+			"assertions": 151
 		},
 		"test/unit/media_staging_quota_native.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 24
 		},
 		"test/unit/media_stem_address_native.test.ts": {
-			"tests": 15,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 106
+			"assertions": 148
 		},
 		"test/unit/media_stem_in_use_wire_native.test.ts": {
 			"tests": 2,
@@ -4995,14 +4999,14 @@
 			"assertions": 46
 		},
 		"test/unit/media_stem_law_native.test.ts": {
-			"tests": 10,
-			"skipped": 0,
-			"assertions": 14
-		},
-		"test/unit/media_svg_thumb.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 17
+		},
+		"test/unit/media_svg_thumb.test.ts": {
+			"tests": 12,
+			"skipped": 0,
+			"assertions": 34
 		},
 		"test/unit/media_thumb_census_tripwire.test.ts": {
 			"tests": 14,
@@ -5010,9 +5014,9 @@
 			"assertions": 90
 		},
 		"test/unit/media_thumb_consistency.test.ts": {
-			"tests": 8,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 55
 		},
 		"test/unit/media_timecode.test.ts": {
 			"tests": 17,
@@ -5025,9 +5029,9 @@
 			"assertions": 13
 		},
 		"test/unit/media_tools.test.ts": {
-			"tests": 23,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 117
+			"assertions": 177
 		},
 		"test/unit/media_transform_synchronous_native.test.ts": {
 			"tests": 1,
@@ -5035,9 +5039,9 @@
 			"assertions": 5
 		},
 		"test/unit/media_translatable_lanes_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 57
+			"assertions": 61
 		},
 		"test/unit/media_translatable_save_native.test.ts": {
 			"tests": 11,
@@ -5050,24 +5054,24 @@
 			"assertions": 11
 		},
 		"test/unit/media_tree_provision_native.test.ts": {
-			"tests": 53,
+			"tests": 64,
 			"skipped": 0,
-			"assertions": 524
+			"assertions": 559
 		},
 		"test/unit/media_two_masters.test.ts": {
-			"tests": 44,
+			"tests": 63,
 			"skipped": 0,
-			"assertions": 156
+			"assertions": 266
 		},
 		"test/unit/media_upload.test.ts": {
-			"tests": 29,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 110
+			"assertions": 153
 		},
 		"test/unit/media_upload_endpoint.test.ts": {
-			"tests": 20,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 112
+			"assertions": 128
 		},
 		"test/unit/media_upload_envelope_native.test.ts": {
 			"tests": 2,
@@ -5080,9 +5084,9 @@
 			"assertions": 49
 		},
 		"test/unit/media_url_version_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 17
 		},
 		"test/unit/media_url_version_tripwire.test.ts": {
 			"tests": 6,
@@ -5090,9 +5094,9 @@
 			"assertions": 31
 		},
 		"test/unit/media_versions_client_contract.test.ts": {
-			"tests": 16,
+			"tests": 40,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 185
 		},
 		"test/unit/media_web_base.test.ts": {
 			"tests": 3,
@@ -5100,14 +5104,14 @@
 			"assertions": 3
 		},
 		"test/unit/media_wire_line_native.test.ts": {
-			"tests": 4,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 16
 		},
 		"test/unit/media_writer_discipline_tripwire.test.ts": {
-			"tests": 26,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 90
 		},
 		"test/unit/menu_data_lang_working.test.ts": {
 			"tests": 4,
@@ -5135,9 +5139,9 @@
 			"assertions": 78
 		},
 		"test/unit/migration_online_twin_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 26
 		},
 		"test/unit/migration_shared_row_tripwire.test.ts": {
 			"tests": 11,
@@ -5145,14 +5149,14 @@
 			"assertions": 122
 		},
 		"test/unit/mock_isolation_tripwire.test.ts": {
-			"tests": 14,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 61
+			"assertions": 63
 		},
 		"test/unit/model_artifact_integrity_native.test.ts": {
-			"tests": 50,
+			"tests": 52,
 			"skipped": 0,
-			"assertions": 976
+			"assertions": 990
 		},
 		"test/unit/model_section_native.test.ts": {
 			"tests": 10,
@@ -5165,14 +5169,14 @@
 			"assertions": 22
 		},
 		"test/unit/module_state_tripwire.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 56
+			"assertions": 59
 		},
 		"test/unit/move_widget_registry_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 35
 		},
 		"test/unit/multi_target_ddo_context_native.test.ts": {
 			"tests": 10,
@@ -5195,9 +5199,9 @@
 			"assertions": 23
 		},
 		"test/unit/nginx_site_policy_tripwire.test.ts": {
-			"tests": 26,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 108
+			"assertions": 185
 		},
 		"test/unit/nightly_no_data_tripwire.test.ts": {
 			"tests": 5,
@@ -5215,9 +5219,9 @@
 			"assertions": 2
 		},
 		"test/unit/no_remote_code_tripwire.test.ts": {
-			"tests": 11,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 92
+			"assertions": 112
 		},
 		"test/unit/node_context_set.test.ts": {
 			"tests": 7,
@@ -5225,9 +5229,9 @@
 			"assertions": 26
 		},
 		"test/unit/node_lock_coexistence.test.ts": {
-			"tests": 1,
+			"tests": 2,
 			"skipped": 0,
-			"assertions": 1
+			"assertions": 6
 		},
 		"test/unit/non_dispatch_session_gate_native.test.ts": {
 			"tests": 10,
@@ -5245,19 +5249,19 @@
 			"assertions": 47
 		},
 		"test/unit/numisdata_parser_linear_native.test.ts": {
-			"tests": 15,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 70
+			"assertions": 102
 		},
 		"test/unit/obligation_ledger_bounded_native.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 56
+			"assertions": 58
 		},
 		"test/unit/obligation_ledger_native.test.ts": {
 			"tests": 56,
 			"skipped": 0,
-			"assertions": 419
+			"assertions": 421
 		},
 		"test/unit/obligation_replay_dating_native.test.ts": {
 			"tests": 1,
@@ -5265,9 +5269,9 @@
 			"assertions": 7
 		},
 		"test/unit/observer_cascade_native.test.ts": {
-			"tests": 23,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 73
+			"assertions": 86
 		},
 		"test/unit/observer_containment_native.test.ts": {
 			"tests": 1,
@@ -5275,14 +5279,14 @@
 			"assertions": 5
 		},
 		"test/unit/observer_equivalence_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 39
 		},
 		"test/unit/observer_equivalence_query_budget_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 45
 		},
 		"test/unit/observer_failsafe_native.test.ts": {
 			"tests": 18,
@@ -5295,9 +5299,9 @@
 			"assertions": 14
 		},
 		"test/unit/observer_inline_bound_native.test.ts": {
-			"tests": 6,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 56
 		},
 		"test/unit/observer_native.test.ts": {
 			"tests": 9,
@@ -5305,14 +5309,14 @@
 			"assertions": 27
 		},
 		"test/unit/observer_observed_data_native.test.ts": {
-			"tests": 12,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 61
+			"assertions": 65
 		},
 		"test/unit/observer_reconcile_discovery_native.test.ts": {
-			"tests": 50,
+			"tests": 52,
 			"skipped": 0,
-			"assertions": 161
+			"assertions": 179
 		},
 		"test/unit/observer_reconcile_freeze_native.test.ts": {
 			"tests": 2,
@@ -5320,19 +5324,19 @@
 			"assertions": 13
 		},
 		"test/unit/observer_reconcile_native.test.ts": {
-			"tests": 12,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 75
+			"assertions": 155
 		},
 		"test/unit/observer_reconcile_sweep_native.test.ts": {
-			"tests": 19,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 194
+			"assertions": 208
 		},
 		"test/unit/observer_refresh_data_native.test.ts": {
-			"tests": 19,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 169
+			"assertions": 209
 		},
 		"test/unit/observer_seed_native.test.ts": {
 			"tests": 21,
@@ -5340,14 +5344,14 @@
 			"assertions": 70
 		},
 		"test/unit/observer_source_overwrite_native.test.ts": {
-			"tests": 17,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 104
+			"assertions": 109
 		},
 		"test/unit/observer_subscriptions_native.test.ts": {
 			"tests": 54,
 			"skipped": 0,
-			"assertions": 207
+			"assertions": 210
 		},
 		"test/unit/ocr_langs.test.ts": {
 			"tests": 7,
@@ -5365,9 +5369,9 @@
 			"assertions": 20
 		},
 		"test/unit/ontology_cache_bound_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 40
 		},
 		"test/unit/ontology_cache_hub_completion.test.ts": {
 			"tests": 39,
@@ -5387,7 +5391,7 @@
 		"test/unit/ontology_data_io.test.ts": {
 			"tests": 20,
 			"skipped": 0,
-			"assertions": 104
+			"assertions": 109
 		},
 		"test/unit/ontology_delete_tld_native.test.ts": {
 			"tests": 5,
@@ -5405,9 +5409,9 @@
 			"assertions": 35
 		},
 		"test/unit/ontology_derive_packages_native.test.ts": {
-			"tests": 23,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 125
+			"assertions": 139
 		},
 		"test/unit/ontology_derived_cache_generation_guard_native.test.ts": {
 			"tests": 53,
@@ -5415,9 +5419,9 @@
 			"assertions": 190
 		},
 		"test/unit/ontology_export_atomic_native.test.ts": {
-			"tests": 6,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 75
 		},
 		"test/unit/ontology_failure_sentence_native.test.ts": {
 			"tests": 4,
@@ -5425,9 +5429,9 @@
 			"assertions": 18
 		},
 		"test/unit/ontology_file_digest_native.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 23
 		},
 		"test/unit/ontology_generation_guard_native.test.ts": {
 			"tests": 5,
@@ -5437,7 +5441,7 @@
 		"test/unit/ontology_grouper_explicit_id_native.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 19
 		},
 		"test/unit/ontology_import_census_native.test.ts": {
 			"tests": 2,
@@ -5445,14 +5449,14 @@
 			"assertions": 12
 		},
 		"test/unit/ontology_ingest.test.ts": {
-			"tests": 23,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 71
+			"assertions": 103
 		},
 		"test/unit/ontology_io_dir_default_native.test.ts": {
-			"tests": 15,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 29
 		},
 		"test/unit/ontology_list_lookup_cache_native.test.ts": {
 			"tests": 4,
@@ -5460,14 +5464,14 @@
 			"assertions": 16
 		},
 		"test/unit/ontology_manifest_native.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 59
 		},
 		"test/unit/ontology_memo_unknown_tipo_bound_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 175
+			"assertions": 181
 		},
 		"test/unit/ontology_model_rules_native.test.ts": {
 			"tests": 6,
@@ -5535,19 +5539,19 @@
 			"assertions": 121
 		},
 		"test/unit/ontology_recover_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 25
 		},
 		"test/unit/ontology_recovery_file_deadline_native.test.ts": {
 			"tests": 2,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 18
 		},
 		"test/unit/ontology_recovery_file_native.test.ts": {
-			"tests": 18,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 100
+			"assertions": 120
 		},
 		"test/unit/ontology_recovery_file_single_flight_native.test.ts": {
 			"tests": 4,
@@ -5555,9 +5559,9 @@
 			"assertions": 23
 		},
 		"test/unit/ontology_recovery_generations_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 90
 		},
 		"test/unit/ontology_references_native.test.ts": {
 			"tests": 14,
@@ -5570,9 +5574,9 @@
 			"assertions": 6
 		},
 		"test/unit/ontology_registry_mint_tld_normalized_native.test.ts": {
-			"tests": 2,
+			"tests": 3,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 12
 		},
 		"test/unit/ontology_registry_row_native.test.ts": {
 			"tests": 11,
@@ -5580,9 +5584,9 @@
 			"assertions": 41
 		},
 		"test/unit/ontology_release_pull.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 46
 		},
 		"test/unit/ontology_root_node_typology_native.test.ts": {
 			"tests": 1,
@@ -5595,9 +5599,9 @@
 			"assertions": 32
 		},
 		"test/unit/ontology_single_writer_tripwire.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 18
 		},
 		"test/unit/ontology_source_map_native.test.ts": {
 			"tests": 17,
@@ -5610,9 +5614,9 @@
 			"assertions": 30
 		},
 		"test/unit/ontology_state_identifier_grammar_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 20
 		},
 		"test/unit/ontology_state_native.test.ts": {
 			"tests": 15,
@@ -5655,9 +5659,9 @@
 			"assertions": 19
 		},
 		"test/unit/ontology_update_shell_native.test.ts": {
-			"tests": 16,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 157
+			"assertions": 210
 		},
 		"test/unit/ontology_update_source_native.test.ts": {
 			"tests": 10,
@@ -5677,57 +5681,57 @@
 		"test/unit/opentui_confinement_tripwire.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 47
+			"assertions": 49
 		},
 		"test/unit/operator_commands_tripwire.test.ts": {
-			"tests": 51,
+			"tests": 57,
 			"skipped": 0,
-			"assertions": 286
+			"assertions": 318
 		},
 		"test/unit/operator_image_pin_tripwire.test.ts": {
-			"tests": 16,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 93
+			"assertions": 130
 		},
 		"test/unit/operator_sudo_commands_tripwire.test.ts": {
 			"tests": 17,
 			"skipped": 0,
-			"assertions": 652
+			"assertions": 690
 		},
 		"test/unit/ops_backup.test.ts": {
-			"tests": 11,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 46
+			"assertions": 65
 		},
 		"test/unit/ops_diffusion_queue.test.ts": {
-			"tests": 3,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 65
 		},
 		"test/unit/ops_health_db_down.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 35
 		},
 		"test/unit/ops_migrations.test.ts": {
-			"tests": 18,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 86
+			"assertions": 94
 		},
 		"test/unit/ops_observability.test.ts": {
-			"tests": 6,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 40
 		},
 		"test/unit/ops_runtime_pin.test.ts": {
 			"tests": 20,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 55
 		},
 		"test/unit/ops_shutdown.test.ts": {
-			"tests": 1,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 27
 		},
 		"test/unit/optimize_concurrent_leftover_native.test.ts": {
 			"tests": 2,
@@ -5745,9 +5749,9 @@
 			"assertions": 35
 		},
 		"test/unit/origin_limiter_native.test.ts": {
-			"tests": 49,
+			"tests": 50,
 			"skipped": 0,
-			"assertions": 689
+			"assertions": 692
 		},
 		"test/unit/original_lang.test.ts": {
 			"tests": 14,
@@ -5760,9 +5764,9 @@
 			"assertions": 16
 		},
 		"test/unit/outbound_fetch_tripwire.test.ts": {
-			"tests": 21,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 85
 		},
 		"test/unit/own_user_record_read_stamp.test.ts": {
 			"tests": 4,
@@ -5770,9 +5774,9 @@
 			"assertions": 10
 		},
 		"test/unit/page_load_budget_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 71
+			"assertions": 73
 		},
 		"test/unit/palette_axis_parity_tripwire.test.ts": {
 			"tests": 14,
@@ -5795,9 +5799,9 @@
 			"assertions": 23
 		},
 		"test/unit/password_cost_tripwire.test.ts": {
-			"tests": 12,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 25
 		},
 		"test/unit/password_hash_on_save.test.ts": {
 			"tests": 19,
@@ -5810,14 +5814,14 @@
 			"assertions": 72
 		},
 		"test/unit/password_reset_native.test.ts": {
-			"tests": 15,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 60
+			"assertions": 113
 		},
 		"test/unit/path_confinement_census.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 19
 		},
 		"test/unit/path_confinement_native.test.ts": {
 			"tests": 25,
@@ -5830,19 +5834,19 @@
 			"assertions": 7
 		},
 		"test/unit/pdf_rasterizer_native.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 1,
-			"assertions": 36
+			"assertions": 54
 		},
 		"test/unit/pdf_transcription_native.test.ts": {
-			"tests": 35,
+			"tests": 45,
 			"skipped": 0,
-			"assertions": 183
+			"assertions": 237
 		},
 		"test/unit/peer_boot_closure_tripwire.test.ts": {
 			"tests": 21,
 			"skipped": 0,
-			"assertions": 77
+			"assertions": 78
 		},
 		"test/unit/permissions_audit_findings_native.test.ts": {
 			"tests": 20,
@@ -5875,9 +5879,9 @@
 			"assertions": 15
 		},
 		"test/unit/pg_transport_native.test.ts": {
-			"tests": 15,
+			"tests": 23,
 			"skipped": 3,
-			"assertions": 28
+			"assertions": 36
 		},
 		"test/unit/php_pretty_json.test.ts": {
 			"tests": 8,
@@ -5890,9 +5894,9 @@
 			"assertions": 141
 		},
 		"test/unit/portal_caller_map_descendants_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 30
 		},
 		"test/unit/portal_declared_column_order_native.test.ts": {
 			"tests": 15,
@@ -5935,24 +5939,24 @@
 			"assertions": 36
 		},
 		"test/unit/portal_order_native.test.ts": {
-			"tests": 43,
+			"tests": 48,
 			"skipped": 0,
-			"assertions": 283
+			"assertions": 315
 		},
 		"test/unit/portalize_plan_native.test.ts": {
-			"tests": 39,
+			"tests": 48,
 			"skipped": 0,
-			"assertions": 168
+			"assertions": 236
 		},
 		"test/unit/post_restore_dependency_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 28
 		},
 		"test/unit/posterframe_identifying_image_native.test.ts": {
-			"tests": 17,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 53
 		},
 		"test/unit/postgres_facade_tripwire.test.ts": {
 			"tests": 14,
@@ -5960,24 +5964,24 @@
 			"assertions": 129
 		},
 		"test/unit/pre_push_gate_native.test.ts": {
-			"tests": 62,
+			"tests": 71,
 			"skipped": 0,
-			"assertions": 338
+			"assertions": 372
 		},
 		"test/unit/predictable_tmp_tripwire.test.ts": {
-			"tests": 9,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 82
 		},
 		"test/unit/prefetch_bounds_native.test.ts": {
-			"tests": 5,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 35
 		},
 		"test/unit/preset_judged_at_use_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 64
 		},
 		"test/unit/preset_owner_locator_native.test.ts": {
 			"tests": 3,
@@ -5992,17 +5996,17 @@
 		"test/unit/private_state_mode_tripwire.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 22
 		},
 		"test/unit/process_health.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 26
+			"assertions": 27
 		},
 		"test/unit/product_image_tripwire.test.ts": {
-			"tests": 20,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 60
+			"assertions": 79
 		},
 		"test/unit/production_doc_defaults_tripwire.test.ts": {
 			"tests": 3,
@@ -6025,24 +6029,24 @@
 			"assertions": 7
 		},
 		"test/unit/propagate_component_data.test.ts": {
-			"tests": 10,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 21
 		},
 		"test/unit/propagate_foreign_row_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 19
 		},
 		"test/unit/proxy_body_limits_check_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 119
+			"assertions": 125
 		},
 		"test/unit/proxy_body_limits_native.test.ts": {
-			"tests": 23,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 164
+			"assertions": 199
 		},
 		"test/unit/proxy_trust_peer_native.test.ts": {
 			"tests": 11,
@@ -6077,7 +6081,7 @@
 		"test/unit/public_tier_bounded_probe_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 23
 		},
 		"test/unit/public_tier_run_line_tripwire.test.ts": {
 			"tests": 2,
@@ -6095,9 +6099,9 @@
 			"assertions": 6
 		},
 		"test/unit/publication_api_docs_native.test.ts": {
-			"tests": 10,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 26
 		},
 		"test/unit/publication_api_v1_docs_no_third_party.test.ts": {
 			"tests": 6,
@@ -6110,14 +6114,14 @@
 			"assertions": 24
 		},
 		"test/unit/publication_api_v2_dates_native.test.ts": {
-			"tests": 6,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 38
 		},
 		"test/unit/publication_api_v2_result_bounds_native.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 94
+			"assertions": 108
 		},
 		"test/unit/publication_api_v2_statement_timeout_native.test.ts": {
 			"tests": 3,
@@ -6127,7 +6131,7 @@
 		"test/unit/publication_bounds_tripwire.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 46
 		},
 		"test/unit/publication_host_agent_client_native.test.ts": {
 			"tests": 59,
@@ -6135,9 +6139,9 @@
 			"assertions": 951
 		},
 		"test/unit/publication_host_agent_drill_kit.test.ts": {
-			"tests": 18,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 96
+			"assertions": 126
 		},
 		"test/unit/publication_host_agent_query_tie.test.ts": {
 			"tests": 12,
@@ -6185,9 +6189,9 @@
 			"assertions": 153
 		},
 		"test/unit/publication_host_databases_native.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 71
+			"assertions": 72
 		},
 		"test/unit/publication_host_door_tripwire.test.ts": {
 			"tests": 52,
@@ -6195,14 +6199,14 @@
 			"assertions": 258
 		},
 		"test/unit/publication_host_el_drill_record.test.ts": {
-			"tests": 20,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 99
+			"assertions": 106
 		},
 		"test/unit/publication_host_engine_drill_kit.test.ts": {
-			"tests": 22,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 97
+			"assertions": 163
 		},
 		"test/unit/publication_host_engine_group_native.test.ts": {
 			"tests": 7,
@@ -6210,29 +6214,34 @@
 			"assertions": 47
 		},
 		"test/unit/publication_host_final_urls_native.test.ts": {
-			"tests": 17,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 179
+			"assertions": 188
 		},
 		"test/unit/publication_host_host_status_native.test.ts": {
 			"tests": 67,
 			"skipped": 0,
-			"assertions": 185
+			"assertions": 186
 		},
 		"test/unit/publication_host_init_drill_avc_window.test.ts": {
-			"tests": 21,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 27
 		},
 		"test/unit/publication_host_init_drill_directives.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 116
+			"assertions": 122
+		},
+		"test/unit/publication_host_init_drill_layout.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 36
 		},
 		"test/unit/publication_host_init_drill_prompts.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 36
 		},
 		"test/unit/publication_host_init_drill_verdicts.test.ts": {
 			"tests": 40,
@@ -6245,9 +6254,9 @@
 			"assertions": 21
 		},
 		"test/unit/publication_host_init_nginx_census.test.ts": {
-			"tests": 38,
+			"tests": 39,
 			"skipped": 0,
-			"assertions": 103
+			"assertions": 104
 		},
 		"test/unit/publication_host_init_pair_native.test.ts": {
 			"tests": 5,
@@ -6310,14 +6319,14 @@
 			"assertions": 20
 		},
 		"test/unit/publication_host_nginx_map_syntax.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 18
 		},
 		"test/unit/publication_host_operator_doc.test.ts": {
-			"tests": 46,
+			"tests": 54,
 			"skipped": 0,
-			"assertions": 313
+			"assertions": 351
 		},
 		"test/unit/publication_host_pack_bounded_native.test.ts": {
 			"tests": 3,
@@ -6325,9 +6334,9 @@
 			"assertions": 10
 		},
 		"test/unit/publication_host_pair_cli_native.test.ts": {
-			"tests": 50,
+			"tests": 53,
 			"skipped": 0,
-			"assertions": 386
+			"assertions": 408
 		},
 		"test/unit/publication_host_pairing_tripwire.test.ts": {
 			"tests": 15,
@@ -6355,9 +6364,9 @@
 			"assertions": 25
 		},
 		"test/unit/publication_host_probe_native.test.ts": {
-			"tests": 58,
+			"tests": 61,
 			"skipped": 0,
-			"assertions": 236
+			"assertions": 254
 		},
 		"test/unit/publication_host_provision_durability.test.ts": {
 			"tests": 3,
@@ -6372,22 +6381,22 @@
 		"test/unit/publication_host_push_apis_widget.test.ts": {
 			"tests": 16,
 			"skipped": 0,
-			"assertions": 67
+			"assertions": 68
 		},
 		"test/unit/publication_host_push_wait_client.test.ts": {
-			"tests": 11,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 48
 		},
 		"test/unit/publication_host_registry_native.test.ts": {
 			"tests": 77,
 			"skipped": 0,
-			"assertions": 117
+			"assertions": 118
 		},
 		"test/unit/publication_host_rules_allowlist_tripwire.test.ts": {
 			"tests": 44,
 			"skipped": 0,
-			"assertions": 69
+			"assertions": 71
 		},
 		"test/unit/publication_host_rules_native.test.ts": {
 			"tests": 20,
@@ -6395,9 +6404,9 @@
 			"assertions": 40
 		},
 		"test/unit/publication_host_runtime_native.test.ts": {
-			"tests": 19,
+			"tests": 26,
 			"skipped": 0,
-			"assertions": 61
+			"assertions": 99
 		},
 		"test/unit/publication_host_secrets_native.test.ts": {
 			"tests": 47,
@@ -6405,9 +6414,9 @@
 			"assertions": 129
 		},
 		"test/unit/publication_host_setup_native.test.ts": {
-			"tests": 43,
+			"tests": 46,
 			"skipped": 0,
-			"assertions": 448
+			"assertions": 459
 		},
 		"test/unit/publication_host_shipped_secret_native.test.ts": {
 			"tests": 17,
@@ -6420,14 +6429,14 @@
 			"assertions": 9
 		},
 		"test/unit/publication_host_timeout_nesting.test.ts": {
-			"tests": 4,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 20
 		},
 		"test/unit/publication_host_transport_native.test.ts": {
-			"tests": 77,
+			"tests": 78,
 			"skipped": 0,
-			"assertions": 206
+			"assertions": 207
 		},
 		"test/unit/publication_host_unreleased_build_native.test.ts": {
 			"tests": 27,
@@ -6435,9 +6444,9 @@
 			"assertions": 107
 		},
 		"test/unit/publication_host_unreleased_kit_native.test.ts": {
-			"tests": 8,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 40
+			"assertions": 45
 		},
 		"test/unit/publication_host_v1_routing_census.test.ts": {
 			"tests": 5,
@@ -6455,14 +6464,14 @@
 			"assertions": 95
 		},
 		"test/unit/publication_host_widget_native.test.ts": {
-			"tests": 72,
+			"tests": 80,
 			"skipped": 0,
-			"assertions": 554
+			"assertions": 590
 		},
 		"test/unit/publication_host_wire_native.test.ts": {
-			"tests": 26,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 515
+			"assertions": 539
 		},
 		"test/unit/publication_host_work_web_server_native.test.ts": {
 			"tests": 13,
@@ -6490,9 +6499,9 @@
 			"assertions": 28
 		},
 		"test/unit/queue_fence_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 75
+			"assertions": 79
 		},
 		"test/unit/queue_fence_tripwire.test.ts": {
 			"tests": 17,
@@ -6510,9 +6519,9 @@
 			"assertions": 28
 		},
 		"test/unit/rag_ask.test.ts": {
-			"tests": 18,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 43
+			"assertions": 80
 		},
 		"test/unit/rag_chunk_bound.test.ts": {
 			"tests": 12,
@@ -6520,9 +6529,9 @@
 			"assertions": 1455
 		},
 		"test/unit/rag_chunker.test.ts": {
-			"tests": 29,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 64
+			"assertions": 86
 		},
 		"test/unit/rag_chunker_php_port.test.ts": {
 			"tests": 14,
@@ -6535,19 +6544,19 @@
 			"assertions": 34
 		},
 		"test/unit/rag_config.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 41
 		},
 		"test/unit/rag_drain_cli_native.test.ts": {
-			"tests": 12,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 24
 		},
 		"test/unit/rag_fusion.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 24
 		},
 		"test/unit/rag_fusion_php_port.test.ts": {
 			"tests": 3,
@@ -6555,14 +6564,14 @@
 			"assertions": 11
 		},
 		"test/unit/rag_group_nested_acl_native.test.ts": {
-			"tests": 4,
-			"skipped": 0,
-			"assertions": 8
-		},
-		"test/unit/rag_hnsw_index_use_native.test.ts": {
-			"tests": 10,
+			"tests": 9,
 			"skipped": 0,
 			"assertions": 24
+		},
+		"test/unit/rag_hnsw_index_use_native.test.ts": {
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 26
 		},
 		"test/unit/rag_image_backfill_door_native.test.ts": {
 			"tests": 4,
@@ -6570,14 +6579,14 @@
 			"assertions": 7
 		},
 		"test/unit/rag_image_context_acl_native.test.ts": {
-			"tests": 10,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 44
 		},
 		"test/unit/rag_image_source.test.ts": {
-			"tests": 18,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 71
 		},
 		"test/unit/rag_index_scope_tripwire.test.ts": {
 			"tests": 5,
@@ -6585,14 +6594,14 @@
 			"assertions": 11
 		},
 		"test/unit/rag_indexer.test.ts": {
-			"tests": 12,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 47
+			"assertions": 65
 		},
 		"test/unit/rag_indexer_images.test.ts": {
-			"tests": 11,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 62
 		},
 		"test/unit/rag_multimodal.test.ts": {
 			"tests": 16,
@@ -6600,9 +6609,9 @@
 			"assertions": 53
 		},
 		"test/unit/rag_partition_registry_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 47
 		},
 		"test/unit/rag_pipeline.test.ts": {
 			"tests": 7,
@@ -6610,14 +6619,14 @@
 			"assertions": 17
 		},
 		"test/unit/rag_queue.test.ts": {
-			"tests": 11,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 51
 		},
 		"test/unit/rag_queue_integration.test.ts": {
-			"tests": 6,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 43
 		},
 		"test/unit/rag_reconcile_store_fault_native.test.ts": {
 			"tests": 13,
@@ -6625,29 +6634,29 @@
 			"assertions": 22
 		},
 		"test/unit/rag_resolution.test.ts": {
-			"tests": 12,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 34
+			"assertions": 59
 		},
 		"test/unit/rag_role_reader.test.ts": {
-			"tests": 7,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 38
 		},
 		"test/unit/rag_seed_visibility_native.test.ts": {
-			"tests": 7,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 56
 		},
 		"test/unit/rag_store.test.ts": {
-			"tests": 4,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 33
 		},
 		"test/unit/rag_text_egress_native.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 36
 		},
 		"test/unit/rag_thumb_identity.test.ts": {
 			"tests": 3,
@@ -6655,24 +6664,24 @@
 			"assertions": 8
 		},
 		"test/unit/ratchet_integrity_tripwire.test.ts": {
-			"tests": 19,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 221
+			"assertions": 304
 		},
 		"test/unit/raw_roundtrip_native.test.ts": {
-			"tests": 14,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 306
+			"assertions": 353
 		},
 		"test/unit/raw_view.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 29
 		},
 		"test/unit/rdf_graph.test.ts": {
-			"tests": 30,
+			"tests": 38,
 			"skipped": 0,
-			"assertions": 110
+			"assertions": 60147
 		},
 		"test/unit/rdf_graph_namespace_bound_native.test.ts": {
 			"tests": 10,
@@ -6680,19 +6689,19 @@
 			"assertions": 9619
 		},
 		"test/unit/rdf_import_bounds_native.test.ts": {
-			"tests": 16,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 70
+			"assertions": 89
 		},
 		"test/unit/rdf_import_execute_native.test.ts": {
-			"tests": 47,
+			"tests": 56,
 			"skipped": 0,
-			"assertions": 344
+			"assertions": 382
 		},
 		"test/unit/rdf_import_plan.test.ts": {
-			"tests": 59,
+			"tests": 60,
 			"skipped": 0,
-			"assertions": 205
+			"assertions": 255
 		},
 		"test/unit/rdf_import_term_claim_native.test.ts": {
 			"tests": 11,
@@ -6715,14 +6724,14 @@
 			"assertions": 69
 		},
 		"test/unit/read_door_acl_native.test.ts": {
-			"tests": 25,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 153
+			"assertions": 188
 		},
 		"test/unit/read_door_acl_tripwire.test.ts": {
-			"tests": 29,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 265
+			"assertions": 276
 		},
 		"test/unit/read_facade_routing.test.ts": {
 			"tests": 8,
@@ -6755,9 +6764,9 @@
 			"assertions": 89
 		},
 		"test/unit/read_record_address_native.test.ts": {
-			"tests": 12,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 23
 		},
 		"test/unit/readout_native.test.ts": {
 			"tests": 2,
@@ -6765,9 +6774,9 @@
 			"assertions": 6
 		},
 		"test/unit/reconcile_apply_policy_native.test.ts": {
-			"tests": 6,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 68
+			"assertions": 186
 		},
 		"test/unit/reconcile_cli_args_native.test.ts": {
 			"tests": 11,
@@ -6777,12 +6786,12 @@
 		"test/unit/reconcile_registry_native.test.ts": {
 			"tests": 25,
 			"skipped": 0,
-			"assertions": 239
+			"assertions": 241
 		},
 		"test/unit/reconcile_registry_tripwire.test.ts": {
-			"tests": 18,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 386
+			"assertions": 395
 		},
 		"test/unit/reconcile_scheduler_native.test.ts": {
 			"tests": 12,
@@ -6817,7 +6826,7 @@
 		"test/unit/record_loader.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 13
 		},
 		"test/unit/record_memo_native.test.ts": {
 			"tests": 15,
@@ -6830,9 +6839,9 @@
 			"assertions": 23
 		},
 		"test/unit/record_scope_doors_tripwire.test.ts": {
-			"tests": 9,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 63
 		},
 		"test/unit/record_scope_gates.test.ts": {
 			"tests": 6,
@@ -6855,9 +6864,9 @@
 			"assertions": 21
 		},
 		"test/unit/redos_timing_proofs_core_native.test.ts": {
-			"tests": 47,
+			"tests": 48,
 			"skipped": 0,
-			"assertions": 109
+			"assertions": 108
 		},
 		"test/unit/redos_timing_proofs_ops_native.test.ts": {
 			"tests": 50,
@@ -6885,9 +6894,9 @@
 			"assertions": 275
 		},
 		"test/unit/refresh_units_verb_native.test.ts": {
-			"tests": 50,
+			"tests": 66,
 			"skipped": 0,
-			"assertions": 433
+			"assertions": 552
 		},
 		"test/unit/region_split.test.ts": {
 			"tests": 6,
@@ -6897,7 +6906,7 @@
 		"test/unit/register_tools_panel.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 271
+			"assertions": 278
 		},
 		"test/unit/register_tools_widget.test.ts": {
 			"tests": 8,
@@ -6920,19 +6929,19 @@
 			"assertions": 44
 		},
 		"test/unit/related_class_memo_native.test.ts": {
-			"tests": 5,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 396
+			"assertions": 426
 		},
 		"test/unit/related_closure_bounds_native.test.ts": {
-			"tests": 6,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 30
 		},
 		"test/unit/related_feed_bounded_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 54
 		},
 		"test/unit/related_graph_complete_native.test.ts": {
 			"tests": 3,
@@ -6945,14 +6954,14 @@
 			"assertions": 84
 		},
 		"test/unit/relation_children_write_through_native.test.ts": {
-			"tests": 27,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 135
+			"assertions": 147
 		},
 		"test/unit/relation_forward_cell_bounded_native.test.ts": {
-			"tests": 8,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 40
 		},
 		"test/unit/relation_hierarchy_types_native.test.ts": {
 			"tests": 5,
@@ -6960,14 +6969,14 @@
 			"assertions": 7
 		},
 		"test/unit/relation_index_config_native.test.ts": {
-			"tests": 6,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 43
 		},
 		"test/unit/relation_index_context_native.test.ts": {
-			"tests": 31,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 430
+			"assertions": 437
 		},
 		"test/unit/relation_index_get_data_linear_native.test.ts": {
 			"tests": 5,
@@ -6975,14 +6984,14 @@
 			"assertions": 657
 		},
 		"test/unit/relation_index_hub_bounded_native.test.ts": {
-			"tests": 8,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 132
 		},
 		"test/unit/relation_index_semijoin_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 27
+			"assertions": 28
 		},
 		"test/unit/relation_index_store.test.ts": {
 			"tests": 6,
@@ -6990,14 +6999,14 @@
 			"assertions": 100
 		},
 		"test/unit/relation_insert_target_native.test.ts": {
-			"tests": 30,
+			"tests": 39,
 			"skipped": 0,
-			"assertions": 78
+			"assertions": 126
 		},
 		"test/unit/relation_link_law_native.test.ts": {
-			"tests": 9,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 52
 		},
 		"test/unit/relation_list_cell_families_native.test.ts": {
 			"tests": 17,
@@ -7045,9 +7054,9 @@
 			"assertions": 12
 		},
 		"test/unit/relation_related_list_cells_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 27
 		},
 		"test/unit/relation_search_builders.test.ts": {
 			"tests": 27,
@@ -7145,9 +7154,9 @@
 			"assertions": 36
 		},
 		"test/unit/remove_sentinel_native.test.ts": {
-			"tests": 27,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 184
+			"assertions": 207
 		},
 		"test/unit/render_class_native.test.ts": {
 			"tests": 16,
@@ -7155,9 +7164,9 @@
 			"assertions": 57
 		},
 		"test/unit/render_escape_tripwire.test.ts": {
-			"tests": 17,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 169
+			"assertions": 283
 		},
 		"test/unit/repair_script_preconditions_native.test.ts": {
 			"tests": 9,
@@ -7167,7 +7176,7 @@
 		"test/unit/report_issue_native.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 54
 		},
 		"test/unit/request_activity_native.test.ts": {
 			"tests": 6,
@@ -7182,7 +7191,7 @@
 		"test/unit/request_budget_native.test.ts": {
 			"tests": 17,
 			"skipped": 0,
-			"assertions": 134
+			"assertions": 144
 		},
 		"test/unit/request_config_children_narrowing.test.ts": {
 			"tests": 7,
@@ -7197,7 +7206,7 @@
 		"test/unit/request_config_from_rqo.test.ts": {
 			"tests": 31,
 			"skipped": 0,
-			"assertions": 259
+			"assertions": 260
 		},
 		"test/unit/request_config_implicit.test.ts": {
 			"tests": 42,
@@ -7222,7 +7231,7 @@
 		"test/unit/request_config_source_cases.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 43
 		},
 		"test/unit/request_fanout_bounds_native.test.ts": {
 			"tests": 2,
@@ -7230,14 +7239,14 @@
 			"assertions": 7
 		},
 		"test/unit/request_fanout_linear_native.test.ts": {
-			"tests": 28,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 58
+			"assertions": 61
 		},
 		"test/unit/request_inner_fanout_native.test.ts": {
-			"tests": 36,
+			"tests": 56,
 			"skipped": 0,
-			"assertions": 121
+			"assertions": 441
 		},
 		"test/unit/request_lang_law_native.test.ts": {
 			"tests": 9,
@@ -7250,9 +7259,9 @@
 			"assertions": 76
 		},
 		"test/unit/request_lang_static_default_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 12
+			"assertions": 14
 		},
 		"test/unit/resolver_generation_guard_native.test.ts": {
 			"tests": 18,
@@ -7260,19 +7269,19 @@
 			"assertions": 36
 		},
 		"test/unit/resolver_unknown_tipo_bound_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 215
 		},
 		"test/unit/restore_cli_report.test.ts": {
-			"tests": 11,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 43
+			"assertions": 52
 		},
 		"test/unit/restore_door_native.test.ts": {
-			"tests": 21,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 308
+			"assertions": 325
 		},
 		"test/unit/restore_point_delete_native.test.ts": {
 			"tests": 14,
@@ -7315,34 +7324,34 @@
 			"assertions": 2
 		},
 		"test/unit/retired_update_host_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 23
 		},
 		"test/unit/revocation_activity_native.test.ts": {
-			"tests": 2,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 39
 		},
 		"test/unit/rich_text_image_reconcile.test.ts": {
-			"tests": 32,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 89
+			"assertions": 126
 		},
 		"test/unit/rollback_predicate_native.test.ts": {
-			"tests": 15,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 38
 		},
 		"test/unit/root_password_cli_native.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 55
+			"assertions": 57
 		},
 		"test/unit/root_password_write_refusal_native.test.ts": {
-			"tests": 33,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 164
+			"assertions": 169
 		},
 		"test/unit/root_tm_restore_strip_password_native.test.ts": {
 			"tests": 8,
@@ -7350,9 +7359,9 @@
 			"assertions": 31
 		},
 		"test/unit/root_user_hidden_tripwire.test.ts": {
-			"tests": 29,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 64
+			"assertions": 73
 		},
 		"test/unit/rqo_scalar_bound_tripwire.test.ts": {
 			"tests": 13,
@@ -7370,19 +7379,19 @@
 			"assertions": 27
 		},
 		"test/unit/runtime_paths_census_tripwire.test.ts": {
-			"tests": 13,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 295
+			"assertions": 305
 		},
 		"test/unit/save_add_new_element_page_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 21
 		},
 		"test/unit/save_append_import_native.test.ts": {
 			"tests": 16,
 			"skipped": 0,
-			"assertions": 86
+			"assertions": 88
 		},
 		"test/unit/save_change_weight_native.test.ts": {
 			"tests": 4,
@@ -7405,9 +7414,9 @@
 			"assertions": 16
 		},
 		"test/unit/save_frame_batch_native.test.ts": {
-			"tests": 7,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 51
+			"assertions": 63
 		},
 		"test/unit/save_missing_record_refused_native.test.ts": {
 			"tests": 7,
@@ -7415,9 +7424,9 @@
 			"assertions": 36
 		},
 		"test/unit/save_multilang_siblings.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 82
 		},
 		"test/unit/save_parent_link_authz_native.test.ts": {
 			"tests": 10,
@@ -7460,9 +7469,9 @@
 			"assertions": 30
 		},
 		"test/unit/scope_records_native.test.ts": {
-			"tests": 46,
+			"tests": 49,
 			"skipped": 0,
-			"assertions": 160
+			"assertions": 171
 		},
 		"test/unit/scratch_tld_uniqueness_tripwire.test.ts": {
 			"tests": 4,
@@ -7480,14 +7489,14 @@
 			"assertions": 9
 		},
 		"test/unit/search_bounds_linear_native.test.ts": {
-			"tests": 30,
+			"tests": 47,
 			"skipped": 0,
-			"assertions": 10196
+			"assertions": 10312
 		},
 		"test/unit/search_children_recursive_native.test.ts": {
-			"tests": 9,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 36
 		},
 		"test/unit/search_containment_dual_probe.test.ts": {
 			"tests": 7,
@@ -7500,19 +7509,19 @@
 			"assertions": 16
 		},
 		"test/unit/search_date_and_ancestors_native.test.ts": {
-			"tests": 23,
+			"tests": 30,
 			"skipped": 0,
-			"assertions": 55
+			"assertions": 79
 		},
 		"test/unit/search_date_builder.test.ts": {
-			"tests": 25,
+			"tests": 26,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 56
 		},
 		"test/unit/search_deep_path_containment_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 38
+			"assertions": 42
 		},
 		"test/unit/search_deep_path_reverse_native.test.ts": {
 			"tests": 9,
@@ -7520,9 +7529,9 @@
 			"assertions": 22
 		},
 		"test/unit/search_deep_semantics_native.test.ts": {
-			"tests": 30,
+			"tests": 70,
 			"skipped": 0,
-			"assertions": 66
+			"assertions": 1037
 		},
 		"test/unit/search_display_paths_native.test.ts": {
 			"tests": 12,
@@ -7540,14 +7549,14 @@
 			"assertions": 202
 		},
 		"test/unit/search_exists_envelope_guard.test.ts": {
-			"tests": 5,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 20
 		},
 		"test/unit/search_filter_by_list_function.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 24
 		},
 		"test/unit/search_gates.test.ts": {
 			"tests": 8,
@@ -7560,14 +7569,14 @@
 			"assertions": 34
 		},
 		"test/unit/search_hop_targets_native.test.ts": {
-			"tests": 12,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 48
 		},
 		"test/unit/search_hop_targets_real_user_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 25
 		},
 		"test/unit/search_is_filter_empty.test.ts": {
 			"tests": 10,
@@ -7585,9 +7594,9 @@
 			"assertions": 22
 		},
 		"test/unit/search_literal_native.test.ts": {
-			"tests": 10,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 34
+			"assertions": 28
 		},
 		"test/unit/search_locator_id_int4_native.test.ts": {
 			"tests": 4,
@@ -7605,19 +7614,19 @@
 			"assertions": 42
 		},
 		"test/unit/search_multisection_deep_path_dedup_native.test.ts": {
-			"tests": 11,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 41
 		},
 		"test/unit/search_number_open_between_native.test.ts": {
-			"tests": 13,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 49
 		},
 		"test/unit/search_operators.test.ts": {
-			"tests": 13,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 97
+			"assertions": 124
 		},
 		"test/unit/search_order_id.test.ts": {
 			"tests": 10,
@@ -7625,14 +7634,14 @@
 			"assertions": 21
 		},
 		"test/unit/search_order_identity_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 36
+			"assertions": 38
 		},
 		"test/unit/search_order_lang_less_native.test.ts": {
-			"tests": 14,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 36
+			"assertions": 59
 		},
 		"test/unit/search_order_multilocator_native.test.ts": {
 			"tests": 5,
@@ -7655,9 +7664,9 @@
 			"assertions": 4
 		},
 		"test/unit/search_pattern_escape_tripwire.test.ts": {
-			"tests": 9,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 197
+			"assertions": 235
 		},
 		"test/unit/search_portal_link.test.ts": {
 			"tests": 2,
@@ -7665,9 +7674,9 @@
 			"assertions": 10
 		},
 		"test/unit/search_preset_ownership_native.test.ts": {
-			"tests": 12,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 47
+			"assertions": 97
 		},
 		"test/unit/search_preset_scope.test.ts": {
 			"tests": 5,
@@ -7680,14 +7689,14 @@
 			"assertions": 6
 		},
 		"test/unit/search_projects_filter_multisection.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 27
 		},
 		"test/unit/search_references_leaf_native.test.ts": {
 			"tests": 22,
 			"skipped": 0,
-			"assertions": 7687
+			"assertions": 7689
 		},
 		"test/unit/search_related.test.ts": {
 			"tests": 6,
@@ -7695,9 +7704,9 @@
 			"assertions": 39
 		},
 		"test/unit/search_related_breakdown_native.test.ts": {
-			"tests": 7,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 86
+			"assertions": 95
 		},
 		"test/unit/search_related_page_window_native.test.ts": {
 			"tests": 18,
@@ -7715,9 +7724,9 @@
 			"assertions": 33
 		},
 		"test/unit/search_section_id_open_between_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 33
 		},
 		"test/unit/search_statement_chokepoint_tripwire.test.ts": {
 			"tests": 41,
@@ -7755,94 +7764,94 @@
 			"assertions": 32
 		},
 		"test/unit/sec7_s3_wave10_media_core_native.test.ts": {
-			"tests": 8,
-			"skipped": 0,
-			"assertions": 39
-		},
-		"test/unit/sec7_s3_wave11_importers_native.test.ts": {
-			"tests": 7,
-			"skipped": 0,
-			"assertions": 38
-		},
-		"test/unit/sec7_s3_wave1_authz_read_native.test.ts": {
-			"tests": 14,
-			"skipped": 0,
-			"assertions": 42
-		},
-		"test/unit/sec7_s3_wave2_write_tm_native.test.ts": {
-			"tests": 11,
-			"skipped": 0,
-			"assertions": 47
-		},
-		"test/unit/sec7_s3_wave3_maintenance_native.test.ts": {
-			"tests": 9,
-			"skipped": 0,
-			"assertions": 33
-		},
-		"test/unit/sec7_s3_wave4_auth_logs_native.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 36
+		},
+		"test/unit/sec7_s3_wave11_importers_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 45
+		},
+		"test/unit/sec7_s3_wave1_authz_read_native.test.ts": {
+			"tests": 20,
+			"skipped": 0,
+			"assertions": 83
+		},
+		"test/unit/sec7_s3_wave2_write_tm_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 34
+		},
+		"test/unit/sec7_s3_wave3_maintenance_native.test.ts": {
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 58
+		},
+		"test/unit/sec7_s3_wave4_auth_logs_native.test.ts": {
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 45
 		},
 		"test/unit/sec7_s3_wave5_pubhost_kit_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 41
+			"assertions": 43
 		},
 		"test/unit/sec7_s3_wave6_deploy_updater_native.test.ts": {
+			"tests": 7,
+			"skipped": 0,
+			"assertions": 48
+		},
+		"test/unit/sec7_s3_wave7_harvest_ai_native.test.ts": {
+			"tests": 16,
+			"skipped": 0,
+			"assertions": 69
+		},
+		"test/unit/sec7_s3_wave8_diff_sitebuilder_native.test.ts": {
 			"tests": 5,
+			"skipped": 0,
+			"assertions": 39
+		},
+		"test/unit/sec7_s3_wave9_client_xss_native.test.ts": {
+			"tests": 8,
 			"skipped": 0,
 			"assertions": 45
 		},
-		"test/unit/sec7_s3_wave7_harvest_ai_native.test.ts": {
-			"tests": 8,
-			"skipped": 0,
-			"assertions": 29
-		},
-		"test/unit/sec7_s3_wave8_diff_sitebuilder_native.test.ts": {
-			"tests": 4,
-			"skipped": 0,
-			"assertions": 24
-		},
-		"test/unit/sec7_s3_wave9_client_xss_native.test.ts": {
+		"test/unit/sec7_wave1_diffusion_integrity_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 29
-		},
-		"test/unit/sec7_wave1_diffusion_integrity_native.test.ts": {
-			"tests": 3,
-			"skipped": 0,
-			"assertions": 17
+			"assertions": 27
 		},
 		"test/unit/sec7_wave2_tm_ontology_acl_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 53
 		},
 		"test/unit/sec7_wave3_pubhost_sitebuilder_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 43
+			"assertions": 45
 		},
 		"test/unit/sec7_wave4_ai_rag_egress_acl_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 26
+			"assertions": 18
 		},
 		"test/unit/sec7_wave5_auth_xss_media_quarantine_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 3709
 		},
 		"test/unit/sec7_wave6_media_archive_dos_native.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
 			"assertions": 64
 		},
 		"test/unit/sec7_wave8_ops_update_maint_native.test.ts": {
-			"tests": 5,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 35
 		},
 		"test/unit/secret_shape_parity_native.test.ts": {
 			"tests": 7,
@@ -7850,9 +7859,9 @@
 			"assertions": 45
 		},
 		"test/unit/secret_value_never_raw_native.test.ts": {
-			"tests": 20,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 87
+			"assertions": 130
 		},
 		"test/unit/section_buttons_acl.test.ts": {
 			"tests": 4,
@@ -7875,9 +7884,9 @@
 			"assertions": 5
 		},
 		"test/unit/section_definition_defects_native.test.ts": {
-			"tests": 2,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 5
+			"assertions": 205
 		},
 		"test/unit/section_elements_context.test.ts": {
 			"tests": 3,
@@ -7887,7 +7896,7 @@
 		"test/unit/section_elements_context_native.test.ts": {
 			"tests": 36,
 			"skipped": 0,
-			"assertions": 1013
+			"assertions": 1008
 		},
 		"test/unit/section_group_add_label_native.test.ts": {
 			"tests": 5,
@@ -7920,9 +7929,9 @@
 			"assertions": 9
 		},
 		"test/unit/section_map_fallback.test.ts": {
-			"tests": 18,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 31
 		},
 		"test/unit/section_read_properties_override_native.test.ts": {
 			"tests": 8,
@@ -7940,14 +7949,14 @@
 			"assertions": 6
 		},
 		"test/unit/section_terms_native.test.ts": {
-			"tests": 18,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 85
 		},
 		"test/unit/section_terms_read_door_native.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 65
+			"assertions": 81
 		},
 		"test/unit/section_tool_context.test.ts": {
 			"tests": 9,
@@ -7977,7 +7986,7 @@
 		"test/unit/security_audit_2026_07_23_tripwire.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 93
+			"assertions": 95
 		},
 		"test/unit/security_cache_generation_native.test.ts": {
 			"tests": 16,
@@ -7992,17 +8001,17 @@
 		"test/unit/seed_build_download_native.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 26
 		},
 		"test/unit/seed_build_lock_native.test.ts": {
-			"tests": 26,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 170
+			"assertions": 175
 		},
 		"test/unit/seed_build_native.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 193
+			"assertions": 194
 		},
 		"test/unit/seed_contract_private_tmp.test.ts": {
 			"tests": 1,
@@ -8010,9 +8019,9 @@
 			"assertions": 6
 		},
 		"test/unit/seed_definitions_equality_tripwire.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 8
 		},
 		"test/unit/seed_equals_migrated_native.test.ts": {
 			"tests": 2,
@@ -8047,7 +8056,7 @@
 		"test/unit/select_family_echo_datalist_native.test.ts": {
 			"tests": 22,
 			"skipped": 0,
-			"assertions": 99
+			"assertions": 97
 		},
 		"test/unit/select_family_mode_datalist_native.test.ts": {
 			"tests": 8,
@@ -8060,14 +8069,14 @@
 			"assertions": 52
 		},
 		"test/unit/serve_code_widget_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 12
+			"assertions": 15
 		},
 		"test/unit/serve_ontology_widget.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 27
 		},
 		"test/unit/served_rule_copies_native.test.ts": {
 			"tests": 10,
@@ -8077,7 +8086,7 @@
 		"test/unit/server_codeql_hardening_native.test.ts": {
 			"tests": 18,
 			"skipped": 0,
-			"assertions": 29896
+			"assertions": 29898
 		},
 		"test/unit/server_state.test.ts": {
 			"tests": 9,
@@ -8085,14 +8094,14 @@
 			"assertions": 79
 		},
 		"test/unit/server_state_torn_native.test.ts": {
-			"tests": 9,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 34
+			"assertions": 57
 		},
 		"test/unit/session_expiry.test.ts": {
-			"tests": 11,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 26
+			"assertions": 30
 		},
 		"test/unit/session_liveness_probe_native.test.ts": {
 			"tests": 8,
@@ -8110,9 +8119,9 @@
 			"assertions": 18
 		},
 		"test/unit/session_sqo_bound_native.test.ts": {
-			"tests": 3,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 16
 		},
 		"test/unit/session_sqo_merge_native.test.ts": {
 			"tests": 7,
@@ -8125,9 +8134,9 @@
 			"assertions": 8
 		},
 		"test/unit/shard_mariadb_sweep_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 73
+			"assertions": 79
 		},
 		"test/unit/shard_partition_tripwire.test.ts": {
 			"tests": 25,
@@ -8137,7 +8146,7 @@
 		"test/unit/share_ownerless_presets_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 35
 		},
 		"test/unit/shell_discipline_tripwire.test.ts": {
 			"tests": 8,
@@ -8152,7 +8161,7 @@
 		"test/unit/shellcheck_tripwire.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 59
+			"assertions": 64
 		},
 		"test/unit/sibling_order_write_native.test.ts": {
 			"tests": 10,
@@ -8162,12 +8171,12 @@
 		"test/unit/site_builder_csp_tripwire.test.ts": {
 			"tests": 5,
 			"skipped": 0,
-			"assertions": 135
+			"assertions": 136
 		},
 		"test/unit/site_builder_pairing_tripwire.test.ts": {
-			"tests": 31,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 122
+			"assertions": 147
 		},
 		"test/unit/site_builder_public_address_differential.test.ts": {
 			"tests": 7,
@@ -8175,14 +8184,14 @@
 			"assertions": 93
 		},
 		"test/unit/site_builder_single_source_tripwire.test.ts": {
-			"tests": 29,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 73
+			"assertions": 78
 		},
 		"test/unit/site_builder_status_native.test.ts": {
-			"tests": 26,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 61
+			"assertions": 67
 		},
 		"test/unit/site_builder_status_widget.test.ts": {
 			"tests": 3,
@@ -8192,7 +8201,7 @@
 		"test/unit/sitebuilder_path_confinement_tripwire.test.ts": {
 			"tests": 10,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 25
 		},
 		"test/unit/situation_native.test.ts": {
 			"tests": 8,
@@ -8205,14 +8214,14 @@
 			"assertions": 35
 		},
 		"test/unit/source_bucket_no_address_native.test.ts": {
-			"tests": 18,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 27
+			"assertions": 38
 		},
 		"test/unit/sql_confinement_tripwire.test.ts": {
-			"tests": 29,
+			"tests": 36,
 			"skipped": 0,
-			"assertions": 107
+			"assertions": 145
 		},
 		"test/unit/sql_idle_timeout_canary.test.ts": {
 			"tests": 7,
@@ -8220,9 +8229,9 @@
 			"assertions": 15
 		},
 		"test/unit/sqo_client_nulls.test.ts": {
-			"tests": 12,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 34
 		},
 		"test/unit/sqo_session.test.ts": {
 			"tests": 9,
@@ -8230,24 +8239,24 @@
 			"assertions": 28
 		},
 		"test/unit/ssrf_guard.test.ts": {
-			"tests": 43,
+			"tests": 44,
 			"skipped": 0,
-			"assertions": 425
+			"assertions": 447
 		},
 		"test/unit/ssrf_one_guard_tripwire.test.ts": {
-			"tests": 113,
+			"tests": 191,
 			"skipped": 0,
-			"assertions": 762
+			"assertions": 1009
 		},
 		"test/unit/stack_ops_policy_tripwire.test.ts": {
-			"tests": 13,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 83
+			"assertions": 133
 		},
 		"test/unit/staging_reference_images_native.test.ts": {
-			"tests": 7,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 34
 		},
 		"test/unit/staging_validation_scratch_db.test.ts": {
 			"tests": 3,
@@ -8265,9 +8274,9 @@
 			"assertions": 119
 		},
 		"test/unit/start_record_scope_native.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 79
+			"assertions": 81
 		},
 		"test/unit/statement_ceiling_long_work_native.test.ts": {
 			"tests": 3,
@@ -8280,9 +8289,9 @@
 			"assertions": 8
 		},
 		"test/unit/statement_ceiling_scope_native.test.ts": {
-			"tests": 143,
+			"tests": 145,
 			"skipped": 0,
-			"assertions": 279
+			"assertions": 287
 		},
 		"test/unit/statement_timeout_exemption.test.ts": {
 			"tests": 4,
@@ -8295,14 +8304,14 @@
 			"assertions": 25
 		},
 		"test/unit/stop_process.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 29
 		},
 		"test/unit/store_retention_tripwire.test.ts": {
 			"tests": 16,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 45
 		},
 		"test/unit/strip_comments_tripwire.test.ts": {
 			"tests": 10,
@@ -8350,9 +8359,9 @@
 			"assertions": 24
 		},
 		"test/unit/structured_log_native.test.ts": {
-			"tests": 31,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 107
+			"assertions": 129
 		},
 		"test/unit/subdatum_own_level_iri_native.test.ts": {
 			"tests": 37,
@@ -8365,14 +8374,14 @@
 			"assertions": 128
 		},
 		"test/unit/subdatum_permission_native.test.ts": {
-			"tests": 104,
+			"tests": 108,
 			"skipped": 0,
-			"assertions": 377
+			"assertions": 389
 		},
 		"test/unit/subtitles.test.ts": {
-			"tests": 14,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 71
+			"assertions": 87
 		},
 		"test/unit/subtitles_store_sanitize_native.test.ts": {
 			"tests": 10,
@@ -8380,19 +8389,19 @@
 			"assertions": 134
 		},
 		"test/unit/suite_assertion_floor_tripwire.test.ts": {
-			"tests": 37,
+			"tests": 40,
 			"skipped": 2,
-			"assertions": 256
+			"assertions": 277
 		},
 		"test/unit/suite_mariadb_target_native.test.ts": {
-			"tests": 39,
+			"tests": 43,
 			"skipped": 0,
-			"assertions": 346
+			"assertions": 392
 		},
 		"test/unit/suite_run_root_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 50
+			"assertions": 52
 		},
 		"test/unit/sum_dates_year0_borrow.test.ts": {
 			"tests": 3,
@@ -8405,9 +8414,9 @@
 			"assertions": 83
 		},
 		"test/unit/supervisor_backup_root_native.test.ts": {
-			"tests": 11,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 38
 		},
 		"test/unit/svg_envelope_on_commit_native.test.ts": {
 			"tests": 6,
@@ -8425,14 +8434,14 @@
 			"assertions": 22
 		},
 		"test/unit/sync_io_on_request_path_tripwire.test.ts": {
-			"tests": 30,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 183
+			"assertions": 322
 		},
 		"test/unit/system_info.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 27
 		},
 		"test/unit/system_info_ocr_probe_memo.test.ts": {
 			"tests": 9,
@@ -8460,14 +8469,14 @@
 			"assertions": 1
 		},
 		"test/unit/tag_marks_data_state_native.test.ts": {
-			"tests": 198,
+			"tests": 199,
 			"skipped": 0,
-			"assertions": 1596
+			"assertions": 1608
 		},
 		"test/unit/tags_info.test.ts": {
-			"tests": 9,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 27
 		},
 		"test/unit/tags_info_read_door_native.test.ts": {
 			"tests": 10,
@@ -8492,7 +8501,7 @@
 		"test/unit/target_lock_census_tripwire.test.ts": {
 			"tests": 14,
 			"skipped": 0,
-			"assertions": 94
+			"assertions": 98
 		},
 		"test/unit/target_lock_hold_and_wait_native.test.ts": {
 			"tests": 9,
@@ -8510,9 +8519,9 @@
 			"assertions": 6006
 		},
 		"test/unit/temporal_add_new_element_tx_native.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 15
 		},
 		"test/unit/temporal_delete_refused_native.test.ts": {
 			"tests": 2,
@@ -8520,14 +8529,14 @@
 			"assertions": 9
 		},
 		"test/unit/temporal_door_native.test.ts": {
-			"tests": 17,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 53
 		},
 		"test/unit/temporal_instance_tripwire.test.ts": {
-			"tests": 12,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 55
+			"assertions": 92
 		},
 		"test/unit/temporal_pick_bound_native.test.ts": {
 			"tests": 3,
@@ -8535,19 +8544,19 @@
 			"assertions": 9
 		},
 		"test/unit/temporal_scratch_door.test.ts": {
-			"tests": 7,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 37
 		},
 		"test/unit/temporal_scratch_rmw_native.test.ts": {
-			"tests": 9,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 73
 		},
 		"test/unit/temporal_scratch_store.test.ts": {
-			"tests": 22,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 53
 		},
 		"test/unit/term_by_tipo_label_guard.test.ts": {
 			"tests": 45,
@@ -8555,9 +8564,9 @@
 			"assertions": 194
 		},
 		"test/unit/term_resolver_model_flat_native.test.ts": {
-			"tests": 31,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 58
+			"assertions": 64
 		},
 		"test/unit/test3_canonical_fixture.test.ts": {
 			"tests": 13,
@@ -8565,9 +8574,9 @@
 			"assertions": 728
 		},
 		"test/unit/test_baseline_tripwire.test.ts": {
-			"tests": 13,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 69
 		},
 		"test/unit/test_corpus_fixture.test.ts": {
 			"tests": 17,
@@ -8577,17 +8586,17 @@
 		"test/unit/test_db_marker_tripwire.test.ts": {
 			"tests": 55,
 			"skipped": 0,
-			"assertions": 438
+			"assertions": 459
 		},
 		"test/unit/test_db_setup_seal_native.test.ts": {
-			"tests": 3,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 12
+			"assertions": 50
 		},
 		"test/unit/test_media_root_tripwire.test.ts": {
-			"tests": 66,
+			"tests": 69,
 			"skipped": 0,
-			"assertions": 224
+			"assertions": 375
 		},
 		"test/unit/test_rag_db_tripwire.test.ts": {
 			"tests": 35,
@@ -8605,9 +8614,9 @@
 			"assertions": 202
 		},
 		"test/unit/test_tooling_socket_native.test.ts": {
-			"tests": 15,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 61
+			"assertions": 86
 		},
 		"test/unit/text_area_broken_tag_repair_native.test.ts": {
 			"tests": 21,
@@ -8630,9 +8639,9 @@
 			"assertions": 3
 		},
 		"test/unit/text_area_emit_list.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 14
 		},
 		"test/unit/text_area_emit_persons_scope_native.test.ts": {
 			"tests": 7,
@@ -8650,9 +8659,9 @@
 			"assertions": 11
 		},
 		"test/unit/text_area_svg_tag_path_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 18
 		},
 		"test/unit/text_area_tag_endpoint.test.ts": {
 			"tests": 7,
@@ -8697,7 +8706,7 @@
 		"test/unit/throttle_source_identity_native.test.ts": {
 			"tests": 13,
 			"skipped": 0,
-			"assertions": 110
+			"assertions": 111
 		},
 		"test/unit/tier1_install_native.test.ts": {
 			"tests": 10,
@@ -8710,9 +8719,9 @@
 			"assertions": 58
 		},
 		"test/unit/tier1_parsers_native.test.ts": {
-			"tests": 13,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 42
 		},
 		"test/unit/tier1_release_versions_native.test.ts": {
 			"tests": 3,
@@ -8727,12 +8736,12 @@
 		"test/unit/tier_execution_tripwire.test.ts": {
 			"tests": 17,
 			"skipped": 0,
-			"assertions": 473
+			"assertions": 471
 		},
 		"test/unit/tier_file_order_tripwire.test.ts": {
-			"tests": 22,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 78
+			"assertions": 93
 		},
 		"test/unit/tier_runner_outcome_native.test.ts": {
 			"tests": 10,
@@ -8740,9 +8749,9 @@
 			"assertions": 43
 		},
 		"test/unit/tier_wiring_tripwire.test.ts": {
-			"tests": 17,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 206
+			"assertions": 230
 		},
 		"test/unit/time_machine_read.test.ts": {
 			"tests": 3,
@@ -8760,19 +8769,19 @@
 			"assertions": 28
 		},
 		"test/unit/tls_local_ca_native.test.ts": {
-			"tests": 13,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 138
+			"assertions": 345
 		},
 		"test/unit/tls_served_native.test.ts": {
-			"tests": 21,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 73
 		},
 		"test/unit/tm_apply_value_section_write_door_native.test.ts": {
-			"tests": 4,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 118
 		},
 		"test/unit/tm_apply_value_slot_grant_native.test.ts": {
 			"tests": 4,
@@ -8780,9 +8789,9 @@
 			"assertions": 14
 		},
 		"test/unit/tm_bulk_label_read_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 19
 		},
 		"test/unit/tm_bulk_revert.test.ts": {
 			"tests": 8,
@@ -8820,9 +8829,9 @@
 			"assertions": 35
 		},
 		"test/unit/tm_dataframe_restore_native.test.ts": {
-			"tests": 22,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 56
+			"assertions": 64
 		},
 		"test/unit/tm_deep_offset_flip.test.ts": {
 			"tests": 5,
@@ -8830,9 +8839,9 @@
 			"assertions": 9
 		},
 		"test/unit/tm_emit_hooks_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 25
 		},
 		"test/unit/tm_emit_row_context_native.test.ts": {
 			"tests": 16,
@@ -8840,9 +8849,9 @@
 			"assertions": 132
 		},
 		"test/unit/tm_epoch_tripwire.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 25
 		},
 		"test/unit/tm_excluded_sections_native.test.ts": {
 			"tests": 9,
@@ -8850,9 +8859,9 @@
 			"assertions": 29
 		},
 		"test/unit/tm_filter.test.ts": {
-			"tests": 18,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 122
 		},
 		"test/unit/tm_history_author_native.test.ts": {
 			"tests": 11,
@@ -8865,24 +8874,24 @@
 			"assertions": 3
 		},
 		"test/unit/tm_history_visibility_native.test.ts": {
-			"tests": 15,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 62
 		},
 		"test/unit/tm_history_visibility_tripwire.test.ts": {
-			"tests": 8,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 84
 		},
 		"test/unit/tm_inspector_access_native.test.ts": {
-			"tests": 38,
+			"tests": 43,
 			"skipped": 0,
-			"assertions": 114
+			"assertions": 136
 		},
 		"test/unit/tm_lang_slice_restore_native.test.ts": {
-			"tests": 36,
+			"tests": 34,
 			"skipped": 0,
-			"assertions": 195
+			"assertions": 218
 		},
 		"test/unit/tm_list_definitions_native.test.ts": {
 			"tests": 13,
@@ -8920,14 +8929,14 @@
 			"assertions": 22
 		},
 		"test/unit/tm_preview_frame_as_of_native.test.ts": {
-			"tests": 51,
+			"tests": 53,
 			"skipped": 0,
-			"assertions": 478
+			"assertions": 489
 		},
 		"test/unit/tm_preview_grant_native.test.ts": {
-			"tests": 9,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 9
+			"assertions": 11
 		},
 		"test/unit/tm_range_filter_barrier.test.ts": {
 			"tests": 6,
@@ -8940,9 +8949,9 @@
 			"assertions": 8
 		},
 		"test/unit/tm_recover_lifecycle_native.test.ts": {
-			"tests": 7,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 22
 		},
 		"test/unit/tm_relation_lane_native.test.ts": {
 			"tests": 11,
@@ -8980,9 +8989,9 @@
 			"assertions": 10
 		},
 		"test/unit/tm_section_restore.test.ts": {
-			"tests": 3,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 6
+			"assertions": 15
 		},
 		"test/unit/tm_session_sqo_isolation_native.test.ts": {
 			"tests": 4,
@@ -8990,14 +8999,14 @@
 			"assertions": 6
 		},
 		"test/unit/tm_sort_policy.test.ts": {
-			"tests": 18,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 72
 		},
 		"test/unit/tm_two_lanes_native.test.ts": {
-			"tests": 58,
+			"tests": 60,
 			"skipped": 0,
-			"assertions": 517
+			"assertions": 519
 		},
 		"test/unit/tm_undo_log_writers_native.test.ts": {
 			"tests": 11,
@@ -9012,22 +9021,22 @@
 		"test/unit/tool_assistant_register.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 21
+			"assertions": 22
 		},
 		"test/unit/tool_availability_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 10
 		},
 		"test/unit/tool_bibliography_acquisition_commit_native.test.ts": {
-			"tests": 5,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 49
+			"assertions": 132
 		},
 		"test/unit/tool_bibliography_acquisition_langs.test.ts": {
-			"tests": 14,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 39
+			"assertions": 41
 		},
 		"test/unit/tool_color_contrast_tripwire.test.ts": {
 			"tests": 14,
@@ -9055,19 +9064,19 @@
 			"assertions": 64
 		},
 		"test/unit/tool_export_artifact_store_native.test.ts": {
-			"tests": 77,
+			"tests": 88,
 			"skipped": 0,
-			"assertions": 950
+			"assertions": 987
 		},
 		"test/unit/tool_export_breakdown_native.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 47
 		},
 		"test/unit/tool_export_cells_native.test.ts": {
-			"tests": 6,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 766
+			"assertions": 874
 		},
 		"test/unit/tool_export_coverage_native.test.ts": {
 			"tests": 10,
@@ -9090,24 +9099,24 @@
 			"assertions": 128
 		},
 		"test/unit/tool_export_inverse_native.test.ts": {
-			"tests": 23,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 215
+			"assertions": 239
 		},
 		"test/unit/tool_export_job_native.test.ts": {
 			"tests": 57,
 			"skipped": 0,
-			"assertions": 572
+			"assertions": 578
 		},
 		"test/unit/tool_export_media_zip_native.test.ts": {
-			"tests": 25,
+			"tests": 28,
 			"skipped": 0,
-			"assertions": 310
+			"assertions": 353
 		},
 		"test/unit/tool_export_native.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 12
+			"assertions": 21
 		},
 		"test/unit/tool_export_parents_native.test.ts": {
 			"tests": 23,
@@ -9115,9 +9124,9 @@
 			"assertions": 92
 		},
 		"test/unit/tool_export_raw_dataframe_native.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 40
 		},
 		"test/unit/tool_export_relation_dataframe_fanout_native.test.ts": {
 			"tests": 8,
@@ -9130,9 +9139,9 @@
 			"assertions": 779
 		},
 		"test/unit/tool_export_sqo_gate.test.ts": {
-			"tests": 9,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 31
+			"assertions": 39
 		},
 		"test/unit/tool_export_stream.test.ts": {
 			"tests": 4,
@@ -9140,9 +9149,9 @@
 			"assertions": 7
 		},
 		"test/unit/tool_export_value_relation_native.test.ts": {
-			"tests": 92,
+			"tests": 100,
 			"skipped": 0,
-			"assertions": 354
+			"assertions": 392
 		},
 		"test/unit/tool_header_contract_tripwire.test.ts": {
 			"tests": 6,
@@ -9157,7 +9166,7 @@
 		"test/unit/tool_http_routes_native.test.ts": {
 			"tests": 25,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 60
 		},
 		"test/unit/tool_identify_cluster_lang.test.ts": {
 			"tests": 7,
@@ -9170,39 +9179,39 @@
 			"assertions": 34
 		},
 		"test/unit/tool_import_dedalo_csv.test.ts": {
-			"tests": 29,
-			"skipped": 0,
-			"assertions": 449
-		},
-		"test/unit/tool_import_files.test.ts": {
 			"tests": 33,
 			"skipped": 0,
-			"assertions": 81
+			"assertions": 496
+		},
+		"test/unit/tool_import_files.test.ts": {
+			"tests": 36,
+			"skipped": 0,
+			"assertions": 87
 		},
 		"test/unit/tool_import_files_bounds_native.test.ts": {
-			"tests": 22,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 172
+			"assertions": 184
 		},
 		"test/unit/tool_import_marc21.test.ts": {
-			"tests": 34,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 179
+			"assertions": 198
 		},
 		"test/unit/tool_import_rdf.test.ts": {
-			"tests": 81,
+			"tests": 98,
 			"skipped": 0,
-			"assertions": 391
+			"assertions": 456
 		},
 		"test/unit/tool_import_zotero.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 12
+			"assertions": 16
 		},
 		"test/unit/tool_import_zotero_native.test.ts": {
-			"tests": 74,
+			"tests": 80,
 			"skipped": 1,
-			"assertions": 656
+			"assertions": 691
 		},
 		"test/unit/tool_job_status.test.ts": {
 			"tests": 14,
@@ -9210,19 +9219,19 @@
 			"assertions": 62
 		},
 		"test/unit/tool_lang.test.ts": {
-			"tests": 22,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 114
+			"assertions": 133
 		},
 		"test/unit/tool_lang_identity_roundtrip.test.ts": {
-			"tests": 233,
+			"tests": 264,
 			"skipped": 0,
-			"assertions": 1524
+			"assertions": 1662
 		},
 		"test/unit/tool_lang_placeholder_repair.test.ts": {
-			"tests": 95,
+			"tests": 112,
 			"skipped": 0,
-			"assertions": 340
+			"assertions": 417
 		},
 		"test/unit/tool_lossless_writeback_tethers_native.test.ts": {
 			"tests": 4,
@@ -9232,22 +9241,22 @@
 		"test/unit/tool_lossless_writeback_tripwire.test.ts": {
 			"tests": 91,
 			"skipped": 0,
-			"assertions": 537
+			"assertions": 549
 		},
 		"test/unit/tool_numisdata_acquisition_commit_native.test.ts": {
-			"tests": 6,
+			"tests": 30,
 			"skipped": 0,
-			"assertions": 77
+			"assertions": 245
 		},
 		"test/unit/tool_numisdata_acquisition_keys.test.ts": {
-			"tests": 12,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 51
 		},
 		"test/unit/tool_numisdata_epigraphy_text_mirror_native.test.ts": {
-			"tests": 4,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 32
 		},
 		"test/unit/tool_numisdata_order_coins_drop_native.test.ts": {
 			"tests": 11,
@@ -9255,9 +9264,9 @@
 			"assertions": 65
 		},
 		"test/unit/tool_numisdata_order_coins_status_native.test.ts": {
-			"tests": 3,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 26
 		},
 		"test/unit/tool_ontology.test.ts": {
 			"tests": 5,
@@ -9267,7 +9276,7 @@
 		"test/unit/tool_ontology_parser.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 138
+			"assertions": 140
 		},
 		"test/unit/tool_ontology_scope.test.ts": {
 			"tests": 11,
@@ -9275,14 +9284,14 @@
 			"assertions": 35
 		},
 		"test/unit/tool_pdf_extractor.test.ts": {
-			"tests": 19,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 131
+			"assertions": 158
 		},
 		"test/unit/tool_permission_census_tripwire.test.ts": {
 			"tests": 65,
 			"skipped": 0,
-			"assertions": 259
+			"assertions": 274
 		},
 		"test/unit/tool_phone_tripwire.test.ts": {
 			"tests": 21,
@@ -9295,9 +9304,9 @@
 			"assertions": 11
 		},
 		"test/unit/tool_posterframe.test.ts": {
-			"tests": 24,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 70
+			"assertions": 75
 		},
 		"test/unit/tool_print_client.test.ts": {
 			"tests": 32,
@@ -9305,19 +9314,19 @@
 			"assertions": 98
 		},
 		"test/unit/tool_propagate_component_data_drive.test.ts": {
-			"tests": 11,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 74
+			"assertions": 129
 		},
 		"test/unit/tool_read_only_action_tripwire.test.ts": {
 			"tests": 25,
 			"skipped": 0,
-			"assertions": 285
+			"assertions": 320
 		},
 		"test/unit/tool_reason_keys_tripwire.test.ts": {
-			"tests": 42,
+			"tests": 43,
 			"skipped": 0,
-			"assertions": 275
+			"assertions": 283
 		},
 		"test/unit/tool_reference_permission_claims_tripwire.test.ts": {
 			"tests": 2,
@@ -9330,14 +9339,14 @@
 			"assertions": 26
 		},
 		"test/unit/tool_sitebuilder.test.ts": {
-			"tests": 56,
+			"tests": 67,
 			"skipped": 0,
-			"assertions": 392
+			"assertions": 473
 		},
 		"test/unit/tool_sitebuilder_authz_native.test.ts": {
-			"tests": 18,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 96
+			"assertions": 121
 		},
 		"test/unit/tool_sitebuilder_labels.test.ts": {
 			"tests": 12,
@@ -9347,7 +9356,7 @@
 		"test/unit/tool_sitebuilder_stream_codes.test.ts": {
 			"tests": 32,
 			"skipped": 0,
-			"assertions": 179
+			"assertions": 185
 		},
 		"test/unit/tool_stream_session_native.test.ts": {
 			"tests": 7,
@@ -9360,24 +9369,24 @@
 			"assertions": 16
 		},
 		"test/unit/tool_tc_locked_rewrite_native.test.ts": {
-			"tests": 5,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 31
 		},
 		"test/unit/tool_transcription.test.ts": {
-			"tests": 76,
+			"tests": 97,
 			"skipped": 0,
-			"assertions": 291
+			"assertions": 413
 		},
 		"test/unit/tool_transcription_gate_native.test.ts": {
-			"tests": 34,
+			"tests": 35,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 58
 		},
 		"test/unit/tool_update_cache.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 74
+			"assertions": 75
 		},
 		"test/unit/tool_upload.test.ts": {
 			"tests": 7,
@@ -9390,9 +9399,9 @@
 			"assertions": 7
 		},
 		"test/unit/tool_upload_json_native.test.ts": {
-			"tests": 10,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 27
 		},
 		"test/unit/tools_background.test.ts": {
 			"tests": 13,
@@ -9402,7 +9411,7 @@
 		"test/unit/tools_cache_invalidation.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 53
+			"assertions": 50
 		},
 		"test/unit/tools_config.test.ts": {
 			"tests": 4,
@@ -9420,9 +9429,9 @@
 			"assertions": 28
 		},
 		"test/unit/tools_path_confinement.test.ts": {
-			"tests": 37,
+			"tests": 41,
 			"skipped": 0,
-			"assertions": 107
+			"assertions": 120
 		},
 		"test/unit/tools_record_tipo_permission.test.ts": {
 			"tests": 14,
@@ -9435,9 +9444,9 @@
 			"assertions": 151
 		},
 		"test/unit/tools_register_write.test.ts": {
-			"tests": 6,
+			"tests": 7,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 28
 		},
 		"test/unit/tools_security.test.ts": {
 			"tests": 13,
@@ -9445,14 +9454,14 @@
 			"assertions": 18
 		},
 		"test/unit/tools_spec_sync.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 19
+			"assertions": 27
 		},
 		"test/unit/tools_static_serving.test.ts": {
 			"tests": 11,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 14
 		},
 		"test/unit/tr_mark_scan_native.test.ts": {
 			"tests": 47,
@@ -9480,9 +9489,9 @@
 			"assertions": 30
 		},
 		"test/unit/transcription_asr_fill_when_empty_locked_native.test.ts": {
-			"tests": 7,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 43
 		},
 		"test/unit/transcription_client_poll_av_url_native.test.ts": {
 			"tests": 6,
@@ -9490,14 +9499,14 @@
 			"assertions": 14
 		},
 		"test/unit/transcription_local_asr.test.ts": {
-			"tests": 16,
+			"tests": 25,
 			"skipped": 0,
-			"assertions": 76
+			"assertions": 214
 		},
 		"test/unit/transcription_report.test.ts": {
-			"tests": 26,
+			"tests": 45,
 			"skipped": 0,
-			"assertions": 78
+			"assertions": 126
 		},
 		"test/unit/transcription_status_panel.test.ts": {
 			"tests": 12,
@@ -9505,19 +9514,19 @@
 			"assertions": 30
 		},
 		"test/unit/transcription_status_poll_native.test.ts": {
-			"tests": 9,
+			"tests": 11,
 			"skipped": 0,
-			"assertions": 17
+			"assertions": 21
 		},
 		"test/unit/transcription_submit_drops_audio_native.test.ts": {
-			"tests": 5,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 24
+			"assertions": 47
 		},
 		"test/unit/transform_engine.test.ts": {
-			"tests": 10,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 80
+			"assertions": 113
 		},
 		"test/unit/transform_lang_native.test.ts": {
 			"tests": 23,
@@ -9525,9 +9534,9 @@
 			"assertions": 113
 		},
 		"test/unit/transform_locators_native.test.ts": {
-			"tests": 25,
+			"tests": 35,
 			"skipped": 0,
-			"assertions": 173
+			"assertions": 238
 		},
 		"test/unit/transform_move_identification_native.test.ts": {
 			"tests": 15,
@@ -9540,19 +9549,19 @@
 			"assertions": 251
 		},
 		"test/unit/transform_tables_native.test.ts": {
-			"tests": 27,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 108
+			"assertions": 122
 		},
 		"test/unit/transform_tipos_obligations_native.test.ts": {
-			"tests": 6,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 1135
 		},
 		"test/unit/translation_pipeline_native.test.ts": {
-			"tests": 34,
+			"tests": 67,
 			"skipped": 0,
-			"assertions": 65
+			"assertions": 105
 		},
 		"test/unit/translation_section_membership_native.test.ts": {
 			"tests": 2,
@@ -9565,14 +9574,14 @@
 			"assertions": 24
 		},
 		"test/unit/translation_write_gates_native.test.ts": {
-			"tests": 29,
+			"tests": 33,
 			"skipped": 0,
-			"assertions": 221
+			"assertions": 239
 		},
 		"test/unit/tree_backup_incomplete_native.test.ts": {
-			"tests": 3,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 22
+			"assertions": 39
 		},
 		"test/unit/tree_backup_pid_lock_native.test.ts": {
 			"tests": 15,
@@ -9580,14 +9589,14 @@
 			"assertions": 108
 		},
 		"test/unit/tree_backup_retention_native.test.ts": {
-			"tests": 4,
+			"tests": 22,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 262
 		},
 		"test/unit/tree_cycle_race_native.test.ts": {
 			"tests": 50,
 			"skipped": 0,
-			"assertions": 222
+			"assertions": 225
 		},
 		"test/unit/tree_door_retry_native.test.ts": {
 			"tests": 3,
@@ -9610,9 +9619,9 @@
 			"assertions": 15
 		},
 		"test/unit/ts_api_children_data_native.test.ts": {
-			"tests": 18,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 36
+			"assertions": 41
 		},
 		"test/unit/ts_api_mutations_native.test.ts": {
 			"tests": 21,
@@ -9620,9 +9629,9 @@
 			"assertions": 117
 		},
 		"test/unit/ts_node_children_affordance_bound_native.test.ts": {
-			"tests": 6,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 8
+			"assertions": 16
 		},
 		"test/unit/ts_node_repository_native.test.ts": {
 			"tests": 27,
@@ -9635,9 +9644,9 @@
 			"assertions": 11
 		},
 		"test/unit/ts_object_related_inverse_icon_native.test.ts": {
-			"tests": 8,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 16
+			"assertions": 17
 		},
 		"test/unit/ts_object_svg_element_native.test.ts": {
 			"tests": 6,
@@ -9650,9 +9659,9 @@
 			"assertions": 9
 		},
 		"test/unit/ts_save_order_section_binding_native.test.ts": {
-			"tests": 7,
+			"tests": 14,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 76
 		},
 		"test/unit/ts_search_bounds_native.test.ts": {
 			"tests": 6,
@@ -9700,9 +9709,9 @@
 			"assertions": 42
 		},
 		"test/unit/units_pin_and_siblings_native.test.ts": {
-			"tests": 17,
+			"tests": 18,
 			"skipped": 0,
-			"assertions": 121
+			"assertions": 128
 		},
 		"test/unit/unpublish_debt_native.test.ts": {
 			"tests": 6,
@@ -9720,14 +9729,14 @@
 			"assertions": 10
 		},
 		"test/unit/update_cache_locked_resave_native.test.ts": {
-			"tests": 9,
+			"tests": 12,
 			"skipped": 0,
-			"assertions": 32
+			"assertions": 42
 		},
 		"test/unit/update_cache_refused_resave_native.test.ts": {
 			"tests": 1,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 12
 		},
 		"test/unit/update_catalog_json_tripwire.test.ts": {
 			"tests": 11,
@@ -9740,14 +9749,14 @@
 			"assertions": 18
 		},
 		"test/unit/update_cli_native.test.ts": {
-			"tests": 13,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 63
+			"assertions": 77
 		},
 		"test/unit/update_code_widget_native.test.ts": {
-			"tests": 5,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 18
+			"assertions": 37
 		},
 		"test/unit/update_descriptor_tripwire.test.ts": {
 			"tests": 113,
@@ -9760,14 +9769,14 @@
 			"assertions": 29
 		},
 		"test/unit/update_docs_claims_tripwire.test.ts": {
-			"tests": 26,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 50
+			"assertions": 55
 		},
 		"test/unit/update_door_precondition_class_tripwire.test.ts": {
-			"tests": 24,
+			"tests": 37,
 			"skipped": 0,
-			"assertions": 84
+			"assertions": 169
 		},
 		"test/unit/update_drill_config_tripwire.test.ts": {
 			"tests": 5,
@@ -9775,9 +9784,9 @@
 			"assertions": 80
 		},
 		"test/unit/update_engine.test.ts": {
-			"tests": 30,
+			"tests": 31,
 			"skipped": 0,
-			"assertions": 126
+			"assertions": 132
 		},
 		"test/unit/update_engine_atomic_native.test.ts": {
 			"tests": 31,
@@ -9795,14 +9804,14 @@
 			"assertions": 34
 		},
 		"test/unit/update_log_path.test.ts": {
-			"tests": 3,
+			"tests": 4,
 			"skipped": 0,
-			"assertions": 5
+			"assertions": 11
 		},
 		"test/unit/update_ontology_widget_native.test.ts": {
-			"tests": 11,
+			"tests": 13,
 			"skipped": 0,
-			"assertions": 15
+			"assertions": 30
 		},
 		"test/unit/update_ownership.test.ts": {
 			"tests": 1,
@@ -9825,14 +9834,14 @@
 			"assertions": 79
 		},
 		"test/unit/update_restore_native.test.ts": {
-			"tests": 25,
+			"tests": 26,
 			"skipped": 0,
-			"assertions": 148
+			"assertions": 153
 		},
 		"test/unit/update_run_ancillary_native.test.ts": {
-			"tests": 23,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 68
+			"assertions": 93
 		},
 		"test/unit/update_run_backup_owned_native.test.ts": {
 			"tests": 11,
@@ -9840,24 +9849,24 @@
 			"assertions": 44
 		},
 		"test/unit/update_run_boot_native.test.ts": {
-			"tests": 39,
+			"tests": 42,
 			"skipped": 0,
-			"assertions": 184
+			"assertions": 202
 		},
 		"test/unit/update_run_boot_state_machine_native.test.ts": {
-			"tests": 29,
+			"tests": 32,
 			"skipped": 0,
-			"assertions": 297
+			"assertions": 313
 		},
 		"test/unit/update_run_confirm_retry_native.test.ts": {
-			"tests": 3,
+			"tests": 6,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 27
 		},
 		"test/unit/update_run_data_rung_native.test.ts": {
 			"tests": 19,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 43
 		},
 		"test/unit/update_run_online_lane_native.test.ts": {
 			"tests": 3,
@@ -9865,24 +9874,24 @@
 			"assertions": 8
 		},
 		"test/unit/update_run_ontology_phase_native.test.ts": {
-			"tests": 20,
+			"tests": 24,
 			"skipped": 0,
-			"assertions": 42
+			"assertions": 71
 		},
 		"test/unit/update_run_resume_native.test.ts": {
-			"tests": 40,
+			"tests": 55,
 			"skipped": 0,
-			"assertions": 174
+			"assertions": 246
 		},
 		"test/unit/update_run_start_native.test.ts": {
-			"tests": 13,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 59
+			"assertions": 66
 		},
 		"test/unit/update_run_state_machine_native.test.ts": {
-			"tests": 26,
+			"tests": 29,
 			"skipped": 0,
-			"assertions": 205
+			"assertions": 245
 		},
 		"test/unit/update_runs_dir_seam_native.test.ts": {
 			"tests": 2,
@@ -9890,14 +9899,14 @@
 			"assertions": 9
 		},
 		"test/unit/update_server_https_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 23
+			"assertions": 31
 		},
 		"test/unit/update_status_native.test.ts": {
-			"tests": 58,
+			"tests": 62,
 			"skipped": 0,
-			"assertions": 194
+			"assertions": 231
 		},
 		"test/unit/update_status_run_door_native.test.ts": {
 			"tests": 6,
@@ -9917,7 +9926,7 @@
 		"test/unit/upload_cumulative_cap_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 35
+			"assertions": 40
 		},
 		"test/unit/url_sink_allowlist_tripwire.test.ts": {
 			"tests": 9,
@@ -9945,9 +9954,9 @@
 			"assertions": 116
 		},
 		"test/unit/user_stats_catchup_native.test.ts": {
-			"tests": 12,
+			"tests": 16,
 			"skipped": 0,
-			"assertions": 38
+			"assertions": 54
 		},
 		"test/unit/user_stats_interval_native.test.ts": {
 			"tests": 4,
@@ -9982,42 +9991,42 @@
 		"test/unit/user_tools_nonadmin.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 7
+			"assertions": 8
 		},
 		"test/unit/username_unique_save_native.test.ts": {
-			"tests": 14,
+			"tests": 15,
 			"skipped": 0,
-			"assertions": 67
+			"assertions": 72
 		},
 		"test/unit/utils_process_status.test.ts": {
-			"tests": 5,
-			"skipped": 0,
-			"assertions": 34
-		},
-		"test/unit/utils_sqo_console_native.test.ts": {
-			"tests": 18,
-			"skipped": 0,
-			"assertions": 27
-		},
-		"test/unit/utils_update_manifest_native.test.ts": {
-			"tests": 94,
-			"skipped": 0,
-			"assertions": 152
-		},
-		"test/unit/value_law_agreement_native.test.ts": {
-			"tests": 14,
-			"skipped": 0,
-			"assertions": 879
-		},
-		"test/unit/value_law_agreement_tripwire.test.ts": {
-			"tests": 17,
-			"skipped": 0,
-			"assertions": 164
-		},
-		"test/unit/value_shape_native.test.ts": {
 			"tests": 8,
 			"skipped": 0,
-			"assertions": 254
+			"assertions": 40
+		},
+		"test/unit/utils_sqo_console_native.test.ts": {
+			"tests": 19,
+			"skipped": 0,
+			"assertions": 35
+		},
+		"test/unit/utils_update_manifest_native.test.ts": {
+			"tests": 97,
+			"skipped": 0,
+			"assertions": 149
+		},
+		"test/unit/value_law_agreement_native.test.ts": {
+			"tests": 17,
+			"skipped": 0,
+			"assertions": 907
+		},
+		"test/unit/value_law_agreement_tripwire.test.ts": {
+			"tests": 19,
+			"skipped": 0,
+			"assertions": 171
+		},
+		"test/unit/value_shape_native.test.ts": {
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 320
 		},
 		"test/unit/vendor_advisory_tripwire.test.ts": {
 			"tests": 44,
@@ -10030,14 +10039,14 @@
 			"assertions": 35
 		},
 		"test/unit/verify_bun_test_verdict.test.ts": {
-			"tests": 9,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 44
+			"assertions": 147
 		},
 		"test/unit/verify_selector_selftest.test.ts": {
-			"tests": 7,
+			"tests": 10,
 			"skipped": 0,
-			"assertions": 60
+			"assertions": 82
 		},
 		"test/unit/version_contract_native.test.ts": {
 			"tests": 8,
@@ -10045,9 +10054,9 @@
 			"assertions": 18
 		},
 		"test/unit/vetted_download_native.test.ts": {
-			"tests": 20,
+			"tests": 21,
 			"skipped": 0,
-			"assertions": 71
+			"assertions": 75
 		},
 		"test/unit/virtual_section_list_columns.test.ts": {
 			"tests": 4,
@@ -10055,19 +10064,19 @@
 			"assertions": 10
 		},
 		"test/unit/watchdog_default_probe_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 32
 		},
 		"test/unit/web_site_gate_drill.test.ts": {
-			"tests": 15,
+			"tests": 23,
 			"skipped": 0,
-			"assertions": 74
+			"assertions": 123
 		},
 		"test/unit/web_symlink_plant_drill.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 14
+			"assertions": 16
 		},
 		"test/unit/widget_component_data_native.test.ts": {
 			"tests": 3,
@@ -10090,9 +10099,9 @@
 			"assertions": 470
 		},
 		"test/unit/wiped_filter_reconcile_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 30
+			"assertions": 40
 		},
 		"test/unit/wire_contract_tripwire.test.ts": {
 			"tests": 8,
@@ -10102,7 +10111,7 @@
 		"test/unit/wire_disclosure_tripwire.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 142
+			"assertions": 111
 		},
 		"test/unit/wire_field_agreement_tripwire.test.ts": {
 			"tests": 5,
@@ -10125,9 +10134,9 @@
 			"assertions": 19
 		},
 		"test/unit/workflow_yaml_native.test.ts": {
-			"tests": 4,
+			"tests": 5,
 			"skipped": 0,
-			"assertions": 33
+			"assertions": 49
 		},
 		"test/unit/write_door_frozen_input_native.test.ts": {
 			"tests": 16,
@@ -10155,19 +10164,19 @@
 			"assertions": 54
 		},
 		"test/unit/write_obligations_tripwire.test.ts": {
-			"tests": 50,
+			"tests": 60,
 			"skipped": 0,
-			"assertions": 263
+			"assertions": 317
 		},
 		"test/unit/write_sections_empty_native.test.ts": {
-			"tests": 6,
+			"tests": 8,
 			"skipped": 0,
-			"assertions": 10
+			"assertions": 18
 		},
 		"test/unit/ws_a_tripwires.test.ts": {
 			"tests": 6,
 			"skipped": 0,
-			"assertions": 82
+			"assertions": 91
 		},
 		"test/unit/ws_a_write_path.test.ts": {
 			"tests": 9,
@@ -10175,9 +10184,9 @@
 			"assertions": 28
 		},
 		"test/unit/xss_csp_tripwire.test.ts": {
-			"tests": 21,
+			"tests": 19,
 			"skipped": 0,
-			"assertions": 2335
+			"assertions": 2378
 		},
 		"test/unit/zip_encoder_census_tripwire.test.ts": {
 			"tests": 6,
