@@ -35,6 +35,7 @@
 *   check_unsaved_data       — prompt/auto-save guard for navigation events.
 *   save_unsaved_components  — sweep all instances (and orphans) and flush pending changed_data.
 *   orphan_unsaved_instance  — keep a dirty instance alive after its row is torn down.
+*   retire_component         — destroy a replaced component, after it has finished writing.
 *   deactivate_components    — click-away handler that deactivates the active component.
 *   is_empty                 — check whether a component instance has no user data.
 *   activate_edit_in_list    — unified inline-or-modal edit entry point for list views.
@@ -3995,6 +3996,33 @@ export const orphan_unsaved_instance = function(instance) {
 
 	return true
 }//end orphan_unsaved_instance
+
+
+
+/**
+* RETIRE_COMPONENT
+* THE way to destroy a component that may be an editor on screen, when another one takes
+* its place (RDA-1275): it finishes writing first (settle, the text its editor still
+* debounces included). What cannot be saved now is not destroyed: it stays pending as an
+* orphan. A bare destroy() drops the typed text without a word.
+* @param {Object} instance - the component to take away
+* @param {boolean} [delete_dependencies=false] - destroy its subtree too
+* @returns {Promise<boolean>} true when destroyed, false when kept as an orphan
+*/
+export const retire_component = async function(instance, delete_dependencies=false) {
+
+	if (await component_common.prototype.settle.call(instance)!==true) {
+		orphan_unsaved_instance(instance)
+		return false
+	}
+	await instance.destroy(
+		true, // delete_self
+		delete_dependencies,
+		false // remove_dom
+	)
+
+	return true
+}//end retire_component
 
 
 

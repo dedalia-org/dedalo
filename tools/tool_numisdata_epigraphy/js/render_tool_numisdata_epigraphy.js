@@ -7,6 +7,7 @@
 // imports
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {ui} from '../../../core/common/js/ui.js'
+	import {component_common, retire_component} from '../../../core/component_common/js/component_common.js'
 	import {prepend_bubble, render_node_info} from '../../../core/common/js/utils/notifications.js'
 
 
@@ -621,21 +622,23 @@ const render_activity_info = function(self) {
 
 /**
 * MIRROR_PORTAL_TEXT_NODES
-* Rebuilds a read-only text container so it mirrors the current saved value of a
-* portal (autocomplete) sub-component (RCY-304).
+* Rebuilds a text container so it mirrors the current saved value of a
+* portal (autocomplete) sub-component (RCY-304). The texts are live EDITORS (their
+* ddo_map mode is 'edit'): the ones on screen accept typing until they are replaced.
 *
 * For each locator of options.caller (portal_locators) it loads (or reuses) the
 * text component of that record, renders it and adds a "Used in: N" count badge
 * (render_mirror_text_node). Every 'save_<id_base>' event calls it again, and
 * each locator costs two round trips, so calls OVERLAP. Two rules keep one set
 * of nodes on screen whatever the interleaving:
-*   - the new children are built into a fragment and swapped in ONCE, at the end
-*     (`replaceChildren`), never appended into the live container as they arrive;
+*   - the new children are swapped in ONCE, at the end (`replaceChildren`), never appended into the live container as they arrive;
 *   - a per-container generation counter: a call superseded by a later one
 *     (the container's generation moved on while it awaited) appends NOTHING.
 * And one for the INSTANCES behind them (RCZ-209: a shown text whose instance was
 * destroyed is an editor that records nothing): a call destroys its own when it is
 * superseded, and the ones it replaces only once its nodes are in their place.
+* And one for what is TYPED meanwhile (RDA-1275): the shown texts finish writing before
+* they are replaced, closed to typing while they do, and a text saved then is read again.
 *
 * @param {Object} self - the tool_numisdata_epigraphy instance (get_component,
 *   get_relations, get_tool_label)
@@ -651,31 +654,36 @@ export const mirror_portal_text_nodes = async function(self, options) {
 
 	const node			= options.node
 	const generation	= next_mirror_generation(node)
-	const fragment		= new DocumentFragment()
-
-	const instances		= []
+	const mirrors		= []
 	const is_current	= () => node.text_mirror_generation === generation
+	// what each text on screen holds as stored now, before the new ones are read
+	const shown			= (node.text_mirrors ?? []).map(mirror => ({mirror, before : stored_text(mirror)}))
+	node.inert			= false // a call this one supersedes may have closed it
 
 	try {
 		for (const locator of portal_locators(options.caller)) {
-			const text_node = await render_mirror_text_node(self, locator, options, instances)
+			mirrors.push(await render_mirror_text_node(self, locator, options))
 			if (!is_current()) {
 				break // superseded: the newer call owns the container
 			}
-			fragment.appendChild(text_node)
+		}
+		if (is_current()) {
+			node.inert = true // from here to the swap nothing can be typed in the old ones
+			await take_typed_texts(self, options, shown, mirrors)
 		}
 	} catch (error) {
-		await retire_mirror_instances(self, instances)
+		reopen(node, is_current)
+		await retire_mirror_instances(self, mirrors)
 		throw error
 	}
 	if (!is_current()) {
-		await retire_mirror_instances(self, instances)
+		await retire_mirror_instances(self, mirrors)
 		return false
 	}
-	const replaced = node.text_mirror_instances ?? []
-	node.text_mirror_instances = instances
-	node.replaceChildren(fragment)
-	await retire_mirror_instances(self, replaced)
+	node.text_mirrors = mirrors
+	node.replaceChildren(...mirrors.map(mirror => mirror.text_node))
+	reopen(node, is_current)
+	await retire_mirror_instances(self, shown.map(el => el.mirror))
 
 	return true
 }//end mirror_portal_text_nodes
@@ -683,17 +691,79 @@ export const mirror_portal_text_nodes = async function(self, options) {
 
 
 /**
-* RETIRE_MIRROR_INSTANCES
-* Destroys mirror instances no node shows any more.
+* REOPEN
+* The container accepts typing again, unless a newer call has closed it for itself.
+* @param {HTMLElement} node
+* @param {Function} is_current
+* @returns {void}
+*/
+const reopen = function(node, is_current) {
+	if (is_current()) {
+		node.inert = false
+	}
+}//end reopen
+
+
+
+/**
+* TAKE_TYPED_TEXTS
+* The texts on screen finish writing (component_common settle). One that stored something
+* since this call began may have been read before that: its new mirror is loaded again.
 * @param {Object} self - the tool instance
-* @param {Array<Object>} instances
+* @param {Object} options - {role, name} (see mirror_portal_text_nodes)
+* @param {Array<Object>} shown - [{mirror, before}] the texts on screen
+* @param {Array<Object>} mirrors - the new ones; a re-read one is replaced in place
 * @returns {Promise<void>}
 */
-const retire_mirror_instances = async function(self, instances) {
+const take_typed_texts = async function(self, options, shown, mirrors) {
 
+	for (const {mirror, before} of shown) {
+		await component_common.prototype.settle.call(mirror.instance)
+		const index = mirrors.findIndex(el => same_record(el.locator, mirror.locator))
+		if (index!==-1 && stored_text(mirror)!==before) {
+			const stale		= mirrors[index]
+			mirrors[index]	= await render_mirror_text_node(self, stale.locator, options)
+			await retire_mirror_instances(self, [stale])
+		}
+	}
+}//end take_typed_texts
+
+
+
+/**
+* STORED_TEXT
+* What a mirror's component holds as stored, to tell whether it has saved something.
+* @param {Object} mirror - {instance}
+* @returns {string|undefined}
+*/
+const stored_text = (mirror) => JSON.stringify(mirror.instance.db_data?.entries)
+
+
+
+/**
+* SAME_RECORD
+* @param {Object} a - locator
+* @param {Object} b - locator
+* @returns {boolean}
+*/
+const same_record = (a, b) => a.section_tipo===b.section_tipo && String(a.section_id)===String(b.section_id)
+
+
+
+/**
+* RETIRE_MIRROR_INSTANCES
+* Destroys the instances of mirrors no node shows any more; one holding an edit that could
+* not be saved stays pending (component_common retire_component).
+* @param {Object} self - the tool instance
+* @param {Array<Object>} mirrors - [{instance}]
+* @returns {Promise<void>}
+*/
+const retire_mirror_instances = async function(self, mirrors) {
+
+	const instances = mirrors.map(mirror => mirror.instance)
 	self.ar_instances = self.ar_instances.filter(el => !instances.includes(el))
 	for (const instance of instances) {
-		await instance.destroy(true, false, false)
+		await retire_component(instance)
 	}
 }//end retire_mirror_instances
 
@@ -718,23 +788,41 @@ const next_mirror_generation = function(node) {
 * Renders the text component of one locator and appends its usage-count badge
 * ("Used in: N") so editors can judge how often the glyph/legend is used. A
 * failed count (no `total`) only omits the badge: it never aborts the remaining
-* mirrors.
+* mirrors. A text that cannot be rendered takes its own instance with it.
 * @param {Object} self - the tool instance
 * @param {Object} locator - {section_tipo, section_id}
 * @param {Object} options - {role, name} (see mirror_portal_text_nodes)
-* @param {Array<Object>} instances - receives the loaded instance
-* @returns {Promise<HTMLElement>} the rendered text node (not yet attached)
+* @returns {Promise<Object>} the mirror {locator, instance, text_node} (not yet attached)
 */
-const render_mirror_text_node = async function(self, locator, options, instances) {
+const render_mirror_text_node = async function(self, locator, options) {
 
 	const request = {
 		data : locator,
 		role : options.role,
 		name : options.name
 	}
-	const new_component	= await self.get_component(request)
-	instances.push(new_component)
-	const text_node		= await new_component.render()
+	const mirror = {locator, instance : await self.get_component(request), text_node : null}
+	try {
+		mirror.text_node = await mirror.instance.render()
+		await add_used_in_badge(self, mirror.text_node, request)
+	} catch (error) {
+		await retire_mirror_instances(self, [mirror])
+		throw error
+	}
+
+	return mirror
+}//end render_mirror_text_node
+
+
+
+/**
+* ADD_USED_IN_BADGE
+* @param {Object} self - the tool instance
+* @param {HTMLElement} text_node - the rendered text
+* @param {Object} request - {data, role, name}
+* @returns {Promise<void>}
+*/
+const add_used_in_badge = async function(self, text_node, request) {
 
 	const result_relations	= await self.get_relations({...request, count : true})
 	const total				= result_relations?.total
@@ -746,9 +834,7 @@ const render_mirror_text_node = async function(self, locator, options, instances
 			parent			: text_node
 		})
 	}
-
-	return text_node
-}//end render_mirror_text_node
+}//end add_used_in_badge
 
 
 
