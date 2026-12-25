@@ -613,7 +613,7 @@ The server emits newline-delimited JSON; each line is discriminated by `t`:
 | Line | Shape | Purpose |
 | --- | --- | --- |
 | `meta` | `{t:'meta', v, data_format, breakdown, fill_the_gaps, section_tipo, total}` | Stream header. |
-| `col` | `{t:'col', i, key, group, path, label, ar_labels, cell_type, model, after}` | A column, emitted on first use. `i` is the stable ordinal cells reference; `key` names the column's field: in `value`, every step of its path, `<section>_<component>`, joined with a dot, so a field reached through a relation has the key of the whole path; `label` is server-resolved; `after` hints live insertion. |
+| `col` | `{t:'col', i, key, group, path, label, ar_labels, cell_type, model, after, fields_separator?}` | A column, emitted on first use. `i` is the stable ordinal cells reference; `key` names the column's field: in `value`, every step of its path, `<section>_<component>`, joined with a dot, so a field reached through a relation has the key of the whole path; `label` is server-resolved; `after` hints live insertion; `fields_separator`, on an `iri` column only, is what stands between an address and its title in the cells. |
 | `row` | `{t:'row', rec, sub, c:{ordinal:value, …}}` | A (sub)row; `c` is sparse (ordinal→value); `sub` is the explosion index. |
 | `end` | `{t:'end', columns:[ordinal,…], rows, records}` | Authoritative display column order + counts. |
 
@@ -634,11 +634,13 @@ atoms (`src/diffusion/export/join_atoms.ts joinExportAtoms`): records by segment
 the component's own `request_config` `show` → its `properties` → defaults
 (`' | '` records, `', '` fields). A column of `cell_type` `img`, `av` or `iri` is the
 exception: its items are always joined with `' | '`, whatever separators are
-declared, because every reader takes the cell apart on it. In an `iri` item the
-address ends at the first space or `|`, without a `,`, `;` or `:` written just
-before it. A `fields_separator` that begins with a space or `|`, or is one of those
-three signs and a space, keeps the link whole; any other (`-`) becomes part of the
-address. A title may contain `' | '`. `component_input_text`, `component_date` and
+declared, because every reader takes the cell apart on it. The `col` line of an
+`iri` column carries its `fields_separator`, and the address of an item ends where
+it stands. A separator that an address may hold itself (`-`, `,`, `/`) ends the
+address at its last occurrence before the title's first space. There the cell cannot
+always tell address from title: a title of one word, or whose first word is followed by
+`' | '`, stays in the link, and so does the start of a first word that holds the sign
+itself (`Re-edition of…`). Declare a separator with a space. A title may contain `' | '`. `component_input_text`, `component_date` and
 `component_iri` join their own items with `records_separator ?? ' | '`; other
 leaves with the fields separator. An empty value (`''` or `'0'`) is skipped, but
 an empty related record keeps its slot. The fan-out stops only on a cycle (the

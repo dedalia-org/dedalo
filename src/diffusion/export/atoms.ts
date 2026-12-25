@@ -128,6 +128,7 @@ import {
 } from '../resolve/resolver.ts';
 import {
 	atomCharsBound,
+	DEFAULT_FIELDS_SEPARATOR,
 	joinColumnAtoms,
 	joinExportAtoms,
 	joinExportAtomsMirrored,
@@ -517,6 +518,8 @@ export interface GridAtom {
 	 * capturing run (ExportRun.captureMedia), only when non-empty.
 	 */
 	media?: MediaReadAddress[];
+	/** An iri item's glue between the address and its title (component_iri only). */
+	iriGlue?: string;
 }
 
 /**
@@ -618,6 +621,28 @@ async function segmentSeparators(
 		...(fields === null ? {} : { fields_separator: fields }),
 		...(records === null ? {} : { records_separator: records }),
 	};
+}
+
+/**
+ * What stands between the address and the title in the items of a component_iri
+ * column whose DECLARED leaf is the last step of `path` (undefined on a leaf of any
+ * other model): the caller's (a column that
+ * is the picked field itself), then the component's own, then ', ' — the glue
+ * emitLiteralItemAtoms writes. The col line carries it (RDA-1468): the cell alone
+ * does not say where an address ends.
+ */
+export async function declaredIriGlue(
+	leafModel: string,
+	path: readonly { component_tipo?: unknown }[],
+): Promise<string | undefined> {
+	if (leafModel !== 'component_iri') return undefined;
+	const leaf = path[path.length - 1];
+	const separators = await segmentSeparators(
+		String(leaf?.component_tipo ?? ''),
+		leafModel,
+		path.length === 1 ? (leaf as Record<string, unknown>) : null,
+	);
+	return separators.fields_separator ?? DEFAULT_FIELDS_SEPARATOR;
 }
 
 /**
@@ -1559,6 +1584,10 @@ const RECORDS_GLUED_LEAF_MODELS: ReadonlySet<string> = new Set([
 	'component_iri',
 ]);
 
+/** The atom field that says an iri item's glue; nothing on any other model. */
+const iriGlueField = (model: string, leaf: ExportSegment): Pick<GridAtom, 'iriGlue'> =>
+	model === 'component_iri' ? { iriGlue: leaf.fields_separator ?? DEFAULT_FIELDS_SEPARATOR } : {};
+
 /**
  * A literal leaf as PHP emits it: one atom per resolved item on the SAME
  * segments, so the value fold joins them with the leaf segment's separator
@@ -1604,8 +1633,9 @@ async function emitLiteralItemAtoms(
 			]
 		: segments;
 	const cellType = cellTypeOfModel(model);
+	const glue = iriGlueField(model, leaf);
 	for (const value of items) {
-		pushAtom(ctx, { value, cellType, model, segments: leafSegments });
+		pushAtom(ctx, { value, cellType, model, segments: leafSegments, ...glue });
 	}
 }
 
@@ -2194,3 +2224,6 @@ async function relationReachesMedia(
 	}
 	return false;
 }
+
+/** For the gates only: the door every media read of a capturing walk enters through. */
+export const __test = { mediaCapture };

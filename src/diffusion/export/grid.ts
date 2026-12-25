@@ -111,6 +111,7 @@ import {
 	collectGridAtoms,
 	collectRawMediaAddresses,
 	createExportRun,
+	declaredIriGlue,
 	fieldHasValueParents,
 	fieldHasValueReferences,
 	leafLabelSegments,
@@ -182,6 +183,27 @@ interface TabColumn {
 	seq: number;
 }
 
+/** The protocol's `col` line. An iri column also says its address/title glue (RDA-1468). */
+function colLine(
+	column: TabColumn,
+	after: number | null,
+	iriGlue: string | undefined,
+): Record<string, unknown> {
+	return {
+		t: 'col',
+		i: column.i,
+		key: column.key,
+		group: column.group,
+		path: column.path,
+		label: column.label,
+		ar_labels: column.ar_labels,
+		cell_type: column.cell_type,
+		model: column.model,
+		after,
+		...(iriGlue === undefined ? {} : { fields_separator: iriGlue }),
+	};
+}
+
 /** An item-tree node (PHP build_item_tree node shape). */
 interface ItemNode {
 	height: number;
@@ -208,6 +230,8 @@ export type RecordEntry =
 			leafLabel: readonly ExportSegment[];
 			flat: string | null;
 			leafModel: string;
+			/** The iri leaf's address/title glue (atoms.ts declaredIriGlue). */
+			iriGlue?: string | undefined;
 			topModel: string;
 			/** Media read for the cell (capturing runs only — row_media.ts). */
 			media?: MediaReadAddress[];
@@ -229,6 +253,8 @@ export type RecordEntry =
 			ownSegment: ExportSegment;
 			raw: string | number | null;
 			cellType: string;
+			/** A raw cell is the stored data, never `address, title`. */
+			iriGlue?: undefined;
 			topModel: string;
 			/** Media the raw cell addresses (capturing runs only — row_media.ts). */
 			media?: MediaReadAddress[];
@@ -394,6 +420,8 @@ export function createTabulator(options: {
 		cellType: string,
 		model: string | null,
 		newColLines: Record<string, unknown>[],
+		/** The iri column's address/title glue; undefined on every other column. */
+		iriGlue?: string,
 	): Promise<TabColumn> => {
 		const existing = columns.get(key);
 		if (existing !== undefined) return existing;
@@ -423,18 +451,7 @@ export function createTabulator(options: {
 		// ordered insert (deterministic display order); `after` = the predecessor
 		const after = order.insert(column)?.i ?? null;
 
-		newColLines.push({
-			t: 'col',
-			i: column.i,
-			key: column.key,
-			group: column.group,
-			path: column.path,
-			label: column.label,
-			ar_labels: column.ar_labels,
-			cell_type: column.cell_type,
-			model: column.model,
-			after,
-		});
+		newColLines.push(colLine(column, after, iriGlue));
 		return column;
 	};
 
@@ -568,6 +585,7 @@ export function createTabulator(options: {
 			atom.cellType,
 			null, // model: taken from the leaf segment
 			newColLines,
+			atom.iriGlue,
 		);
 
 		let rows: number[];
@@ -630,8 +648,7 @@ export function createTabulator(options: {
 					? [entry.ownSegment]
 					: // the plan's, never this record's atoms (RDA-698)
 						[...declaredSegmentsOf(entry.declaredPath), ...entry.leafLabel];
-				// The column's type, never this record's: the FIRST record mints the
-				// column, and an empty image there must not make it text (RDA-256).
+				// Never this record's: it mints the column, and may hold an empty image (RDA-256).
 				const cellType = isRaw ? entry.cellType : cellTypeOfModel(entry.leafModel);
 				const columnKey = staticColumnKey(entry);
 				const column = await registerColumn(
@@ -645,6 +662,7 @@ export function createTabulator(options: {
 					cellType,
 					entry.topModel,
 					newColLines,
+					entry.iriGlue,
 				);
 				let shown = false;
 				if (isRaw) {
@@ -1840,9 +1858,8 @@ async function openExportGridInScope(
 			// T0-9 D4: the per-ddo references flag grows a sibling cell of the
 			// leaf related's CALCULATED relations, folded by the same join.
 			const withReferences = await fieldHasValueReferences(field);
-			// ONE walk per cell (T0-9): the value fold, its WC-049 mirror and the
-			// captured media all come from the cell's own atoms.
-			// (a non-capturing run reads no media: `media` comes back empty)
+			// ONE walk per cell (T0-9): the value fold, its WC-049 mirror and the captured
+			// media (empty on a non-capturing run) all come from the cell's own atoms.
 			const {
 				flat,
 				media,
@@ -1874,6 +1891,7 @@ async function openExportGridInScope(
 				leafLabel: await leafLabelSegments(run, field),
 				flat,
 				leafModel,
+				iriGlue: await declaredIriGlue(leafModel, path),
 				topModel,
 				...(media !== undefined && media.length > 0 ? { media } : {}),
 				...(parents !== undefined ? { parents } : {}),

@@ -33,7 +33,7 @@ import { chargeRecordOutput, openRecordTally, type RecordTally } from './record_
 
 /** PHP export_value join_atoms defaults (depth 0, or a parent without separators). */
 const DEFAULT_RECORDS_SEPARATOR = ' | ';
-const DEFAULT_FIELDS_SEPARATOR = ', ';
+export const DEFAULT_FIELDS_SEPARATOR = ', ';
 
 /** PHP empty() on an export atom value / joined string: '' and '0'. */
 function phpEmpty(value: string): boolean {

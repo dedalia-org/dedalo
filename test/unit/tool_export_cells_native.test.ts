@@ -285,6 +285,41 @@ describe('cell text equals the client', () => {
 		]);
 	});
 
+	test('RDA-1468: a column that says its glue ends each address there, in both readers', () => {
+		const first = (glue: string | undefined, value: string) => {
+			const col = {
+				t: 'col',
+				cell_type: 'iri',
+				...(glue === undefined ? {} : { fields_separator: glue }),
+			};
+			const parts = cellParts(col, value, { origin: ORIGIN });
+			const items = parts.kind === 'links' ? parts.items.map((l) => [l.href, l.text]) : [];
+			const td = client(false)._build_cell(col, value) as FakeNode;
+			const shown = td.children.filter((_, index) => index % 2 === 0);
+			expect(shown.map((node) => [node.href ?? null, node.textContent])).toEqual(items);
+			return items[0]?.[0];
+		};
+		const page = 'https://a-b.org/x-y';
+		// a glue an address may hold too: the last one before the title's first space
+		for (const glue of ['-', ',', '/', '--', '.']) {
+			expect(first(glue, `${page}${glue}Dédalo website`), glue).toBe(page);
+			expect(first(glue, page), glue).toBe(page); // no title: nothing is cut
+		}
+		// an address without a title, then an item that is only a title: nothing is cut
+		expect(first('-', `${page} | Catalogue`)).toBe(page);
+		// a glue no address holds, beside the title or not
+		for (const glue of ['—', '»', ' — ', ', ', ' - ', '|', ' | ', '  ']) {
+			expect(first(glue, `${page}${glue}Dédalo`), glue).toBe(page);
+			expect(first(glue, `${page}${glue}Dédalo website`), glue).toBe(page);
+			expect(first(glue, page), glue).toBe(page);
+		}
+		// an address that ends in the sign the old reading took for glue
+		expect(first(' - ', 'https://a.org/x; - Title')).toBe('https://a.org/x;');
+		// an export written before the column said its glue: read as before
+		expect(first(undefined, 'https://a.org/x, Title')).toBe('https://a.org/x');
+		expect(first(undefined, 'https://a.org/x-Dédalo website')).toBe('https://a.org/x-Dédalo');
+	});
+
 	test('RDA-314: a video or 3D cell is its address as a link, never an <img>', () => {
 		const av = { t: 'col', cell_type: 'av' };
 		const value = '/dedalo/media/av/a.mp4 | https://cdn.example/b.glb';

@@ -26,14 +26,14 @@
  *     tally, so a fan-out of empty leaves is refused at the bound;
  *  J2. RDA-234 — the run's signal ends the walk INSIDE a record (the queued
  *     admission has no lifetime timer, so the cursor alone never said it);
- *  K. RCZ-129 — a captured media address charges the tally once (kept or
- *     dropped value); A/B also pin RCZ-042's per-leaf path weight.
+ *  K. RCZ-129 — a captured media address charges the tally (kept value, or
+ *     dropped for want of an export base); K2: a repeated read once, in O(1); A/B also pin RCZ-042's per-leaf path weight.
  *
  * Built situation only (the zzbib chain, the test3 playground read-only).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import * as configModule from '../../src/config/config.ts';
 import {
 	chargeRequestBudget,
 	RequestBudget,
@@ -42,7 +42,11 @@ import {
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
-import { collectGridAtoms, createExportRun } from '../../src/diffusion/export/atoms.ts';
+import {
+	__test as atomsTest,
+	collectGridAtoms,
+	createExportRun,
+} from '../../src/diffusion/export/atoms.ts';
 import { compileExportPlan } from '../../src/diffusion/export/compile_columns.ts';
 import {
 	drainBufferedGrid,
@@ -75,6 +79,10 @@ import {
 	ZZBIB_SITUATION,
 	ZZBIB_TITLE,
 } from '../helpers/zzbib_export_chain.ts';
+
+const { config } = configModule;
+/** The real module, kept to put back after the leg that takes its export base away. */
+const REAL_CONFIG_MODULE = { ...configModule };
 
 const step = (section_tipo: string, component_tipo: string, model: string) => ({
 	section_tipo,
@@ -270,7 +278,7 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 		expect(walk).toEqual({ done: true, value: undefined });
 	});
 
-	test('K RCZ-129 a captured media read is charged, kept or dropped; a repeat read is not', async () => {
+	test('K RCZ-129 a captured media read is charged, kept or dropped', async () => {
 		const plan = await compileExportPlan(
 			[{ path: [step(ZZBIB_MEDIA_SECTION, ZZBIB_IMAGE, 'component_image')] }],
 			ZZBIB_MEDIA_SECTION,
@@ -296,13 +304,62 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 				(sum, atom) => sum + atomCharsBound(atom) + PATH_NODE_CHARS,
 				0,
 			);
-			return tally.chars - 2 * PATH_NODE_CHARS - atomCharges;
+			return [atoms.length, tally.chars - 2 * PATH_NODE_CHARS - atomCharges];
 		};
 		// without capture nothing but the node, its path and its atoms
-		expect(await charged(false)).toBe(0);
+		expect(await charged(false)).toEqual([1, 0]);
 		// a capturing walk: the one distinct address read is charged once
-		expect(await charged(true)).toBe(PATH_NODE_CHARS);
-		expect(await charged(true, [])).toBe(PATH_NODE_CHARS);
+		expect(await charged(true)).toEqual([1, PATH_NODE_CHARS]);
+
+		// DROPPED: with no export base (the default installation) the leaf has no URL and
+		// keeps no atom; what it read is still charged and still reported (RDA-1661)
+		const dropped: unknown[] = [];
+		mock.module('../../src/config/config.ts', () => ({
+			...REAL_CONFIG_MODULE,
+			config: { ...config, media: { ...config.media, exportBase: undefined } },
+		}));
+		try {
+			expect(await charged(true, dropped)).toEqual([0, PATH_NODE_CHARS]);
+		} finally {
+			mock.module('../../src/config/config.ts', () => REAL_CONFIG_MODULE);
+		}
+		expect(dropped).toEqual([
+			{
+				sectionTipo: ZZBIB_MEDIA_SECTION,
+				sectionId: ZZBIB_MEDIA_ID,
+				componentTipo: ZZBIB_IMAGE,
+			},
+		]);
+	});
+
+	test('K2 RCZ-129 a repeated media read is charged once, and finding it does not cost the list', () => {
+		/** `count` distinct addresses, each read twice; every look at an address is counted. */
+		const captureOf = (count: number) => {
+			let looks = 0;
+			const run = createExportRun();
+			run.captureMedia = true;
+			const tally = openRecordTally('1', 1_000_000_000);
+			run.atoms.recordTally = tally;
+			const capture = atomsTest.mediaCapture(run, {});
+			if (capture === null) throw new Error('the run does not capture');
+			for (const id of [...Array(count).keys(), ...Array(count).keys()]) {
+				capture.opts.onMediaRead?.({
+					get sectionTipo() {
+						looks++;
+						return ZZBIB_MEDIA_SECTION;
+					},
+					sectionId: id,
+					componentTipo: ZZBIB_IMAGE,
+				});
+			}
+			expect(capture.media).toHaveLength(count);
+			expect(tally.chars).toBe(count * PATH_NODE_CHARS);
+			return looks;
+		};
+		const looks = captureOf(100);
+		expect(looks).toBeGreaterThan(0);
+		// four times the addresses, four times the looks (a scan of the list: sixteen)
+		expect(captureOf(400)).toBe(looks * 4);
 	});
 });
 

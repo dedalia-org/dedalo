@@ -1314,6 +1314,9 @@ function cellByKey(result: { columns: Line[]; rows: Line[] }, key: string): stri
 	return cells.join(' | ');
 }
 
+/** What each col line says of the glue inside its iri items. */
+const iriGlueOf = (result: { columns: Line[] }) => result.columns.map((c) => c.fields_separator);
+
 const referencesKeys = (columns: Line[]) =>
 	columns.map((c) => String(c.key ?? '')).filter((key) => key.includes('#references'));
 
@@ -1756,6 +1759,31 @@ describe.if(DB_READY)('D7 — grid_value cell join = PHP join_cell; iri glue pre
 				},
 			);
 			expect(cellByKey(result, `${HOST}_${IRI_SEP}`)).toBe(`${ONE} ~ ${TITLE} | ${TWO}`);
+			expect(iriGlueOf(result)).toEqual([' ~ ']);
+		});
+		test(`${format}: RDA-1468 — the col line says the glue, so the link ends before a title joined with "-"`, async () => {
+			const result = await exportColumn(
+				format,
+				HOST,
+				HID.iri,
+				IRI_SEP,
+				{},
+				{ fields_separator: '-' },
+			);
+			const column = result.columns[0] as Line;
+			const cell = cellByKey(result, `${HOST}_${IRI_SEP}`);
+			expect(cell).toBe(`${ONE}-${TITLE} | ${TWO}`);
+			expect(cellParts(column, cell, { origin: '' })).toEqual({
+				kind: 'links',
+				items: [
+					{ href: ONE, text: `${ONE}-${TITLE}` },
+					{ href: TWO, text: TWO },
+				],
+			});
+			// every rung reaches the line, and only an iri column carries it
+			expect(iriGlueOf(await exportColumn(format, HOST, HID.iri, IRI_SEP))).toEqual([' — ']);
+			expect(iriGlueOf(await exportColumn(format, HOST, HID.iri, IRI_PLAIN))).toEqual([', ']);
+			expect(iriGlueOf(await exportColumn(format, HOST, HID.c1, CYCLE))).toEqual([undefined]);
 		});
 	}
 
