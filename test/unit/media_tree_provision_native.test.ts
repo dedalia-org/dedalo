@@ -14,9 +14,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import {
 	chmodSync,
 	existsSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -32,7 +34,7 @@ import { basename, dirname, join } from 'node:path';
 import { Glob } from 'bun';
 import { config } from '../../src/config/config.ts';
 import { readNumber } from '../../src/config/readers.ts';
-import { dirIsWritable, removeProbe } from '../../src/core/install/dir_probe.ts';
+import { dirIsWritable, probeHardLinks, removeProbe } from '../../src/core/install/dir_probe.ts';
 import { checkDirectories } from '../../src/core/install/directories.ts';
 import {
 	assertTreeSegment,
@@ -44,6 +46,7 @@ import {
 	summarizeMediaTreeReport,
 	verifyMediaTree,
 } from '../../src/core/install/media_tree.ts';
+import { directoryDetails } from '../../src/core/install/steps.ts';
 import { subtitlesPath, subtitlesRelativePath } from '../../src/core/media/path.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { absentScratchPath } from '../helpers/scratch_dir.ts';
@@ -644,6 +647,91 @@ describe('dirIsWritable — the documented non-throwing contract', () => {
 			chmodSync(dir, 0o700);
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe('the hard-link probe (dir_probe.ts probeHardLinks)', () => {
+	const refuse = (code: string) => (): never => {
+		throw Object.assign(new Error(`${code}: injected`), { code });
+	};
+
+	/** What a probe left behind (the root also holds the suite's own marker). */
+	const probeFiles = (root: string): string[] =>
+		readdirSync(root).filter((name) => name.startsWith('.dedalo_link_test_'));
+
+	test('a file system with links answers ok, and nothing is left behind', () => {
+		withScratchRoot((root) => {
+			let during = 0;
+			const verdict = probeHardLinks(root, (from, to) => {
+				linkSync(from, to);
+				during = probeFiles(root).length;
+			});
+			expect([verdict, during]).toEqual([{ state: 'ok' }, 2]); // the file and its link WERE there
+			expect(probeFiles(root)).toHaveLength(0);
+			expect(probeHardLinks(root)).toEqual({ state: 'ok' });
+		});
+	});
+
+	test('a refused link names the cause and leaves nothing behind', () => {
+		withScratchRoot((root) => {
+			for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
+				expect(probeHardLinks(root, refuse(code))).toEqual({ state: 'no_hard_links', code });
+			}
+			expect(probeHardLinks(root, refuse('EIO'))).toEqual({ state: 'failed', code: 'EIO' });
+			expect(probeFiles(root)).toHaveLength(0);
+		});
+	});
+
+	test('a missing or unwritable folder is not one without hard links', () => {
+		withScratchRoot((root) => {
+			expect(probeHardLinks(join(root, 'absent'))).toEqual({ state: 'missing', code: 'ENOENT' });
+			chmodSync(root, 0o500);
+			try {
+				const isRoot = process.getuid?.() === 0; // root writes anywhere
+				expect(probeHardLinks(root).state).toBe(isRoot ? 'ok' : 'not_writable');
+			} finally {
+				chmodSync(root, 0o700);
+			}
+		});
+	});
+
+	test('a full disk is neither a folder without hard links nor one without permission', () => {
+		withScratchRoot((root) => {
+			const open = spyOn(fs, 'openSync').mockImplementation(refuse('ENOSPC'));
+			try {
+				expect(probeHardLinks(root)).toEqual({ state: 'failed', code: 'ENOSPC' });
+			} finally {
+				open.mockRestore();
+			}
+		});
+	});
+
+	test('two probes at one instant on one folder do not meet', () => {
+		withScratchRoot((root) => {
+			let inner: unknown = null;
+			const outer = probeHardLinks(root, (from, to) => {
+				inner = probeHardLinks(root); // the other server, between the file and its link
+				linkSync(from, to);
+			});
+			expect([outer, inner]).toEqual([{ state: 'ok' }, { state: 'ok' }]);
+			expect(probeFiles(root)).toHaveLength(0);
+		});
+	});
+
+	test('the installer says it on the media row and in its message, and does not refuse', () => {
+		withScratchRoot((root) => {
+			const refused = checkDirectories({ create: true, mediaRoot: root, link: refuse('EPERM') });
+			const row = refused.dirs.find((dir) => dir.label === 'Media');
+			expect(row?.writable).toBe(true);
+			expect(row?.warning).toContain('no hard links');
+			expect(refused.msg).toContain('no hard links');
+			expect(refused.msg).not.toContain('\n');
+			const lines = directoryDetails({ ...refused });
+			expect(lines.filter((line) => line.startsWith('warn  Media  '))).toHaveLength(1);
+			const clean = checkDirectories({ create: true, mediaRoot: root });
+			expect(clean.dirs.some((dir) => dir.warning !== undefined)).toBe(false);
+			expect(refused.ok).toBe(clean.ok);
+		});
 	});
 });
 

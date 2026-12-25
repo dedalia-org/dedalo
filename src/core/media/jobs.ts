@@ -821,6 +821,16 @@ function processesDir(): string {
 	return dir;
 }
 
+const COMPONENT_LOCKS_FOLDER = 'component_locks';
+
+/**
+ * The folder of the component locks (component_lock.ts), the ONE place that names it: the
+ * lock door takes its locks here and the hard-link check (hard_links.ts) asks here.
+ */
+export function componentLocksDir(): string {
+	return join(processesDir(), COMPONENT_LOCKS_FOLDER);
+}
+
 /**
  * THE ARMED door for the job registry. Inert unless the seam is armed; then
  * `dir` must carry {@link TEST_PROCESSES_MARKER}, or it refuses BEFORE anything
@@ -1645,7 +1655,7 @@ export class MediaJobManager {
 		const dir = processesDir();
 		this.verifyMountOf(dir);
 		return {
-			dir: join(dir, 'component_locks'),
+			dir: join(dir, COMPONENT_LOCKS_FOLDER),
 			instance: this.instance,
 			staleAfterMs: this.lockStaleAfterMs,
 			observations: this.lockObservations,

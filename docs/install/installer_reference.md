@@ -296,7 +296,10 @@ installer's own affordances.
    given, otherwise the default `<private dir>/media` (a legacy in-tree
    `<repo>/media` that already holds files is kept instead). It then provisions
    the media tree under that root. Writability is proven by writing and deleting a probe file, not by
-   reading permission bits — a network mount can lie about the bits.
+   reading permission bits — a network mount can lie about the bits. The media
+   root is also asked for a hard link, which Dédalo requires: when its file system
+   has none (exFAT, FAT, some network shares), the step prints a `warn` line with
+   the folder and what to do, and the install goes on.
 11. **`stage_ontologies`** — fetches (update server) or copies (built-in `oh`,
    `--ontology-source`) every chosen domain ontology file, dependencies first,
    into the staging directory, and verifies each one **before the database is

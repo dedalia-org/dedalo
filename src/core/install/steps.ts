@@ -314,14 +314,17 @@ interface DirectoryRow {
 	path: string;
 	exists: boolean;
 	writable: boolean;
+	warning?: string;
 }
 
-/** `ok  Private config  /path` / `missing  …` / `not writable  …` — one per directory. */
+/** `ok  Private config  /path` / `missing  …` / `not writable  …` / `warn  Media  <what>` — one per directory. */
 export function directoryDetails(outcome: StepRawOutcome): string[] {
 	const dirs = (Array.isArray(outcome.dirs) ? outcome.dirs : []) as DirectoryRow[];
 	return dirs.map((dir) => {
 		const state = !dir.exists ? 'missing' : dir.writable ? 'ok' : 'not writable';
-		return `${state}  ${dir.label}  ${dir.path}`;
+		return dir.warning === undefined
+			? `${state}  ${dir.label}  ${dir.path}`
+			: `warn  ${dir.label}  ${dir.warning}`;
 	});
 }
 

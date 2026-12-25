@@ -117,6 +117,8 @@ Dédalo computes its data shape at read time from the ontology rather than stori
 | **Disk (data + media)** | 1 TB SSD, RAID 10 | grows with the collection — size it for the media, not the records |
 | **Network** | static IP, 500 Mb/s, a domain, a TLS certificate | static IP, 1 Gb/s, a domain, a TLS certificate |
 
+The file systems of the media folder and of the private directory must have **hard links**: ext4, XFS, Btrfs, ZFS, APFS and NFS do. exFAT, FAT and some network shares (SMB in particular) do not, and media work is refused or less safe there. The installer checks the media folder and the server checks at every start. See [the media root parameter](../administration/configuration/config.md#defining-media-base-path).
+
 Storage is the number you must actually think about. A project of a few thousand records with images, PDFs and audiovisual material holds **orders of magnitude more media than data**. Plan for the collection you expect in five years, not the one you are importing this month.
 
 !!! warning "Back up every store, not one"

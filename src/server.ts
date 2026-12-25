@@ -73,7 +73,7 @@ import {
 	startDataCachePrewarm,
 	startDbStatsWipeProbe,
 	startGeoipInit,
-	startMediaPfileReconcile,
+	startMediaFolderChecks,
 	startObserverRegistryBootProbe,
 	startOntologyMachineNameDerive,
 	startReconcileAndMediaCopyAtBoot,
@@ -2372,7 +2372,7 @@ export async function startServer() {
 		}
 	}
 
-	if (!smokeBoot) startMediaPfileReconcile();
+	if (!smokeBoot) startMediaFolderChecks();
 
 	await publishClientAtBoot({ smokeBoot });
 

@@ -1975,6 +1975,19 @@ atomic exclusive create, link, rename and rmdir (any local filesystem; NFSv3+
 for a network share — mounted as below). Instances with separate processes dirs
 see each other's builds as free — the guard degrades to per-instance, silently.
 
+**Hard links are a requirement of the media folders** (owner ruling 2026-12-25;
+`src/core/media/hard_links.ts`). The lock has no other way to publish itself, so
+on a processes dir without them (exFAT, FAT, some SMB shares) every claim is
+refused, naming the reason. Under the media root every caller has a fallback
+(rename, copy or reserve), most of them a check followed by a write. A real boot
+makes and removes one test link in the locks folder, the media root and each type
+folder on a device of its own, and logs `folder_without_hard_links` (path,
+reason, effect, do) or `hard_links_not_checked` (not mounted, missing, not
+writable, disk full). It never refuses the start; System info shows the same rows.
+A file system that also refuses the setgid mode of a directory Dédalo makes in the
+processes tree (exFAT and FAT on Linux) is logged as `directory_mode_not_kept`, and
+the claim is still refused for its links, not for the mode.
+
 **An NFS processes dir must not cache.** Mount it
 `lookupcache=none,actimeo=0` (or `lookupcache=none,noac`), and never `nocto`:
 

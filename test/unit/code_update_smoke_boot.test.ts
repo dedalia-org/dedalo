@@ -261,4 +261,11 @@ describe('smoke boot read-only-by-structure tripwire', () => {
 		expect(verdict).toContain('verifyProcessesDirMount');
 		expect(verdict).not.toMatch(/!smokeBoot\b/);
 	});
+
+	test('server.ts checks the hard links of the media folders at a real boot only — the check writes a file', async () => {
+		const src = await Bun.file(new URL('../../src/server.ts', import.meta.url)).text();
+		const calls = [...src.matchAll(/startMediaFolderChecks\(\)/g)];
+		expect(calls).toHaveLength(1);
+		expect(src).toMatch(/if \(!smokeBoot\) startMediaFolderChecks\(\);/);
+	});
 });

@@ -44,7 +44,7 @@ Only the install folder, the service user and group, and the backup directory ar
 - `/opt/dedalo/bun/<pin>/bun`: the SELinux module labels exactly this path;
 - `/run/dedalo-<i>/`: the server unit's `RuntimeDirectory=dedalo-%i` creates it at every start.
 
-The media root, `MEDIA_PATH`, is `/srv/dedalo/<i>/dedalo/media` on this page. When the media lives on a volume of its own, mount that volume there.
+The media root, `MEDIA_PATH`, is `/srv/dedalo/<i>/dedalo/media` on this page. When the media lives on a volume of its own, mount that volume there. Its file system must have hard links (ext4, XFS, Btrfs, ZFS or NFS; exFAT, FAT and some network shares do not have them).
 
 The account rules are the installer's: [The install folder and the service account](production.md#the-install-folder-and-the-service-account). In short, use a regular account that is not root and is in no privileged group. Use one account, one group and one folder per instance. A group of its own is recommended, because the account that serves the instance joins it: the web server's user on nginx, the instance's own backend account `dw_<i>` on Apache.
 

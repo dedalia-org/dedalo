@@ -174,9 +174,10 @@ import {
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { writeAllSync } from '../files/durable.ts';
+import { isNoHardLinkError, writeAllSync } from '../files/durable.ts';
 import { emit } from '../log/emit.ts';
 import { writeAtomicallySync } from './atomic.ts';
+import { lockFolderWithoutLinks } from './hard_links.ts';
 
 /** Who holds a component lock — the lock file's whole (immutable) content. */
 export interface ComponentLockOwner {
@@ -537,6 +538,8 @@ function writeExclusive(path: string, body: string): boolean {
  * Publish a COMPLETE lock with `link()`: the heartbeat first (a reader never
  * sees a lock without one), then the identity written to a private name, then
  * linked to the lock path — EEXIST means another holder won. True when ours.
+ * It is the FIRST link of every hold, of a file this process just wrote: refused as
+ * unsupported, the folder's file system has no hard links, and the refusal says so.
  */
 function createLock(path: string, owner: ComponentLockOwner, holder: string): boolean {
 	writeBeat(path, owner.token, { beat: 0, holder });
@@ -547,8 +550,9 @@ function createLock(path: string, owner: ComponentLockOwner, holder: string): bo
 		return true;
 	} catch (error) {
 		unlinkQuiet(heartbeatPath(path, owner.token));
+		// swallow:probe EEXIST is the answer 'another holder has it'; every other errno is thrown
 		if (errnoOf(error) === 'EEXIST') return false;
-		throw error;
+		throw isNoHardLinkError(error) ? lockFolderWithoutLinks(dirname(path), error) : error;
 	} finally {
 		unlinkQuiet(staged);
 	}
@@ -1076,14 +1080,28 @@ function chmodCreatedChain(dir: string, first: string): void {
 	}
 }
 
-/** chmod to PROCESSES_DIR_MODE; false when the path is gone (ENOENT). */
+/**
+ * chmod to PROCESSES_DIR_MODE; false when the path is gone (ENOENT). exFAT and FAT on Linux
+ * refuse setgid even to the owner of a directory just made (EPERM): the mode is then the
+ * mount's, said in the log, and the first `link()` gives the reason that matters there
+ * (createLock). Thrown, a raw errno hid it, and at boot it stopped the start.
+ */
 function chmodIfPresent(path: string): boolean {
 	try {
 		chmodSync(path, PROCESSES_DIR_MODE);
 		return true;
 	} catch (error) {
+		// swallow:probe ENOENT is the answer 'gone'; a mode the file system refuses is logged below
 		if (errnoOf(error) === 'ENOENT') return false;
-		throw error;
+		if (!isNoHardLinkError(error)) throw error;
+		emit({
+			severity: 'warn',
+			subsystem: 'media_lock',
+			event: 'directory_mode_not_kept',
+			fields: { path },
+			error,
+		});
+		return true;
 	}
 }
 

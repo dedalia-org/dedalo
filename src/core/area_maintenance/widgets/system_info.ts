@@ -70,6 +70,35 @@ function backupDirUnwritable(error: unknown): Requirement {
 	};
 }
 
+const HARD_LINKS_ROW = 'Media folders: hard links';
+
+/**
+ * One row per media folder whose hard links Dédalo requires (core/media/hard_links.ts, the
+ * check the boot reports): a volume mounted after the start is judged as it is now.
+ */
+async function hardLinkRequirements(): Promise<Requirement[]> {
+	try {
+		// lazy:cold read when an administrator opens the panel
+		const { componentLocksDir } = await import('../../media/jobs.ts');
+		// lazy:cold read when an administrator opens the panel
+		const { checkMediaHardLinks, hardLinksSentence } = await import('../../media/hard_links.ts');
+		return checkMediaHardLinks(componentLocksDir()).map((folder) => ({
+			name: HARD_LINKS_ROW,
+			value: folder.state === 'ok',
+			info: hardLinksSentence(folder),
+		}));
+	} catch (error) {
+		return [
+			{
+				name: HARD_LINKS_ROW,
+				value: false,
+				info: 'The hard links of the media folders could not be checked',
+				error: checkIssue(error, HARD_LINKS_ROW),
+			},
+		];
+	}
+}
+
 /**
  * COVERAGE-EXEMPT (coverage plan §5.1; reason registered in
  * engineering/crap_coverage_exempt.json): an os/probe projection whose every
@@ -156,6 +185,8 @@ async function systemInfoGetValue(): Promise<WidgetResponse> {
 	} catch (error) {
 		requeriments_list.push(backupDirUnwritable(error));
 	}
+
+	requeriments_list.push(...(await hardLinkRequirements()));
 
 	return { data: { requeriments_list, system_list, errors } };
 }

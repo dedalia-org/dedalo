@@ -67,9 +67,8 @@ export function warnBootConfiguration(): void {
  * Media job pfile reconcile + residue GC (audit S2-15/S3-46): flip stale
  * 'running' pfiles from previous process lives to 'interrupted' and prune
  * ancient terminal pfiles. Fire-and-forget — pure filesystem hygiene.
- * Caller skips in a smoke boot (the quarantine must not touch live pfiles).
  */
-export function startMediaPfileReconcile(): void {
+function startMediaPfileReconcile(): void {
 	// lazy:cold boot-only pfile hygiene runs once per process start
 	void import('../../media/jobs.ts')
 		.then(({ reconcileProcessFiles }) => {
@@ -86,6 +85,32 @@ export function startMediaPfileReconcile(): void {
 		.catch((error) => {
 			reportDegraded('media_jobs', 'boot_reconcile', error);
 		});
+}
+
+/**
+ * HARD LINKS OF THE MEDIA FOLDERS (media/hard_links.ts): a requirement, reported and never
+ * a refusal to start. After the processes folder's mount was judged (server.ts), because
+ * the locks folder is under it.
+ */
+async function reportMediaHardLinksAtBoot(): Promise<void> {
+	try {
+		// lazy:cold boot-only check, runs once per process start
+		const { componentLocksDir } = await import('../../media/jobs.ts');
+		// lazy:cold boot-only check, runs once per process start
+		const { checkMediaHardLinks, reportHardLinks } = await import('../../media/hard_links.ts');
+		reportHardLinks(checkMediaHardLinks(componentLocksDir()));
+	} catch (error) {
+		reportDegraded('media', 'hard_links_check', error);
+	}
+}
+
+/**
+ * The media folders' own checks, detached and non-fatal. Caller skips them in a smoke boot:
+ * the quarantine must not touch live pfiles, and the hard-link check writes a file.
+ */
+export function startMediaFolderChecks(): void {
+	void reportMediaHardLinksAtBoot();
+	startMediaPfileReconcile();
 }
 
 /**
@@ -123,4 +148,4 @@ export function startOntologyMachineNameDerive(): void {
 }
 
 /** Test-only surface (engineering/CONVENTIONS.md §3). */
-export const __test = { warnRetiredIgnoredKeys };
+export const __test = { reportMediaHardLinksAtBoot, warnRetiredIgnoredKeys };

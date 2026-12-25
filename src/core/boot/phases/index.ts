@@ -11,7 +11,7 @@ export {
 	startRelationClosureAndManifestPrewarm,
 } from './media_and_probes.ts';
 export {
-	startMediaPfileReconcile,
+	startMediaFolderChecks,
 	startOntologyMachineNameDerive,
 	warnBootConfiguration,
 } from './preflight.ts';

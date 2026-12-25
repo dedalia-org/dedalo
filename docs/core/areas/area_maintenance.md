@@ -354,7 +354,7 @@ read-only panel: it reports state through `getValue` or an eager catalog value.
 | `reconcile_status` | integrity | `run_reconcile` — the one door onto the cross-store reconcile registry (`src/core/reconcile`): lists every registered reconcile with its last verdict and runs one, dry unless `apply:true` |
 | `dataframe_control` | integrity | `get_value`, `run_check`, `run_fix` — and NO module `getValue`, so the panel loads nothing (WC-071); `run_check` reports per-table `coverage` and can never claim a completeness it did not earn (WC-072) |
 | `database_info` | system | `analyze_db`, `analyze_statistics`, `optimize_tables`, `consolidate_tables`, `recreate_db_assets`, `backfill_search_stores`, `rebuild_db_indexes`, `rebuild_db_functions`, `rebuild_db_constraints`, `rebuild_user_stats`, `relation_integrity_report` |
-| `environment`, `system_info` | system | *(read-only panels)* |
+| `environment`, `system_info` | system | *(read-only panels)* — `system_info` also says whether the media folders have the hard links Dédalo requires |
 | `runtime_info` | system | `clear_cache_files`, `clear_session_files` — see below |
 | `ai_models` | system | *(read-only panel)* — each local AI model the transcription tool uses: whether it is installed and its files are whole, and its size on disk. The transcription tool downloads and repairs them |
 | `error_reports` | system | `get_reports` |
