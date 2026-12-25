@@ -270,6 +270,10 @@ export interface ProductionSeams {
 	sentinelPath?: string | null;
 	/** The run journals' root (default: the production one). */
 	runsRoot?: string;
+	/** The run lock (default: the advisory lock of this database). */
+	lock?: RunEffects['lock'];
+	/** The post-verify (default: verify.ts over this installation). */
+	verify?: RunEffects['verify'];
 	/** Start the post-listen online migration lane (default: migrate.ts startOnlineMigrations). */
 	startOnlineLane?: () => void;
 	/** Is an image update outstanding (default: the installation's own channel)? */
@@ -354,7 +358,7 @@ export function productionRunEffects(
 		stopRequested: () => context?.signal?.aborted === true,
 		imageRequestOutstanding: seams.imageRequestOutstanding ?? (() => requestOutstanding()),
 		root: runsRoot,
-		lock: tryAcquireUpdateRunLock,
+		lock: seams.lock ?? tryAcquireUpdateRunLock,
 		maintenance: {
 			get: () => getServerState().maintenance_mode === true,
 			set: (on) => void setMaintenanceMode(on),
@@ -384,7 +388,7 @@ export function productionRunEffects(
 			data: (entry) => dataPhase(entry, seams.dataPhase),
 			ancillary: (_entry, journal) => runAncillaryPhase(journal),
 		},
-		verify: (journal) => verifyRun(journal),
+		verify: seams.verify ?? ((journal) => verifyRun(journal)),
 		confirm: async (journal) => {
 			// Only a run that swapped code has a sentinel to flip and an online lane
 			// the boot left to the run (an ontology-only run has neither).
