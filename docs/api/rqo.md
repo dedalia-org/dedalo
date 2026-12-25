@@ -141,6 +141,7 @@ The API class that will handle the call. Only classes that are top-level KEYS of
 | `dd_diffusion_api` | Publishing and diffusion-process control | `diffuse`, `get_process_status`, `list_processes`, `cancel_process`, `get_diffusion_info`, `get_engine_advisory`, `retry_pending_deletions`, `validate`, `rebuild_media_index` |
 | `dd_area_maintenance_api` | Admin maintenance widgets | `widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files` |
 | `dd_component_portal_api` | Portal-specific endpoints | `delete_locator` |
+| `dd_component_input_text_api` | The duplicate warning of a `unique` text | `check_hidden_duplicate` |
 | `dd_component_text_area_api` | Transcription tag resolution/deletion (WC-077) | `get_tags_info`, `delete_tag` |
 | `dd_component_av_api`, `dd_component_3d_api` | Media posterframe / stream endpoints | posterframe generation (+ media streams for AV) |
 | `dd_component_info` | Info-widget data | `get_widget_data` |

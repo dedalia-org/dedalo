@@ -84,7 +84,7 @@ This index lists every `(dd_api, action)` pair registered in `src/core/api/dispa
 
 <!-- BEGIN GENERATED — the action registry (src/core/api/dispatch.ts) · regenerate: bun run docs:api-actions -->
 
-92 actions in 15 classes. **Session**: `required` refuses a caller without one (`auth.not_logged`); `optional` is the no-login set. **CSRF token**: when the dispatcher compares the token the client sends against the session's. An action that runs with no token check must still arrive as `application/json` — a cross-site page cannot send that without a preflight the server never grants.
+93 actions in 16 classes. **Session**: `required` refuses a caller without one (`auth.not_logged`); `optional` is the no-login set. **CSRF token**: when the dispatcher compares the token the client sends against the session's. An action that runs with no token check must still arrive as `application/json` — a cross-site page cannot send that without a preflight the server never grants.
 
 | `dd_api` | `action` | Session | CSRF token |
 |---|---|---|---|
@@ -123,6 +123,7 @@ This index lists every `(dd_api, action)` pair registered in `src/core/api/dispa
 | `dd_diffusion_api` | `sweep_published_langs` | required | checked |
 | `dd_diffusion_api` | `validate` | required | checked |
 | `dd_component_portal_api` | `delete_locator` | required | checked |
+| `dd_component_input_text_api` | `check_hidden_duplicate` | required | checked |
 | `dd_component_text_area_api` | `create_tm_note` | required | checked |
 | `dd_component_text_area_api` | `delete_tag` | required | checked |
 | `dd_component_text_area_api` | `get_tags_info` | required | checked |
@@ -238,6 +239,7 @@ The handlers live in `src/ai/rag/api.ts`. Results are ACL-gated inside each hand
 ### Component APIs
 
 - `dd_component_portal_api` — portal component.
+- `dd_component_input_text_api` — [input text](../core/components/component_input_text.md#unique): `check_hidden_duplicate` says whether a record the user cannot open already holds a `unique` value.
 - `dd_component_text_area_api` — transcription tags of a [text area](../core/components/component_text_area.md): `get_tags_info` resolves a text's marks into the records they point at, `delete_tag` removes one tag's marks from every language of the text, and `create_tm_note` creates a Time Machine note bound to its row.
 - `dd_component_av_api` — audio/video component.
 - `dd_component_3d_api` — 3D component.
@@ -375,6 +377,7 @@ the error channel.
 - **[dd_identify_api](classes/dd_identify_api.md)** — object identification: matches for a seed record, identification by photograph, value proposals, Type promotion.
 - **[dd_external_api](classes/dd_external_api.md)** — search a third-party catalogue through the external-services door (one of the engine's four outbound doors).
 - **[dd_component_portal_api](classes/dd_component_portal_api.md)** — portal component helpers.
+- **[dd_component_input_text_api](classes/dd_component_input_text_api.md)** — the `unique` warning for a record the user cannot open.
 - **[dd_component_text_area_api](classes/dd_component_text_area_api.md)** — transcription tags: resolve them, delete one.
 - **[dd_component_av_api](classes/dd_component_av_api.md)** — audio/video helpers.
 - **[dd_component_3d_api](classes/dd_component_3d_api.md)** — 3D component helpers.

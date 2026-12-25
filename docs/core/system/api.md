@@ -134,6 +134,7 @@ which is generated from the registry. Both lists are gated against it
 | `dd_area_maintenance_api` | The maintenance widgets — admin-gated inside the dispatcher. |
 | `dd_diffusion_api` | The diffusion engine: publish, validate, process status and cancellation, engine information, pending deletions, the media index. |
 | `dd_component_portal_api` | Bulk locator removal. |
+| `dd_component_input_text_api` | The duplicate warning of a text that must be unique, for a record the user cannot open. |
 | `dd_component_text_area_api` | Transcription tags: resolving a text's marks into the records they point at, removing one tag's marks from every language of the text, and Time Machine notes. |
 | `dd_component_av_api` | Posterframes and media streams. |
 | `dd_component_3d_api` | 3D file moves and posterframes. |

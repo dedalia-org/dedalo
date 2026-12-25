@@ -56,5 +56,5 @@ Each `(dd_api, action)` pair the registry binds lives in one of these class page
 - [dd_rag_api](dd_rag_api.md) — semantic retrieval (RAG) and image similarity.
 - [dd_identify_api](dd_identify_api.md) — object identification: matches, image identification, proposals, Type promotion.
 - [dd_external_api](dd_external_api.md) — search a third-party catalogue through the engine.
-- [dd_component_portal_api](dd_component_portal_api.md) · [dd_component_text_area_api](dd_component_text_area_api.md) · [dd_component_av_api](dd_component_av_api.md) · [dd_component_3d_api](dd_component_3d_api.md) · [dd_component_info](dd_component_info.md).
+- [dd_component_portal_api](dd_component_portal_api.md) · [dd_component_input_text_api](dd_component_input_text_api.md) · [dd_component_text_area_api](dd_component_text_area_api.md) · [dd_component_av_api](dd_component_av_api.md) · [dd_component_3d_api](dd_component_3d_api.md) · [dd_component_info](dd_component_info.md).
 - [dd_mcp_api](dd_mcp_api.md) — the in-process assistant / MCP bridge.
