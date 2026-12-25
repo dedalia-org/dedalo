@@ -6,9 +6,9 @@
 
 // imports
 	import {ui} from '../../common/js/ui.js'
-	import {dd_request_idle_callback, lazy_in_viewport, fade_in_on_reveal, register_unsaved_instance} from '../../common/js/events.js'
+	import {dd_request_idle_callback, lazy_in_viewport, fade_in_on_reveal, deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
 	import {handle_json_change, stored_json_value} from './component_json.js'
-	import {run_escape_ladder} from '../../component_common/js/component_common.js'
+	import {has_pending_edit, run_escape_ladder} from '../../component_common/js/component_common.js'
 
 
 
@@ -296,6 +296,12 @@ const get_content_value = (key, current_value, self) => {
 			element_type	: 'div',
 			class_name		: 'content_value'
 		})
+		// a rebuild drops an edit that waited for its Save, and this editor shows the stored
+		// value: the unsaved mark of that edit goes with it
+		if (Object.keys(self.held_changes).length===0 && !has_pending_edit(self)) {
+			deregister_unsaved_instance(self)
+			self.node?.classList.remove('modified')
+		}
 		// start invisible for a smooth fade-in once the editor is ready (shared contract)
 		const reveal = fade_in_on_reveal(content_value)
 

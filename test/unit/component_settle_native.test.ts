@@ -788,6 +788,60 @@ else {
 			expect(events.get_unsaved_instances()).toContain(self);
 		});
 
+		test('F3b. the draft of a component_password is unsaved while its inputs show it, and no longer (RDF-40)', async () => {
+			const PASSWORD_JS = join(CLIENT_ROOT, 'core', 'component_password', 'js');
+			const { component_password } = await import(join(PASSWORD_JS, 'component_password.js'));
+			const { view_default_edit_password } = await import(
+				join(PASSWORD_JS, 'view_default_edit_password.js')
+			);
+			let inputs: Any[] = [];
+			ui_overrides.create_dom_element = (options: Any) => {
+				const listeners: Record<string, () => void> = {};
+				const node = {
+					...fake_node(),
+					dataset: {},
+					value: '',
+					setAttribute: () => {},
+					addEventListener: (type: string, listener: () => void) => {
+						listeners[type] = listener;
+					},
+					type_in: (text: string) => {
+						node.value = text;
+						listeners.input?.();
+					},
+				};
+				Object.assign(node.classList, { toggle: () => {} });
+				if (options.element_type === 'input') inputs.push(node);
+				return node;
+			};
+			const self = make_instance({ model: 'component_password', permissions: 2 });
+			Reflect.deleteProperty(self, 'destroy');
+			Object.setPrototypeOf(self, component_password.prototype);
+			const draw = async () => {
+				inputs = [];
+				await view_default_edit_password.render(self, { render_level: 'content' });
+			};
+			try {
+				await draw();
+				inputs[0].type_in('draft');
+				expect(events.get_unsaved_instances()).toContain(self);
+				// the refresh whose read fails draws nothing: the draft is still on the page
+				self.status = 'rendered';
+				responders.push(() => failure('client.network'));
+				await expect(self.refresh()).rejects.toMatchObject({ code: 'client.network' });
+				expect(inputs[0].value).toBe('draft');
+				expect(events.get_unsaved_instances()).toContain(self);
+				// drawn again, the inputs are empty: nothing is unsaved
+				await draw();
+				expect(inputs[0].value).toBe('');
+				expect(events.get_unsaved_instances()).not.toContain(self);
+				expect(self.node.classList.contains('modified')).toBe(false);
+				expect(globals.unsaved_data).toBe(false);
+			} finally {
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+			}
+		});
+
 		test('F4. a later successful change_value carries the earlier failed items', async () => {
 			const self = make_instance();
 			const failed_item = { action: 'update', key: 1, value: 'A' };
@@ -2513,6 +2567,21 @@ else {
 				type('{"a":2', { parseError: 'x' });
 				await self.save();
 				expect(unsaved()).toBe(true);
+				// a refresh keeps the instance and drops the editor, its text and its mark …
+				Reflect.deleteProperty(self, 'destroy'); // the component's own, not make_instance's
+				await self.destroy(false, true, false);
+				expect(unsaved()).toBe(false);
+				// … but not the mark of an edit that is still to be sent
+				await self.set_value({ a: 4 });
+				expect(unsaved()).toBe(true);
+				await self.destroy(false, true, false);
+				expect(unsaved()).toBe(true);
+				// … which the build drops: the editor drawn then shows the stored value
+				self.data.changed_data = [];
+				await view_default_edit_json.render(self, { render_level: 'content' });
+				expect(unsaved()).toBe(false);
+				expect(self.node.classList.contains('modified')).toBe(false);
+				for (let turn = 0; turn < 50 && !content.dataset.editor_loaded; turn++) await tick();
 				// an emptied editor is a parse error that means "no value"
 				type(' ', { parseError: 'x' });
 				await self.commit_typing();

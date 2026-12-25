@@ -6,8 +6,8 @@
 
 // imports
 	import {common} from '../../common/js/common.js'
-	import {component_common} from '../../component_common/js/component_common.js'
-	import {register_unsaved_instance} from '../../common/js/events.js'
+	import {component_common, has_pending_edit} from '../../component_common/js/component_common.js'
+	import {deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
 	import {render_edit_component_json} from '../../component_json/js/render_edit_component_json.js'
 	import {render_list_component_json} from '../../component_json/js/render_list_component_json.js'
 
@@ -102,6 +102,10 @@ export const component_json = function(){
 		}
 		self.editors = []
 		self.cancel_pending_changes()
+		// the text only the editors held went with them (a refresh keeps the instance)
+		if (!has_pending_edit(self)) {
+			deregister_unsaved_instance(self)
+		}
 		return common.prototype.destroy.call(self, delete_self, delete_dependencies, remove_dom)
 	}
 
