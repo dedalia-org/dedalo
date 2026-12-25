@@ -21,7 +21,8 @@
  * variable was assigned a literal earlier in the file.
  * What is `runtime` (value unknowable statically, NEVER baked into the .env):
  * anything touching `$_SERVER`, `dirname()`, `php_sapi_name()`, a function call,
- * a ternary, or an unresolved symbol.
+ * a ternary, an unresolved symbol, or a `$var` changed after its assignment
+ * (`$var[] = …`, `$var .= …`, `array_push($var, …)`).
  */
 
 /** A value expression that could not be resolved statically. */
@@ -94,6 +95,15 @@ const PUNCT: ReadonlySet<string> = new Set([
 	':',
 	'-',
 	'!',
+	'~',
+	'<',
+	'+',
+	'*',
+	'/',
+	'%',
+	'&',
+	'|',
+	'^',
 ]);
 
 /** PHP's one-letter escapes of a double-quoted string (`\n`, `\$`, …). Every other `\c` keeps its backslash. */
@@ -284,7 +294,7 @@ function lex(src: string): { tokens: Token[]; comments: string[] } {
 			continue;
 		}
 
-		i++; // anything else (operators we don't model) — skipped; the parser sees the gap
+		i++; // anything else (`@`, a stray byte) — skipped
 	}
 
 	return { tokens, comments };
@@ -304,6 +314,12 @@ function numberLiteral(text: string): number | typeof UNRESOLVED {
 	const digits = text.replace(/_/g, '');
 	const parsed = /^0\d/.test(digits) ? Number(`0o${digits.slice(1)}`) : Number(digits);
 	return Number.isFinite(parsed) ? parsed : UNRESOLVED;
+}
+
+/** A PHP array as a list or a map; one with both kinds of element (`['a', 'k' => 'b']`) fits neither. */
+function arrayValue(list: unknown[], map: Record<string, unknown>): unknown {
+	if (Object.keys(map).length === 0) return list;
+	return list.length === 0 ? map : UNRESOLVED;
 }
 
 /**
@@ -383,14 +399,13 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 	function parseArrayBody(close: string): unknown {
 		const list: unknown[] = [];
 		const map: Record<string, unknown> = {};
-		let isMap = false;
 
 		while (pos < to) {
 			const t = peek();
 			if (t === undefined) return UNRESOLVED;
 			if (t.type === 'punct' && t.text === close) {
 				pos++;
-				return isMap ? map : list;
+				return arrayValue(list, map);
 			}
 			if (t.type === 'punct' && t.text === ',') {
 				pos++;
@@ -405,11 +420,12 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 				pos++;
 				const value = parseConcat();
 				if (value === UNRESOLVED) return UNRESOLVED;
-				isMap = true;
 				map[String(first)] = value;
 			} else {
 				list.push(first);
 			}
+			// Anything but the end of the element (`$x['k']`, `60 * 60`) makes it no literal.
+			if (peek()?.text !== ',' && peek()?.text !== close) return UNRESOLVED;
 		}
 		return UNRESOLVED;
 	}
@@ -449,19 +465,23 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 // Extraction
 // ---------------------------------------------------------------------------
 
-/** Find the index of the ')' matching the '(' at openIdx. */
-function matchParen(tokens: Token[], openIdx: number): number {
+/** Find the index of the `close` matching the `open` at openIdx (a string holding one is text). */
+function matchPair(tokens: Token[], openIdx: number, open: string, close: string): number {
 	let depth = 0;
 	for (let i = openIdx; i < tokens.length; i++) {
-		const text = tokens[i]?.text;
-		if (text === '(') depth++;
-		else if (text === ')') {
+		const token = tokens[i] as Token;
+		if (token.type !== 'punct') continue;
+		if (token.text === open) depth++;
+		else if (token.text === close) {
 			depth--;
 			if (depth === 0) return i;
 		}
 	}
 	return -1;
 }
+
+const matchParen = (tokens: Token[], openIdx: number): number =>
+	matchPair(tokens, openIdx, '(', ')');
 
 /** The statements whose body may be a block written `(…): … end<keyword>;`. */
 const BLOCK_KEYWORDS: ReadonlySet<string> = new Set(['if', 'for', 'foreach', 'while', 'switch']);
@@ -501,10 +521,145 @@ function conditionalTokens(tokens: Token[]): boolean[] {
 	});
 }
 
-/** Does `$var .= …` begin at `index`? */
-function appendsToVariable(tokens: Token[], index: number): boolean {
-	const [variable, dot, equals] = tokens.slice(index, index + 3);
-	return variable?.type === 'var' && dot?.text === '.' && equals?.text === '=';
+/** PHP's constructs and functions that write into a variable handed to them. */
+const WRITING_CALLS: ReadonlySet<string> = new Set([
+	...['unset', 'list', 'settype', 'parse_str', 'exec', 'preg_match', 'preg_match_all'],
+	...['array_push', 'array_pop', 'array_shift', 'array_unshift', 'array_splice'],
+	...['array_walk', 'array_walk_recursive', 'array_multisort', 'shuffle'],
+	...['sort', 'rsort', 'usort', 'asort', 'arsort', 'uasort', 'ksort', 'krsort', 'uksort'],
+	...['natsort', 'natcasesort'],
+]);
+
+/** Does the `[` at `index` open what is assigned to: `[$a, $b] = …`, `foreach (… as [$a, $b])`? */
+function opensPattern(tokens: Token[], index: number): boolean {
+	if (isBound(tokens, index)) return true;
+	const before = tokens[index - 1];
+	if (before?.type === 'var' || before?.type === 'id' || before?.text === ']') return false;
+	const close = matchPair(tokens, index, '[', ']');
+	return close !== -1 && assigns(operatorAt(tokens, close + 1));
+}
+
+/**
+ * Per token: does it stand directly in the parentheses of a call that writes into its
+ * arguments, or in the brackets of a list that is assigned to?
+ */
+function writtenArguments(tokens: Token[]): boolean[] {
+	const written: boolean[] = [];
+	return tokens.map((token, index) => {
+		if (token.type !== 'punct') return written.at(-1) === true;
+		if (token.text === '(') {
+			written.push(WRITING_CALLS.has(tokens[index - 1]?.text.toLowerCase() ?? ''));
+		} else if (token.text === '[') {
+			written.push(written.at(-1) === true || opensPattern(tokens, index));
+		} else if (token.text === ')' || token.text === ']') written.pop();
+		return false;
+	});
+}
+
+/** The index after a variable and its `[…]` element accesses. */
+function afterElements(tokens: Token[], index: number): number {
+	let next = index + 1;
+	while (tokens[next]?.text === '[' && tokens[next]?.type === 'punct') {
+		const close = matchPair(tokens, next, '[', ']');
+		if (close === -1) return next;
+		next = close + 1;
+	}
+	return next;
+}
+
+const OPERATOR_CHARS = '=.+-*/%&|^?<>';
+/** The operators that change what a variable holds without replacing it. */
+const CHANGING_OPERATORS: readonly string[] = [
+	...['.=', '+=', '-=', '*=', '**=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '??='],
+	...['++', '--'],
+];
+
+/** The operator characters from `index` on, joined (the lexer gives one token each). */
+function operatorAt(tokens: Token[], index: number): string {
+	let end = index;
+	while (tokens[end]?.type === 'punct' && OPERATOR_CHARS.includes(tokens[end]?.text[0] ?? ' ')) {
+		end++;
+	}
+	const run = tokens.slice(index, end);
+	return run.map((token) => token.text).join('');
+}
+
+/** Is it `=`, whatever sign the value starts with (`=-1`, `=&$y`), and not `==` or `=>`? */
+const assigns = (operator: string): boolean =>
+	operator.startsWith('=') && !operator.startsWith('==') && !operator.startsWith('=>');
+
+/** Is the variable at `index` bound by reference, or by a `foreach (… as …)`? */
+function isBound(tokens: Token[], index: number): boolean {
+	const [third, second, first] = tokens.slice(Math.max(0, index - 3), index).map((t) => t.text);
+	if (first === '&') return second !== '&';
+	return first?.toLowerCase() === 'as' || (first === '=>' && third?.toLowerCase() === 'as');
+}
+
+/** Does `++` or `--` stand before the variable at `index`? */
+function isStepped(tokens: Token[], index: number): boolean {
+	const [first, second] = tokens.slice(Math.max(0, index - 2), index).map((t) => t.text);
+	return first === second && (first === '+' || first === '-');
+}
+
+type VariableEffect = 'assign' | 'change' | 'none';
+
+/**
+ * What the source does to the variable at `index`: a plain `$var = …` gives it a value;
+ * `$var[] = …`, `$var['k'] = …`, `$var .= …`, `array_push($var, …)` change the one it has to
+ * something this reader does not follow (RDF-27); anything else only reads it.
+ */
+function variableEffect(
+	tokens: Token[],
+	index: number,
+	written: readonly boolean[],
+): VariableEffect {
+	if (tokens[index]?.type !== 'var') return 'none';
+	if (written[index] === true) return 'change';
+	if (isBound(tokens, index) || isStepped(tokens, index)) return 'change';
+	const next = afterElements(tokens, index);
+	const operator = operatorAt(tokens, next);
+	if (assigns(operator)) return next === index + 1 ? 'assign' : 'change';
+	return CHANGING_OPERATORS.some((sign) => operator.startsWith(sign)) ? 'change' : 'none';
+}
+
+/** The effect of every token of a file ('none' for all but variables). */
+function variableEffects(tokens: Token[]): VariableEffect[] {
+	const written = writtenArguments(tokens);
+	return tokens.map((_, index) => variableEffect(tokens, index, written));
+}
+
+/** Forget the variable at `index`; `$GLOBALS['x']` is `$x`. */
+function forgetVariable(ctx: EvalContext, tokens: Token[], index: number): void {
+	const name = tokens[index]?.text ?? '';
+	const key = tokens[index + 2];
+	if (name !== '$GLOBALS') ctx.vars.delete(name);
+	else if (key?.type === 'str') ctx.vars.delete(`$${key.text}`);
+	else ctx.vars.clear();
+}
+
+/** Forget what the expression [from, to) writes to: `$a = $b = 1`, `$n = array_push($x, 1)`. */
+function forgetWritten(
+	ctx: EvalContext,
+	tokens: Token[],
+	effects: readonly VariableEffect[],
+	[from, to]: readonly [number, number],
+): void {
+	for (let at = from; at < to; at++) {
+		if (effects[at] !== 'none') forgetVariable(ctx, tokens, at);
+	}
+}
+
+/** The index where the expression from `from` ends: its `;`, or the `)` of what holds it. */
+function expressionEnd(tokens: Token[], from: number): number {
+	let depth = 0;
+	for (let i = from; i < tokens.length; i++) {
+		const token = tokens[i] as Token;
+		if (token.type !== 'punct') continue;
+		if (token.text === ';') return i;
+		if (token.text === '(') depth++;
+		else if (token.text === ')' && --depth < 0) return i;
+	}
+	return tokens.length;
 }
 
 const COMMENTED_DEFINE = /define\s*\(\s*['"]([A-Z_0-9]+)['"]/g;
@@ -552,6 +707,7 @@ export function extractDefines(files: readonly { path: string; content: string }
 		}
 
 		const conditional = conditionalTokens(tokens);
+		const effects = variableEffects(tokens);
 
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i] as Token;
@@ -573,18 +729,18 @@ export function extractDefines(files: readonly { path: string; content: string }
 				continue;
 			}
 
-			// `$var .= …` appends: what the variable holds is no longer the literal assigned.
-			if (appendsToVariable(tokens, i)) {
-				vars.delete(token.text);
+			// What the variable holds is no longer the literal assigned.
+			if (effects[i] === 'change') {
+				forgetVariable(ctx, tokens, i);
 				continue;
 			}
 
 			// `$var = <literal>;` — so `define('X', $var)` can resolve (form (j)). Assigned in a
 			// branch, its value is as unknown as a branch's define.
-			if (token.type === 'var' && tokens[i + 1]?.text === '=' && tokens[i + 2]?.text !== '>') {
-				let end = i + 2;
-				while (end < tokens.length && tokens[end]?.text !== ';') end++;
+			if (effects[i] === 'assign') {
+				const end = expressionEnd(tokens, i + 2);
 				const value = conditional[i] === true ? UNRESOLVED : evalExpr(tokens, i + 2, end, ctx);
+				forgetWritten(ctx, tokens, effects, [i + 2, end]);
 				if (value !== UNRESOLVED) vars.set(token.text, value);
 				else vars.delete(token.text);
 				// Keep the SOURCE even when the value is runtime-unresolvable.
@@ -616,6 +772,7 @@ export function extractDefines(files: readonly { path: string; content: string }
 			const name = nameToken.text;
 			const valueFrom = open + 3;
 			const value = evalExpr(tokens, valueFrom, close, ctx);
+			forgetWritten(ctx, tokens, effects, [valueFrom, close]);
 			const rawStart = tokens[valueFrom]?.start ?? nameToken.end;
 			const rawEnd = tokens[close - 1]?.end ?? rawStart;
 

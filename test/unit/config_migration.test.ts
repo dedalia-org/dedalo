@@ -219,6 +219,94 @@ describe('PHP define() parser — value forms', () => {
 			expect(r.records.get(name), name).toMatchObject({ kind: 'runtime', value: null });
 	});
 
+	// Each value is what PHP 8 defines; the reader took the first literal for all of them.
+	test('a variable changed after its assignment has no known value (RDF-27)', () => {
+		const changes: readonly string[] = [
+			"$x[] = 'c';",
+			"$x['k'] = 'c';",
+			"$x['k'][] = 'c';",
+			"if (DEV) { $x[] = 'c'; }",
+			"if (DEV) $x['k'] = 'c';",
+			"$x += ['z' => 'c'];",
+			"$x /* c */ [] /* c */ = 'c';",
+			"$x['n']++;",
+			"$x['k'] .= 'c';",
+			"$x['k'] ??= 'c';",
+			"array_push($x, 'c');",
+			"$n = array_push($x, 'c');",
+			"define('OTHER', array_push($x, 'c'));",
+			'unset($x[0]);',
+			'sort($x);',
+			"$y = $x = ['c'];",
+			"foreach (['c'] as $x) {}",
+			"foreach (['c'] as $k => $x) {}",
+			"$y = &$x; $y[] = 'c';",
+			'++$x;',
+			'--$x;',
+			"[$x] = [['c']];",
+			"[$y, 'k' => [$x]] = $z;",
+			'foreach ($z as [$y, $x]) {}',
+			"$GLOBALS['x'] = 1;",
+			"$GLOBALS['x'][] = 'c';",
+			"$GLOBALS[$n] = 'c';",
+		];
+		for (const change of changes)
+			expect(defineOf(`$x = ['a', 'b']; ${change} define('K', $x);`, 'K'), change).toMatchObject({
+				kind: 'runtime',
+				value: null,
+			});
+		// CONTROL: reading it changes nothing, and a new plain assignment gives it a value again
+		for (const read of [
+			"if ($x == ['a']) { $y = 1; }",
+			"if ($x === ['a'] && $x != 1) { $y = 1; }",
+			"$y = $x['k'];",
+			'$y = count($x);',
+			'foreach ($x as $k => $v) {}',
+			"$x[] = 'c'; $x = ['a', 'b'];",
+			'$y[$x] = 1;',
+			'$y = [$x]; $y = [1, $x] == $z;',
+			"$GLOBALS['y'] = 1;",
+		])
+			expect(defineOf(`$x = ['a', 'b']; ${read} define('K', $x);`, 'K'), read).toMatchObject({
+				kind: 'literal',
+				value: ['a', 'b'],
+			});
+	});
+
+	test('a compared or tested variable hides no define behind it', () => {
+		for (const test of ["$x == 'b'", "$x === 'b'", "($x = getenv('A'))"])
+			expect(defineOf(`$x = 'a'; if (${test}) { define('K', 1); }`, 'K'), test).toMatchObject({
+				value: 1,
+				conditional: true,
+			});
+		expect(defineOf("define('K', '(');", 'K')).toMatchObject({ kind: 'literal', value: '(' });
+	});
+
+	test('an array element that is computed is no literal', () => {
+		for (const element of ["$m['k']", '60*60', 'TOP-1', '~5'])
+			expect(
+				defineOf(`$m = ['k' => 'v']; define('TOP', 9); define('K', [${element}]);`, 'K'),
+				element,
+			).toMatchObject({ kind: 'runtime', value: null });
+		expect(defineOf("define('K', ['k' => ['b', -1,],]);", 'K')?.value).toEqual({
+			k: ['b', -1],
+		});
+		// an element with a key beside one without: neither may be dropped
+		expect(defineOf("define('K', ['a', 'k' => 'b']);", 'K')?.kind).toBe('runtime');
+	});
+
+	test('a language added to a variable is reported, never cut from the settings (RDF-27)', () => {
+		const plan = planV6Migration(
+			extractDefines([
+				{
+					path: 'config.php',
+					content: `<?php $langs = ['lg-spa']; $langs[] = 'lg-cat'; define('DEDALO_PROJECTS_DEFAULT_LANGS', $langs);`,
+				},
+			]).records,
+		);
+		expect(JSON.stringify(plan.notMigratable)).toContain('DEDALO_PROJECTS_DEFAULT_LANGS');
+	});
+
 	test('a define inside a branch is recorded but flagged conditional', () => {
 		const r = parse(`
 			if (!defined('SHOW_DEBUG')) {
