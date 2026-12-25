@@ -26,7 +26,9 @@
  */
 
 import { DedaloError } from '../../core/errors/index.ts';
-import type { MetaValueIR } from '../parsers/types.ts';
+import { toItems } from '../parsers/item_bridge.ts';
+import { sharedReadPath } from '../parsers/record_rows.ts';
+import type { MetaValueIR, ValueMeta } from '../parsers/types.ts';
 import type { ResolvedLink, ValueIR } from './record_ir.ts';
 import type { ExtraStepFn } from './transform.ts';
 
@@ -64,6 +66,12 @@ function termIdOfLink(link: ResolvedLink): string | null {
 /** The chain links of an atom (non-chain atoms carry none). */
 function linksOf(atom: MetaValueIR): ResolvedLink[] {
 	return atom.kind === 'chain' ? atom.links : [];
+}
+
+/** The provenance of ONE value composed from several: the first one's, read where they all were. */
+function composedMetaOf(values: MetaValueIR[]): ValueMeta | undefined {
+	const meta = values[0]?.meta;
+	return meta === undefined ? undefined : { ...meta, ...sharedReadPath(toItems(values)) };
 }
 
 /** Rebuild a chain atom with transformed links, dropping emptied atoms. */
@@ -312,7 +320,7 @@ function parentsFn(env: RewriterEnv): ExtraStepFn {
 			}
 		}
 
-		const first = values[0] as MetaValueIR;
+		const meta = composedMetaOf(values);
 		const result: MetaValueIR[] = [];
 		for (const [lang, chains] of langNodes) {
 			const chainStrings = chains
@@ -335,7 +343,7 @@ function parentsFn(env: RewriterEnv): ExtraStepFn {
 				typeof finalValue === 'string'
 					? { kind: 'scalar', value: finalValue, lang: atomLang }
 					: { kind: 'json', value: finalValue, lang: atomLang };
-			if (first.meta) atom.meta = first.meta;
+			if (meta) atom.meta = meta;
 			result.push(atom);
 		}
 		return result;
@@ -570,7 +578,7 @@ function emptyLabelJoin(values: MetaValueIR[], options: Record<string, unknown>)
 		const joined = new Array(count).fill('').join(separator);
 		// '' (a single locator) is v6's empty_value → the column publishes NULL.
 		if (joined === '') return [];
-		return [{ kind: 'scalar', value: joined, lang: null, meta: values[0]?.meta ?? {} }];
+		return [{ kind: 'scalar', value: joined, lang: null, meta: composedMetaOf(values) ?? {} }];
 	}
 }
 

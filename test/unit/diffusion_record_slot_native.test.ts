@@ -18,6 +18,9 @@
  * Below the first hop the grouping record is still the FIRST-hop one, so two people of one linked
  * host shared it: a language only one of them holds took the other out of the row and put her
  * colleague's title beside her name (RDF-19). Host 4 → host 5 → people #4 and #5 pins it.
+ *
+ * And the names of several people were paired by position: one without a title took the next one's
+ * (D-w8-1). Hosts 6, 7 → hosts 8, 9 → their people pin the pairing by the record each value was read from.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -46,6 +49,7 @@ const DOMAIN_NAME = 'zzdrk record slot domain';
 const HOST = 'zzdrk1';
 const PORTAL = 'zzdrk2'; // HOST → PERSON | ENTITY (two target sections)
 const RELATED = 'zzdrk3'; // HOST → HOST: the first of two hops
+const HOST_TITLE = 'zzdrk4';
 const PERSON = 'zzdrk10';
 const PERSON_NAME = 'zzdrk11';
 const PERSON_SURNAME = 'zzdrk12';
@@ -79,14 +83,23 @@ const fieldNode = (
 	order_number: order,
 });
 
-const farField = (tipo: string, name: string, parser: Record<string, unknown>, order: number) => ({
+const farField = (
+	tipo: string,
+	name: string,
+	parser: Record<string, unknown>,
+	order: number,
+	ownHandles: Record<string, unknown>[] = [],
+	output_format = 'string',
+) => ({
 	...fieldNode(
 		tipo,
 		name,
 		{
+			output_format,
 			parser: [parser],
 			ddo_map: [
 				{ tipo: RELATED, section_tipo: 'self' },
+				...ownHandles,
 				{ tipo: PORTAL, parent: RELATED },
 				{ id: 'a', tipo: PERSON_TITLE, parent: PORTAL, section_tipo: PERSON },
 				{ id: 'b', tipo: PERSON_SURNAME, parent: PORTAL, section_tipo: PERSON },
@@ -115,6 +128,13 @@ const SITUATION = situation({
 			model: 'component_portal',
 			term: { 'lg-spa': 'zzdrk related hosts' },
 			order_number: 2,
+		},
+		{
+			tipo: HOST_TITLE,
+			parent: HOST,
+			model: 'component_input_text',
+			term: { 'lg-spa': 'zzdrk host title' },
+			order_number: 3,
 		},
 		{ tipo: PERSON, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdrk person' } },
 		{
@@ -248,6 +268,35 @@ const SITUATION = situation({
 			{ fn: 'parser_helper::merge', options: { merge: 'string' } },
 			5,
 		),
+		farField(
+			'zzdrk50',
+			'far_titled',
+			{ fn: 'parser_text::text_format', options: { pattern: '${t}: ${b}, ${a}' } },
+			6,
+			[{ id: 't', tipo: HOST_TITLE, parent: RELATED, section_tipo: HOST }],
+		),
+		farField(
+			'zzdrk51',
+			'far_map',
+			{ fn: 'parser_map::custom', options: { map: [{ title: '${t}', people: '${b}, ${a}' }] } },
+			7,
+			[{ id: 't', tipo: HOST_TITLE, parent: RELATED, section_tipo: HOST }],
+			'json',
+		),
+		// one hop, no group_by_section_id: the people linked directly
+		fieldNode(
+			'zzdrk52',
+			'near_format',
+			{
+				parser: [{ fn: 'parser_text::text_format', options: { pattern: '${b}, ${a}' } }],
+				ddo_map: [
+					{ tipo: PORTAL, section_tipo: 'self' },
+					{ id: 'a', tipo: PERSON_TITLE, parent: PORTAL, section_tipo: PERSON },
+					{ id: 'b', tipo: PERSON_SURNAME, parent: PORTAL, section_tipo: PERSON },
+				],
+			},
+			8,
+		),
 	],
 	records: [
 		// COLLISION: person #3 and entity #3 behind one portal.
@@ -300,6 +349,48 @@ const SITUATION = situation({
 					[PERSON_TITLE]: [{ id: 1, lang: 'lg-spa', value: 'Maestra' }],
 				},
 			},
+		},
+		// host 6 → host 8, whose second person has no title and whose first one is linked twice
+		{
+			section_tipo: HOST,
+			section_id: 6,
+			columns: { relation: { [RELATED]: [locator(HOST, 8, 1, RELATED)] } },
+		},
+		// host 7 → hosts 8 and 9: each title beside the people of its own host
+		{
+			section_tipo: HOST,
+			section_id: 7,
+			columns: {
+				relation: { [RELATED]: [locator(HOST, 8, 1, RELATED), locator(HOST, 9, 2, RELATED)] },
+			},
+		},
+		{
+			section_tipo: HOST,
+			section_id: 8,
+			columns: {
+				string: { [HOST_TITLE]: text('Monedas') },
+				relation: {
+					[PORTAL]: [
+						locator(PERSON, 4, 1),
+						locator(PERSON, 6, 2),
+						locator(PERSON, 5, 3),
+						locator(PERSON, 4, 4),
+					],
+				},
+			},
+		},
+		{
+			section_tipo: HOST,
+			section_id: 9,
+			columns: {
+				string: { [HOST_TITLE]: text('Mapas') },
+				relation: { [PORTAL]: [locator(PERSON, 6, 1), locator(PERSON, 5, 2)] },
+			},
+		},
+		{
+			section_tipo: PERSON,
+			section_id: 6,
+			columns: { string: { [PERSON_SURNAME]: text('Gómez') } },
 		},
 		{ section_tipo: ENTITY, section_id: 3, columns: { string: { [ENTITY_NAME]: text('Museo') } } },
 		{
@@ -414,6 +505,41 @@ describe.if(DB_READY)('a linked record is (section_tipo, section_id) in diffusio
 			'Gil, Doctor | Ruiz, Maestra',
 			'Doctor | Maestra, Gil | Ruiz',
 		]);
+	});
+
+	test('D-w8-1: a person without a title takes nobody else’s; one linked twice is two rows, in stored order', async () => {
+		const { columns } = await run(6);
+		expect(columns.far_format).toBe('Gil, Doctora | Gómez | Ruiz, Maestra | Gil, Doctora');
+		expect(columns.far_titled).toBe(
+			'Monedas: Gil, Doctora | Monedas: Gómez | Monedas: Ruiz, Maestra | Monedas: Gil, Doctora',
+		);
+		expect(JSON.parse(columns.far_map as string)).toEqual([
+			{
+				section_tipo: HOST,
+				section_id: '8',
+				title: 'Monedas',
+				people: 'Gil, Doctora, Gómez, , Ruiz, Maestra, Gil, Doctora',
+			},
+		]);
+	});
+
+	test('D-w8-1: people linked directly are paired by record too, without group_by_section_id', async () => {
+		const { columns } = await run(8);
+		expect(columns.near_format).toBe('Gil, Doctora | Gómez | Ruiz, Maestra | Gil, Doctora');
+	});
+
+	test('D-w8-1: the title of a linked host stands beside its own people only', async () => {
+		const { columns } = await run(7);
+		expect(columns.far_titled).toBe(
+			[
+				'Monedas: Gil, Doctora',
+				'Monedas: Gómez',
+				'Monedas: Ruiz, Maestra',
+				'Monedas: Gil, Doctora',
+				'Mapas: Gómez',
+				'Mapas: Ruiz, Maestra',
+			].join(' | '),
+		);
 	});
 });
 

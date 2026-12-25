@@ -29,6 +29,9 @@ function metaOf(value: ValueIR): ValueMeta | undefined {
 const pickedStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'picked'> =>
 	meta?.picked === true ? { picked: true } : {};
 
+const readPathStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'readPath'> =>
+	meta?.readPath === undefined ? {} : { readPath: meta.readPath };
+
 /** ValueIR[] → oracle-shaped items the ported parser bodies consume. */
 export function toItems(values: ValueIR[]): ParserItem[] {
 	return values.map((atom) => {
@@ -44,6 +47,7 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			...(meta?.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
 			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
 			...pickedStamp(meta),
+			...readPathStamp(meta),
 		};
 		if (atom.kind === 'chain') {
 			// Chains arrive fully resolved; project each link down to the oracle
@@ -70,6 +74,7 @@ function metaFromItem(item: ParserItem): ValueMeta | undefined {
 		sectionId: item.section_id ?? undefined,
 		sectionTipo: item.section_tipo ?? undefined,
 		leafRecord: item.leafRecord,
+		readPath: item.readPath,
 		chainGroup: item.chainGroup,
 		entryIndex: item.entryIndex,
 		markupSafe: item.markupSafe === true ? true : undefined,

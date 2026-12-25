@@ -38,6 +38,7 @@ import {
 	resolveColumnForLang,
 } from '../../src/diffusion/project/lang_ladder.ts';
 import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
+import { buildRewriterFns } from '../../src/diffusion/resolve/rewriters.ts';
 import type { FieldTransformSpec } from '../../src/diffusion/resolve/transform.ts';
 import { fieldValuesToColumn, runFieldTransform } from '../../src/diffusion/resolve/transform.ts';
 import legacyGolden from '../parity/fixtures/diffusion/legacy_datum/php_response.golden.json';
@@ -724,6 +725,251 @@ describe('composing several handles into one cell', () => {
 		expect(cells(atoms, { transform: [], mergeColumns: COLUMNS })[1]).toBe(
 			'Yorgos | Ana, Papadopoulos | Ruiz',
 		);
+	});
+
+	describe('D-w8-1: values are paired by the record each was read from', () => {
+		/** A value read through links: [relation, position, record] from the field's record down. */
+		type Link = [relation: string, position: number, record: string];
+		const read = (sourceId: string, value: unknown, links: Link[], lang: string | null = null) => {
+			const atom = of(sourceId, 1, value, lang);
+			const readPath = links.map(([relation, position, record]) => ({
+				relation,
+				position,
+				record,
+			}));
+			const leaf = links.length > 1 ? { leafRecord: links.at(-1)?.[2] } : {};
+			return { ...atom, meta: { ...atom.meta, readPath, ...leaf } } as MetaValueIR;
+		};
+		const BOOK: Link = ['books', 0, 'test3_1'];
+		const MAPS: Link = ['books', 1, 'test3_2'];
+		const author = (position: number, id = position): Link[] => [
+			BOOK,
+			['authors', position, `test65_${id}`],
+		];
+		const names = (position: number, surname: string, name: string | null, id = position) => [
+			read('a', surname, author(position, id)),
+			...(name === null ? [] : [read('b', name, author(position, id))]),
+		];
+		const shown = (
+			atoms: MetaValueIR[],
+			pattern = '${a}, ${b}',
+			options: Record<string, unknown> = {},
+			before: FieldTransformSpec['transform'] = [],
+		) => cells(atoms, { transform: [...before, textFormat(pattern, options)] })[0];
+		/** The same field through parser_map::custom. */
+		const mapped = (atoms: MetaValueIR[], template = '${a}, ${b}') => {
+			const transform = [{ fn: 'parser_map::custom', options: { map: [{ text: template }] } }];
+			const [cell] = cells(atoms, { transform, outputFormat: 'json' });
+			return (JSON.parse(cell as string) as { text: string | null }[]).map(({ text }) => text);
+		};
+		const THREE = [
+			...names(0, 'Ruiz', 'Ana'),
+			...names(1, 'Gomez', null),
+			...names(2, 'Gil', 'Luis'),
+		];
+
+		test('one missing name shifts no other, and one name left is not repeated', () => {
+			const grouped = { group_by_section_id: true, fields_separator: ' | ' };
+			for (const options of [{}, grouped]) {
+				expect(shown(THREE, undefined, options)).toBe('Ruiz, Ana | Gomez | Gil, Luis');
+				expect(shown(THREE.slice(0, 3), undefined, options)).toBe('Ruiz, Ana | Gomez');
+			}
+			expect(mapped(THREE)).toEqual(['Ruiz, Ana, Gomez, , Gil, Luis']);
+			expect(mapped(THREE.slice(0, 3))).toEqual(['Ruiz, Ana, Gomez, ']);
+			// an atom that names its record without the links is paired the same way
+			const unstamped = THREE.map((atom) => {
+				const { readPath: _links, ...meta } = atom.meta ?? {};
+				return { ...atom, meta } as MetaValueIR;
+			});
+			expect(shown(unstamped)).toBe('Ruiz, Ana | Gomez | Gil, Luis');
+			expect(mapped(unstamped)).toEqual(['Ruiz, Ana, Gomez, , Gil, Luis']);
+		});
+
+		test('each language shows the missing name as missing', () => {
+			const atoms = [...THREE, read('b', 'Anne', author(0), 'lg-eng')];
+			expect(cells(atoms, { transform: [textFormat('${a}, ${b}')] })).toEqual([
+				'Ruiz, Ana | Gomez | Gil, Luis',
+				'Ruiz, Anne | Gomez | Gil, Luis',
+				'Ruiz, Ana | Gomez | Gil, Luis',
+			]);
+		});
+
+		test('a value of the record they hang from is repeated, beside its own records only', () => {
+			const title = read('t', 'Monedas', [BOOK]);
+			const atoms = [
+				title,
+				...THREE,
+				read('t', 'Mapas', [MAPS]),
+				read('a', 'Sanz', [MAPS, ['authors', 0, 'test65_9']]),
+			];
+			expect(shown([title, ...THREE], '${t}: ${a}, ${b}')).toBe(
+				'Monedas: Ruiz, Ana | Monedas: Gomez | Monedas: Gil, Luis',
+			);
+			expect(shown(atoms, '${t}: ${a}, ${b}')).toBe(
+				'Monedas: Ruiz, Ana | Monedas: Gomez | Monedas: Gil, Luis | Mapas: Sanz',
+			);
+			expect(mapped([title, ...THREE], '${t}: ${b}')).toEqual(['Monedas: Ana, Monedas: Luis']);
+		});
+
+		test('the same record linked twice is two rows in stored order, also when one handle has its own step', () => {
+			const atoms = [
+				...names(0, 'Ruiz', null, 7),
+				...names(1, 'Gil', 'Luis', 8),
+				...names(2, 'Ruiz', null, 7),
+				...names(3, 'Sanz', 'Eva', 9),
+			];
+			const html = { fn: 'parser_text::v5_html', id: 'b', options: {} };
+			for (const before of [[], [html]]) {
+				expect(shown(atoms, undefined, {}, before)).toBe('Ruiz | Gil, Luis | Ruiz | Sanz, Eva');
+			}
+		});
+
+		test('several values of one component in one record stay in that record’s rows', () => {
+			const atoms = [
+				...names(0, 'Ruiz', 'Ana'),
+				read('b', 'Anita', author(0)),
+				...names(1, 'Gil', null),
+			];
+			expect(shown(atoms)).toBe('Ruiz, Ana | Ruiz, Anita | Gil');
+		});
+
+		test('a record reached THROUGH an author is beside that author', () => {
+			const role = (position: number, value: string) =>
+				read('r', value, [...author(position), ['roles', 0, `test66_${position}`]]);
+			expect(shown([...THREE, role(1, 'editor')], '${a}, ${b}, ${r}')).toBe(
+				'Ruiz, Ana | Gomez, editor | Gil, Luis',
+			);
+		});
+
+		test('two relations of one record are paired by position, a single one repeated', () => {
+			const place = (position: number, value: string) =>
+				read('r', value, [BOOK, ['places', position, `test66_${position}`]]);
+			const pattern = '${a}, ${b}, ${r}';
+			expect(shown([...THREE, place(0, 'Roma')], pattern)).toBe(
+				'Ruiz, Ana, Roma | Gomez, Roma | Gil, Luis, Roma',
+			);
+			expect(shown([...THREE, place(0, 'Roma'), place(1, 'Olbia')], pattern)).toBe(
+				'Ruiz, Ana, Roma | Gomez, Olbia | Gil, Luis',
+			);
+		});
+
+		test('the links of one relation are one set, whatever section each points to', () => {
+			const entity = read('c', 'Museo', [BOOK, ['authors', 1, 'test66_1']]);
+			const atoms = [...names(0, 'Ruiz', 'Ana'), entity, ...names(2, 'Gil', null)];
+			expect(shown(atoms, '${a}, ${b}, ${c}')).toBe('Ruiz, Ana | Museo | Gil');
+		});
+
+		test('one handle on two relations keeps both lists', () => {
+			const editor = read('a', 'Mora', [BOOK, ['editors', 0, 'test65_20']]);
+			expect(shown([...THREE, editor])).toBe('Ruiz, Ana | Gomez | Gil, Luis | Mora');
+			// read on the book itself AND on its authors: the book's own pair stays one row
+			const own = [read('a', 'Taller', [BOOK]), read('b', 'Norte', [BOOK])];
+			expect(shown([...own, ...THREE])).toBe('Taller, Norte | Ruiz, Ana | Gomez | Gil, Luis');
+			// and so do two relations of one handle each beside a third that gives both
+			const apart = [
+				read('a', 'Mora', [BOOK, ['editors', 0, 'test65_20']]),
+				read('b', 'Eva', [BOOK, ['helpers', 0, 'test65_21']]),
+			];
+			expect(shown([...apart, ...THREE])).toBe('Mora, Eva | Ruiz, Ana | Gomez | Gil, Luis');
+		});
+
+		test('a handle composed from several records is repeated; one picked value stays with its own', () => {
+			const joined = {
+				fn: 'parser_helper::merge',
+				id: 'b',
+				options: { merge: 'unique', implode: true, records_separator: '+' },
+			};
+			expect(shown(THREE, undefined, {}, [joined])).toBe(
+				'Ruiz, Ana+Luis | Gomez, Ana+Luis | Gil, Ana+Luis',
+			);
+			const day = (year: number) => ({ year, month: 1, day: 1 });
+			const parents = (values: MetaValueIR[]) =>
+				buildRewriterFns({ planTables: new Map(), runStartedAt: 0 }).get(
+					'parser_locator::parents',
+				)?.(values, { value: 'term_id', records_separator: '+' }, CTX) ?? [];
+			const place = (sectionId: number) => [{ sectionTipo: 'test66', sectionId }];
+			/** Every step that makes ONE value of the handle's several: fn, options, its inputs, its value. */
+			const composing: [string, Record<string, unknown>, unknown[], string][] = [
+				['parser_helper::count', {}, ['Ana', 'Luis'], '2'],
+				['parser_date::format_string_date', { pattern: 'Y' }, [day(1), day(2)], '0001 | 0002'],
+				['parser_iri::flat', {}, [{ iri: 'x' }, { iri: 'y' }], 'x | y'],
+				[
+					'parser_text::text_format',
+					{ pattern: '${b}', group_by_section_id: true },
+					['x', 'y'],
+					'x, y',
+				],
+				['test::parents', {}, [place(1), place(2)], 'test66_1+test66_2'],
+				[
+					'parser_locator::get_section_id_grouped',
+					{},
+					[1, 2].map((section_id) => ({ section_tipo: 'test66', section_id })),
+					'["1","2"]',
+				],
+				[
+					'parser_map::custom',
+					{ map: [{ v: '${b}' }] },
+					['x', 'y'],
+					'{"section_tipo":"test3","section_id":"1","v":"x, y"}',
+				],
+			];
+			for (const [fn, options, [one, other], value] of composing) {
+				const input = (raw: unknown, position: number) => {
+					const atom = read('b', raw, author(position));
+					return fn === 'test::parents'
+						? ({ kind: 'chain', links: raw, lang: null, meta: atom.meta } as MetaValueIR)
+						: atom;
+				};
+				const surnames = THREE.filter(({ meta }) => meta?.sourceId === 'a');
+				const [cell] = cells([...surnames, input(one, 0), input(other, 2)], {
+					transform: [{ fn, id: 'b', options }, textFormat('${a}: ${b}')],
+					extraFns: new Map([['test::parents', parents]]),
+				});
+				expect(cell, fn).toBe(['Ruiz', 'Gomez', 'Gil'].map((a) => `${a}: ${value}`).join(' | '));
+				// beside the title of its own book only, though no other value lies below the first hop
+				const titles = [read('t', 'Monedas', [BOOK]), read('t', 'Mapas', [MAPS])];
+				const [titled] = cells([...titles, input(one, 0), input(other, 2)], {
+					transform: [{ fn, id: 'b', options }, textFormat('${t}: ${b}')],
+					extraFns: new Map([['test::parents', parents]]),
+				});
+				expect(titled, fn).toBe(`Monedas: ${value} | Mapas: `);
+			}
+			// one row per record keeps each row's own
+			const each = { ...textFormat('[${b}]'), id: 'b' };
+			expect(shown(THREE, undefined, {}, [each])).toBe('Ruiz, [Ana] | Gomez | Gil, [Luis]');
+			// also when every handle went through its own pattern
+			const eachToo = { ...textFormat('(${a})'), id: 'a' };
+			expect(shown(THREE, undefined, {}, [eachToo, each])).toBe(
+				'(Ruiz), [Ana] | (Gomez) | (Gil), [Luis]',
+			);
+			const titled = [
+				read('t', 'Monedas', [BOOK]),
+				...THREE.filter(({ meta }) => meta?.sourceId === 'a'),
+				read('t', 'Mapas', [MAPS]),
+				read('a', 'Sanz', [MAPS, ['authors', 0, 'test65_9']]),
+			];
+			expect(shown(titled, '${t}: ${a}', {}, [eachToo])).toBe(
+				'Monedas: (Ruiz) | Monedas: (Gomez) | Monedas: (Gil) | Mapas: (Sanz)',
+			);
+			// a widget's value is one value per record too
+			const options = { widget_name: ['w'], select: ['x'] };
+			const weights = ['12', '7'].map((value, index) =>
+				read('w', [{ widget: 'w', id: 'x', value }], author(index * 2)),
+			);
+			const widget = { fn: 'parser_info::widget', id: 'w', options };
+			expect(shown([...THREE, ...weights], '${a}, ${b}, ${w}', {}, [widget])).toBe(
+				'Ruiz, Ana, 12 | Gomez | Gil, Luis, 7',
+			);
+			const first = { fn: 'parser_helper::get_first', id: 'b', options: {} };
+			expect(shown(THREE, undefined, {}, [first])).toBe('Ruiz, Ana | Gomez | Gil');
+		});
+
+		test('CONTROL: values of the first hop alone are paired by position, as before', () => {
+			const near = [of('a', 1, 'Ruiz'), of('a', 2, 'Gomez'), of('b', 2, 'Eva'), of('a', 3, 'Gil')];
+			expect(shown([...near, of('b', 3, 'Luis')])).toBe('Ruiz, Eva | Gomez, Luis | Gil');
+			expect(shown(near)).toBe('Ruiz, Eva | Gomez, Eva | Gil, Eva');
+			expect(shown(near, undefined, { group_by_section_id: true })).toBe('Ruiz | Gomez, Eva | Gil');
+		});
 	});
 
 	describe('RDF-51: what get_first picks from several sources stays several', () => {

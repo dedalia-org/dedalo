@@ -122,6 +122,7 @@ import {
 	MEDIUMTEXT_STORAGE_BYTES,
 	type MetaValueIR,
 	type ParserContext,
+	type ReadLink,
 	type ValueMeta,
 } from '../parsers/types.ts';
 import { isMariadbTargetFormat } from '../plan/formats.ts';
@@ -2768,6 +2769,31 @@ function withLeafRecord(atoms: MetaValueIR[], record: string, isFirstHop: boolea
 	);
 }
 
+/**
+ * The link a hop follows. A ddo_map may name one relation twice: each ddo reads the whole list again,
+ * so the ddo is the relation, not its component alone.
+ */
+function readLinkOf(
+	prepared: PreparedField,
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	position: number,
+	record: string,
+): ReadLink {
+	return {
+		relation: `${prepared.field.sourceChain.indexOf(hop)}#${hop.tipo}`,
+		position,
+		record,
+	};
+}
+
+/** The values one link of a relation gives, stamped with that link (ValueMeta.readPath). */
+function readThrough(atoms: MetaValueIR[], link: ReadLink): MetaValueIR[] {
+	return atoms.map((atom) => ({
+		...atom,
+		meta: { ...atom.meta, readPath: [link, ...(atom.meta?.readPath ?? [])] },
+	}));
+}
+
 /** One relation hop on one record (PHP process_relation_component). */
 async function resolveHop(
 	ctx: RunContext,
@@ -2893,6 +2919,7 @@ async function resolveHop(
 		const sectionTipo = locator.section_tipo as string;
 		const sectionId = locator.section_id as number | string;
 		const key = RECORD_KEY(sectionTipo, sectionId);
+		const readLink = readLinkOf(prepared, hop, groupStarts.length - 1, key);
 
 		// DIFF-C (RCY-242): a target the run's principal may not read is DROPPED
 		// before any read — no child value, no fallback locator (a later parser
@@ -2995,7 +3022,7 @@ async function resolveHop(
 			if (childAtoms.length === 0 && hop.emptyValue !== undefined) {
 				// ddo empty_value (T2-DIF-2): this parent locator's children resolved
 				// nothing — ONE placeholder keeps the per-item alignment.
-				atoms.push(emptyValuePlaceholder(hop, sectionTipo, sectionId));
+				atoms.push(...readThrough([emptyValuePlaceholder(hop, sectionTipo, sectionId)], readLink));
 				continue;
 			}
 			if (isFirstDdo && childAtoms.length > 0) {
@@ -3007,7 +3034,7 @@ async function resolveHop(
 						: atom,
 				);
 			}
-			atoms.push(...withLeafRecord(childAtoms, key, isFirstDdo));
+			atoms.push(...readThrough(withLeafRecord(childAtoms, key, isFirstDdo), readLink));
 			continue;
 		}
 
@@ -3016,7 +3043,7 @@ async function resolveHop(
 		// empty_value, emits its placeholder in their place (T2-DIF-2).
 		if (whitelist.size > 0 && !whitelist.has(sectionTipo)) {
 			if (hop.emptyValue !== undefined) {
-				atoms.push(emptyValuePlaceholder(hop, sectionTipo, sectionId));
+				atoms.push(...readThrough([emptyValuePlaceholder(hop, sectionTipo, sectionId)], readLink));
 			}
 			continue;
 		}
@@ -3065,12 +3092,7 @@ async function resolveHop(
 			kind: 'chain',
 			links: links.length > 0 ? links : [link],
 			lang: null,
-			meta: {
-				sourceId: hop.ddoId,
-				tipo: hop.tipo,
-				sectionId,
-				sectionTipo,
-			},
+			meta: { sourceId: hop.ddoId, tipo: hop.tipo, sectionId, sectionTipo, readPath: [readLink] },
 		});
 	}
 

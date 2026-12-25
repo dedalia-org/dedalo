@@ -15,6 +15,7 @@ import {
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { type FieldOutputCharge, fieldOutputCharges } from './field_output_charge.ts';
 import { langViewsOf } from './lang_views.ts';
+import { type RecordRow, recordRowsOf, sharedLeafRecord, sharedReadPath } from './record_rows.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -79,6 +80,8 @@ export const iriFlat: ItemParserFn = (items, options, ctx) => {
 			lang,
 			section_id: firstItem.section_id,
 			section_tipo: firstItem.section_tipo,
+			...sharedLeafRecord(items),
+			...sharedReadPath(items),
 		});
 	}
 
@@ -197,7 +200,8 @@ function buildGeojsonLayer(geoObj: GeoValue): GeoLayer | null {
 /**
  * Filters component_info widget-dato entries ({widget, id|widget_id, value})
  * by parallel widget_name[i]/select[i] pairs and collects their values;
- * options.keys picks positional entries out of the collected list.
+ * options.keys picks positional entries out of the collected list. Each value
+ * keeps the links to the record it was read from (record_rows.ts).
  */
 export const infoWidget: ItemParserFn = (items, options) => {
 	if (!items || items.length === 0) return null;
@@ -206,7 +210,7 @@ export const infoWidget: ItemParserFn = (items, options) => {
 	const select = (options.select as string[]) ?? [];
 	const keys = (options.keys as number[]) ?? null;
 
-	const collected: unknown[] = [];
+	const collected: Pick<ParserItem, 'value' | 'readPath'>[] = [];
 
 	for (const item of items) {
 		const dataArray: unknown[] = Array.isArray(item.value) ? item.value : [item.value];
@@ -225,7 +229,7 @@ export const infoWidget: ItemParserFn = (items, options) => {
 			});
 
 			for (const el of matched) {
-				collected.push((el as { value?: unknown }).value);
+				collected.push({ ...sharedReadPath([item]), value: (el as { value?: unknown }).value });
 			}
 		}
 	}
@@ -233,11 +237,11 @@ export const infoWidget: ItemParserFn = (items, options) => {
 	if (collected.length === 0) return null;
 
 	const finalValues = keys
-		? keys.filter((i) => i < collected.length).map((i) => collected[i])
+		? keys.filter((i) => i < collected.length).map((i) => collected[i] ?? { value: undefined })
 		: collected;
 
 	const firstItem = items[0] as ParserItem;
-	return finalValues.map((v) => ({ ...firstItem, value: v }));
+	return finalValues.map((read) => ({ ...firstItem, ...read }));
 };
 
 // ---------------------------------------------------------------------------
@@ -289,24 +293,32 @@ const JOIN_SEPARATOR_BYTES = 2;
 const PLACEHOLDER = /\$\{([a-zA-Z0-9_]+)\}/g;
 
 /**
- * Per-index interpolation of one template field (mapCustom step 2): a placeholder with ONE value
- * is broadcast into every index (v6), a multi-valued one pairs by index; the index results join
- * with ', '. Every part is charged before it is kept (RCZ-179). A literal template (no
- * placeholders, e.g. table:"publications") is verbatim; all placeholders empty → null (v6).
+ * Per-row interpolation of one template field (mapCustom step 2): one part per linked record its
+ * placeholders were read from (record_rows.ts), the parts joined with ', '. Every part is charged
+ * before it is kept (RCZ-179). A literal template (no placeholders, e.g. table:"publications") is
+ * verbatim; all placeholders empty → null (v6).
  */
 function interpolateTemplateField(
 	tmplValue: string,
-	idMap: Map<string, string[]>,
+	{ section_id, section_tipo, texts }: MappedRecord,
 	charge: FieldOutputCharge,
 ): string | null {
-	const idsUsed = [...tmplValue.matchAll(PLACEHOLDER)].map((m) => m[1] as string);
-	if (idsUsed.length === 0) return tmplValue;
-	const repeatCount = Math.max(1, ...idsUsed.map((idName) => idMap.get(idName)?.length ?? 0));
+	const idsUsed = new Set([...tmplValue.matchAll(PLACEHOLDER)].map((m) => m[1] as string));
+	if (idsUsed.size === 0) return tmplValue;
+	// Built-in ids so templates can reference ${section_id}/${section_tipo}
+	const builtIns = new Map([
+		['section_id', section_id],
+		['section_tipo', section_tipo],
+	]);
+	const rows: RecordRow<string>[] = recordRowsOf(
+		texts.filter(({ id }) => idsUsed.has(String(id)) && !builtIns.has(String(id))),
+		({ value }) => [String(value)],
+	);
 	const parts: string[] = [];
 	let anyValue = false; // did ANY placeholder resolve non-empty?
-	for (let i = 0; i < repeatCount; i++) {
+	for (const [i, row] of rows.entries()) {
 		const part = tmplValue.replace(PLACEHOLDER, (_match, idName: string) => {
-			const v = placeholderValueAt(idMap.get(idName), i);
+			const v = builtIns.get(idName) ?? row.get(idName) ?? '';
 			if (v !== '') anyValue = true;
 			return v;
 		});
@@ -316,28 +328,22 @@ function interpolateTemplateField(
 	return anyValue ? parts.join(', ') : null;
 }
 
-/** A placeholder's value at index `i`: its only value broadcast, else the i-th (v6). */
-function placeholderValueAt(values: readonly string[] | undefined, i: number): string {
-	if (values === undefined || values.length === 0) return '';
-	return values.length === 1 ? (values[0] ?? '') : (values[i] ?? '');
-}
-
 /**
  * Builds a JSON array of objects from a map template (relation_list output):
  * items group by originating (section_id, section_tipo) record; each group
  * resolves the matching template row (literal section_tipo match, or the
  * '${section_tipo}'/absent wildcard) by interpolating ${id} placeholders.
  *
- * Repeated ids apply PER-INDEX so "${b}, ${c}" pairs the i-th surname with
- * the i-th name ("Gomez, Élian, Ugolini, Daniela"), index results joined by
- * ", ". A field whose placeholders ALL resolve empty emits null (v6: a
+ * Repeated ids apply PER LINKED RECORD so "${b}, ${c}" pairs each author's
+ * surname with their own name ("Gomez, Élian, Ugolini, Daniela"; record_rows.ts),
+ * the rows joined by ", ". A field whose placeholders ALL resolve empty emits null (v6: a
  * publication with no author), and values are strip_tags(trim())-normalized
  * like v6 get_locator_value. Emits one item PER LANGUAGE (lang_views.ts: each
  * handle gives its value in that language, else its fallback) whose value is the
  * object array; one neutral item when no value carries a language (RDA-888).
  *
- * BOUNDED BY WEIGHT (RCZ-179): a placeholder with ONE value is broadcast into every index (v6
- * parity, kept), so the output is repeatCount × |value| — one edited record could make the
+ * BOUNDED BY WEIGHT (RCZ-179): a value of the record the rows hang from is repeated in every
+ * row (v6 parity, kept), so the output is rows × |value| — one edited record could make the
  * runner build gigabytes. Every part is charged, as it is built, against the field's output
  * ceiling (ctx.fieldOutputMaxBytes: its column's storage limit, per language: each is its own cell); past it the field is refused
  * `diffusion.value_rejected` — a field failure, so the record is HELD BACK (RCY-091), never
@@ -367,6 +373,8 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 			lang,
 			section_id: null,
 			section_tipo: null,
+			...sharedLeafRecord(items),
+			...sharedReadPath(items),
 		});
 	}
 	return result.length > 0 ? result : null;
@@ -376,7 +384,8 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 interface MappedRecord {
 	section_id: string;
 	section_tipo: string;
-	idMap: Map<string, string[]>;
+	/** Its items, each value as plain text. */
+	texts: ParserItem[];
 }
 
 /**
@@ -390,7 +399,7 @@ function mappedTextOf(item: ParserItem): string {
 	return phpStripTags(item.markupSafe === true ? decodeMarkupKeptEntities(raw) : raw).trim();
 }
 
-/** Items grouped by (section_id, section_tipo), each group's texts collected per handle. */
+/** Items grouped by (section_id, section_tipo), each value as its plain text. */
 function mappedRecordsOf(items: readonly ParserItem[]): MappedRecord[] {
 	const groups = new Map<string, MappedRecord>();
 	for (const item of items) {
@@ -401,13 +410,10 @@ function mappedRecordsOf(items: readonly ParserItem[]): MappedRecord[] {
 		const group: MappedRecord = groups.get(key) ?? {
 			section_id: sectionId,
 			section_tipo: sectionTipo,
-			idMap: new Map(),
+			texts: [],
 		};
 		groups.set(key, group);
-		const idKey = String(item.id);
-		const texts = group.idMap.get(idKey) ?? [];
-		texts.push(mappedTextOf(item));
-		group.idMap.set(idKey, texts);
+		group.texts.push({ ...item, value: mappedTextOf(item) });
 	}
 	return [...groups.values()];
 }
@@ -429,18 +435,16 @@ function mappedRowsOf(
 	charge: FieldOutputCharge,
 ): Record<string, string | null>[] {
 	const rows: Record<string, string | null>[] = [];
-	for (const { section_id, section_tipo, idMap } of mappedRecordsOf(items)) {
+	for (const record of mappedRecordsOf(items)) {
+		const { section_id, section_tipo } = record;
 		const template = templateFor(templates, section_tipo);
 		if (template === undefined) continue;
-		// Built-in ids so templates can reference ${section_id}/${section_tipo}
-		idMap.set('section_id', [section_id]);
-		idMap.set('section_tipo', [section_tipo]);
 		// v6 byte-order: section_tipo first, then section_id, then template fields
 		const row: Record<string, string | null> = { section_tipo, section_id };
 		for (const [key, value] of Object.entries(template)) {
 			if (key === 'section_id' || key === 'section_tipo') continue; // already injected
 			row[key] =
-				typeof value === 'string' ? interpolateTemplateField(value, idMap, charge) : String(value);
+				typeof value === 'string' ? interpolateTemplateField(value, record, charge) : String(value);
 		}
 		rows.push(row);
 	}

@@ -47,6 +47,16 @@ export interface PeriodWords {
  */
 export const MEDIUMTEXT_STORAGE_BYTES = 16_777_215;
 
+/**
+ * One link followed on the way to a value: the relation (the ddo that reads it), the link's position
+ * in its list (the same record linked twice is two links) and the record it points to.
+ */
+export interface ReadLink {
+	relation: string;
+	position: number;
+	record: string;
+}
+
 /** A runtime parser: pure transform over typed value atoms. Empty array = "no data" (the oracle's null). */
 export type RuntimeParserFn = (
 	values: ValueIR[],
@@ -76,6 +86,11 @@ export interface ValueMeta {
 	 * (parsers/lang_views.ts, rule 1).
 	 */
 	leafRecord?: string;
+	/**
+	 * Every link followed from the field's own record to the one this value was read from, outermost
+	 * first. The steps that fill a template per row pair values by it (parsers/record_rows.ts).
+	 */
+	readPath?: readonly ReadLink[];
 	/**
 	 * SOURCE-GROUP ORDINAL. v6's resolve_value loops the field's own locator
 	 * list and json_encodes EACH source's result separately, imploding the
@@ -138,6 +153,8 @@ export interface ParserItem {
 	section_tipo: string | null;
 	/** See ValueMeta.leafRecord — the record the value was read from, below the first hop. */
 	leafRecord?: string;
+	/** See ValueMeta.readPath — the links followed to the record the value was read from. */
+	readPath?: readonly ReadLink[];
 	/** Source-group ordinal — see ValueMeta.chainGroup. Carried through the
 	 * bridge so the collapse step can rebuild v6's per-source arrays. */
 	chainGroup?: number;

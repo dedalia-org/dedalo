@@ -293,7 +293,26 @@ input : a='Manuel', b='González' (record 1) · a='María', b='Gómez' (record 2
 output: 'Manuel González | María Gómez'
 ```
 
-Why: the `ddo_map` hops through the portal (`oh24`) into each linked person record and reads name (`id:"a"`) and surname (`id:"b"`); `text_format` fills the pattern per language group. `group_by_section_id:true` formats each related record as a coherent unit before joining with `records_separator` — without it, all values of one handle zip positionally across records (single values broadcast). A parser that carries an `id` works on that handle only, and the linked records keep their stored order. Separators around empty handles are cleaned automatically: pattern `'${a}, ${b}/${c}'` with an empty `b` publishes `'Title/Code'`, not `'Title, /Code'`.
+Why: the `ddo_map` hops through the portal (`oh24`) into each linked person record and reads name (`id:"a"`) and surname (`id:"b"`); `text_format` fills the pattern per language group. `group_by_section_id:true` formats each related record as a coherent unit before joining with `records_separator` — without it, each value still stands beside the values of its own record, see [which values share a row](#which-values-share-a-row). A parser that carries an `id` works on that handle only, and the linked records keep their stored order. Separators around empty handles are cleaned automatically: pattern `'${a}, ${b}/${c}'` with an empty `b` publishes `'Title/Code'`, not `'Title, /Code'`.
+
+### Which values share a row
+
+`text_format` and `parser_map::custom` fill their pattern once per row. A row is one linked record:
+
+- **Each value stands beside the values read from its own record.** A coin whose publication has the authors *Ruiz, Ana*, *Gomez* (no name) and *Gil, Luis* publishes, with `'${surname}, ${name}'`:
+
+    ```
+    Ruiz, Ana | Gomez | Gil, Luis
+    ```
+
+    A record without a value leaves its place empty; it never takes the next record's.
+
+- **A value of a record above is repeated** in the rows of the records reached through it, and only there: with `'${title}: ${surname}'`, the publication's title stands beside each of its authors, not beside the authors of another publication.
+- **The links of one relation are one list**, in their stored order, whatever section each one points to. The same record linked twice gives two rows.
+- **Values with no known relation pair by position**: two values of one component in one record, or the records of two different relations (the authors and the places of one publication). A single one is repeated beside the others.
+- **The rule is the same for records linked directly by the field**, with or without `group_by_section_id`. `parser_map::custom` builds one object per record linked directly.
+
+A step that joins several records into one value before the pattern (`merge`, `count`, `format_string_date`…) gives a value of the record above them all: it is repeated. A value picked by `get_first` stays beside its own record.
 
 ---
 
@@ -412,7 +431,7 @@ output: [{year:2024, month:0, day:0}]
 | `parser_info::default` | Clean a `component_info` string: strip `<mark>` markers; with `keys`, keep only the listed `record_separator`-split parts. | `keys`, `record_separator: ', '` |
 | `parser_iri::flat` | `{iri, title}` records → one flat string — see the [IRI recipe](#publish-iris-as-one-flat-string). | `fields_separator`, `records_separator` |
 | `parser_geo::geojson` | Geolocation → GeoJSON layer array — see the [geo recipe](#publish-a-geolocation-as-geojson). | — |
-| `parser_map::custom` | Build a JSON array of objects from a `map` template: values group by originating record, each group resolves the template row matching its `section_tipo` (or the `'${section_tipo}'` wildcard) by interpolating `${id}` placeholders per index. One array per language. | `map: [template]` |
+| `parser_map::custom` | Build a JSON array of objects from a `map` template: values group by originating record, each group resolves the template row matching its `section_tipo` (or the `'${section_tipo}'` wildcard) by interpolating `${id}` placeholders once per [row](#which-values-share-a-row). One array per language. | `map: [template]` |
 
 ```
 input : [{widget:'get_archive_weights', widget_id:'media_diameter', value:12},
@@ -431,9 +450,9 @@ output: [{section_tipo:'rsc205', section_id:'1', table:'publications',
           title:'bbb', author:'jo jo, la 11'}]
 ```
 
-`parser_map::custom` details worth knowing: repeated handles interpolate **per index** (the i-th surname pairs with the i-th name: `'Gomez, Élian, Ugolini, Daniela'`); a field whose placeholders all resolve empty publishes `null`; values are tag-stripped and trimmed; `${section_id}`/`${section_tipo}` are always available as built-in handles. Those two built-ins are template **handles**, so the row publishes `section_id` in its string form — the published byte shape, not the engine's int-canonical record address.
+`parser_map::custom` details worth knowing: repeated handles interpolate **per linked record** (each author's surname with their own name: `'Gomez, Élian, Ugolini, Daniela'`; see [which values share a row](#which-values-share-a-row)). An author without a name keeps the pattern's separator: `'Ruiz, Ana, Gomez, , Gil, Luis'`; a field whose placeholders all resolve empty publishes `null`; values are tag-stripped and trimmed; `${section_id}`/`${section_tipo}` are always available as built-in handles. Those two built-ins are template **handles**, so the row publishes `section_id` in its string form — the published byte shape, not the engine's int-canonical record address.
 
-A handle with only one value is repeated at every index of a handle with several (`'${b}, ${c}'` with one surname and five names gives the surname five times). So one record's data can multiply a field's size. The field's output is therefore limited, in each language, to what its column can store: the storage limit of the field's MariaDB column (`TEXT` 64 KiB, `MEDIUMTEXT` 16 MiB, `VARCHAR(n)` 4n bytes). When no column limit applies (a non-MariaDB format, or a column type with no text limit), the limit is 16 MiB, the size of the widest text column the SQL writer declares. Each piece counts as it is built, in UTF-8 bytes. The limit stops the multiplication: it is not an exact fit check. A value under the limit that still does not fit its column (a varchar of more characters than its length) is refused by the database at write time, as before. A field past its limit is refused with `diffusion.value_rejected`, which names the limit. Its record is held back: nothing is written for it, the previous publication stays, the run reports the failure, and the next run tries again.
+A value of the record above is repeated in every row of the records below it (`'${title}: ${b}'` with one title and five authors gives the title five times), and so is a single value beside several with no known relation to it. So one record's data can multiply a field's size. The field's output is therefore limited, in each language, to what its column can store: the storage limit of the field's MariaDB column (`TEXT` 64 KiB, `MEDIUMTEXT` 16 MiB, `VARCHAR(n)` 4n bytes). When no column limit applies (a non-MariaDB format, or a column type with no text limit), the limit is 16 MiB, the size of the widest text column the SQL writer declares. Each piece counts as it is built, in UTF-8 bytes. The limit stops the multiplication: it is not an exact fit check. A value under the limit that still does not fit its column (a varchar of more characters than its length) is refused by the database at write time, as before. A field past its limit is refused with `diffusion.value_rejected`, which names the limit. Its record is held back: nothing is written for it, the previous publication stays, the run reports the failure, and the next run tries again.
 
 ---
 

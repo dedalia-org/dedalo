@@ -15,6 +15,7 @@
  * None of these four projections needs the prefetched link terms.
  */
 
+import { sharedReadPath } from './record_rows.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 /** The oracle locator shape produced by item_bridge from ResolvedLink. The
@@ -254,5 +255,5 @@ export const getSectionIdGrouped: ItemParserFn = (items, options) => {
 	if (groups.length === 0) return null;
 
 	const value = groups.map((g) => JSON.stringify(g)).join(recordsSep);
-	return [{ ...(items[0] as ParserItem), value }];
+	return [{ ...(items[0] as ParserItem), ...sharedReadPath(items), value }];
 };

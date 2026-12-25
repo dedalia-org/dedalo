@@ -11,6 +11,7 @@ import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_t
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { asOneSource, asPicks, langViewsOf } from './lang_views.ts';
 import { phpTrim } from './php_string.ts';
+import { sharedReadPath } from './record_rows.ts';
 import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
@@ -103,7 +104,7 @@ export const count: ItemParserFn = (items) => {
 		}
 	}
 
-	return [{ ...firstItem, value: countVal }];
+	return [{ ...firstItem, ...sharedReadPath(items), value: countVal }];
 };
 
 // ---------------------------------------------------------------------------
@@ -254,7 +255,7 @@ function styledRows(
  */
 function mergedFrom(items: readonly ParserItem[], shown: readonly ParserItem[]): ParserItem {
 	const { entryIndex: _oneDate, ...rest } = shown[0] as ParserItem;
-	return asOneSource(items[0] as ParserItem, rest);
+	return { ...asOneSource(items[0] as ParserItem, rest), ...sharedReadPath(items) };
 }
 
 /** Standalone merge (oracle parser_helper.ts:154-188): no column context. */

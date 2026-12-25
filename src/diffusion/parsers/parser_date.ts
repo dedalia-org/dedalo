@@ -10,6 +10,7 @@
 
 import { ddDateToUnixSeconds } from '../../core/concepts/dd_date_time.ts';
 import { slotKeyOf } from './lang_views.ts';
+import { sharedReadPath } from './record_rows.ts';
 import type { ItemParserFn, ParserContext, ParserItem, PeriodWords } from './types.ts';
 
 /** One date component bag as stored inside a dd_date value. */
@@ -197,7 +198,7 @@ export const formatStringDate: ItemParserFn = (items, options) => {
 	if (result.length > 1) {
 		const first = result[0] as ParserItem;
 		const combined = result.map((r) => r.value).join(recordsSeparator);
-		return [{ ...first, value: combined }];
+		return [{ ...first, ...sharedReadPath(result), value: combined }];
 	}
 
 	return result.length > 0 ? result : null;

@@ -98,8 +98,8 @@ export function langViewsOf(items: readonly ParserItem[], mainLang: string | nul
 
 /** `item` with the identity of `first`, the first value the step received (rule 4). */
 export function asOneSource(first: ParserItem, item: ParserItem): ParserItem {
-	const { leafRecord: _read, picked: _picked, ...rest } = item;
-	const { id, tipo, section_id, section_tipo, leafRecord } = first;
+	const { leafRecord: _read, readPath: _path, picked: _picked, ...rest } = item;
+	const { id, tipo, section_id, section_tipo, leafRecord, readPath } = first;
 	return {
 		...rest,
 		id,
@@ -107,6 +107,7 @@ export function asOneSource(first: ParserItem, item: ParserItem): ParserItem {
 		section_id,
 		section_tipo,
 		...(leafRecord === undefined ? {} : { leafRecord }),
+		...(readPath === undefined ? {} : { readPath }),
 	};
 }
 
