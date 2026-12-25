@@ -141,6 +141,14 @@ export class FakeNode {
 		}
 		return null;
 	}
+	/** Every descendant holding the class. */
+	querySelectorAll(selector: string): FakeNode[] {
+		const name = selector.split('.').at(-1) ?? '';
+		return this.children.flatMap((child) => [
+			...(child.classes.has(name) ? [child] : []),
+			...child.querySelectorAll(selector),
+		]);
+	}
 }
 
 /** `ui.create_dom_element` over FakeNode. */

@@ -322,7 +322,8 @@ tool_diffusion.prototype.get_diffusion_info = function() {
 * @param {number}  [options.resolve_levels]         - Overrides self.resolve_levels.
 * @param {string}  [options.process_id]             - Bun process tracking ID.
 * @param {string}  [options.type]                   - Diffusion output type (e.g. 'sql', 'rdf', 'xml').
-* @returns {Promise<ReadableStream>} Resolves with the raw SSE ReadableStream from Bun.
+* @param {Function} [options.on_error]              - Called with the ApiError when no stream opened.
+* @returns {Promise<ReadableStream|null>} The raw SSE ReadableStream, or null when none opened.
 */
 tool_diffusion.prototype.export = function(options) {
 
@@ -403,6 +404,7 @@ tool_diffusion.prototype.export = function(options) {
 					.catch(function(dispatch_error){
 						console.error('[tool_diffusion] error dispatch failed:', dispatch_error)
 					})
+				options.on_error?.(api_error)
 				resolve(null)
 			})
 		})

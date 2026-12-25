@@ -27,7 +27,10 @@
  * - the table partition never loses a row, and the server's 50-error cap is
  *   reported as a cap rather than silently presented as the whole truth.
  *
- * NOTE the DOM and CSS are NOT covered here and are verified by hand — the
+ * The panel around the report is driven once, at the end: what it says when it stops
+ * following a run (RDF-39).
+ *
+ * NOTE the report's DOM and CSS are NOT covered here and are verified by hand — the
  * tool's client suite (client/dedalo/test/client/js/test_tool_diffusion.js) is
  * listed in `tool_suites_deferred` and gates nothing, so adding cases there
  * would buy a false sense of coverage.
@@ -35,7 +38,8 @@
 // Migrated to the generic `test` TLD 2026-08-19: report_model.js is pure client
 // code — the chunks are fabricated, so the tipos are generic test-TLD names.
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
 import { MAX_PERSISTED_ERRORS } from '../../src/diffusion/jobs/run_report.ts';
 import {
 	build_report_model,
@@ -46,6 +50,7 @@ import {
 	tsv_errors,
 	tsv_tables,
 } from '../../tools/tool_diffusion/js/report_model.js';
+import { FakeNode, fakeElement, serveToolClient } from '../helpers/served_tool_client.ts';
 
 /** A minimal well-formed chunk; each test overrides only what it exercises. */
 function chunk(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -487,5 +492,111 @@ describe('robustness — the panel must never be the thing that breaks', () => {
 		expect(model.subject.label).toBe('Publicación en web');
 		expect(model.subject.derived_from_process_id).toBe(false);
 		expect(model.format).toBe('sql');
+	});
+});
+
+/**
+ * THE PANEL OF A RUN IT NO LONGER FOLLOWS (RDF-39) — the tool's real panel and the real
+ * render_common, over fake nodes; the stream is what the network would have done.
+ */
+describe('a publication whose connection drops is not shown as ended', () => {
+	const RUN = 'zz_run';
+	const MAY_RUN = 'MAY STILL RUN';
+	const NOT_STARTED = 'The publication did not start.';
+	const item = { tipo: 'test3', element_tipo: 'test3', type: 'sql', label: 'Coins' };
+	type Read = (frame: Record<string, unknown>) => void;
+	/** What request_stream does: rejects with it, or opens a stream that carries these frames. */
+	let network: { rejects?: Record<string, unknown>; frames?: Record<string, unknown>[] } = {};
+	const served = serveToolClient(
+		['tool_diffusion'],
+		{
+			ui: { create_dom_element: fakeElement, collapse_toggle_track: () => {} },
+			error_text: (error: { message: string }) => error.message,
+			handle_api_error: async () => {},
+			time_unit_auto: String,
+			data_manager: {
+				set_local_db_data: async () => true,
+				delete_local_db_data: async () => true,
+				request_stream: async () => {
+					if (network.rejects) throw network.rejects;
+					return {};
+				},
+				read_stream: (_stream: unknown, on_read: Read, on_done: (ok: boolean) => void) => {
+					for (const frame of network.frames ?? []) on_read(frame);
+					on_done(false);
+				},
+			},
+		},
+		['core/common/js/api_error.js', 'core/common/js/render_common.js'],
+	);
+	// biome-ignore lint/suspicious/noExplicitAny: the browser globals the modules read
+	const page = globalThis as any;
+	const replaced: Record<string, unknown> = {
+		SHOW_DEBUG: false,
+		page_globals: {},
+		get_label: { process_may_be_running: MAY_RUN },
+		confirm: () => true,
+		document: { activeElement: { blur: () => {} }, createTextNode: () => new FakeNode() },
+	};
+	const before = Object.keys(replaced).map((name) => [name, page[name]] as const);
+	beforeAll(() => {
+		Object.assign(page, replaced);
+	});
+	afterAll(() => {
+		for (const [name, value] of before) {
+			if (value === undefined) Reflect.deleteProperty(page, name);
+			else page[name] = value;
+		}
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	/** The panel after the run was followed (one is running) or Publish was clicked. */
+	const panelAfter = async (how: 'follow' | 'publish', answer: typeof network) => {
+		network = answer;
+		const { render_container_bottom } = await served.load(
+			'tools/tool_diffusion/js/render_tool_diffusion.js',
+		);
+		const { tool_diffusion } = await served.load('tools/tool_diffusion/js/tool_diffusion.js');
+		const self = Object.assign(new tool_diffusion(), {
+			get_tool_label: () => null,
+			caller: { mode: 'edit', section_tipo: 'test3', section_id: 1 },
+			active_processes: how === 'follow' ? [{ process_id: RUN, started_at: 1 }] : [],
+		});
+		const panel: FakeNode = render_container_bottom(self, item, [], RUN);
+		const button = panel.querySelector('.publication_button') as FakeNode;
+		if (how === 'publish') await button.fire('click');
+		await Bun.sleep(5);
+		expect(button.classes.has('loading'), 'the form is given back').toBe(false);
+		return panel;
+	};
+	const running = {
+		process_id: RUN,
+		is_running: true,
+		data: { msg: 'step 1', counter: 1, total: 9 },
+	};
+
+	test.each(['follow', 'publish'] as const)('a stream cut mid-run (%s)', async (how) => {
+		const cut = await panelAfter(how, { frames: [running] });
+		expect(cut.textContent).toContain(MAY_RUN);
+		expect(cut.querySelector('.button_stop_process')?.classes.has('hide')).toBe(false);
+		const ended = await panelAfter(how, { frames: [running, { ...running, is_running: false }] });
+		expect(ended.textContent).not.toContain(MAY_RUN);
+	});
+
+	test('a run whose stream does not open again: why, and that it may still be going', async () => {
+		const panel = await panelAfter('follow', {
+			rejects: { code: 'diffusion.too_many_streams', message: 'too many' },
+		});
+		expect(panel.textContent).toContain('too many');
+		expect(panel.textContent).toContain(MAY_RUN);
+	});
+
+	test('Publish whose answer was lost does not say it did not start; a refused one does', async () => {
+		const lost = await panelAfter('publish', { rejects: { code: 'client.network', message: 'x' } });
+		expect(lost.textContent).toContain(MAY_RUN);
+		expect(lost.textContent).not.toContain(NOT_STARTED);
+		const refused = await panelAfter('publish', { rejects: { code: 'perm.denied', message: 'x' } });
+		expect(refused.textContent).toContain(NOT_STARTED);
+		expect(refused.textContent).not.toContain(MAY_RUN);
 	});
 });

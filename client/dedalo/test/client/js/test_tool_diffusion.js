@@ -277,6 +277,16 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 			}
 		})
 
+		it('a stream cut while the run goes on says the run may still be running, and keeps Stop (RDF-39)', async function() {
+			const { button, panel } = await follow([() => stream_of(frame())])
+			assert.isFalse(button.classList.contains('loading'), 'unlocked')
+			assert.lengthOf(panel.querySelectorAll('.stream_not_opened'), 1, 'said once')
+			const stop = panel.querySelector('.button_stop_process')
+			assert.isNotNull(stop)
+			assert.isFalse(stop.classList.contains('hide'), 'the run can still be stopped')
+			assert.isNull(panel.querySelector('.spinner'))
+		})
+
 		it('a refused stream unlocks the panel and says why', async function() {
 			const { followed, button, panel } = await follow([refusal])
 			assert.lengthOf(followed, 1, 'a refusal is not retried')
@@ -285,6 +295,7 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 			assert.isNotNull(message, 'the refusal is in the panel')
 			assert.isAbove(message.textContent.length, 10)
 			assert.include(message.textContent, '4', 'the limit is named')
+			assert.lengthOf(panel.querySelectorAll('.stream_not_opened'), 2, 'and that the run may still be running')
 		})
 
 		it('a panel that is gone is not followed any more', async function() {
