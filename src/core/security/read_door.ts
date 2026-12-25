@@ -840,7 +840,7 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
  * Derived from `core/edge/read_doors.ts` (the zero-import leaf shared with
  * `EDGE_ROUTES` — importing `edge/routes.ts` directly would pull 35 modules
  * into the core lazy SCC knot). The tripwire asserts bidirectional equality
- * between `EDGE_ROUTES` entries carrying `readDoor`, this list, and the
+ * between the `EDGE_ROUTES` entries that name a read door, this list, and the
  * `http:` keys in `READ_DOOR_POSTURE`, plus that each file exists. (A TOOL's
  * HTTP route is the third source and classifies ITSELF — ToolHttpRoute.readPosture,
  * required by the loader, never `open`; the tripwire reads the loaded registry —

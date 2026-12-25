@@ -1,6 +1,9 @@
 /**
  * THE EDGE HTTP READ DOORS — the single definition of every engine HTTP GET door
- * outside `dispatch.ts` and the MCP registry that returns record data (plan Q4.2).
+ * outside `dispatch.ts` and the MCP registry that answers a RECORD'S component data and
+ * so consults the component grant (plan Q4.2). Every other door of the table states in
+ * `readDoor: { none: … }` why it is not here (`hierarchy_export`, the whole-thesaurus
+ * dump, is global-admin only); a door that states neither does not compile (RDA-1757).
  *
  * Pure data leaf with ZERO imports so both `core/edge/routes.ts` (the edge table)
  * and `core/security/read_door.ts` (the component-grant posture map) derive from
@@ -9,7 +12,7 @@
  * `export_hierarchy.ts`, `seed_build_download.ts`, `staged_files.ts`).
  *
  * Gate: `test/unit/read_door_acl_tripwire.test.ts` asserts bidirectional equality
- * between `EDGE_ROUTES` entries carrying `readDoor`, `READ_DOOR_EXTRA_DOORS`, and
+ * between the `EDGE_ROUTES` entries that name a read door, `READ_DOOR_EXTRA_DOORS`, and
  * the `http:` keys in `READ_DOOR_POSTURE`.
  */
 

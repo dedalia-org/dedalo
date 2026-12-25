@@ -22,6 +22,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { measureHandlerSuccess } from '../helpers/edge_shape.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -71,7 +72,8 @@ describe('seed build download route', () => {
 		expect(seed?.headers.get('Content-Disposition')).toBe(
 			'attachment; filename="dedalo_install.pgsql.gz"',
 		);
-		expect(seed?.headers.get('Cache-Control')).toBe('no-store');
+		if (seed === null) throw new Error('the newest build is served');
+		measureHandlerSuccess('seed_build', seed, { cacheControl: 'no-store' });
 		const manifest = await serveSeedBuildFile(
 			url('dedalo_install.pgsql.gz.manifest.json'),
 			rootCookie,

@@ -72,6 +72,7 @@ import {
 	exportActivityRowsSince,
 	sweepSeenActivityRows,
 } from '../helpers/activity_rows.ts';
+import { measureEdgeSuccess } from '../helpers/edge_shape.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -224,6 +225,7 @@ describe('the owner is served the exact bytes', () => {
 		expect(response.headers.get('cache-control')).toBe('no-store');
 		expect(response.headers.get('x-content-type-options')).toBe('nosniff');
 		expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+		measureEdgeSuccess('tool_http', response);
 	});
 	test('the link the job API EMITS is the link this route serves (no prefix drift)', async () => {
 		// The URL a client actually receives is the one the job API emits (list/build

@@ -142,6 +142,7 @@ import {
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { handleRequest } from '../../src/server.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { measureEdgeSuccess } from '../helpers/edge_shape.ts';
 import { gifHeader, jpegHeader, pngHeader, webpHeader } from '../helpers/image_headers.ts';
 import { PUBLIC_ORIGIN_TABLE } from '../helpers/public_origin_table.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -2820,6 +2821,7 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		);
 		expect(response.status).toBe(200);
 		expect(response.headers.get('content-type')).toBe('image/png');
+		measureEdgeSuccess('map_tile', response);
 		const refused = await runWithGeoServiceSeams(depsOf(), () =>
 			handleRequest(new Request(`http://localhost${TILE_PATH}?${stored(1)}`), {
 				requestId: 'tile-routed',
