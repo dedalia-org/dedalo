@@ -27,7 +27,12 @@ import {
 	buildFinalScreen,
 	finalScreenLines,
 } from '../../publication/host_agent/src/provision/init/final_screen.ts';
-import { lastScreenProblems, PROMPTS } from '../../scripts/publication_host_init_drill.ts';
+import { uninstallQuestion } from '../../publication/host_agent/src/provision/uninstall.ts';
+import {
+	LONG_INSTANCE,
+	lastScreenProblems,
+	PROMPTS,
+} from '../../scripts/publication_host_init_drill.ts';
 import { deriveDraft, proposeDraft } from '../../src/core/publication_host/drafts.ts';
 
 const SECRETS = { dbPassword: 'DRILL-DB-PASSWORD', apiWebUserCode: 'DRILL-WEB-CODE' };
@@ -46,6 +51,13 @@ const visible = (label: string, defaultValue: string | null): string =>
 	`${label}${defaultValue === null ? '' : ` [${defaultValue}]`}: `;
 
 describe('the drill has an answer for every question init types', () => {
+	test("provision uninstall's question (init/tty.ts confirm: `<question> [y/N] `)", () => {
+		expect(drillAnswer(`${uninstallQuestion(LONG_INSTANCE)} [y/N] `)).toEqual({
+			rule: 'uninstall',
+			typed: 'y',
+		});
+	});
+
 	test('the secrets: the database password for both accounts, the access code for v1 — never mixed', () => {
 		// existingPassword: the account already exists on the host and keeps its password (2026-11-30).
 		for (const question of [

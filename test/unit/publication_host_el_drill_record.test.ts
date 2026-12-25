@@ -18,7 +18,7 @@
  *     working tree here: a changed declared input (copy-media-web-user's agent media code, the
  *     engine rule builder…) is RED, naming the file, until the drill re-records. `sha` is only the
  *     BASE HEAD the run's tree was checked out at; `tree_dirty` says its bytes were not HEAD's.
- *   - MEASURED: EACH host carries the facts the spec says the drill measures (the two booleans,
+ *   - MEASURED: EACH host carries the facts the spec says the drill measures (its booleans,
  *     the home's traverse type, the home layout's v2 tree type, the v1 PHP floor, its systemd's supported directives) — its own:
  *     a host is one run on one VM (its sha, its time), and recording one major never rewrites
  *     another's (mergeRecord, judged here on synthetic records).
@@ -44,6 +44,7 @@ import {
 	legInputPaths,
 	legsDigest,
 	legsFor,
+	MEASURED_BOOLEANS,
 	mergeRecord,
 	parseDrillArgs,
 	REPO_ROOT,
@@ -177,10 +178,8 @@ describe('the EL drill record holds the tree', () => {
 			const { measured, sha, at } = host;
 			expect(sha, `${host.os} sha`).toMatch(/^[0-9a-f]{40}$/);
 			expect(Number.isNaN(Date.parse(at)), `${host.os} at`).toBe(false);
-			expect(Object.keys(measured.booleans).sort()).toEqual([
-				'httpd_can_network_relay',
-				'httpd_enable_homedirs',
-			]);
+			for (const { name } of MEASURED_BOOLEANS)
+				expect(Object.keys(measured.booleans), `${host.os} booleans`).toContain(name);
 			expect(measured.home_traverse_type, `${host.os} home traverse type`).toBe('home_root_t');
 			// One v2 type on every layout (owner decision 2026-10-09): the home layout's v2 tree, measured.
 			expect(measured.home_v2_type, `${host.os} home v2 type`).toBe('dedalo_publication_v2_t');
@@ -301,6 +300,16 @@ describe('the drill around the record: in place on Debian, and what a capture na
 		expect(names(['--family', 'debian', '--in-place'])).toContain('no-apparmor-denial');
 		expect(names(['--family', 'debian'])).not.toContain('no-apparmor-denial');
 		expect(names(['--family', 'el', '--in-place'])).not.toContain('no-apparmor-denial');
+	});
+
+	test('the EL uninstall is required and LAST: every other leg needs what it takes away', () => {
+		const legs = (argv: string[]) =>
+			legsFor(
+				parseDrillArgs(argv) as Exclude<ReturnType<typeof parseDrillArgs>, { error: string }>,
+			);
+		const last = legs(['--family', 'el', '--in-place']).at(-1);
+		expect([last?.name, last?.required]).toEqual(['uninstall', true]);
+		expect(legs(['--family', 'debian']).map((leg) => leg.name)).not.toContain('uninstall');
 	});
 
 	test("the agent's root grant runs in every world, required: no drill passes without the agent's own door to root (its rules oneshot, no sudo)", () => {
