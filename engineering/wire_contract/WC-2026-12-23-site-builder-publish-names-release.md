@@ -22,3 +22,13 @@
   `site_builder.preview_changed`, loads the new draft. Publish is disabled when nothing is built.
 - **Gates:** `publication/site_builder/tests/publish.test.ts`, `tests/build.test.ts`;
   `test/unit/tool_sitebuilder.test.ts`; `client/dedalo/test/client/js/test_tool_sitebuilder.js`.
+
+## Addendum 2026-12-25 — a running build answers no log
+
+- **Shape before:** `get_build.log` was the last 64 KB written so far, also while the build ran.
+- **Shape after:** while `outcome` is `running`, `log` is `''`. Once the build ended (`success` or
+  `failed`) it is the last 64 KB, as above. The field is always there and always a string.
+- **Reason:** a running build is polled every 1.5 s and the client shows the log only at the end, so
+  each poll carried up to 64 KB nobody read. A consumer that followed the log live reads it at the end.
+- **Gate:** `publication/site_builder/tests/build.test.ts` ("the answer for a build still running
+  carries no log; the ended one does"). No frozen fixture holds this route: no re-harvest.

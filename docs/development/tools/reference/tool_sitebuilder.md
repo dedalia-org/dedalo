@@ -40,7 +40,7 @@ All actions are `permission: null`; the **tool grant** is the base gate (dispatc
 | `session_history` | `GET /v1/sites/:slug/sessions` | list **filtered to the caller's own sessions** (a global admin sees all) | `slug`. Each entry has `own`; `other_running` says that a session not listed is at work |
 | `session_stream` | `GET /v1/sessions/:id/events?after=N` | **session owner** or global admin, before the upstream leg opens | `session_id`, optional `after` (event cursor) |
 | `build` | `POST /v1/sites/:slug/build` | none | `slug` |
-| `get_build` | `GET /v1/sites/:slug/builds/:id` | none | `slug`, `build_id` |
+| `get_build` | `GET /v1/sites/:slug/builds/:id` | none | `slug`, `build_id`. `log` is empty while `outcome` is `running`; then it is the end of the log |
 | `preview` | `GET /v1/sites/:slug/preview` | none | `slug` |
 | `publish` | `POST /v1/sites/:slug/publish` | `confirm === true` | `slug`, `release` (req., the one `preview` answered), `confirm` (req. true), optional `note`. Answers `publish_id` at once |
 | `get_publish` | `GET /v1/sites/:slug/publishes/:id` | none | `slug`, `publish_id`. `outcome`: `running`, `success` or `failed` |

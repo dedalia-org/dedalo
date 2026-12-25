@@ -280,7 +280,7 @@ expired) and kept, because every archived byte is owned by that number.
 | GET | `/v1/sessions/:id/events?after=N` | SSE event stream (replay + tail) |
 | POST | `/v1/sessions/:id/messages` | follow-up turn (resumed) |
 | POST | `/v1/sessions/:id/stop` | interrupt the running turn |
-| POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status + log |
+| POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status + the end of the log, once the build ended |
 | GET | `/v1/sites/:slug/preview` | preprod URL + current release |
 | POST | `/v1/sites/:slug/publish` | promote preprod → production (requires `confirm: true` and the previewed `release`) |
 | GET/POST | `/v1/sites/:slug/releases`, `/rollback` | prod history / rollback |
