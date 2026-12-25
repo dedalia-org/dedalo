@@ -448,7 +448,8 @@ export interface RunContext {
 	frontierTargetMemo: Map<string, boolean>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
 	typologyElementCache: Map<string, { tipo: string; model: string } | null>;
-	/** section_tipo → dd_ontology term translations (section-label hop fn). */
+	/** section_tipo → dd_ontology term translations (section-label hop fn). BOUNDED like
+	 * tableCache: the key is a stored locator's, which may name no section at all. */
 	sectionLabelCache: Map<string, Record<string, string> | null>;
 	/** text_area tipo → PAIRED component_geolocation tipo (get_geojson_data). */
 	geoPairCache: Map<string, string | null>;
@@ -487,6 +488,9 @@ export interface RunContext {
 
 /** Bound above which the record cache is dropped whole (O(1) eviction). */
 const RECORD_CACHE_LIMIT = 8000;
+
+/** The bound of a run's memos: the caller's (a gate's), or the default. */
+const runMemoLimit = (ctx: { cacheLimit?: number }): number => ctx.cacheLimit ?? RECORD_CACHE_LIMIT;
 
 /**
  * The default bound of EVERY per-run memo of the export walk (the atom run's
@@ -726,7 +730,7 @@ async function matrixTableOf(ctx: RecordLoadContext, sectionTipo: string): Promi
 	const cached = getBoundedRunMemo(ctx.tableCache, sectionTipo);
 	if (cached !== undefined) return cached;
 	const table = await findRecordTable(sectionTipo);
-	setBoundedRunMemo(ctx.tableCache, sectionTipo, table, ctx.cacheLimit ?? RECORD_CACHE_LIMIT);
+	setBoundedRunMemo(ctx.tableCache, sectionTipo, table, runMemoLimit(ctx));
 	return table;
 }
 
@@ -1691,21 +1695,21 @@ export function inlineReferenceLocators(
  * gate's outcome legs only (it needs nothing of the run but the label cache).
  */
 export async function sectionLabelAtoms(
-	ctx: Pick<RunContext, 'sectionLabelCache'>,
+	ctx: Pick<RunContext, 'sectionLabelCache'> & { cacheLimit?: number },
 	links: ResolvedLink[],
 	componentTipo: string,
 	ddoId: string | undefined,
 ): Promise<MetaValueIR[]> {
 	const atoms: MetaValueIR[] = [];
 	for (const link of links) {
-		let term = ctx.sectionLabelCache.get(link.sectionTipo);
+		let term = getBoundedRunMemo(ctx.sectionLabelCache, link.sectionTipo);
 		if (term === undefined) {
 			const rows = (await sql`
 				SELECT term, model FROM dd_ontology WHERE tipo = ${link.sectionTipo} LIMIT 1
 			`) as { term: Record<string, string> | null; model: string | null }[];
 			if (refuseLabelNode(link.sectionTipo, rows[0]?.model)) continue;
 			term = rows[0]?.term ?? null;
-			ctx.sectionLabelCache.set(link.sectionTipo, term);
+			setBoundedRunMemo(ctx.sectionLabelCache, link.sectionTipo, term, runMemoLimit(ctx));
 		}
 		if (term === null) continue;
 		for (const [lang, label] of Object.entries(term)) {

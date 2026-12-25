@@ -123,6 +123,7 @@ import {
 } from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision, getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
 import { planFingerprint } from '../../src/diffusion/plan/fingerprint.ts';
+import * as selection from '../../src/diffusion/resolve/selection.ts';
 import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
 import * as targetDb from '../../src/diffusion/targets/mariadb/db.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
@@ -451,6 +452,29 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		expect(second.result?.errors).toEqual([]);
 		expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
 		expect(await publishedActivityIds()).toEqual([...PUBLISHABLE_IDS, ...PUBLISHABLE_IDS].sort());
+	}, 120_000);
+
+	test('SEC7-062: records the archive no longer answers for under the lock are not published, and are not recorded as published', async () => {
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		await getTargetPool(SQL_DATABASE).unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
+		await sweepZzdifLedger();
+		// what archivedSectionIds answers for a section that names no table (its own gate:
+		// diffusion_int4_row_ids_native)
+		const none = spyOn(selection, 'archivedSectionIds').mockImplementation(async () => new Set());
+		try {
+			expect((await runSql()).state).toBe('completed');
+			expect(none).toHaveBeenCalled();
+		} finally {
+			none.mockRestore();
+		}
+		const refused = { ledger: await publishedActivityIds(), table: await tableIds() };
+		// the control: the same run with the archive's own answer publishes them
+		expect((await runSql()).state).toBe('completed');
+		const published = { ledger: await publishedActivityIds(), table: await tableIds() };
+		expect([refused, published]).toEqual([
+			{ ledger: [], table: [] },
+			{ ledger: PUBLISHABLE_IDS, table: PUBLISHABLE_IDS },
+		]);
 	}, 120_000);
 
 	/**
@@ -963,7 +987,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				])) as unknown[]
 			).length > 0;
 		await sweepZzdifLedger();
-		// The race: the unit has found the record present (existingSectionIds) and is
+		// The race: the unit has found the record present (archivedSectionIds) and is
 		// writing it; a user deletes the record and the delete door's transaction
 		// commits its intent row on its OWN connection — before the unit's tail.
 		let intent: number | null = null;

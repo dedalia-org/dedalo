@@ -75,6 +75,7 @@ import {
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
 import { reportDegraded } from '../core/errors/swallow.ts';
 import { emit } from '../core/log/emit.ts';
+import { startCacheRelay } from '../core/section_record/cache_relay.ts';
 import { resolveLivePrincipal } from '../core/security/live_principal.ts';
 import { getPermissions, resolvePrincipal } from '../core/security/permissions.ts';
 import {
@@ -700,16 +701,16 @@ async function finalizeClosedRun(
 	});
 }
 
-/** Mark publishing records absent from `present` (or all when `present` is null) as vanished. */
+/** Mark publishing records absent from `present` as vanished. */
 function collectVanishedRecords(
 	publishing: ReturnType<typeof publishedRecordsOf>,
-	present: Set<string> | null,
+	present: Set<string>,
 	vanished: Set<string>,
 	unpublishIds: (number | string)[],
 ): void {
 	for (const record of publishing) {
 		const key = String(record.sectionId);
-		if (present?.has(key)) continue;
+		if (present.has(key)) continue;
 		vanished.add(key);
 		unpublishIds.push(record.sectionId);
 	}
@@ -717,17 +718,12 @@ function collectVanishedRecords(
 
 /**
  * Revalidate publishing records against the archive under the target fence:
- * records deleted while waiting (or whose table lookup returned null, SEC7-062)
+ * records deleted while waiting (or whose section names no table, SEC7-062)
  * are moved to unpublishIds and filtered from rows and rdf documents.
  */
 async function revalidateBatchRecords(
 	batch: ResolvedBatch,
-	getMatrixTableFromTipo: (sectionTipo: string) => Promise<string | null>,
-	existingSectionIds: (
-		table: string,
-		sectionTipo: string,
-		ids: (number | string)[],
-	) => Promise<Set<string>>,
+	stillPresent: (sectionTipo: string, ids: (number | string)[]) => Promise<Set<string>>,
 ): Promise<{
 	rows: ResolvedBatch['rows'];
 	documents: NonNullable<ResolvedBatch['graphs']>;
@@ -741,16 +737,10 @@ async function revalidateBatchRecords(
 	const publishing = publishedRecordsOf(batch);
 	const vanished = new Set<string>();
 	if (publishing.length > 0) {
-		const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
-		// SEC7-062: fail closed when matrix table lookup returns null (treat as vanished, never publish).
-		const present =
-			table === null
-				? null
-				: await existingSectionIds(
-						table,
-						batch.section.sectionTipo,
-						publishing.map((record) => record.sectionId),
-					);
+		const present = await stillPresent(
+			batch.section.sectionTipo,
+			publishing.map((record) => record.sectionId),
+		);
 		collectVanishedRecords(publishing, present, vanished, unpublishIds);
 		if (vanished.size > 0) rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
 	}
@@ -780,11 +770,11 @@ async function runPublicationJob(
 	const { getDiffusionWriter } = await import('./writers/registry.ts');
 	const { resolvePublication } = await import('./resolve/resolver.ts');
 	const { replayFrontier } = await import('./resolve/frontier_ledger.ts');
-	const { existingSectionIds } = await import('./resolve/selection.ts');
+	// lazy:cold the archive's own answer, read with the batch once the run holds its lease
+	const { archivedSectionIds } = await import('./resolve/selection.ts');
 	const { planDegradationReportLines } = await import('./plan/compile.ts');
 	// lazy:cold read with the plan, once the run holds its lease
 	const { planFingerprint } = await import('./plan/fingerprint.ts');
-	const { getMatrixTableFromTipo } = await import('../core/ontology/resolver.ts');
 
 	// RUNNER_POOL_MIN (3) connections: the run-start drain's advisory lock, the fenced unit, the heartbeat beside it.
 	assertRunnerPool();
@@ -962,7 +952,7 @@ async function runPublicationJob(
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
 				// the archive while this batch waited is unpublished, never written.
 				const { rows, documents, unpublishIds, publishing, vanished, unpublishSet } =
-					await revalidateBatchRecords(batch, getMatrixTableFromTipo, existingSectionIds);
+					await revalidateBatchRecords(batch, archivedSectionIds);
 				if (documents.length > 0 && session.writeGraphs === undefined) {
 					throw new DedaloError('internal.invariant', {
 						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
@@ -1111,13 +1101,7 @@ async function runPublicationJob(
 				const replay = await replayTargetLedgers(
 					survivors,
 					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
-					async (sectionTipo, sectionIds) => {
-						const table = await getMatrixTableFromTipo(sectionTipo);
-						// SEC7-062: fail closed when table lookup returns null (do not claim records are present).
-						return table === null
-							? new Set<string>()
-							: existingSectionIds(table, sectionTipo, sectionIds);
-					},
+					archivedSectionIds,
 				);
 				if (!replay.replayed) trackError(replay.error);
 				throw error;
@@ -1302,6 +1286,9 @@ if (import.meta.main) {
 	// reach every copy host's agent now, not at the server's next reconcile
 	// (PUBLICATION_HOST_SPEC §5.2 M2). Drained, bounded, before exit.
 	const relay = startRunnerMediaCopyRelay();
+	// A label or an ontology node edited while this run lasts is read fresh (RDA-1445);
+	// closeDatabasePool ends it.
+	await startCacheRelay('background');
 	await runJob(jobId, epoch);
 	await relay.stop();
 	await closeDatabasePool();

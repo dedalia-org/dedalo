@@ -23,6 +23,7 @@ import type { Sqo } from '../../core/concepts/sqo.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { assertMatrixTable, MATRIX_JSONB_COLUMNS } from '../../core/db/matrix.ts';
 import { sql } from '../../core/db/postgres.ts';
+import { getMatrixTableFromTipo } from '../../core/ontology/resolver.ts';
 import { runSearch, wrapSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
 import type { Principal } from '../../core/security/permissions.ts';
@@ -165,7 +166,7 @@ export async function* selectRecordBatches(
  * unpublished instead of written. Non-address ids (and ids past int4) are never "existing".
  * Returns canonical-string keys (String(section_id)).
  */
-export async function existingSectionIds(
+async function existingSectionIds(
 	tableName: string,
 	sectionTipo: string,
 	sectionIds: readonly (number | string)[],
@@ -180,4 +181,18 @@ export async function existingSectionIds(
 		[sectionTipo, `{${addresses.join(',')}}`],
 	)) as { section_id: number }[];
 	return new Set(rows.map((row) => String(row.section_id)));
+}
+
+/**
+ * existingSectionIds of a SECTION, wherever the ontology keeps its records — what a run asks
+ * under the target lock, before a batch is written and before its ledger is replayed.
+ * FAIL CLOSED (SEC7-062): a section that names no table holds no record, so nothing of it is
+ * published or recorded as published.
+ */
+export async function archivedSectionIds(
+	sectionTipo: string,
+	sectionIds: readonly (number | string)[],
+): Promise<Set<string>> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	return table === null ? new Set() : existingSectionIds(table, sectionTipo, sectionIds);
 }

@@ -30,10 +30,12 @@ import {
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import {
 	type ApplyPlan,
+	agentMarkerPath,
 	applyCopyWith,
 	type CopyDeps,
 	DELETE_FAILED,
 	DELETION_UNVERIFIED,
+	deletionWindows,
 	explicitCopyState,
 	hostTakesCopy,
 	LINKED_QUALITY,
@@ -764,6 +766,44 @@ describe('a grant or a landed put drops its own pending entry (no reverify neede
 			{ path: '.publication/pub/test3_1', since: new Date(T0 + 5).toISOString() },
 		]);
 		expect(report).toMatchObject({ state: 'failed', error: DELETION_UNVERIFIED });
+	});
+});
+
+describe('an immediate withdrawal in several windows clears only what it withdrew itself', () => {
+	test('SEC7-192: a key withdrawn AGAIN while the markers are read back stays pending; its window neighbour is cleared', async () => {
+		const world = newWorld();
+		// enough keys for a second window: only then are the first window's markers read back
+		const many = Array.from({ length: 200_000 }, (_, i) => `test3_${i + 1}`);
+		const firstWindow = deletionWindows(many, [])[0]?.keys.length ?? 0;
+		const keys = many.slice(0, firstWindow + 1);
+		expect(deletionWindows(keys, [])).toHaveLength(2);
+		const d = worldDeps(world);
+		const again = agentMarkerPath(K1);
+		const renewed = new Date(T0 + 5).toISOString();
+		let reads = 0;
+		await withdrawNowWith(
+			{
+				...d,
+				takesCopy: async () => true,
+				markers: async () => {
+					reads += 1;
+					world.clock.t = T0 + 5;
+					await d.updateRuntime('pub1', (cur) => ({
+						...cur,
+						pending_deletions: cur.pending_deletions.map((entry) =>
+							entry.path === again ? { ...entry, since: renewed } : entry,
+						),
+					}));
+					return []; // the agent lists neither: both read as deleted
+				},
+			},
+			'pub1',
+			keys,
+		);
+		expect(reads).toBe(1);
+		const pending = world.runtime.get('pub1')?.pending_deletions ?? [];
+		expect(pending.find((entry) => entry.path === again)).toEqual({ path: again, since: renewed });
+		expect(pending.map((entry) => entry.path)).not.toContain(agentMarkerPath(K2));
 	});
 });
 

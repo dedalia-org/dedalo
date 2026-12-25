@@ -6,9 +6,9 @@
  * stayed plain never-evicted Maps, and nothing flagged the next one added.
  *
  * The rule this gate holds:
- *  - every `Map<` / `Set<` field of RunContext has a posture here — an
- *    unclassified field is red (a new cache must say how it is bounded), a stale
- *    entry is red;
+ *  - every Map / Set field of RunContext — optional, readonly, in a union, behind an
+ *    alias or one interface down — has a posture here: an unclassified field is red
+ *    (a new cache must say how it is bounded), a stale entry is red;
  *  - a RECORD-KEYED memo ('lru') is touched only through getBoundedRunMemo /
  *    setBoundedRunMemo (or a `.has(` probe) — a raw `.get(`/`.set(` is red;
  *  - the ONTOLOGY-keyed ones are bounded by the ontology/plan, not by the
@@ -24,11 +24,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from '@babel/parser';
 import {
 	getBoundedRunMemo,
+	sectionLabelAtoms,
 	setBoundedRunMemo,
 	textLinkVerdictOf,
 } from '../../src/diffusion/resolve/resolver.ts';
+import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const RESOLVER = join(ROOT, 'src/diffusion/resolve/resolver.ts');
@@ -66,7 +69,23 @@ const POSTURE: Record<string, Posture> = {
 	frontierTargetMemo: { kind: 'lru', reason: 'per distinct hop / link target record (RCY-242)' },
 	relationIndexConfigCache: { kind: 'ontology_keyed', reason: 'hop tipo x owner section_tipo' },
 	typologyElementCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },
-	sectionLabelCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },
+	sectionLabelCache: {
+		kind: 'lru',
+		reason: 'section_tipo of any stored locator, a tipo with no node included (RDA-1537)',
+	},
+	rewriterFns: { kind: 'ontology_keyed', reason: 'the fixed table of parser rewriters' },
+	parserCtx: {
+		kind: 'ontology_keyed',
+		reason: 'its `periodWords`: one entry per publication lang',
+	},
+	foreignScenesSaid: {
+		kind: 'ontology_keyed',
+		reason: 'portal x linked section: a key needs a record loaded from a real section',
+	},
+	svgTagPathMemo: {
+		kind: 'clear_at_limit',
+		reason: 'its `paths` are dropped at SVG_TAG_MEMO_LIMIT (tag_html.ts)',
+	},
 	geoPairCache: { kind: 'ontology_keyed', reason: 'text_area tipo keyed' },
 	infoItemsCache: { kind: 'lru', reason: 'per record x info component' },
 	rdfBaseMemo: {
@@ -80,16 +99,57 @@ const POSTURE: Record<string, Posture> = {
 	frontier: { kind: 'run_state', reason: 'the work queue, drained level by level (not a memo)' },
 };
 
-function runContextCollectionFields(source: string): string[] {
-	const start = source.indexOf('export interface RunContext {');
-	expect(start).toBeGreaterThan(-1);
-	const end = source.indexOf('\n}\n', start);
-	const body = source.slice(start, end);
-	const fields: string[] = [];
-	for (const match of body.matchAll(/^\t([A-Za-z]+): (?:Map|Set|WeakMap)</gm)) {
-		if (match[1] !== undefined) fields.push(match[1]);
+const COLLECTION = /^(?:Readonly|Weak)?(?:Map|Set)$/;
+
+/** Every interface and type alias declared in these sources, by name. */
+function declaredTypes(sources: readonly string[]): Map<string, AstNode> {
+	const types = new Map<string, AstNode>();
+	for (const source of sources) {
+		walkAst(
+			parse(source, { sourceType: 'module', plugins: ['typescript'] }).program.body,
+			[],
+			(node) => {
+				if (node.type === 'TSInterfaceDeclaration' || node.type === 'TSTypeAliasDeclaration') {
+					types.set(nameOf(node.id), node);
+				}
+			},
+		);
 	}
-	return fields;
+	return types;
+}
+
+/** The members of an interface or an object type, by name. */
+function membersOf(declared: AstNode | undefined): [string, unknown][] {
+	const holder = (declared?.body ?? declared?.typeAnnotation) as AstNode | undefined;
+	const members = (holder?.body ?? holder?.members ?? []) as AstNode[];
+	return members
+		.filter((member) => member.type === 'TSPropertySignature')
+		.map((member) => [
+			nameOf(member.key),
+			(member.typeAnnotation as AstNode | undefined)?.typeAnnotation,
+		]);
+}
+
+/** Is this type a collection: itself, in a union, behind an alias, or a direct member of its interface? */
+function holdsCollection(type: unknown, types: Map<string, AstNode>, nested = false): boolean {
+	const node = type as AstNode | undefined;
+	if (node?.type === 'TSUnionType' || node?.type === 'TSIntersectionType') {
+		return (node.types as unknown[]).some((part) => holdsCollection(part, types, nested));
+	}
+	if (node?.type !== 'TSTypeReference') return false;
+	const name = nameOf(node.typeName);
+	if (COLLECTION.test(name)) return true;
+	const declared = types.get(name);
+	if (declared?.type === 'TSTypeAliasDeclaration') {
+		if (holdsCollection(declared.typeAnnotation, types, nested)) return true;
+	}
+	return !nested && membersOf(declared).some(([, member]) => holdsCollection(member, types, true));
+}
+
+function runContextCollectionFields(types: Map<string, AstNode>): string[] {
+	return membersOf(types.get('RunContext'))
+		.filter(([, type]) => holdsCollection(type, types))
+		.map(([name]) => name);
 }
 
 function diffusionSources(dir = join(ROOT, 'src/diffusion')): string[] {
@@ -104,7 +164,41 @@ function diffusionSources(dir = join(ROOT, 'src/diffusion')): string[] {
 
 describe('RunContext per-run collections (RCD-35 review)', () => {
 	const source = readFileSync(RESOLVER, 'utf8');
-	const fields = runContextCollectionFields(source);
+	const fields = runContextCollectionFields(
+		declaredTypes(
+			[
+				...diffusionSources(),
+				join(ROOT, 'src/core/components/component_text_area/tag_html.ts'),
+			].map((file) => readFileSync(file, 'utf8')),
+		),
+	);
+
+	test('RDA-1537: a collection is seen in every spelling a field can take', () => {
+		const planted = declaredTypes([
+			`interface RunContext {
+				plain: Map<string, string>;
+				optional?: Set<string>;
+				readonly fixed: ReadonlyMap<string, string>;
+				readonly weak?: WeakSet<object>;
+				maybe: Map<string, string> | undefined;
+				aliased: Alias;
+				holder: Holder;
+				list: string[];
+				bounded: LocatorRunMemo<string>;
+			}
+			type Alias = ReadonlySet<string>;
+			interface Holder { readonly paths: Map<string, string>; }`,
+		]);
+		expect(runContextCollectionFields(planted)).toEqual([
+			'plain',
+			'optional',
+			'fixed',
+			'weak',
+			'maybe',
+			'aliased',
+			'holder',
+		]);
+	});
 
 	test('A: every Map/Set field is classified, no stale classification', () => {
 		expect(fields.length).toBeGreaterThanOrEqual(15);
@@ -166,6 +260,26 @@ describe('RunContext per-run collections (RCD-35 review)', () => {
 		}
 		expect(ctx.tableCache.size).toBe(LIMIT); // floor + bound: it filled, it never grew past
 		expect(ctx.tableCache.has(`zzrunctx301_invented_${LIMIT * 4 - 1}`)).toBe(true);
+	});
+
+	test('RDA-1537: links to sections that do not exist keep sectionLabelCache within the run bound', async () => {
+		const LIMIT = 5;
+		const ctx = { sectionLabelCache: new Map(), cacheLimit: LIMIT };
+		const links = Array.from({ length: LIMIT * 4 }, (_, i) => ({
+			sectionTipo: `zzrunctx1537_invented_${i}`,
+			sectionId: 1,
+		}));
+		// beside them, a section that has a name: it publishes, they add nothing
+		const atoms = await sectionLabelAtoms(
+			ctx,
+			[...links, { sectionTipo: 'test3', sectionId: 1 }] as never,
+			'test3',
+			undefined,
+		);
+		expect(atoms.length).toBeGreaterThan(0);
+		const named = ctx.sectionLabelCache.get('test3') as Record<string, string>;
+		expect(atoms.map((atom) => (atom as { value?: unknown }).value)).toEqual(Object.values(named));
+		expect(ctx.sectionLabelCache.size).toBe(LIMIT);
 	});
 
 	test('D: the bounded door holds its limit and keeps a stored undefined/null as a hit', () => {
