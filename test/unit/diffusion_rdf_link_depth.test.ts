@@ -237,27 +237,34 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 				},
 			},
 		} as unknown as SectionPlan;
-		const primary = recordOf(1, [2, 3]);
-		const env = envOf((n) => (n === 2 ? recordOf(2, []) : n === 3 ? recordOf(3, []) : null), {
-			items: 5,
-			depth: 1,
-		});
-		env.sectionPlanOfClass = () => withVar;
-		// The subject of record 2 cannot be built; 1 and 3 can.
-		const realLoad = env.loadRecord;
-		env.loadRecord = async (tipo, id) => {
-			const loaded = await realLoad(tipo, id);
-			if (loaded !== null && Number(id) === 2) {
-				(loaded as { section_id: unknown }).section_id = '';
-			}
-			return loaded;
-		};
-		const built = await buildRdfRecordGraph(env, withVar, primary);
-		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
-		expect(built.errors.length).toBeGreaterThan(0);
-		expect(built.errors.every((report) => report.cut === true)).toBe(true);
-		expect(outcome.skipped).toBeUndefined();
-		expect(outcome.graph).not.toBeNull();
+		// The subject of record 2 cannot be built; 1, 3 and 4 can — wherever 2 stands.
+		for (const links of [
+			[2, 3, 4],
+			[3, 2, 4],
+			[3, 4, 2],
+		]) {
+			const primary = recordOf(1, links);
+			const env = envOf((n) => recordOf(n, []), { items: 5, depth: 1 });
+			env.sectionPlanOfClass = () => withVar;
+			const realLoad = env.loadRecord;
+			env.loadRecord = async (tipo, id) => {
+				const loaded = await realLoad(tipo, id);
+				if (loaded !== null && Number(id) === 2) {
+					(loaded as { section_id: unknown }).section_id = '';
+				}
+				return loaded;
+			};
+			const built = await buildRdfRecordGraph(env, withVar, primary);
+			const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+			expect(built.errors.map((report) => [report.fieldId, report.cut])).toEqual([
+				['zzrdl2', true],
+			]);
+			expect(outcome.skipped).toBeUndefined();
+			expect(outcome.graph).toBe(built.graph);
+			expect(subjectsOf(built.graph).sort(), `links ${links}`).toEqual(
+				[1, 3, 4].map((id) => `${BASE}${id}`),
+			);
+		}
 	});
 
 	test('a linked record whose build THREW for a non-subject reason is a FAILURE, not a cut: held back', async () => {

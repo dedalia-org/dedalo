@@ -542,7 +542,9 @@ describe('an xmlns correction while a record is held back (RDA-433)', () => {
 		expect(mergedText()).toContain('http://example.test/corrected#');
 		expect(summary.errors).toHaveLength(1);
 		expect(summary.errors[0]).toContain("prefix 'nmo'");
-		expect(summary.errors[0]).toContain('-1.rdf');
+		// SEC7-075: the file's NAME, never where the server keeps it
+		expect(summary.errors[0]).toMatch(/^rdf close: [^/]*-1\.rdf was written before /);
+		expect(summary.errors[0]).not.toContain(ROOT);
 		// its own file stands, in the directory and in the archive
 		const own = (await second.holds?.(c.section, [1])) ?? [];
 		expect(own).toEqual([1]);

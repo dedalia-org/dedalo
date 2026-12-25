@@ -289,6 +289,10 @@ describe('diffusion_server_control widget (native engine)', () => {
 		while ((await countRunningJobs()) > 0 && Date.now() < idle_deadline) await Bun.sleep(100);
 		expect(await countRunningJobs()).toBe(0);
 
+		// Paused first: on an empty running set only a drain that really ran lifts it (RDA-1689).
+		expect((await call('set_scheduler', { action: 'pause' })).data).toBe(true);
+		expect(isSchedulerPaused()).toBe(true);
+
 		const body = await call('set_scheduler', { action: 'drain_resume' });
 		expect(body.data).toBe(true);
 		expect(body.errors).toBeUndefined();

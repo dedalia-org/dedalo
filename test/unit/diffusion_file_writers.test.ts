@@ -462,8 +462,10 @@ describe('markdown writer', () => {
 		const summary = await session.close(localCloseContext(session.takeArtifacts()));
 		expect(readZipStructure(`${dir}/diffusion_md.zip`).names).toEqual(['fwt24_1.md']);
 		expect(summary.errors).toHaveLength(1);
-		expect(summary.errors[0]).toContain('published file missing');
-		expect(summary.errors[0]).toContain('fwt24_2.md');
+		// SEC7-075: the file's NAME, never where the server keeps it
+		expect(summary.errors[0]).toBe(
+			'markdown close: published file missing, left out of the archive: fwt24_2.md',
+		);
 	});
 
 	// Every record file gone by the close (removed by a hand outside the engine —

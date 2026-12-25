@@ -475,7 +475,10 @@ describe('rdf writer', () => {
 		]);
 		const missing = summary.errors.filter((line) => line.includes('published file missing'));
 		expect(missing).toHaveLength(1);
-		expect(missing[0]).toContain('nmonumismaticobject-test6100-2.rdf');
+		// SEC7-075: the file's NAME, never where the server keeps it
+		expect(missing[0]).toBe(
+			'rdf close: published file missing, left out of the archive: nmonumismaticobject-test6100-2.rdf',
+		);
 	});
 
 	test('mergeRdfParts: empty → "", single part untouched (old-engine pins)', () => {
@@ -673,7 +676,10 @@ describe('xml writer', () => {
 		]);
 		const missing = summary.errors.filter((line) => line.includes('published file missing'));
 		expect(missing).toHaveLength(1);
-		expect(missing[0]).toContain('test6101_2.xml');
+		// SEC7-075: the file's NAME, never where the server keeps it
+		expect(missing[0]).toBe(
+			'xml close: published file missing, left out of the archive: test6101_2.xml',
+		);
 	});
 
 	test('mergeXmlParts: empty → "", single part untouched', () => {
