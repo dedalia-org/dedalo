@@ -77,7 +77,7 @@
 	import {render_phone_reorder} from '../../../core/tools_common/js/phone_reorder.js'
 	import {is_touch} from '../../../core/common/js/touch_pick.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {request_failed, response_data, response_extension, normalize_stream_error} from '../../../core/common/js/api_error.js'
+	import {request_failed, response_data, response_extension, normalize_stream_error, following_lost} from '../../../core/common/js/api_error.js'
 	import {error_text, error_debug_suffix} from '../../../core/common/js/render_api_error.js'
 	import {ROW_WINDOW_MAX_ROWS} from '../../../core/common/js/row_window.js'
 	import {ui} from '../../../core/common/js/ui.js'
@@ -1464,6 +1464,12 @@ const finish_export_job = async function(self, frame) {
 			schedule_preview_poll(self)
 			return
 		}
+		if (following_lost(frame) && !state.stop_requested) {
+			// Only the following ended (a cut or refused stream): what the job did is
+			// not in this frame. The poll asks the list, which knows.
+			schedule_preview_poll(self)
+			return
+		}
 		if (state.stop_requested) {
 			state.status		= 'cancelled'
 			state.error_code	= 'export.cancelled'
@@ -2234,7 +2240,8 @@ const schedule_status_retry = function(self) {
 /**
  * IS_TRANSIENT_FAILURE
  * Whether the same request may succeed later unchanged (network, timeout,
- * 5xx) — the poll retries those and stops on anything definitive.
+ * 5xx, or the caller's session: logged out, maintenance — `auth.*` says nothing
+ * about the export) — the poll retries those and stops on anything definitive.
  * @param {Object} api_error - ApiError
  * @returns {boolean}
  */
@@ -2247,6 +2254,7 @@ const is_transient_failure = function(api_error) {
 	return api_error.retryable===true
 		|| api_error.transport===true
 		|| (typeof api_error.status==='number' && api_error.status>=500)
+		|| String(api_error.code).startsWith('auth.')
 }//end is_transient_failure
 
 
@@ -2917,6 +2925,15 @@ const download_format_now = async function(self, format, button, extra={}) {
 				}
 				if (self.export_state!==state) {
 					settle(false)
+					return
+				}
+				if (following_lost(frame)) {
+					// the server may still be building the file: no failure is painted
+					settle(false)
+					const cause	= normalize_stream_error(frame)
+					const line	= get_label.process_may_be_running
+						|| 'The process may still be running on the server. Check its result before you start it again.'
+					status_node.textContent = cause ? error_text(cause) + ' ' + line : line
 					return
 				}
 				const envelope	= frame && frame.data

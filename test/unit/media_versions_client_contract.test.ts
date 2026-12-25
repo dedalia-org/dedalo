@@ -626,3 +626,167 @@ describe('the mutating actions of the panel, from the click to the settled panel
 		expect(await regenerate()).toEqual({ delete_normalized_files: false });
 	});
 });
+
+/**
+ * THE SAME JOB STREAM IN tool_export (RDF-33): a stream that is cut, or refused for the
+ * caller's session, ends the FOLLOWING. The export and its files go on in the server, so
+ * the tool paints no failure and asks again.
+ */
+describe('tool_export: a job stream that is lost is not a failed job', () => {
+	const globals = globalThis as unknown as Record<string, unknown>;
+	const PAGE = {
+		get_label: { process_may_be_running: 'MAY BE RUNNING' },
+		page_globals: {},
+		SHOW_DEBUG: false,
+		SHOW_DEVELOPER: false,
+		DocumentFragment: FakeNode,
+	};
+	const before = Object.fromEntries(Object.keys(PAGE).map((key) => [key, globals[key]]));
+	const REFUSED = { is_running: false, error: { code: 'auth.not_logged' } };
+	const CUT = { is_running: true, data: null };
+	const FAILED = { is_running: false, data: null, error: { code: 'internal.unexpected' } };
+	const job = (status: string, job_id = 'zz_job') => ({
+		job_id,
+		status,
+		background_job_id: 'lane',
+	});
+	type Answer = Record<string, unknown>;
+	const listed = (data: Answer): Answer => ({ ok: true, data });
+	let served: ServedToolClient;
+	let REFUSED_LIST: Answer;
+	let render_tool_export: { prototype: { edit: (options: unknown) => Promise<unknown> } };
+
+	beforeAll(async () => {
+		Object.assign(globals, PAGE);
+		const element = (options: Record<string, unknown>) =>
+			Object.assign(fakeElement(options), {
+				hasChildNodes: () => true,
+			});
+		served = serveToolClient(
+			['tool_export'],
+			{
+				ui: {
+					create_dom_element: element,
+					build_select_lang: element,
+					tool: { build_content_data: () => new FakeNode() },
+				},
+				render_components_list: () => [],
+				error_text: (error: { code: string }) => `ERROR ${error.code}`,
+				error_debug_suffix: () => '',
+				ROW_WINDOW_MAX_ROWS: 200,
+				data_manager: { get_local_db_data: async () => null, request: async () => listed({}) },
+			},
+			['core/common/js/api_error.js'],
+		);
+		const { ApiError } = await served.load('core/common/js/api_error.js');
+		REFUSED_LIST = { ok: false, error: new ApiError({ code: 'auth.not_logged', status: 401 }) };
+		({ render_tool_export } = await served.load('tools/tool_export/js/render_tool_export.js'));
+	});
+	afterAll(() => {
+		Object.assign(globals, before);
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	/** The open tool. `lists` answers list_export_jobs in order, the last one from then on. */
+	const open = async (...lists: Answer[]) => {
+		const followed: { on_done: (frame: unknown) => unknown }[] = [];
+		const asked = { lists: 0 };
+		const accepted = async () => ({ ok: true, data: true, job_id: 'lane', pfile: 'lane.json' });
+		const self = {
+			caller: { section_tipo: 'zzmvx1', get_total: async () => 1 },
+			export_abort: new AbortController(),
+			export_timers: new Set<Timer>(),
+			export_pending: new Set(),
+			export_state: null as null | { status: string; error_code: unknown },
+			export_ui: null as unknown as {
+				button_export: FakeNode;
+				response_container: FakeNode;
+				download_status: FakeNode;
+				download_buttons: Map<string, FakeNode>;
+			},
+			job_followers: {
+				follow(_id: string, handlers: { on_done: (frame: unknown) => unknown }) {
+					followed.push(handlers);
+					return () => {};
+				},
+				cancel_all() {},
+			},
+			ar_ddo_to_export: [{}],
+			get_tool_label: () => null,
+			get_section_id: () => null,
+			update_lang_state() {},
+			update_parents_checks_state() {},
+			reset_export_runtime() {},
+			list_export_jobs: async () => lists[Math.min(asked.lists++, lists.length - 1)],
+			get_export_preview: async () => ({ ok: true, data: null }),
+			start_export_job: accepted,
+			start_export_file: accepted,
+		};
+		await render_tool_export.prototype.edit.call(self, { render_level: 'content' });
+		await Bun.sleep(1);
+		return { self, followed, asked };
+	};
+	const close = ({ self }: Awaited<ReturnType<typeof open>>) => {
+		for (const timer of self.export_timers) clearTimeout(timer);
+	};
+
+	for (const [name, frame, says] of [
+		['refused for the session', REFUSED, 'ERROR auth.not_logged MAY BE RUNNING'],
+		['cut', CUT, 'MAY BE RUNNING'],
+		['closed with no frame', null, 'MAY BE RUNNING'],
+	] as const) {
+		test(`a file whose stream is ${name} is not said to have failed`, async () => {
+			const tool = await open(listed({ jobs: [job('ended')] }));
+			const csv = tool.self.export_ui.download_buttons.get('csv') as FakeNode;
+			await csv.fire('click');
+			await Bun.sleep(1);
+			tool.followed.at(-1)?.on_done(frame);
+			await Bun.sleep(1);
+			const status = tool.self.export_ui.download_status;
+			expect(status.text).toBe(says);
+			expect(status.classes.has('error')).toBe(false);
+			expect(csv.disabled).toBe(false);
+			close(tool);
+		});
+
+		test(`an export whose stream is ${name} before it named its artifact is asked for again`, async () => {
+			const none = listed({ jobs: [], pending: [] });
+			const tool = await open(none, frame === REFUSED ? REFUSED_LIST : none);
+			await tool.self.export_ui.button_export.fire('click');
+			await Bun.sleep(1);
+			tool.followed.at(-1)?.on_done(frame);
+			await Bun.sleep(5);
+			expect(tool.self.export_state?.status).toBe('running');
+			expect(tool.self.export_timers.size, 'nothing will ask again').toBe(1);
+			close(tool);
+		});
+	}
+
+	test('the list refused for the session at the end of a known export paints no outcome', async () => {
+		const tool = await open(listed({ jobs: [] }), REFUSED_LIST);
+		await tool.self.export_ui.button_export.fire('click');
+		await Bun.sleep(1);
+		tool.followed.at(-1)?.on_done({ is_running: false, data: { ok: true, data: { job_id: 'a' } } });
+		await Bun.sleep(5);
+		expect(tool.self.export_state?.status).toBe('running');
+		expect(tool.self.export_timers.size).toBe(1);
+		close(tool);
+	});
+
+	test('a job that did fail is still said to have failed', async () => {
+		const file = await open(listed({ jobs: [job('ended')] }));
+		await file.self.export_ui.download_buttons.get('csv')?.fire('click');
+		await Bun.sleep(1);
+		file.followed.at(-1)?.on_done(FAILED);
+		expect(file.self.export_ui.download_status.classes.has('error')).toBe(true);
+		close(file);
+
+		const run = await open(listed({ jobs: [], pending: [] }));
+		await run.self.export_ui.button_export.fire('click');
+		await Bun.sleep(1);
+		run.followed.at(-1)?.on_done(FAILED);
+		await Bun.sleep(5);
+		expect(run.self.export_state?.status).toBe('failed');
+		close(run);
+	});
+});
