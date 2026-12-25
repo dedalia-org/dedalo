@@ -54,6 +54,7 @@ import { basename, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { privateDir } from '../../src/config/env.ts';
 import {
+	__test,
 	getBackupDir,
 	getBackupFiles,
 	initBackupSequence,
@@ -218,6 +219,28 @@ describe('initBackupSequence verification (S2-35)', () => {
 		expect(readFileSync(target, 'utf-8')).toBe('untouched');
 		expect(lstatSync(join(dir, log)).isFile()).toBe(true);
 		expect(statSync(join(dir, log)).mode & 0o777).toBe(0o600);
+	});
+
+	test('a link planted at the log name after the removal is refused, not followed (SEC7-228)', () => {
+		// The case above plants its link before the removal, so it never reaches the open.
+		const dir = mkdtempSync(join(scratch, 'log_race_'));
+		const target = join(dir, 'target');
+		const missing = join(dir, 'missing');
+		writeFileSync(target, 'untouched');
+		for (const [name, to] of [
+			['to_a_file', target],
+			['to_nothing', missing],
+		] as const) {
+			symlinkSync(to, join(dir, name));
+			expect(() => __test.openDumpLog(join(dir, name)), name).toThrow();
+		}
+		// …nor a file already there: whoever put it may still hold it open
+		expect(() => __test.openDumpLog(target)).toThrow();
+		expect(readFileSync(target, 'utf-8')).toBe('untouched');
+		expect(existsSync(missing)).toBe(false);
+		// CONTROL: a free name is created
+		__test.openDumpLog(missing);
+		expect(statSync(missing).mode & 0o777).toBe(0o600);
 	});
 
 	test('RDA-250: a folder this account may write but not chmod still takes the dump; one it owns is tightened', async () => {

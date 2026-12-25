@@ -932,6 +932,11 @@ interface StartedDump {
  */
 function createDumpLog(logPath: string): void {
 	rmSync(logPath, { force: true });
+	openDumpLog(logPath);
+}
+
+/** The creation itself: what stands at the name by then, a link included, is refused. */
+function openDumpLog(logPath: string): void {
 	const exclusive = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
 	closeSync(openSync(logPath, exclusive | (constants.O_NOFOLLOW ?? 0), 0o600));
 }
@@ -2210,3 +2215,5 @@ function retireFailedArtifact(source: string, retiredAs = `${source}.failed`): v
 		console.error(`[backup] could not retire failed artifact '${source}': ${error}`);
 	}
 }
+
+export const __test = { openDumpLog };
