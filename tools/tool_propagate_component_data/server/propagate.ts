@@ -14,6 +14,7 @@
 import { relationDataModels } from '../../../src/core/components/registry.ts';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import {
+	adoptStoredItemIds,
 	candidateValueKey,
 	namesNoItemId,
 	sameItemValue,
@@ -65,7 +66,8 @@ function normalizeToArray(value: unknown): unknown[] {
  * under another id (silently), and 'replace' leave a dataframe frame paired to a
  * value it does not describe or release one whose value had not changed
  * (RDA-914, RDA-940). Without it the matching is id-blind, the save door carries
- * the stored id over to an unchanged item and mints one for a new item.
+ * the stored id over to an unchanged item, a new one takes the id of its
+ * translations (withTranslationIds) or, with none, a fresh one.
  * Copies: the caller's objects are never touched.
  */
 export function propagatedItems(value: unknown): unknown[] {
@@ -167,6 +169,43 @@ function withStoredIds(current: readonly unknown[], items: readonly unknown[]): 
 		const twin = twins.get(candidateValueKey(item))?.next();
 		return twin === undefined || twin.done ? item : { ...item, id: twin.value };
 	});
+}
+
+/**
+ * `final` with the ids its items share with the other languages (a translatable text: an item
+ * and its translations are ONE item, one id — the frames paired to it included). An item keeps
+ * the id it is stored under; a new one takes the id another language holds at its position,
+ * unless an item of this language has it. The save door's law for an `insert`
+ * (save_component.ts siblingIdsByPosition), which its `set_data` does not apply.
+ */
+export function withTranslationIds(
+	final: readonly unknown[],
+	region: readonly unknown[],
+	otherLangs: readonly unknown[],
+): unknown[] {
+	const items = adoptStoredItemIds(final, region);
+	const taken = new Set(items.filter(holdsItemId).map((item) => String(item.id)));
+	const siblingIds = idsByPosition(otherLangs);
+	return items.map((item, position) => {
+		const id = siblingIds.get(position);
+		if (id === undefined || taken.has(String(id))) return item;
+		if (!isJsonObject(item) || !namesNoItemId(item)) return item;
+		taken.add(String(id));
+		return { ...item, id };
+	});
+}
+
+/** The id each position of a language list holds: the first language that has one there. */
+function idsByPosition(items: readonly unknown[]): Map<number, unknown> {
+	const seen = new Map<unknown, number>();
+	const ids = new Map<number, unknown>();
+	for (const item of items.filter(isJsonObject)) {
+		const { lang, id } = item as Record<string, unknown>;
+		const position = seen.get(lang) ?? 0;
+		seen.set(lang, position + 1);
+		if (Number(id) > 0 && !ids.has(position)) ids.set(position, Number(id));
+	}
+	return ids;
 }
 
 function holdsItemId(stored: unknown): stored is Record<string, unknown> {

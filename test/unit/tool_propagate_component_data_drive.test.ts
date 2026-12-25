@@ -583,6 +583,55 @@ describe('propagate_component_data — a value composed on another record (its i
 		expect(frames?.map((frame) => frame.id_key)).toEqual([2]);
 	});
 
+	const english = (id: number, value: string) => ({ id, lang: 'lg-eng', value });
+
+	test('RDF-9: a new text takes the id its translation holds at that position, in Replace and in Add', async () => {
+		const [bronze, silver] = [english(1, 'Bronze'), english(2, 'Silver')];
+		const composed = [literal(7, 'Bronce')];
+		const cases: [string, unknown[], unknown[], unknown[]][] = [
+			['replace', [bronze], composed, [bronze, literal(1, 'Bronce')]],
+			['add', [bronze], composed, [bronze, literal(1, 'Bronce')]],
+			['replace', [bronze, literal(1, 'Plata')], composed, [bronze, literal(1, 'Bronce')]],
+			// the second item of a list, the first unchanged
+			[
+				'add',
+				[bronze, silver, literal(1, 'Bronce')],
+				[literal(7, 'Plata')],
+				[bronze, silver, literal(1, 'Bronce'), literal(2, 'Plata')],
+			],
+			// an item of this language that keeps its id is never doubled
+			[
+				'replace',
+				[bronze, silver, literal(2, 'Plata')],
+				[literal(7, 'Plata'), literal(8, 'Oro')],
+				[bronze, silver, literal(2, 'Plata'), { ...literal(0, 'Oro'), id: expect.any(Number) }],
+			],
+		];
+		for (const [action, stored, value, expected] of cases) {
+			const { items, errors } = await onText(stored, action, value);
+			expect(errors).toEqual([]);
+			expect(items).toEqual(expected);
+			const own = (items as { id: number; lang: string }[]).filter((item) => item.lang === LANG);
+			expect(new Set(own.map((item) => item.id)).size).toBe(own.length);
+		}
+	});
+
+	test('RDF-9: the frame of an item names the new text of its other language', async () => {
+		const columns = framedIri(1, 'https://example.org/a');
+		(columns.iri[IRI]?.[0] as { lang: string }).lang = 'lg-eng';
+		const run = await propagateOnto(HOST, IRI, columns, 'replace', [
+			{ id: 9, iri: 'https://example.org/b', lang: LANG },
+		]);
+		expect(run.errors).toEqual([]);
+		const items = run.columns.iri?.[IRI] as { id: number; iri: string }[];
+		expect(items.map(({ id, iri }) => [id, iri])).toEqual([
+			[1, 'https://example.org/a'],
+			[1, 'https://example.org/b'],
+		]);
+		const frames = run.columns.relation?.[FRAME] as { id_key: number }[] | undefined;
+		expect(frames?.map((frame) => frame.id_key)).toEqual([1]);
+	});
+
 	test('the caller keeps its own value: the ids are dropped on copies', async () => {
 		const value = [literal(1, 'Bronze')];
 		await onText([literal(1, 'Silver')], 'add', value);

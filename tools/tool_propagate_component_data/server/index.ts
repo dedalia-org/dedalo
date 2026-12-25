@@ -61,9 +61,10 @@ import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import {
 	isDerivedModel,
 	isLangSlicedKey,
+	isLangSlicedModel,
 	isMonovalueModel,
 } from '../../../src/core/components/registry.ts';
-import { regionOf } from '../../../src/core/concepts/lang_region.ts';
+import { isOtherLangItem, regionOf } from '../../../src/core/concepts/lang_region.ts';
 import { BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
@@ -109,6 +110,7 @@ import {
 	COMPONENTS_WITH_RELATIONS,
 	type PropagateAction,
 	propagatedItems,
+	withTranslationIds,
 } from './propagate.ts';
 
 const VALID_ACTIONS: ReadonlySet<string> = new Set(['replace', 'delete', 'add']);
@@ -216,12 +218,13 @@ async function propagateOneRecord(grant: RecordGrant, target: PropagateTarget): 
 			target.withRelations,
 		);
 		if (!changed) return false;
+		const value = pairedWithTranslations(final, region, stored, target);
 		const outcome = await saveComponentData({
 			componentTipo: grant.componentTipo,
 			sectionTipo: grant.sectionTipo,
 			sectionId: grant.sectionId,
 			lang: target.lang,
-			changedData: [{ action: 'set_data', id: null, value: final }],
+			changedData: [{ action: 'set_data', id: null, value }],
 			userId: grant.userId,
 			bulkProcessId: target.bulkProcessId,
 			principal: target.principal,
@@ -238,6 +241,19 @@ async function propagateOneRecord(grant: RecordGrant, target: PropagateTarget): 
 		}
 		return true;
 	});
+}
+
+/** `final` as the save receives it: a new item of a translatable text named as its translations are. */
+function pairedWithTranslations(
+	final: unknown[],
+	region: readonly unknown[],
+	stored: readonly unknown[],
+	{ model, action, regionLang }: PropagateTarget,
+): unknown[] {
+	// not a media item, whose id is its own in every language; a delete adds no item
+	if (!isLangSlicedModel(model) || action === 'delete') return final;
+	const others = stored.filter((item) => isOtherLangItem(item, regionLang));
+	return withTranslationIds(final, region, others);
 }
 
 /** The write door's name for this tool's grants and log lines. */
