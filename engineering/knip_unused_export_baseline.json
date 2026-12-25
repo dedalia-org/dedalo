@@ -321,7 +321,7 @@
 		"src/core/install/host/stack/image.ts": 11,
 		"src/core/install/host/stack/image_verify.ts": 10,
 		"src/core/install/host/stack/images.ts": 8,
-		"src/core/install/host/stack/layout.ts": 4,
+		"src/core/install/host/stack/layout.ts": 3,
 		"src/core/install/host/stack/preflight.ts": 7,
 		"src/core/install/host/stack/table.ts": 1,
 		"src/core/install/host/stack/tls.ts": 1,
@@ -394,7 +394,6 @@
 		"src/core/media/alternate_preflight.ts": 1,
 		"src/core/media/atomic.ts": 1,
 		"src/core/media/av_versions.ts": 7,
-		"src/core/media/component_emit.ts": 2,
 		"src/core/media/component_lock.ts": 9,
 		"src/core/media/counter_reconcile.ts": 4,
 		"src/core/media/engine/admission.ts": 3,
@@ -907,8 +906,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 903,
-		"total": 3858
+		"files": 902,
+		"total": 3855
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -2765,7 +2764,6 @@
 			"exports:stackServiceImage"
 		],
 		"src/core/install/host/stack/layout.ts": [
-			"exports:STACK_PROJECT",
 			"exports:TRIAL_CONF",
 			"exports:nightlyImageMessage",
 			"exports:officialRepositories"
@@ -3160,7 +3158,6 @@
 			"exports:resolveAvBuildSource",
 			"types:AvEncodeOutcome"
 		],
-		"src/core/media/component_emit.ts": ["exports:envelopeLang", "exports:viewLanguageFirst"],
 		"src/core/media/component_lock.ts": [
 			"exports:PROCESSES_DIR_MODE",
 			"exports:componentLockFileName",

@@ -198,7 +198,6 @@
 				"src/core/relations/nested_admission.ts -> src/core/security/permissions.ts",
 				"src/core/relations/order_locators.ts -> src/core/relations/request_config/build.ts",
 				"src/core/relations/order_locators.ts -> src/core/relations/request_config/explicit.ts",
-				"src/core/relations/order_locators.ts -> src/core/search/order_path.ts",
 				"src/core/relations/order_locators.ts -> src/core/search/sql_assembler.ts",
 				"src/core/relations/registry.ts -> src/core/search/builders/builder_relation_index.ts",
 				"src/core/relations/related.ts -> src/core/resolve/relation_list.ts",
@@ -294,7 +293,6 @@
 				"src/core/section/record/external_laws/source_overwrite.ts -> src/core/relations/save.ts",
 				"src/core/section/record/external_laws/source_overwrite.ts -> src/core/section/record/external_laws/resolvers.ts",
 				"src/core/section/record/observer_subscriptions.ts -> src/core/resolve/security_access_datalist.ts",
-				"src/core/section/record/observer_subscriptions.ts -> src/core/search/order_path.ts",
 				"src/core/section/record/observers.ts -> src/core/relations/dataframe_slots.ts",
 				"src/core/section/record/observers.ts -> src/core/relations/related.ts",
 				"src/core/section/record/observers.ts -> src/core/relations/save.ts",
@@ -371,7 +369,7 @@
 	"summary": {
 		"components": 4,
 		"members": 138,
-		"lazy_edges": 202
+		"lazy_edges": 200
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

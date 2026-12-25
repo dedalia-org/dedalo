@@ -1,11 +1,11 @@
 {
 	"generated_by": "bun run scripts/client_lifecycle_baseline.ts",
 	"rule": "SHRINK-ONLY, by identity. `unowned` (file → `<kind> <detail>` → count) and `probe_reds` (key → {kinds, racy, open, match}) may only fall: growth needs --allow-regression --reason \"<why>\", recorded in `growth_log` with the delta it RAISED; a fall is recorded there too; the artifact equals `birth` (its digest pinned in scripts/client_lifecycle_baseline.ts) + the growth_log deltas. `zero_tolerance` (file → `<rule> <detail>`: legacy anonymous global handlers, discarded setInterval/Worker results, unbound observers) may only fall and has NO growth path. An unparseable artifact is refused, an absent one is compared against nothing. `totals` is context. Measured by scripts/lib/client_lifecycle_census.ts; gate: test/unit/client_lifecycle_census_tripwire.test.ts.",
-	"scanned_files": 731,
+	"scanned_files": 732,
 	"totals": {
 		"global_listener": {
 			"scoped": 0,
-			"paired": 50,
+			"paired": 49,
 			"page_lifetime": 11,
 			"unowned": 0
 		},

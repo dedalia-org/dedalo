@@ -125,11 +125,11 @@
 		"src/core/relations/locator_source.ts": 9,
 		"src/core/relations/models/portal.ts": 3,
 		"src/core/relations/models/relation_children.ts": 2,
-		"src/core/relations/models/relation_index.ts": 17,
+		"src/core/relations/models/relation_index.ts": 16,
 		"src/core/relations/models/relation_related.ts": 5,
 		"src/core/relations/models/select_family.ts": 7,
 		"src/core/relations/nested_admission.ts": 5,
-		"src/core/relations/order_locators.ts": 6,
+		"src/core/relations/order_locators.ts": 4,
 		"src/core/relations/registry.ts": 3,
 		"src/core/relations/related.ts": 3,
 		"src/core/relations/relation_core.ts": 12,
@@ -180,20 +180,19 @@
 		"src/core/section/record/external_laws/resolvers.ts": 2,
 		"src/core/section/record/external_laws/source_overwrite.ts": 3,
 		"src/core/section/record/external_refresh.ts": 1,
-		"src/core/section/record/observer_subscriptions.ts": 3,
+		"src/core/section/record/observer_subscriptions.ts": 2,
 		"src/core/section/record/observers.ts": 17,
 		"src/core/section/record/record_defaults.ts": 9,
-		"src/core/section/record/resolve_echo.ts": 2,
+		"src/core/section/record/resolve_echo.ts": 1,
 		"src/core/section/record/save_component.ts": 8,
 		"src/core/section/record/stored_members.ts": 2,
-		"src/core/section/record/temporal.ts": 5,
+		"src/core/section/record/temporal.ts": 4,
 		"src/core/section/record/write_value_gates.ts": 5,
 		"src/core/section/related_list.ts": 1,
 		"src/core/section_record/machine_name_save.ts": 1,
 		"src/core/section_record/obligation_ledger.ts": 3,
 		"src/core/section_record/ontology_projection.ts": 1,
 		"src/core/section_record/record_write.ts": 19,
-		"src/core/section_record/save_event.ts": 1,
 		"src/core/security/added_relation_locators.ts": 1,
 		"src/core/security/auth.ts": 6,
 		"src/core/security/frontier_scope.ts": 3,
@@ -240,7 +239,7 @@
 		"src/diffusion/plan/cache.ts": 1,
 		"src/diffusion/plan/compile.ts": 1,
 		"src/diffusion/resolve/external_value.ts": 1,
-		"src/diffusion/runner.ts": 8,
+		"src/diffusion/runner.ts": 6,
 		"src/server.ts": 17,
 		"src/write_process_boot.ts": 4,
 		"tools/tool_export/server/activity.ts": 1,
@@ -257,8 +256,8 @@
 		"tools/tool_upload/server/index.ts": 1
 	},
 	"summary": {
-		"files": 253,
-		"total": 1313
+		"files": 252,
+		"total": 1304
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -989,7 +988,6 @@
 		"src/core/relations/models/relation_index.ts": [
 			"02215553b7d9",
 			"08139723cd44",
-			"20267c38f25e",
 			"27815eec9d34",
 			"2b067de85867",
 			"4921bc5fcbf9",
@@ -1030,11 +1028,9 @@
 		],
 		"src/core/relations/order_locators.ts": [
 			"00eb019f601a",
-			"28ea85b980cb",
 			"30591cdb9d47",
 			"7639cc60e368",
-			"a1ae81743e04",
-			"e895c44ba0a9"
+			"a1ae81743e04"
 		],
 		"src/core/relations/registry.ts": ["0d7c9d2582a5", "3332d941f46e", "58ebef03a324"],
 		"src/core/relations/related.ts": ["15c5301baaf8", "1b17b5886184", "4e029c5ca31e"],
@@ -1381,11 +1377,7 @@
 			"e9ed50efed80"
 		],
 		"src/core/section/record/external_refresh.ts": ["9a5f8396e7b7"],
-		"src/core/section/record/observer_subscriptions.ts": [
-			"1364cd6dfd0f",
-			"6f7a2f8dcd17",
-			"9bf49503b74c"
-		],
+		"src/core/section/record/observer_subscriptions.ts": ["1364cd6dfd0f", "6f7a2f8dcd17"],
 		"src/core/section/record/observers.ts": [
 			"03c9b5a4ac6d",
 			"0a1a0ac34fcb",
@@ -1416,7 +1408,7 @@
 			"d886bdd39d96",
 			"e69ac8823aa3"
 		],
-		"src/core/section/record/resolve_echo.ts": ["d7e447ca11f9", "f683a2507fab"],
+		"src/core/section/record/resolve_echo.ts": ["d7e447ca11f9"],
 		"src/core/section/record/save_component.ts": [
 			"0b35275ebaee",
 			"2373ffb96f67",
@@ -1432,7 +1424,6 @@
 			"6ebb706eee90",
 			"6fd54886a47f",
 			"8338e566c191",
-			"ad3ce4d0ebfb",
 			"e71701651d68"
 		],
 		"src/core/section/record/write_value_gates.ts": [
@@ -1471,7 +1462,6 @@
 			"dacf50a4e0a8",
 			"e6c4cfff517b"
 		],
-		"src/core/section_record/save_event.ts": ["6e6f942d3574"],
 		"src/core/security/added_relation_locators.ts": ["2c7dea577e38"],
 		"src/core/security/auth.ts": [
 			"09c67b4f0c40",
@@ -1662,9 +1652,7 @@
 		"src/diffusion/resolve/external_value.ts": ["ecb0cdef8f5e"],
 		"src/diffusion/runner.ts": [
 			"0220c1a4105b",
-			"1561ed7cc75e",
 			"2030268a602a",
-			"336877291195",
 			"4c1233660bb0",
 			"4c1bc6d2e551",
 			"89837d954bdc",

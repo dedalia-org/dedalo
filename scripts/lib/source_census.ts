@@ -2965,7 +2965,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'console_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779; S3 merge -> 771.
 		// Lower it when the census shrinks.
-		totalCeiling: 739,
+		totalCeiling: 735,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:
@@ -2976,7 +2976,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'dynamic_import_tag_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412), S3 merge (1412 -> 1396), observers.ts unused dynamic imports (1396 -> 1394).
-		totalCeiling: 1313,
+		totalCeiling: 1304,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:
@@ -3021,7 +3021,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
 		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925).
-		totalCeiling: 3858,
+		totalCeiling: 3855,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

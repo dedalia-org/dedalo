@@ -232,7 +232,7 @@
 		"src/external/cache.ts": 1,
 		"src/external/config.ts": 1,
 		"src/external/errors.ts": 1,
-		"src/server.ts": 52,
+		"src/server.ts": 48,
 		"src/write_process_boot.ts": 3,
 		"tools/tool_dev_template/server/index.ts": 2,
 		"tools/tool_error_report/server/index.ts": 1,
@@ -254,7 +254,7 @@
 	},
 	"summary": {
 		"files": 249,
-		"total": 739
+		"total": 735
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -885,11 +885,8 @@
 			"03a818b61da2",
 			"0afdb9e83b6a",
 			"0b0df49c0d21",
-			"0c2bd3a7a947",
 			"1072eeff1d46",
 			"13667c77648a",
-			"168dd47949b8",
-			"17538cd9a6fc",
 			"217b17b24f84",
 			"245bf5eed394",
 			"31973b580d6f",
@@ -929,7 +926,6 @@
 			"e1ebe02202fa",
 			"e5a8ab58bc9d",
 			"ed2d4b0c4882",
-			"eee6ef3925b0",
 			"f15c2b51899b",
 			"f9a0cc6ea828",
 			"f9a8b46093bf"
