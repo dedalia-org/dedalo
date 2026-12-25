@@ -141,6 +141,7 @@ const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
 	'dd_area_maintenance_api:widget_request':
 		'admin widgets read NAMED, non-secret keys only (register_tools, export_hierarchy, user_stats); no row/column output',
 	'dd_area_maintenance_api:get_widget_value': 'admin widgets: as widget_request',
+	'dd_component_input_text_api:check_hidden_duplicate': `${NO_VALUE}: one boolean`,
 	'dd_component_text_area_api:get_tags_info': `a text_area's tag payload — ${RESOLVED}`,
 	'dd_component_av_api:get_media_streams': `${NO_VALUE}: ffprobe metadata of a media file`,
 	'dd_component_av_api:download_fragment': `${NO_VALUE}: a media file fragment`,

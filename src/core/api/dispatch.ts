@@ -64,6 +64,7 @@ import { areaMaintenanceApiActions } from './handlers/dd_area_maintenance_api.ts
 import { component3dApiActions } from './handlers/dd_component_3d_api.ts';
 import { componentAvApiActions } from './handlers/dd_component_av_api.ts';
 import { componentInfoApiActions } from './handlers/dd_component_info.ts';
+import { componentInputTextApiActions } from './handlers/dd_component_input_text_api.ts';
 import { componentPortalApiActions } from './handlers/dd_component_portal_api.ts';
 import { componentTextAreaApiActions } from './handlers/dd_component_text_area_api.ts';
 import { coreApiActions } from './handlers/dd_core_api.ts';
@@ -188,6 +189,8 @@ const ACTION_REGISTRY: Record<string, Record<string, ActionHandler>> = {
 	dd_area_maintenance_api: areaMaintenanceApiActions,
 	dd_diffusion_api: diffusionApiActions,
 	dd_component_portal_api: componentPortalApiActions,
+	// check_hidden_duplicate: the `unique` warning for a record the user cannot open.
+	dd_component_input_text_api: componentInputTextApiActions,
 	// Transcription tags (WC-077): get_tags_info (read the resolved tag payload)
 	// + delete_tag (remove one tag's marks from every lang of the text); and
 	// create_tm_note (T0-4: the one door that creates a TM note bound to its row).
@@ -522,6 +525,7 @@ export const ACTION_IDEMPOTENCY: ReadonlyMap<string, ActionIdempotency> = new Ma
 	['dd_diffusion_api:validate', 'idempotent'],
 	// ── component families ─────────────────────────────────────────────────
 	['dd_component_portal_api:delete_locator', 'mutating'],
+	['dd_component_input_text_api:check_hidden_duplicate', 'idempotent'],
 	['dd_component_text_area_api:delete_tag', 'mutating'],
 	['dd_component_text_area_api:get_tags_info', 'idempotent'],
 	// Creates at most ONE note per TM row (an existing binding is ANSWERED, under

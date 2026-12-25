@@ -137,6 +137,7 @@
 	"drop_link_unread": "服务器未说明此层级能否保存链接，因此未创建任何术语。请重新放置该记录。",
 	"duplicate": "复制",
 	"duplicated": "已复制",
+	"duplicated_in_hidden_record": "已在您无法打开的记录中使用",
 	"earlier_creation_none": "您之前的尝试（${time}）没有创建任何内容：它从未到达服务器。请重复该操作以创建记录。",
 	"earlier_creation_replayed": "您之前的尝试（${time}）已创建了一条记录：其响应已丢失。此操作未创建任何新内容——请重复操作以创建另一条。",
 	"earlier_creation_settled": "您之前的尝试（${time}）确实创建了一条记录：其响应曾丢失，现已确认。新的操作将创建新记录。",

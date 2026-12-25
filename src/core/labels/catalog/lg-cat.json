@@ -137,6 +137,7 @@
 	"drop_link_unread": "El servidor no ha respost si aquesta jerarquia pot desar el vincle, de manera que no s’ha creat cap terme. Torneu a deixar anar la fitxa.",
 	"duplicate": "Duplicar",
 	"duplicated": "Duplicat",
+	"duplicated_in_hidden_record": "Ja utilitzat en un registre que no podeu obrir",
 	"earlier_creation_none": "El vostre intent anterior (a les ${time}) no va crear res: no va arribar mai al servidor. Repetiu l'acció per crear el registre.",
 	"earlier_creation_replayed": "El vostre intent anterior (a les ${time}) ja havia creat un registre: se n'havia perdut la resposta. Aquesta acció no ha creat res de nou; repetiu-la per crear-ne un altre.",
 	"earlier_creation_settled": "El vostre intent anterior (a les ${time}) sí que va crear un registre: se n'havia perdut la resposta i ara s'ha confirmat. Una acció nova crea un registre nou.",

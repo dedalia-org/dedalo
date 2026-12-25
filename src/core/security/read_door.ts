@@ -514,6 +514,15 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
 	// ── component families ───────────────────────────────────────────────────
 	['dd_component_portal_api:delete_locator', { posture: 'mutating', reason: 'removes a locator.' }],
 	[
+		'dd_component_input_text_api:check_hidden_duplicate',
+		{
+			posture: 'component',
+			gate: READ_DOOR_GATE,
+			reason:
+				'one boolean: a record of the section the caller cannot read holds the typed value (owner ruling 2026-12-25, WC-2026-12-25-unique-hidden-duplicate). Asked behind the WRITE grant on the component (write_door.authorizeRecordAccess, level 2) and the section read grant, only for a component whose ontology says unique; the second search runs with no principal and nothing of the record it finds leaves the server.',
+		},
+	],
+	[
 		'dd_component_text_area_api:get_tags_info',
 		{
 			posture: 'component',

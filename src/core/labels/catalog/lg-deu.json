@@ -137,6 +137,7 @@
 	"drop_link_unread": "Der Server hat nicht mitgeteilt, ob diese Hierarchie die Verknüpfung speichern kann, daher wurde kein Begriff angelegt. Legen Sie den Datensatz erneut ab.",
 	"duplicate": "Duplizieren",
 	"duplicated": "Dupliziert",
+	"duplicated_in_hidden_record": "Bereits in einem Datensatz verwendet, den Sie nicht öffnen können",
 	"earlier_creation_none": "Ihr früherer Versuch (um ${time}) hat nichts angelegt: Er hat den Server nie erreicht. Wiederholen Sie die Aktion, um den Datensatz anzulegen.",
 	"earlier_creation_replayed": "Ihr früherer Versuch (um ${time}) hatte bereits einen Datensatz angelegt: Seine Antwort war verloren gegangen. Diese Aktion hat nichts Neues angelegt – wiederholen Sie sie, um einen weiteren anzulegen.",
 	"earlier_creation_settled": "Ihr früherer Versuch (um ${time}) hat einen Datensatz angelegt: Seine Antwort war verloren gegangen und ist jetzt bestätigt. Eine neue Aktion legt einen neuen Datensatz an.",

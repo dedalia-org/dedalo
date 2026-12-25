@@ -137,6 +137,7 @@
 	"drop_link_unread": "El servidor no ha respondido si esta jerarquía puede guardar el vínculo, por lo que no se ha creado ningún término. Vuelva a soltar la ficha.",
 	"duplicate": "Duplicar",
 	"duplicated": "Duplicado",
+	"duplicated_in_hidden_record": "Ya se usa en un registro que no puede abrir",
 	"earlier_creation_none": "Su intento anterior (a las ${time}) no creó nada: nunca llegó al servidor. Repita la acción para crear el registro.",
 	"earlier_creation_replayed": "Su intento anterior (a las ${time}) ya había creado un registro: su respuesta se había perdido. Esta acción no ha creado nada nuevo; repítala para crear otro.",
 	"earlier_creation_settled": "Su intento anterior (a las ${time}) sí creó un registro: su respuesta se había perdido y ahora se ha confirmado. Una nueva acción crea un registro nuevo.",

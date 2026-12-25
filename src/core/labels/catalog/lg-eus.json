@@ -137,6 +137,7 @@
 	"drop_link_unread": "Zerbitzariak ez du esan hierarkia honek esteka gorde dezakeen; beraz, ez da terminorik sortu. Jaregin erregistroa berriro.",
 	"duplicate": "Bikoiztu",
 	"duplicated": "Bikoiztuta",
+	"duplicated_in_hidden_record": "Dagoeneko erabilita ireki ezin duzun erregistro batean",
 	"earlier_creation_none": "Zure aurreko saiakerak (${time}etan) ez zuen ezer sortu: ez zen inoiz zerbitzarira iritsi. Errepikatu ekintza erregistroa sortzeko.",
 	"earlier_creation_replayed": "Zure aurreko saiakerak (${time}etan) erregistro bat sortua zuen jada: haren erantzuna galdu egin zen. Ekintza honek ez du ezer berririk sortu; errepikatu beste bat sortzeko.",
 	"earlier_creation_settled": "Zure aurreko saiakerak (${time}etan) erregistro bat sortu zuen: haren erantzuna galdu egin zen eta orain baieztatu da. Ekintza berri batek erregistro berri bat sortzen du.",

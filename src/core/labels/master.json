@@ -137,6 +137,7 @@
 	"drop_link_unread": "The server did not say whether this hierarchy can store the link, so no term was created. Drop the record again.",
 	"duplicate": "Duplicate",
 	"duplicated": "Duplicated",
+	"duplicated_in_hidden_record": "Already used in a record you cannot open",
 	"earlier_creation_none": "Your earlier attempt (at ${time}) created nothing: it never reached the server. Repeat the action to create the record.",
 	"earlier_creation_replayed": "Your earlier attempt (at ${time}) had already created a record: its answer had been lost. This action created nothing new — repeat it to create another.",
 	"earlier_creation_settled": "Your earlier attempt (at ${time}) did create a record: its answer had been lost and has now been confirmed. A new action creates a new record.",

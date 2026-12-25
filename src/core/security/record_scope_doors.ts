@@ -117,6 +117,12 @@ export const RECORD_SCOPE_POSTURE: ReadonlyMap<string, RecordScopePosture> = new
 	['dd_diffusion_api:validate', { records: 'admin_only', via: ADMIN }],
 	// ── component APIs ───────────────────────────────────────────────────────
 	['dd_component_portal_api:delete_locator', write('removes a locator')],
+	[
+		'dd_component_input_text_api:check_hidden_duplicate',
+		scoped(
+			`${ASSEMBLER} for the readable half; the unscoped half answers one boolean, never a record (owner ruling 2026-12-25)`,
+		),
+	],
 	['dd_component_text_area_api:get_tags_info', scoped(RECORD_GATE)],
 	['dd_component_text_area_api:delete_tag', write('removes a tag')],
 	['dd_component_text_area_api:create_tm_note', write('creates a TM note')],

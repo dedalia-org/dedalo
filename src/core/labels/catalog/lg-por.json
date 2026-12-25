@@ -137,6 +137,7 @@
 	"drop_link_unread": "O servidor não indicou se esta hierarquia pode guardar a ligação, pelo que não foi criado nenhum termo. Largue de novo o registo.",
 	"duplicate": "Duplicar",
 	"duplicated": "Duplicado",
+	"duplicated_in_hidden_record": "Já utilizado num registo que não pode abrir",
 	"earlier_creation_none": "A sua tentativa anterior (às ${time}) não criou nada: nunca chegou ao servidor. Repita a ação para criar o registo.",
 	"earlier_creation_replayed": "A sua tentativa anterior (às ${time}) já tinha criado um registo: a sua resposta tinha-se perdido. Esta ação não criou nada de novo — repita-a para criar outro.",
 	"earlier_creation_settled": "A sua tentativa anterior (às ${time}) criou de facto um registo: a sua resposta tinha-se perdido e foi agora confirmada. Uma nova ação cria um novo registo.",

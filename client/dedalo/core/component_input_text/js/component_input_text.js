@@ -15,6 +15,8 @@
 *   `context.properties.validation` (client-side shaping only; see `validate()`).
 * - Optionally enforces uniqueness across the same `section_tipo` by querying the API
 *   via `find_equal()` and surfacing an inline warning with a link to the conflicting record.
+*   A duplicate in a record the user cannot open is asked with `find_hidden_equal()`: the
+*   warning then says only that such a record exists.
 * - Delegates rendering to the per-mode render sub-modules:
 *     - `render_edit_component_input_text`  → edit / line / text / mini / colorpicker / print
 *     - `render_list_component_input_text`  → list / tm (time-machine reuses list)
@@ -28,7 +30,8 @@
 * search mode can hold SQO-filter objects instead of persisted datum objects).
 *
 * Relevant `context.properties` keys consumed by this component:
-*   `unique`      – enables `find_equal` duplicate check on every change
+*   `unique`      – enables the duplicate check (`find_equal`, then `find_hidden_equal`) on
+*                   every change
 *   `mandatory`   – toggles `mandatory` CSS class when the input is empty
 *   `validation`  – `{mode, regex, options, replace, process}` object for `validate()`
 *   `has_dataframe` – pairs the component with a component_dataframe for structured metadata
@@ -66,6 +69,9 @@
 *                             `find_equal()` discards any response whose counter no longer
 *                             matches the current value, preventing race conditions when the
 *                             user types faster than the API responds.
+* - `find_hidden_equal_cache` – the same for `find_hidden_equal()`: value → boolean.
+* - `check_duplicates_id`   – counter of the duplicate checks of this instance: only the last
+*                             one started writes the warning (see `check_duplicates`).
 * - `search_q_operator_default` – Map of `component_tipo → q_operator` overrides used in
 *                             search mode. The only built-in entry pins `ontology7` (TLD
 *                             field) to exact-match `'=='` instead of the default `'like'`.
@@ -100,6 +106,8 @@ export const component_input_text = function(){
 	// find_equal cache and concurrency control
 	this.find_equal_cache		= new Map()
 	this.find_equal_request_id	= 0
+	this.find_hidden_equal_cache	= new Map()
+	this.check_duplicates_id	= 0
 
 	// search_q_operator_default. Map of component tipos that will use default search operator
 	this.search_q_operator_default = new Map([
@@ -193,10 +201,11 @@ component_input_text.prototype.init = async function(options) {
 *
 * The search covers the records THIS USER can read: the server applies the projects of the
 * user, and no client request can lift that. A duplicate in a record of another project is
-* not found (a global admin sees every one).
+* not found here: `find_hidden_equal()` asks the server for that one.
 * `ddo_map: []` in `show` suppresses component data in the response, reducing payload size.
 *
-* @param {string} value - The text string to look up. Empty strings return null immediately.
+* @param {string} value - The text string to look up. Empty and blank strings return null
+*   immediately: the search reads a blank text as no filter, which every record passes.
 * @returns {Promise<number|null>} Resolves to the `section_id` (integer) of the first
 *   matching record in the same `section_tipo`, or null when no duplicate is found or when
 *   the response was discarded as stale.
@@ -206,7 +215,7 @@ component_input_text.prototype.find_equal = async function(value) {
 	const self = this
 
 	// empty case
-		if (!value || value.length<1) {
+		if (!value || !value.trim()) {
 			return null
 		}
 
@@ -320,6 +329,68 @@ component_input_text.prototype.find_equal = async function(value) {
 
 	return null
 }//end find_equal
+
+
+
+/**
+* FIND_HIDDEN_EQUAL
+* Asks the server whether a record of the section that this user CANNOT open holds the value.
+* The second half of the `unique` check: call it when `find_equal()` found nothing.
+*
+* The answer is one boolean. The server never says which record, project or how many
+* (WC-2026-12-25-unique-hidden-duplicate), so there is nothing to link to.
+*
+* Not asked when the server would refuse it: a record not stored yet, a temporal instance,
+* or a user without write access to the component. A refusal that arrives anyway (the grants
+* changed under an open page) means "no warning": it is a check of the background, so it
+* must not replace the page with the no-access one. Any other failure is announced as usual.
+*
+* @param {string} value - The text to look up. Empty and blank strings return false.
+* @returns {Promise<boolean>} true when a record the user cannot open holds the value.
+*/
+component_input_text.prototype.find_hidden_equal = async function(value) {
+
+	const self = this
+
+	// nothing to ask
+		const askable = self.section_id && !self.is_temporal && self.permissions>=2
+		if (!askable || !value || !value.trim()) {
+			return false
+		}
+
+	// cache hit
+		if (self.find_hidden_equal_cache.has(value)) {
+			return self.find_hidden_equal_cache.get(value)
+		}
+
+	// ask the server
+		const api_response = await data_manager.request({
+			body : {
+				dd_api	: 'dd_component_input_text_api',
+				action	: 'check_hidden_duplicate',
+				source	: {
+					tipo			: self.tipo,
+					section_tipo	: self.section_tipo,
+					section_id		: self.section_id
+				},
+				options	: {
+					value : value
+				}
+			},
+			silent_error : (error) => /^(perm\.|request\.invalid)/.test(error?.code ?? '')
+		})
+
+	// a failure is no answer: not cached, the next check asks again
+		const answer = response_data(api_response)
+		if (!answer) {
+			return false
+		}
+
+	const used = answer.used_in_hidden_record===true
+	self.find_hidden_equal_cache.set(value, used)
+
+	return used
+}//end find_hidden_equal
 
 
 

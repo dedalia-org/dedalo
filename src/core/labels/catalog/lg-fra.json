@@ -137,6 +137,7 @@
 	"drop_link_unread": "Le serveur n’a pas indiqué si cette hiérarchie peut enregistrer le lien : aucun terme n’a été créé. Déposez de nouveau la fiche.",
 	"duplicate": "Dupliquer",
 	"duplicated": "Dupliqué",
+	"duplicated_in_hidden_record": "Déjà utilisé dans un enregistrement que vous ne pouvez pas ouvrir",
 	"earlier_creation_none": "Votre tentative précédente (à ${time}) n'a rien créé : elle n'a jamais atteint le serveur. Répétez l'action pour créer l'enregistrement.",
 	"earlier_creation_replayed": "Votre tentative précédente (à ${time}) avait déjà créé un enregistrement : sa réponse avait été perdue. Cette action n'a rien créé de nouveau — répétez-la pour en créer un autre.",
 	"earlier_creation_settled": "Votre tentative précédente (à ${time}) a bien créé un enregistrement : sa réponse avait été perdue et vient d'être confirmée. Une nouvelle action crée un nouvel enregistrement.",

@@ -1190,6 +1190,14 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 			(await import('../helpers/tags_info_door_fixture.ts')).removeTagsInfoDoorFixture(),
 	},
 	{
+		name: 'installUniqueDoorFixture',
+		run: async () => (await import('../helpers/unique_door_fixture.ts')).installUniqueDoorFixture(),
+	},
+	{
+		name: 'removeUniqueDoorFixture',
+		run: async () => (await import('../helpers/unique_door_fixture.ts')).removeUniqueDoorFixture(),
+	},
+	{
 		name: 'installAuthzDoorFixture',
 		run: async () => (await import('../helpers/authz_door_fixture.ts')).installAuthzDoorFixture(),
 	},

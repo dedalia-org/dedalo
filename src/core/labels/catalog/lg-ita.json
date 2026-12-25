@@ -137,6 +137,7 @@
 	"drop_link_unread": "Il server non ha indicato se questa gerarchia può salvare il collegamento, quindi non è stato creato alcun termine. Rilasciare di nuovo la scheda.",
 	"duplicate": "Duplicare",
 	"duplicated": "Duplicato",
+	"duplicated_in_hidden_record": "Già utilizzato in un record che non puoi aprire",
 	"earlier_creation_none": "Il tuo tentativo precedente (alle ${time}) non ha creato nulla: non ha mai raggiunto il server. Ripeti l'azione per creare il record.",
 	"earlier_creation_replayed": "Il tuo tentativo precedente (alle ${time}) aveva già creato un record: la sua risposta era andata persa. Questa azione non ha creato nulla di nuovo: ripetila per crearne un altro.",
 	"earlier_creation_settled": "Il tuo tentativo precedente (alle ${time}) ha creato un record: la sua risposta era andata persa ed è ora confermata. Una nuova azione crea un nuovo record.",

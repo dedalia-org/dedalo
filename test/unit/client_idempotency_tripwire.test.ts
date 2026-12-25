@@ -212,6 +212,7 @@ const IDEMPOTENT_CEILING: ReadonlySet<string> = new Set([
 	'dd_diffusion_api:list_processes',
 	'dd_diffusion_api:validate',
 	'dd_component_text_area_api:get_tags_info',
+	'dd_component_input_text_api:check_hidden_duplicate', // pure read: one boolean
 	'dd_component_av_api:get_media_streams',
 	'dd_component_info:get_widget_data',
 	'dd_ts_api:get_node_data',

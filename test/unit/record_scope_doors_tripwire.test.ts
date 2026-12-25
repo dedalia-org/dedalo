@@ -57,6 +57,7 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 	'dd_core_api:count': ['test/unit/component_get_data_target_grant_native.test.ts'],
 	'dd_core_api:get_section_terms': ['test/unit/section_terms_read_door_native.test.ts'],
 	'dd_core_api:get_indexation_grid': ['test/unit/indexation_grid_read_door_native.test.ts'],
+	'dd_component_input_text_api:check_hidden_duplicate': ['test/unit/read_door_acl_native.test.ts'],
 	'dd_component_text_area_api:get_tags_info': ['test/unit/tags_info_read_door_native.test.ts'],
 	'dd_component_av_api:get_media_streams': ['test/unit/read_door_acl_native.test.ts'],
 	'dd_component_av_api:download_fragment': ['test/unit/read_door_acl_native.test.ts'],
