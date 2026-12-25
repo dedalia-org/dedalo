@@ -11,6 +11,7 @@
 	import {normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {build_failure} from '../../update_ontology/js/render_update_ontology.js'
 	import {render_may_be_running} from '../../../../common/js/render_common.js'
+	import {error_text} from '../../../../common/js/render_api_error.js'
 	import {root_only_note} from '../../../js/door_capability.js'
 
 
@@ -841,6 +842,36 @@ const render_seed_panel = function (self, value) {
 
 
 /**
+* BUILD_RECOVERY_ASKING
+* Builds the recovery file. When the server refuses because the new file would hold much less
+* than the one it replaces (maintenance.recovery_shrink), a second question names what would be
+* lost and, accepted, the build is sent again with the waiver (RDA-1399).
+* @param {Object} self - Widget instance (build_database_version).
+* @returns {Promise<Object>} the last API response: the refusal itself when it is not accepted
+*/
+const build_recovery_asking = async function (self) {
+
+	const api_response = await self.build_recovery_version_file()
+	if (api_response?.error?.code!=='maintenance.recovery_shrink') {
+		return api_response
+	}
+
+	const question = get_label.recovery_accept_shrink || 'Replace the recovery file anyway? The one it replaces is kept beside it.'
+	const accepted = await ui.confirm({
+		header			: get_label.seed_recovery_title || 'Ontology recovery file',
+		// the error's own sentence names the loss (its label holds ${lost})
+		body			: `${error_text(api_response.error)}. ${question}`,
+		accept_class	: 'warning'
+	})
+
+	return accepted===true
+		? self.build_recovery_version_file(true)
+		: api_response
+}//end build_recovery_asking
+
+
+
+/**
 * RENDER_BUILD_RECOVERY_VERSION_FILE
 * Builds the DOM fragment for the "build recovery version file" operation panel.
 *
@@ -903,7 +934,7 @@ const render_build_recovery_version_file = function (self, value) {
 
 			try {
 				// build_recovery_version
-				const api_response = await self.build_recovery_version_file()
+				const api_response = await build_recovery_asking(self)
 
 				if(SHOW_DEBUG===true) {
 					console.log('**** render_build_recovery_version_file api_response:', api_response);

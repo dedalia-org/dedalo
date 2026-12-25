@@ -40,6 +40,12 @@
 - **Addendum 2026-12-24 (RDA-1399):** the two waivable reasons end `(to rebuild anyway, send this
   action with options.accept_shrink true from the API test environment panel)` instead of
   `(accept_shrink to rebuild anyway)`: the panel's button cannot send the option, and nothing said how to.
+- **Addendum 2026-12-24 (RDA-1399, the panel half):** a refusal that `accept_shrink` WOULD lift has
+  its own code: `maintenance.recovery_shrink` (409, public), `details.lost` = its reasons joined by
+  `; ` (no `dd_ontology_recovery: ` prefix), `error.message` = `The recovery file was NOT rebuilt:
+  <lost>. To rebuild it anyway, …`. The reasons no longer end in a "to rebuild anyway" parenthesis.
+  With a reason the waiver does not lift it stays `maintenance.action_failed`. On the new code the
+  panel asks a second question naming `details.lost` and re-sends with `accept_shrink: true`.
 - **Addendum 2026-12-24 (RDA-1353):** `restore_dd_ontology_recovery_from_file` replaces a standing
   `dd_ontology_recovery` table (it failed on every run after the first, and on the table the install
   seed ships); a file that does not load leaves the standing table as it was.

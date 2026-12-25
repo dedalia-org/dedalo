@@ -333,7 +333,7 @@ read-only panel: it reports state through `getValue` or an eager catalog value.
 | widget | category | registered actions |
 | --- | --- | --- |
 | `make_backup` | data | `make_psql_backup`, `get_dedalo_backup_files` |
-| `build_database_version` | data | `build_install_version` — compile the install seed from the repository's own sources plus a chosen ontology release (this master's export, a configured master, or the shipped one) and verify it with a fresh install, as a background job into `<private>/seed_builds/` or this checkout; reads no database (same as `bun run seed:build [--from <master>]`, see [the seed](../../development/ts_install_internals.md#the-install-seed)) · `seed_preflight` — what a build needs, each failed check with its fix · download: `GET /dedalo/install/seed_build/<file>` (the newest private build's seed, manifest or `build.json`; maintenance-area callers only) · `build_recovery_version_file` (superuser only) — rebuild the dd_ontology recovery file the offline repair restores from; the file it replaces is kept (the newest 3 generations, `<file>.<time>.prev`), and a build whose ontology looks degraded against the previous file's per-TLD counts (`<file>.counts.json`: rows left out, `dd` empty, a TLD emptied, a TLD shrunk below half) is refused and leaves the file untouched — `accept_shrink: true` lets a shrink through, never an emptied TLD; the panel's button does not send it, so send [the request with the option](#rebuilding-the-recovery-file-over-a-refused-shrink) from the `dedalo_api_test_environment` console · `restore_dd_ontology_recovery_from_file` |
+| `build_database_version` | data | `build_install_version` — compile the install seed from the repository's own sources plus a chosen ontology release (this master's export, a configured master, or the shipped one) and verify it with a fresh install, as a background job into `<private>/seed_builds/` or this checkout; reads no database (same as `bun run seed:build [--from <master>]`, see [the seed](../../development/ts_install_internals.md#the-install-seed)) · `seed_preflight` — what a build needs, each failed check with its fix · download: `GET /dedalo/install/seed_build/<file>` (the newest private build's seed, manifest or `build.json`; maintenance-area callers only) · `build_recovery_version_file` (superuser only) — rebuild the dd_ontology recovery file the offline repair restores from; the file it replaces is kept (the newest 3 generations, `<file>.<time>.prev`), and a build whose ontology looks degraded against the previous file's per-TLD counts (`<file>.counts.json`: rows left out, `dd` empty, a TLD emptied, a TLD shrunk below half) is refused and leaves the file untouched — `accept_shrink: true` lets a shrink through, never an emptied TLD; the panel's button [asks for it](#rebuilding-the-recovery-file-over-a-refused-shrink) · `restore_dd_ontology_recovery_from_file` |
 | `update_data_version` | data | `update_data_version` |
 | `export_hierarchy` | data | `sync_hierarchy_active_status`, `export_hierarchy` (an explicit list of section tipos of ACTIVE hierarchies; the core `lg` is refused), `export_hierarchy_json` (writes the `hierarchy.json` manifest: active hierarchies + the sha256 of the data files present) — everything lands in the engine's own `install/import/hierarchy`, the directory `add_hierarchy` imports from; see [moving a hierarchy between installations](../../administration/install_new_hierarchies.md#moving-a-hierarchy-between-installations) |
 | `add_hierarchy` | data | `install_hierarchies`, `reset_hierarchies` — import + activate the selected TLDs; `reset` is the destructive re-import (Import with an installed TLD ticked, behind an acknowledged warning; optional `waive_backup`). `getValue` also answers `root_profile_grants`, read only: the hierarchies on which the profile of root has level `2`, that profile and how many other users have it ([why](../ontology/hierarchy.md)); `null` when root has no profile or the list could not be read |
@@ -369,7 +369,8 @@ The **runtime panel** (`runtime_info`) reports the running
 engine's version, pid, memory and uptime, and offers real cache and session
 clears. The cache clear runs the engine's invalidation hub, so it drops every
 registered in-memory cache — including the UI-label dictionaries, which is what
-makes a label deploy visible without a restart.
+makes a label deploy visible without a restart. The other Dédalo processes on the same
+database drop theirs too.
 
 ### What the address moves carry
 
@@ -478,8 +479,10 @@ can reach a record, so the decision stays with the operator.
 ### Rebuilding the recovery file over a refused shrink
 
 `build_recovery_version_file` refuses to replace the recovery file when a TLD holds less than half the
-rows the previous file had, or when the previous counts cannot be read. If the reduction is intended,
-the superuser sends the same request with the waiver from the `dedalo_api_test_environment` panel:
+rows the previous file had, or when the previous counts cannot be read (`maintenance.recovery_shrink`;
+`details.lost` says which). The **Create 'dd_ontology_recovery.sql' file** button then asks a second
+question that names what would be lost. If the reduction is intended, **Continue** builds the file; the
+one it replaces is kept beside it. An API caller sends the same request with the waiver:
 
 ```json
 {
@@ -495,7 +498,8 @@ the superuser sends the same request with the waiver from the `dedalo_api_test_e
 }
 ```
 
-An emptied TLD and rows that would be left out are refused with the waiver too.
+An emptied TLD and rows that would be left out are refused with the waiver too, and the button does not
+ask about them (`maintenance.action_failed`).
 
 ### The Register tools panel
 

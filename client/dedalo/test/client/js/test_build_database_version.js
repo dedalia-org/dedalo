@@ -326,6 +326,47 @@ describe('BUILD_DATABASE_VERSION WIDGET', function () {
 			}
 		});
 
+		it('RDA-1399: a refused shrink asks a second question naming the loss; accepted, the waiver is sent', async () => {
+			const refusal = {
+				ok: false,
+				error: {
+					code: 'maintenance.recovery_shrink',
+					label_key: 'error_maintenance_recovery_shrink',
+					message: 'not rebuilt: ZZ_LOST_MARKER',
+					details: { lost: 'ZZ_LOST_MARKER' },
+				},
+			};
+			const original_confirm = window.confirm;
+			window.confirm = () => true;
+			const patch = patch_request([ok(report(true)), refusal, refusal, ok(true)]);
+			const content_data = await render(build_self(panel_value()));
+			const button = content_data.querySelector(
+				'.build_recovery_version_container .button_process',
+			);
+			const answer = async (role) => {
+				button.click();
+				await settle();
+				const dialog = document.querySelector('.dd_confirm');
+				assert.isNotNull(dialog, 'the second question');
+				assert.include(dialog.textContent, 'ZZ_LOST_MARKER');
+				dialog.querySelector(`button[data-role="${role}"]`).click();
+				await settle();
+			};
+			try {
+				await settle();
+				await answer('cancel');
+				assert.equal(patch.sent.length, 2, 'not accepted: nothing more is sent');
+				assert.notProperty(patch.sent[1].options, 'accept_shrink');
+				await answer('accept');
+				assert.equal(patch.sent.length, 4);
+				assert.strictEqual(patch.sent[3].options.accept_shrink, true);
+			} finally {
+				window.confirm = original_confirm;
+				patch.restore();
+				content_data.remove();
+			}
+		});
+
 		it('a failed check: Build stays disabled and the exact fix is shown', async () => {
 			const patch = patch_request([ok(report(false))]);
 			try {

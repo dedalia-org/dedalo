@@ -60,6 +60,7 @@ import {
 import { recoveryFileWritePath, resolveRecoveryFilePath } from '../install/runtime_paths.ts';
 import { gunzipWithCaps } from './data_io_import.ts';
 import {
+	type PreviousCounts,
 	previousCounts,
 	publishRecoveryFile,
 	type RecoveryCounts,
@@ -131,6 +132,11 @@ export interface RecoveryFileResponse {
 	/** Fixed sentences, and the ReportIssue of a caught failure (P2-23 — never raw text). */
 	errors: (string | ReportIssue)[];
 	file_size?: string;
+	/**
+	 * Build only: why it was refused, when an accepted shrink (`acceptShrink`) would let
+	 * this same slice through (RDA-1399). Absent for a refusal the waiver does not lift.
+	 */
+	shrink?: string[];
 	/** restoreAndSwapRecoverySlice only: what the swap replaced. */
 	swap?: RecoverySliceSwap;
 }
@@ -267,6 +273,20 @@ export function buildRecoveryVersionFile(
 	);
 }
 
+/** Every reason this slice may not replace the file (empty = it may). */
+function buildRefusal(
+	counts: RecoveryCounts,
+	previous: PreviousCounts,
+	skipped: number,
+	acceptShrink: boolean,
+): string[] {
+	const unreadable = unreadableManifestLine(previous, acceptShrink);
+	return [
+		...(unreadable === null ? [] : [unreadable]),
+		...sliceRefusalLines(counts, previous.counts, skipped, acceptShrink),
+	];
+}
+
 /**
  * Materialize the slice and judge it (RCX-296, recovery_generations.ts): its
  * rows per TLD, or null when it failed or may NOT replace the recovery file —
@@ -282,12 +302,10 @@ async function judgedSlice(
 		response.errors.push(...skippedSliceLines(slice.skipped));
 		const counts = await sliceCounts();
 		const previous = await previousCounts(outFile);
-		const unreadable = unreadableManifestLine(previous, acceptShrink);
-		const refusal = [
-			...(unreadable === null ? [] : [unreadable]),
-			...sliceRefusalLines(counts, previous.counts, slice.skipped.length, acceptShrink),
-		];
+		const skipped = slice.skipped.length;
+		const refusal = buildRefusal(counts, previous, skipped, acceptShrink);
 		if (refusal.length === 0) return counts;
+		if (buildRefusal(counts, previous, skipped, true).length === 0) response.shrink = refusal;
 		response.errors.push(...refusal.map((line) => `dd_ontology_recovery: ${line}`));
 		response.msg = 'Error. The recovery file was NOT rebuilt: the current ontology looks degraded';
 		return null;

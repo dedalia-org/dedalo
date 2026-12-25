@@ -222,9 +222,11 @@ build_database_version.prototype.seed_preflight = async function (options) {
 *   dd_area_maintenance_api → widget_request → build_database_version::build_recovery_version_file
 *   (listed in build_database_version::API_ACTIONS; delegates to installer::build_recovery_version_file).
 *
+* @param {boolean} [accept_shrink=false] - replace the file although the new one holds much
+*   less than it (the superuser answered the panel's second question; RDA-1399).
 * @returns {Promise<Object>} API response object with result/errors/msg fields.
 */
-build_database_version.prototype.build_recovery_version_file = async function () {
+build_database_version.prototype.build_recovery_version_file = async function (accept_shrink = false) {
 
 	const api_response = await data_manager.request({
 		body: {
@@ -237,7 +239,8 @@ build_database_version.prototype.build_recovery_version_file = async function ()
 				action: 'build_recovery_version_file'
 			},
 			options: {
-				background_running: false // set run in background CLI
+				background_running: false, // set run in background CLI
+				...(accept_shrink===true ? { accept_shrink: true } : {})
 			}
 		},
 		retries: 1, // one try only
