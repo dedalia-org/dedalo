@@ -263,6 +263,16 @@ describe('derive — unix instance', () => {
     expect(() => derive({ ...d, v2: { ...d.v2, user: d.agent_user } })).toThrow(/v2\.user: must differ from agent_user/);
     expect(() => derive({ ...d, v1: { user: 'root' } })).toThrow(/v1\.user: must not be root/);
   });
+
+  test("SEC7-200: v2.unit is none of the units root installs (it would replace the unit file)", () => {
+    const d = unixDeclaration();
+    const named = (unit: string) => () => derive({ ...d, v2: { ...d.v2, unit } });
+    expect(named(HOST_MAP_UNIT)).toThrow(/v2\.unit: must differ from host unit/);
+    for (const unit of [layout.agentUnitName, layout.rulesUnitName, `${layout.agentUnitName}-audit-rotate`]) {
+      expect(named(unit), unit).toThrow(/v2\.unit: must differ from instance unit/);
+    }
+    expect(derive(d).v2.unit).toBe(d.v2.unit);
+  });
 });
 
 describe('derive — tls instance', () => {

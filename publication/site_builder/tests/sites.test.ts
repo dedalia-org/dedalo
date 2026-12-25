@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -91,6 +91,49 @@ describe('createSite', () => {
     // Symlink resolves to the same content.
     const claude = await readFile(workspacePath('brief', 'CLAUDE.md'), 'utf8');
     expect(claude).toBe(agents);
+  });
+
+  test('SEC7-204: a publication API that redirects the schema read sends nobody else a request (the read carries the API key)', async () => {
+    let elsewhere = 0;
+    const other = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => {
+      elsewhere += 1;
+      return Response.json({ data: [{ name: 'zz_from_elsewhere' }] });
+    } });
+    let redirected = '/databases';
+    const asked: string[] = [];
+    const api = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request) => {
+      const { pathname } = new URL(request.url);
+      asked.push(pathname);
+      if (pathname === redirected) return Response.redirect(`http://127.0.0.1:${other.port}${pathname}`, 302);
+      return Response.json({ data: [{ name: pathname === '/databases' ? 'zz_db' : 'zz_table', row_count: 3 }] });
+    } });
+    // The configured address stands; its answers come from the servers above, over real HTTP.
+    const realFetch = globalThis.fetch;
+    const toApi = spyOn(globalThis, 'fetch').mockImplementation(((url: string, init?: RequestInit) =>
+      realFetch(url.replace(config.PUBLICATION_API_URL, `http://127.0.0.1:${api.port}`), init)) as typeof fetch);
+    const briefOf = async (slug: string) => {
+      asked.length = 0;
+      await createProvisionedSite(slug, slug);
+      return readFile(workspacePath(slug, 'AGENTS.md'), 'utf8');
+    };
+    try {
+      const first = await briefOf('moved-one');
+      expect(asked).toEqual(['/databases']);
+      expect(first).toContain('Schema could not be fetched at scaffold time');
+
+      redirected = '/zz_db/tables';
+      const second = await briefOf('moved-two');
+      expect(asked).toEqual(['/databases', '/zz_db/tables']);
+      expect(second).toContain('Databases: zz_db.');
+      expect(second).not.toContain('Tables in');
+
+      redirected = 'none';
+      expect(await briefOf('unmoved')).toContain('- `zz_table` (3 rows)');
+      expect(elsewhere).toBe(0);
+    } finally {
+      toApi.mockRestore();
+      await Promise.all([api.stop(true), other.stop(true)]);
+    }
   });
 
   test('an env written before the public address existed never puts the internal one in a site', () => {

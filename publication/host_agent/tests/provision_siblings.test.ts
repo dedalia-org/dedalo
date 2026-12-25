@@ -90,6 +90,16 @@ describe('siblingRefusals', () => {
     expect(judge({ ...own, v2: { ...own.v2, unit: 'dedalo-publication-host-other' } }, other).join('\n')).toContain(
       "v2.unit 'dedalo-publication-host-other' is that instance's agent unit",
     );
+    // SEC7-200: and the units root installs beside theirs
+    const theirs = derive(other);
+    for (const [unit, role] of [
+      [theirs.rulesUnitName, 'rules unit'],
+      [`${theirs.agentUnitName}-audit-rotate`, 'audit-rotate unit'],
+    ] as const) {
+      expect(judge({ ...own, v2: { ...own.v2, unit } }, other).join('\n')).toContain(
+        `v2.unit '${unit}' is that instance's ${role}`,
+      );
+    }
   });
 
   test('our engine_group as one of their service groups is refused (their code could open our socket)', () => {

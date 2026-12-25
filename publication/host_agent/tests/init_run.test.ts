@@ -2884,6 +2884,21 @@ describe('initHostDeps', () => {
     } })).toBe(EXIT.USAGE);
     expect(err).toEqual(['provision init: --decide nope.item: no such item']);
   });
+
+  test('SEC7-199: what a refused command line repeats of itself reaches the terminal without its control bytes', async () => {
+    for (const argv of [
+      ['test', '--decide', 'nope\u001b[2Jitem\u009b31m=act'],
+      ['test', '--no-such\u001b]0;title\u0007flag\u009b2J'],
+    ]) {
+      const err: string[] = [];
+      expect(await runInit(argv, { out: () => {}, err: line => err.push(line), world: () => {
+        throw new Error('built');
+      } })).toBe(EXIT.USAGE);
+      expect(err.length).toBeGreaterThan(0);
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+      expect(err.filter(line => /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(line))).toEqual([]);
+    }
+  });
 });
 
 describe('the kit install.sh was given: offered for removal once the install converged', () => {
