@@ -35,10 +35,10 @@
  *    permits): checked by the wrapper (its `message` must be the declared
  *    sentence);
  *  - EMBEDDED in a payload (the per-item errors of a batch: `{ uri, error: <wire
- *    body> }`): built with `toolErrorBody`, which runs the same check, logs a
- *    refusal it turns into `internal.invariant` (no wrapper and no dispatcher
- *    catch sees an embedded one) and then builds the body; the gate bans every
- *    one of the converter's body builders in a tool that declares keys.
+ *    body> }`): built with `toolErrorBody`, which runs the same check, logs the
+ *    failure (no wrapper and no dispatcher catch sees an embedded one) and builds
+ *    the body with its request id; the gate bans every one of the converter's body
+ *    builders in a tool's server tree (its named exceptions aside).
  * NOT COVERED, and said so: a `Response` a route RETURNS is not parsed (a route
  * refuses by throwing), and an error body a tool hand-assembles and nests in a
  * payload without any builder is seen only by the static scan of literal
@@ -71,17 +71,14 @@
 
 import { isJsonObject } from '../concepts/guards.ts';
 import {
-	type ApiErrorBody,
 	DedaloError,
 	type ErrorCode,
 	isDedaloError,
-	logError,
 	REASON_KEY,
 	REASON_KEY_CODES,
 	REASON_KEY_PATTERN,
-	toDedaloError,
-	toErrorBody,
 } from '../errors/index.ts';
+import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import type {
 	ToolActionContext,
 	ToolActionSpec,
@@ -305,23 +302,15 @@ function withSentence(error: DedaloError, sentence: string): DedaloError {
  * What to throw for `thrown`: the value itself when it is not a DedaloError or
  * carries no reason_key; the same error with the DECLARED sentence when the
  * refusal is acceptable; otherwise an `internal.invariant` naming the tool, action
- * and the (sanitised) offending key — `onViolation` is told about that one, for a
- * caller no dispatcher catch will log.
+ * and the (sanitised) offending key.
  */
-function checkReasonKey(
-	thrown: unknown,
-	site: Site,
-	declared: Declared,
-	onViolation?: (violation: DedaloError) => void,
-): unknown {
+function checkReasonKey(thrown: unknown, site: Site, declared: Declared): unknown {
 	if (!isDedaloError(thrown)) return thrown;
 	const refusal = thrownRefusal(thrown);
 	if (refusal === null) return thrown;
 	const verdict = judge(refusal, declared);
 	if ('sentence' in verdict) return withSentence(thrown, verdict.sentence);
-	const violation = invariant(site, 'threw', refusal, verdict.problem, thrown);
-	onViolation?.(violation);
-	return violation;
+	return invariant(site, 'threw', refusal, verdict.problem, thrown);
 }
 
 /**
@@ -338,12 +327,13 @@ function checkReturned(result: ToolResponse, site: Site, declared: Declared): To
 }
 
 /**
- * The envelope v2 error body of `error` for a tool that EMBEDS a refusal in its
- * payload (a per-item error of a batch) instead of throwing it: the same check a
- * thrown refusal gets (the declared sentence is supplied; an undeclared key, a
- * code that does not carry one or a foreign sentence becomes `internal.invariant`
- * and is LOGGED here — nothing downstream catches an embedded refusal), then the
- * one converter. A tool that declares `reasonKeys` uses this and never a body
+ * The report issue of `error` for a tool that EMBEDS a failure in its payload (a
+ * per-item error of a batch) instead of throwing it: the same check a thrown
+ * refusal gets (the declared sentence is supplied; an undeclared key, a code that
+ * does not carry one or a foreign sentence becomes `internal.invariant`), then
+ * `reportIssue` — the error is LOGGED (nothing downstream catches an embedded one:
+ * a driver fault was answered with the generic sentence and left no trace, RDA-1257)
+ * and the body carries the request id of that line. A tool that declares `reasonKeys` uses this and never a body
  * builder directly (gate (e)), so a `reason_key` cannot ride a payload past the
  * map. `module` is the tool's own module object (`tool`), read at call time.
  */
@@ -351,12 +341,12 @@ export function toolErrorBody(
 	module: Pick<ToolServerModule, 'name' | 'reasonKeys'>,
 	action: string,
 	error: unknown,
-): ApiErrorBody {
+	/** Log-only: which item of the batch failed. */
+	item: Readonly<Record<string, string | number>> = {},
+): ReportIssue {
 	const site: Site = { tool: module.name, action };
-	const checked = checkReasonKey(error, site, declaredSentences(module), (violation) =>
-		logError(violation, { subsystem: 'tools' }),
-	);
-	return toErrorBody(toDedaloError(checked));
+	const checked = checkReasonKey(error, site, declaredSentences(module));
+	return reportIssue(checked, { subsystem: 'tools', coordinates: { ...item, ...site } });
 }
 
 /** An action spec whose handler and admission hook re-throw through checkReasonKey. */

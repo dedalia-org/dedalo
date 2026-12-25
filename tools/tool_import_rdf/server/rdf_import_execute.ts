@@ -97,7 +97,7 @@ import {
 } from '../../../src/core/db/postgres.ts';
 import { wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, spec } from '../../../src/core/errors/dedalo_error.ts';
-import { reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	getColumnNameByModel,
@@ -206,10 +206,12 @@ export interface RdfIriReport {
 	written: RdfWrittenEntry[];
 	created: RdfCreatedEntry[];
 	skipped: RdfSkippedEntry[];
-	/** The rollback's cause as the error system's sentence (its thrown value is logged; the action converts `failure`). */
+	/** The rollback's cause as the error system's sentence (its thrown value is logged). */
 	error: string | null;
-	/** The rollback's cause itself, present only on a rolled-back IRI (the action types it for the wire). */
+	/** The rollback's cause itself, present only on a rolled-back IRI. */
 	failure?: unknown;
+	/** …and as the wire carries it: the registered body and the request id of its log line. */
+	issue?: ReportIssue;
 }
 
 export interface RdfImportReport {
@@ -2041,16 +2043,26 @@ function newIriRun(
 }
 
 /**
+ * What a caught failure of one IRI is reported as: the thrown value goes to the server log (with
+ * the request id), the line carries the registered body and that id (RDA-1257). The report names
+ * the IRI beside it, so the log line alone names it here (by its site: a logged address is cut).
+ */
+export function iriIssue(error: unknown, iri: string): ReportIssue {
+	return reportIssue(error, { subsystem: 'tool_import_rdf', coordinates: { iri } });
+}
+
+/**
  * The report of an IRI of which nothing happened, and why. The thrown value goes
- * to the SERVER LOG here (with the request id) and rides on as `failure`, which
- * the action types for the wire; `error` is the error system's sentence for it,
- * never its text (P2-23).
+ * to the SERVER LOG here, once, and rides on as `failure`; `issue` is what the wire
+ * carries (the registered body and that line's request id) and `error` its sentence,
+ * never the exception's text (P2-23).
  */
 function failedReport(report: RdfIriReport, error: unknown): RdfIriReport {
 	report.written = [];
 	report.created = [];
 	report.skipped = [];
-	report.error = reportIssue(error, { subsystem: 'tool_import_rdf', subject: report.iri }).message;
+	report.issue = iriIssue(error, report.iri);
+	report.error = report.issue.message;
 	report.failure = error;
 	return report;
 }

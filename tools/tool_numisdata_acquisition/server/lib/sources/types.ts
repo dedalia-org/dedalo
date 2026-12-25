@@ -53,6 +53,11 @@ export interface SourceAdapter {
 	/** Matches the DB's `auctions.source_domain` column for this source. */
 	sourceDomain: string;
 	/**
+	 * Why nothing can be imported from this source, by either door, as the user is told. Absent when
+	 * something can: the refusal of an unknown address names the sites without it (RDA-968).
+	 */
+	cannotImport?: string;
+	/**
 	 * The lot's CANONICAL page URL - commit_lots' auction-independent dedup key, stored in
 	 * numisdata4's URI field and matched/locked on. Rebuilt from THIS source's own lot identity
 	 * (the parsed lot's id fields: lotIdentifier, lotNumber, the id segments of its own lot URL),

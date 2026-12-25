@@ -718,31 +718,32 @@ describe('tool_import_rdf: dereferencing an IRI through the harvesting door', ()
 	});
 });
 
-/** Run `body` with the operator's debug ladder on (status coordinates on the wire). */
-async function withDebugErrors<T>(body: () => Promise<T>): Promise<T> {
-	const previous = process.env.DEDALO_DEBUG_API_ERRORS;
-	process.env.DEDALO_DEBUG_API_ERRORS = 'true';
+/** Run `body`; its answer and the server log lines this tool wrote meanwhile. */
+async function withLog<T>(body: () => Promise<T>): Promise<{ answer: T; lines: string[] }> {
+	const lines: string[] = [];
+	const sinks = (['error', 'warn', 'info'] as const).map((level) =>
+		spyOn(console, level).mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		}),
+	);
 	try {
-		return await body();
+		const answer = await body();
+		return { answer, lines: lines.filter((line) => line.startsWith('[tool_import_rdf]')) };
 	} finally {
-		if (previous === undefined) Reflect.deleteProperty(process.env, 'DEDALO_DEBUG_API_ERRORS');
-		else process.env.DEDALO_DEBUG_API_ERRORS = previous;
+		for (const sink of sinks) sink.mockRestore();
 	}
-}
-
-/** The log-only HTTP status a failed outcome carries (debug ladder on). */
-function statusOf(outcome: RdfOutcome): unknown {
-	if (outcome.kind !== 'failed') throw new Error('expected a failure, it loaded');
-	const debug = (outcome.failure.error as { debug?: { coordinates?: { status?: unknown } } }).debug;
-	return debug?.coordinates?.status;
 }
 
 describe('tool_import_rdf: which failures end the attempt, and which one is told', () => {
 	test('between two error statuses the IRI’s own is told (410 over the guess’s 404)', async () => {
 		const site = linkedDataSite({ 'https://ld.test/id/rome': { status: 410 } });
-		const outcome = await withDebugErrors(() => loadRdf('https://ld.test/id/rome', [], site.deps));
-		expect(codeOf(outcome)).toBe('security.outbound_failed');
-		expect(statusOf(outcome)).toBe(410);
+		const { answer, lines } = await withLog(() =>
+			loadRdf('https://ld.test/id/rome', [], site.deps),
+		);
+		expect(codeOf(answer)).toBe('security.outbound_failed');
+		// …and logged once, with the IRI it is of (RDA-1257)
+		expect(lines).toEqual([expect.stringContaining('status=410')]);
+		expect(lines[0]).toContain('iri=https://ld.test');
 		expect(documentsAsked(site)).toEqual([
 			'https://ld.test/id/rome',
 			'https://ld.test/id/rome.rdf',
@@ -1554,15 +1555,17 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		const statement =
 			'<rdf:Description rdf:about="https://s.test/x"><p:v>v</p:v></rdf:Description>';
 		const wide = `${RDF_OPEN}${statement.repeat(RDF_GRAPH_MAX_TRIPLES + 1)}</rdf:RDF>`;
-		// each leg proves ITS bound (debug coordinates): with the reader bound off,
+		// each leg proves ITS bound (the log line's coordinates): with the reader bound off,
 		// the flat document would still be refused — by the graph's triple bound
 		for (const [doc, bound] of [
 			[flat, 'nodes'],
 			[wide, 'triples'],
 		] as const) {
-			const result = await withDebugErrors(() => run(runBase(caller, { [wIri('coinBig')]: doc })));
+			const { answer: result, lines } = await withLog(() =>
+				run(runBase(caller, { [wIri('coinBig')]: doc })),
+			);
 			expect(result.errors.map((entry) => entry.error.code)).toEqual(['tool.rdf_graph_too_large']);
-			expect(result.errors[0]?.error.debug?.coordinates?.bound).toBe(bound);
+			expect(lines).toEqual([expect.stringContaining(`bound=${bound}`)]);
 			expect(result.rdf).toHaveLength(0);
 		}
 		const readable = await run(runBase(caller, { [wIri('coinOk')]: coinDoc('coinOk', []) }));

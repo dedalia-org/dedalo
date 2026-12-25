@@ -66,6 +66,7 @@
 		{ "lang": "lg-eng", "name": "reused", "value": "reused" },
 		{ "lang": "lg-eng", "name": "lot_auction_not_linked", "value": " — auction NOT linked: {reason}" },
 		{ "lang": "lg-eng", "name": "lot_type_linked", "value": " — type #{id} ({citation})" },
+		{ "lang": "lg-eng", "name": "lot_fields_unread", "value": " — not imported, cannot be read for certain: {fields}" },
 		{ "lang": "lg-eng", "name": "lot_type_not_found", "value": " — type \"{citation}\" not found in catalog" },
 		{ "lang": "lg-eng", "name": "lot_type_not_linked", "value": " — type NOT linked: {reason}" },
 		{ "lang": "lg-eng", "name": "lot_imported", "value": "Lot #{id} (fields: {fields})" },

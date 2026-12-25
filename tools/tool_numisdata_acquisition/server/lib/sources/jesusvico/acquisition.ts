@@ -1,12 +1,12 @@
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';
+import { acquireListing } from '../../acquisition/listing_walk.ts';
 import { acquisitionHarvestDeps } from '../../domain/targets.ts';
 import type { AcquisitionProgress, MultiPageAcquisition, RawSource } from '../types.ts';
 import { jesusvicoLotIdentifier, parseJesusvicoAuctionNumber } from './identifiers.ts';
 import { parseJesusvicoTotalPages } from './parser.ts';
 
-const MAX_PAGES = 50;
 const JESUSVICO_HOSTS = ['jesusvico.com'];
 
 async function fetchJesusvicoPage(
@@ -64,25 +64,12 @@ export async function acquireJesusvicoAuction(
 		});
 	}
 
-	const onWait = (ms: number, origin: string): void => {
-		onProgress?.(0, 0, `Waiting ${Math.round(ms / 1000)}s for ${origin}`);
-	};
-
-	const first = await fetchJesusvicoPage(rawUrl, onWait);
-	const pages: RawSource[] = [first];
-	const listedPages = parseJesusvicoTotalPages(first.html);
-	const totalPages = Math.min(listedPages, MAX_PAGES);
-	onProgress?.(1, totalPages);
-
-	for (let p = 2; p <= totalPages; p++) {
-		const pageUrl = new URL(first.finalUrl);
-		pageUrl.searchParams.set('page', String(p));
-		const page = await fetchJesusvicoPage(pageUrl.toString(), onWait);
-		pages.push(page);
-		onProgress?.(p, totalPages);
-	}
-
-	return { auctionIdentifier, pages, pagesLeftOut: listedPages - totalPages, method: 'http' };
+	return acquireListing(
+		{ pageParam: 'page', fetchPage: fetchJesusvicoPage, totalPages: parseJesusvicoTotalPages },
+		rawUrl,
+		auctionIdentifier,
+		onProgress,
+	);
 }
 
 /** Acquires a single jesusvico.com lot page - one request, no pagination. */

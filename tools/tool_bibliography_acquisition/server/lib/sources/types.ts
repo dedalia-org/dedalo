@@ -1,4 +1,4 @@
-import type { ApiErrorBody } from '../../../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../../../src/core/errors/report_issue.ts';
 import type { ExtractedPublication } from '../domain/publication.ts';
 import type { ExtractedSeries } from '../domain/series.ts';
 
@@ -18,7 +18,7 @@ export interface RawSource {
 /** One article the acquisition could not resolve, and why. */
 export interface ArticleFailure {
 	article_id: string;
-	error: ApiErrorBody;
+	error: ReportIssue;
 }
 
 export interface MultiPageAcquisition {

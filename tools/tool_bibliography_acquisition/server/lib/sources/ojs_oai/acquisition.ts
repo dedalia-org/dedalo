@@ -358,7 +358,8 @@ export async function acquireArticleSet(
 			}
 			pages.push(raw);
 		} catch (error) {
-			failures.push({ article_id: articleIds[i] ?? '', error: failureBody(error) });
+			const article_id = articleIds[i] ?? '';
+			failures.push({ article_id, error: failureBody(error, article_id) });
 		}
 		onProgress?.(i + 1, articleIds.length);
 	}

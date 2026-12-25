@@ -10,7 +10,7 @@ citation matches) its Type, with the lot's image split into obverse/reverse halv
 
 Cataloguing numismatic collections from live and past auctions means re-keying the same
 information — weight, diameter, inscriptions, the auction house, the catalog reference — by hand
-for every lot. This tool fetches a public auction page from one of five supported houses, parses
+for every lot. This tool fetches a public auction page from one of four supported houses, parses
 every lot it lists, and lets the operator curate the batch before anything is written: deselect the
 lots that are not relevant, then commit the rest in one background job.
 
@@ -53,6 +53,8 @@ it, its button opens in a **modal** (not a separate window).
      results page spanning several auctions at once.
    - **aureo.com** — a full auction listing only.
    - **numisbids.com** — a full sale page, or a single lot page.
+
+   An address copied from a later page of a listing (`?page=3`) is read from its first page.
 3. **If the source blocks automated fetching**, Preview refuses and tells you so. numisbids.com
    always refuses (its own robots.txt blocks every automated agent); any source can also
    show a CAPTCHA/"checking your browser" page instead of the real content. Either way: save the
@@ -87,7 +89,9 @@ it, its button opens in a **modal** (not a separate window).
    auction's company link. The tool creates one record per kept lot in the background, with live
    progress, and reports one result line per lot: the fields written, whether the Auction was linked
    (created or reused, or why it could not be), whether a Type was matched (and if a citation was
-   found but nothing in the catalog matched it), and whether the image import succeeded.
+   found but nothing in the catalog matched it), whether the image import succeeded, and any weight
+   or diameter that was not imported because it can be read two ways. A step that failed ends with a
+   request id: give it to your administrator, the server log keeps the cause under it.
 
 ## Tips and gotchas
 
@@ -103,6 +107,17 @@ it, its button opens in a **modal** (not a separate window).
     Re-running Confirm import — including after stopping a batch partway — picks up only what is
     left: the lots not yet imported, and the images of a lot that was imported without them. A lot
     that holds an image on either face is never given another.
+
+!!! note "The lot's whole description is always kept"
+    The obverse and reverse designs (`A/ … R/ …`) are copied to their own fields. The description
+    itself, with the ruler, mint, denomination, references and grade, goes complete to **Public
+    remark**, whether the designs were found or not.
+
+!!! warning "A weight the tool is not sure of is left empty"
+    `3.110,35 g` and `3,110.35 g` are both 3110.35 grams, and `1.25 kg` is 1250. But `1,234 g` is
+    1.234 for one house and 1234 for another: that weight is not imported, and the lot's line shows it
+    as printed so you can type it. The same holds for a diameter. Kilograms are read only after the word
+    `Weight` (biddr.com, numisbids.com); from the other houses the text stays in **Public remark**.
 
 !!! note "A coin's two images are imported together or not at all"
     If the obverse or reverse half fails, neither is kept and the summary says images were not
@@ -125,7 +140,8 @@ it, its button opens in a **modal** (not a separate window).
     A catalog citation (e.g. "ACIP-1759") parsed out of the lot's description is matched against the
     Types this Dédalo instance already curates — a shared scholarly classification, not something
     this tool fabricates. A citation found with nothing matching it is reported as such so you can
-    add the Type by hand if it is worth curating.
+    add the Type by hand if it is worth curating. The whole code counts: `RIC 207b` never links to the
+    Type `207`. A range (`RIC 207-210`) or a part in brackets (`RIC 207(b)`) names no single Type, so nothing is linked.
 
 !!! warning "A single batch is capped at 3000 lots"
     Preview shows at most the first 3000 lots found at one URL (reporting how many more were left

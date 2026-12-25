@@ -384,7 +384,8 @@ export interface ToolServerModule {
 	 * `internal.invariant` (loud), never a silently dropped detail and never a string
 	 * an upstream wrote. A refusal the tool EMBEDS in a payload (a batch's per-item
 	 * error) is not thrown, so it is built with `toolErrorBody(tool, action, error)`
-	 * — never a body builder directly. Absent = the tool declares none. Gate:
+	 * — never a body builder directly, which would log nothing. Absent = the tool
+	 * declares none (it may use `reportIssue`). Gate:
 	 * test/unit/tool_reason_keys_tripwire.test.ts (literals, labels, dead labels,
 	 * declaration, embedder, placeholders, and the real registry). Canon:
 	 * engineering/ERRORS_SPEC.md §9.1.

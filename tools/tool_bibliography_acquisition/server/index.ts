@@ -9,7 +9,8 @@ import { NO_LANG } from '../../../src/config/data_langs.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { sql, withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../../src/core/errors/dedalo_error.ts';
-import { type ApiErrorBody, ok } from '../../../src/core/errors/index.ts';
+import { ok } from '../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../src/core/errors/report_issue.ts';
 import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
@@ -808,7 +809,7 @@ async function linkAuthors(
  */
 async function resolvePublicationPdfUrl(
 	publication: Record<string, unknown>,
-): Promise<{ url: string | null; error: ApiErrorBody | null }> {
+): Promise<{ url: string | null; error: ReportIssue | null }> {
 	const landingPageUrl = publication.landingPageUrl;
 	if (typeof landingPageUrl !== 'string' || landingPageUrl === '')
 		return { url: null, error: null };
@@ -823,7 +824,7 @@ async function resolvePublicationPdfUrl(
 		// "this publication simply has no PDF link" (review item: "swallowed PDF refusals"), so the
 		// cataloguer could never tell the two apart. Reported structurally now, same as every other
 		// per-item error in this file.
-		return { url: null, error: errorBody(error) };
+		return { url: null, error: errorBody(error, { step: 'pdf_url', landingPageUrl }) };
 	}
 }
 
@@ -845,7 +846,7 @@ function tryUrlOrigin(raw: string): string | null {
 
 async function pdfUrlForPublication(
 	publication: Record<string, unknown>,
-): Promise<{ url: string | null; error: ApiErrorBody | null }> {
+): Promise<{ url: string | null; error: ReportIssue | null }> {
 	const existingPdfUrl = publication.pdfUrl;
 	if (typeof existingPdfUrl === 'string' && existingPdfUrl !== '') {
 		// SEC7-145: require client-supplied pdfUrl to pass isOjsArticlePdfUrl AND match landingPageUrl origin.
@@ -891,7 +892,7 @@ async function pdfUrlForPublication(
 
 /** The refusal of a PDF past the batch's budget, or null while it lasts. A re-run fetches it
  * (missingDocument), and the sentence says so. */
-function pdfBudgetError(context: CommitContext): ApiErrorBody | null {
+function pdfBudgetError(context: CommitContext): ReportIssue | null {
 	const budget = context.pdfBudget;
 	if (budget === undefined) return null;
 	if (budget.count < MAX_BATCH_PDFS && budget.bytes < MAX_BATCH_PDF_BYTES) return null;
@@ -904,7 +905,7 @@ function pdfBudgetError(context: CommitContext): ApiErrorBody | null {
 	);
 }
 
-function pdfNotReachedError(): ApiErrorBody {
+function pdfNotReachedError(): ReportIssue {
 	return errorBody(
 		new DedaloError('tool.unsupported_target', { details: { reason_key: 'pdf_not_reached' } }),
 	);
@@ -916,7 +917,7 @@ type DocumentOutcome = Pick<CommitOnePublicationResult, 'document_imported' | 'd
 /** Import the PDF at an already-resolved URL; a failure is the line's, never the publication's. */
 async function documentOutcome(
 	context: CommitContext,
-	pdf: { url: string | null; error: ApiErrorBody | null },
+	pdf: { url: string | null; error: ReportIssue | null },
 	sectionId: number,
 ): Promise<DocumentOutcome> {
 	if (pdf.url === null) return { document_imported: false, document_error: pdf.error };
@@ -924,7 +925,10 @@ async function documentOutcome(
 		const outcome = await importDocumentForPublication(context, pdf.url, sectionId);
 		return { document_imported: outcome.documentImported, document_error: outcome.documentError };
 	} catch (error) {
-		return { document_imported: false, document_error: errorBody(error) };
+		return {
+			document_imported: false,
+			document_error: errorBody(error, { step: 'document', section_id: sectionId }),
+		};
 	}
 }
 
@@ -964,7 +968,10 @@ async function missingDocument(
 			},
 		);
 	} catch (error) {
-		return { document_imported: false, document_error: errorBody(error) };
+		return {
+			document_imported: false,
+			document_error: errorBody(error, { step: 'document', section_id: sectionId }),
+		};
 	}
 	return documentOutcome(context, await pdfUrlForPublication(publication), sectionId);
 }
@@ -1065,7 +1072,7 @@ async function importDocumentForPublication(
 	sectionId: number,
 ): Promise<{
 	documentImported: boolean;
-	documentError: ApiErrorBody | null;
+	documentError: ReportIssue | null;
 }> {
 	const adapter = ADAPTERS.find((candidate) => candidate.matchesUrl(pdfUrl));
 	if (!adapter || !isOjsArticlePdfUrl(pdfUrl)) {
@@ -1195,8 +1202,8 @@ function shortPublicationCode(identifier: string, landingPageUrl: string | null)
 	return `${new URL(landingPageUrl).hostname}/${localId}`;
 }
 
-/** One publication's outcome from commitPublications. Every `*_error` is the error system's wire
- * body (errorBody(...)), never a raw exception's own text property - review item
+/** One publication's outcome from commitPublications. Every `*_error` is a report
+ * issue (errorBody(...): the registered body plus the id its log line carries), never a raw exception's own text property - review item
  * E2: that raw text can carry tipos, ids and SQL driver text to the client. */
 interface CommitOnePublicationResult {
 	publication_identifier: unknown;
@@ -1205,7 +1212,7 @@ interface CommitOnePublicationResult {
 	// write rolled back before creating anything) - `error` names why. A
 	// partial record is never left behind: review item C1.
 	section_id: number | null;
-	error: ApiErrorBody | null;
+	error: ReportIssue | null;
 	/** True when an rsc205 record with this Code already existed - nothing else in this result was
 	 * attempted but its PDF, when it had none (missingDocument); section_id names the pre-existing
 	 * record. */
@@ -1217,11 +1224,16 @@ interface CommitOnePublicationResult {
 	abstract_skipped: AbstractSkip[];
 	series_section_id: number | null;
 	series_created: boolean | null;
-	series_error: ApiErrorBody | null;
+	series_error: ReportIssue | null;
 	author_section_ids: number[];
-	author_errors: ApiErrorBody[];
+	author_errors: ReportIssue[];
 	document_imported: boolean;
-	document_error: ApiErrorBody | null;
+	document_error: ReportIssue | null;
+}
+
+/** Which publication, and which step of it, a failure's log line is of (log-only). */
+function itemOf(publication: Record<string, unknown>, step: string): Record<string, string> {
+	return { step, publication: String(publication.publicationIdentifier ?? '?') };
 }
 
 /** The publication's Series, found or created BEFORE its birth transaction (its own locked
@@ -1231,13 +1243,13 @@ async function resolveSeriesForPublication(
 	context: CommitContext,
 	publication: Record<string, unknown>,
 	seriesCache: Map<string, ResolvedSeries>,
-): Promise<{ series: ResolvedSeries | null; error: ApiErrorBody | null }> {
+): Promise<{ series: ResolvedSeries | null; error: ReportIssue | null }> {
 	const name = publication.seriesName;
 	if (typeof name !== 'string' || name.trim() === '') return { series: null, error: null };
 	try {
 		return { series: await resolveSeriesCached(context, seriesCache, name.trim()), error: null };
 	} catch (error) {
-		return { series: null, error: errorBody(error) };
+		return { series: null, error: errorBody(error, itemOf(publication, 'series')) };
 	}
 }
 
@@ -1255,7 +1267,7 @@ function uniqueAuthorNames(raw: unknown): string[] {
 
 /** The report of the authors past the Person-lookup cap: they stay in the record's name text and
  * are NOT linked - said in `author_errors`, never a silent cut (G2-R1-import-2). */
-function unlinkedAuthorsError(count: number): ApiErrorBody[] {
+function unlinkedAuthorsError(count: number): ReportIssue[] {
 	if (count <= MAX_AUTHORS_PER_PUBLICATION) return [];
 	const details = { count, limit: MAX_AUTHORS_PER_PUBLICATION };
 	return [errorBody(new DedaloError('tool.too_many_items', { details }))];
@@ -1270,7 +1282,7 @@ async function resolveAuthorsForPublication(
 	context: CommitContext,
 	authors: string[],
 	personCache: Map<string, ResolvedPerson>,
-): Promise<{ sectionIds: number[]; errors: ApiErrorBody[] } | null> {
+): Promise<{ sectionIds: number[]; errors: ReportIssue[] } | null> {
 	const sectionIds: number[] = [];
 	const errors = unlinkedAuthorsError(authors.length);
 	for (const author of authors.slice(0, MAX_AUTHORS_PER_PUBLICATION)) {
@@ -1282,7 +1294,7 @@ async function resolveAuthorsForPublication(
 			const resolved = await resolvePersonCached(context, personCache, surname, givenName);
 			sectionIds.push(resolved.sectionId);
 		} catch (error) {
-			errors.push(errorBody(error));
+			errors.push(errorBody(error, { step: 'author' }));
 		}
 	}
 	return { sectionIds, errors };
@@ -1635,7 +1647,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 						publication_identifier: p.publicationIdentifier,
 						section_tipo: T().publication,
 						section_id: null,
-						error: errorBody(error),
+						error: errorBody(error, itemOf(p, 'publication')),
 						skipped: false,
 						fields_written: [],
 						abstract_skipped: [],

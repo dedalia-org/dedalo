@@ -57,8 +57,8 @@ export const NUMISDATA_ACQUISITION_TARGETS: AcquisitionTargets = Object.freeze({
 	auctionRelation: 'numisdata147', // component_autocomplete -> numisdata224
 	obverseDesign: 'numisdata763', // component_text_area, "Specific obverse design"
 	reverseDesign: 'numisdata1029', // component_text_area, "Specific reverse design"
-	// Fallback ONLY, when a description doesn't follow jesusvico's "A/...R/..."
-	// split: component_text_area, "Public remark".
+	// The lot's whole description, always (the two designs above are an extract of it, RDA-1459):
+	// component_text_area, "Public remark".
 	publicRemark: 'numisdata150',
 	// component_iri "URI" (Documentation group), non-translatable. Real numisdata4 rows store it as
 	// [{id, iri, lang:'lg-nolan'}] (an external object page, e.g. a museum collection URL). Holds the

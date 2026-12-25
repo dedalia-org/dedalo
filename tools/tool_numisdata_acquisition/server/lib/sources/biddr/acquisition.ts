@@ -1,6 +1,7 @@
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';
+import { acquireListing } from '../../acquisition/listing_walk.ts';
 import { acquisitionHarvestDeps } from '../../domain/targets.ts';
 import { getQueryParam } from '../../extraction/parser-utils.ts';
 import type { AcquisitionProgress, MultiPageAcquisition, RawSource } from '../types.ts';
@@ -15,7 +16,6 @@ function unsupportedPageError(): DedaloError {
 	});
 }
 
-const MAX_PAGES = 50;
 const BIDDR_HOSTS = ['biddr.com'];
 
 async function fetchBiddrPage(
@@ -66,8 +66,8 @@ function looksLikeAuctionPage(html: string): boolean {
 /**
  * Runs the acquisition against a public Biddr auction URL: plain HTTP only - the original coins
  * scraper's headless-browser fallback for client-rendered pages is deliberately NOT ported yet;
- * add it only once a real Biddr page is confirmed to need it. Once page 1 is acquired, walks the
- * listing's own pagination to collect every page belonging to the auction.
+ * add it only once a real Biddr page is confirmed to need it. Walks the listing's own pagination
+ * from page 1 to collect every page belonging to the auction.
  */
 export async function acquireAuction(
 	rawUrl: string,
@@ -80,29 +80,19 @@ export async function acquireAuction(
 		});
 	}
 
-	const onWait = (ms: number, origin: string): void => {
-		onProgress?.(0, 0, `Waiting ${Math.round(ms / 1000)}s for ${origin}`);
-	};
-
-	const first = await fetchBiddrPage(rawUrl, onWait);
-	if (!looksLikeAuctionPage(first.html)) {
-		throw unsupportedPageError();
-	}
-
-	const pages: RawSource[] = [first];
-	const listedPages = parseTotalPages(first.html);
-	const totalPages = Math.min(listedPages, MAX_PAGES);
-	onProgress?.(1, totalPages);
-
-	for (let p = 2; p <= totalPages; p++) {
-		const pageUrl = new URL(first.finalUrl);
-		pageUrl.searchParams.set('p', String(p));
-		const page = await fetchBiddrPage(pageUrl.toString(), onWait);
-		pages.push(page);
-		onProgress?.(p, totalPages);
-	}
-
-	return { auctionIdentifier, pages, pagesLeftOut: listedPages - totalPages, method: 'http' };
+	return acquireListing(
+		{
+			pageParam: 'p',
+			fetchPage: fetchBiddrPage,
+			totalPages: parseTotalPages,
+			assertListing: (html) => {
+				if (!looksLikeAuctionPage(html)) throw unsupportedPageError();
+			},
+		},
+		rawUrl,
+		auctionIdentifier,
+		onProgress,
+	);
 }
 
 /** Acquires a single Biddr lot page - one request, no pagination. */
@@ -151,27 +141,17 @@ export async function acquireBiddrSearch(
 		});
 	}
 
-	const onWait = (ms: number, origin: string): void => {
-		onProgress?.(0, 0, `Waiting ${Math.round(ms / 1000)}s for ${origin}`);
-	};
-
-	const first = await fetchBiddrPage(rawUrl, onWait);
-	if (!looksLikeSearchResultsPage(first.html)) {
-		throw unsupportedPageError();
-	}
-
-	const pages: RawSource[] = [first];
-	const listedPages = parseTotalPages(first.html);
-	const totalPages = Math.min(listedPages, MAX_PAGES);
-	onProgress?.(1, totalPages);
-
-	for (let p = 2; p <= totalPages; p++) {
-		const pageUrl = new URL(first.finalUrl);
-		pageUrl.searchParams.set('p', String(p));
-		const page = await fetchBiddrPage(pageUrl.toString(), onWait);
-		pages.push(page);
-		onProgress?.(p, totalPages);
-	}
-
-	return { auctionIdentifier, pages, pagesLeftOut: listedPages - totalPages, method: 'http' };
+	return acquireListing(
+		{
+			pageParam: 'p',
+			fetchPage: fetchBiddrPage,
+			totalPages: parseTotalPages,
+			assertListing: (html) => {
+				if (!looksLikeSearchResultsPage(html)) throw unsupportedPageError();
+			},
+		},
+		rawUrl,
+		auctionIdentifier,
+		onProgress,
+	);
 }

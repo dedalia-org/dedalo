@@ -25,14 +25,8 @@
  */
 
 import { trimEndChars } from '../../../src/config/linear_text.ts';
-import {
-	type ApiErrorBody,
-	DedaloError,
-	isDedaloError,
-	ok,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../src/core/errors/report_issue.ts';
 import { type HarvestRequest, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { siteOf } from '../../../src/core/harvest/refusals.ts';
 import { currentJobSignal, runWithJobSignal } from '../../../src/core/media/job_scope.ts';
@@ -48,7 +42,7 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 import { applyRdfMap, parseRdfXml, type RdfMapEntry } from '../../../src/core/tools/rdf_xml.ts';
-import { findTermRecord, type RdfCallerLocator } from './rdf_import_execute.ts';
+import { findTermRecord, iriIssue, type RdfCallerLocator } from './rdf_import_execute.ts';
 import {
 	engineRdfOntologyReader,
 	engineRdfPlanLangs,
@@ -76,7 +70,7 @@ function rdfSectionTipos(options: Record<string, unknown>): unknown[] {
 /** One IRI's outcome: its (mapped) subjects, or the wire body of why it failed. */
 export type RdfOutcome =
 	| { kind: 'loaded'; entry: { uri: string; subjects: unknown[] } }
-	| { kind: 'failed'; failure: { uri: string; error: ApiErrorBody } };
+	| { kind: 'failed'; failure: { uri: string; error: ReportIssue } };
 
 /**
  * Defense in depth behind the declarative gate — same level, so a direct call can
@@ -289,7 +283,7 @@ export async function loadRdf(
 		const mapped = map.length > 0 ? applyRdfMap(subjects, map) : subjects;
 		return { kind: 'loaded', entry: { uri, subjects: mapped } };
 	} catch (error) {
-		return { kind: 'failed', failure: { uri, error: toErrorBody(toDedaloError(error)) } };
+		return { kind: 'failed', failure: { uri, error: iriIssue(error, uri) } };
 	}
 }
 
@@ -367,7 +361,7 @@ function reported(uri: string, error: unknown): DedaloError {
 /** What one call reports: each loaded IRI's subjects, each failed IRI's wire body. */
 export interface RdfBatch {
 	rdf: { uri: string; subjects: unknown[] }[];
-	errors: { uri: string; error: ApiErrorBody }[];
+	errors: { uri: string; error: ReportIssue }[];
 }
 
 /**

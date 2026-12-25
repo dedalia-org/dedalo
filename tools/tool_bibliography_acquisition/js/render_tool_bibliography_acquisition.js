@@ -318,6 +318,11 @@ const get_content_data = (self) => {
 			: label;
 	};
 
+	// The failure of one item of a finished batch: the same sentence, then the id that
+	// finds its cause in the server log (a report issue carries one).
+	const item_error_text = (issue) =>
+		error_body_text(issue) + (issue?.request_id ? ` (request ${issue.request_id})` : '');
+
 	// One failure line: the ApiError (or wire body) label-first via error_body_text,
 	// the tool's generic sentence only when there is nothing coded to say.
 	const render_error = (api_error) =>
@@ -852,7 +857,7 @@ const get_content_data = (self) => {
 					element_type: 'div',
 					text_content: (self.get_tool_label('article_failure') || 'Article {id}: {reason}')
 						.replace('{id}', failure && failure.article_id ? failure.article_id : '?')
-						.replace('{reason}', error_body_text(failure ? failure.error : null)),
+						.replace('{reason}', item_error_text(failure ? failure.error : null)),
 					parent: failures_node,
 				});
 			});
@@ -1093,8 +1098,8 @@ const get_content_data = (self) => {
 				// section_id is null only when the whole publication failed before
 				// anything was created (its own transaction rolled back) - review item C1.
 				// Each *_error is the error system's wire body ({code, message, ...} — see
-				// server/index.ts's toErrorBody(toDedaloError(...)), review item E2), never a
-				// bare string, so every read below goes through error_body_text.
+				// server/lib/error_body.ts, review item E2), never a
+				// bare string, so every read below goes through item_error_text.
 				if (result.section_id === null) {
 					ui.create_dom_element({
 						element_type: 'div',
@@ -1103,7 +1108,7 @@ const get_content_data = (self) => {
 							self.get_tool_label('pub_not_imported') || 'Publication {pub} NOT imported: {reason}'
 						)
 							.replace('{pub}', result.publication_identifier || '?')
-							.replace('{reason}', error_body_text(result.error)),
+							.replace('{reason}', item_error_text(result.error)),
 						parent: summary,
 					});
 					return;
@@ -1113,7 +1118,7 @@ const get_content_data = (self) => {
 					: result.document_error
 						? (
 								self.get_tool_label('pub_pdf_not_imported') || ' — PDF NOT imported: {reason}'
-							).replace('{reason}', error_body_text(result.document_error))
+							).replace('{reason}', item_error_text(result.document_error))
 						: '';
 				if (result.skipped) {
 					ui.create_dom_element({
@@ -1140,7 +1145,7 @@ const get_content_data = (self) => {
 					: result.series_error
 						? (
 								self.get_tool_label('pub_series_not_linked') || ' — series NOT linked: {reason}'
-							).replace('{reason}', error_body_text(result.series_error))
+							).replace('{reason}', item_error_text(result.series_error))
 						: '';
 				// Both halves: some authors can be linked while others are not.
 				const authors_linked_bit =
@@ -1154,7 +1159,7 @@ const get_content_data = (self) => {
 					result.author_errors && result.author_errors.length
 						? (
 								self.get_tool_label('pub_authors_not_linked') || ' — authors NOT linked: {reasons}'
-							).replace('{reasons}', result.author_errors.map(error_body_text).join('; '))
+							).replace('{reasons}', result.author_errors.map(item_error_text).join('; '))
 						: '';
 				// Abstract variants the server did NOT write (abstract_skipped): a language the
 				// install does not declare, or a second variant for an already-taken slot.

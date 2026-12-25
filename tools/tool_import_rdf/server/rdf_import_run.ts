@@ -39,12 +39,8 @@
  */
 
 import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
-import {
-	type ApiErrorBody,
-	DedaloError,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { DedaloError, toDedaloError } from '../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../src/core/errors/report_issue.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { getSectionRealTipo, getTermByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang } from '../../../src/core/resolve/request_lang.ts';
@@ -59,6 +55,7 @@ import { parseRdfXml } from '../../../src/core/tools/rdf_xml.ts';
 import { equivalentsOf } from './rdf_import_equivalents.ts';
 import {
 	executeRdfImport,
+	iriIssue,
 	type RdfCallerLocator,
 	type RdfCreatedEntry,
 	type RdfIriReport,
@@ -135,7 +132,7 @@ export interface RdfImportResult {
 	/** Every loaded IRI's parsed subjects (the pre-import dump, kept for compatibility). */
 	rdf: { uri: string; subjects: unknown[] }[];
 	/** Per-URI failures: fetch, read, unmapped type, a rolled-back write. */
-	errors: { uri: string; error: ApiErrorBody }[];
+	errors: { uri: string; error: ReportIssue }[];
 	/** One entry per IRI that reached the executor (a rolled-back one with empty lists). */
 	report: RdfUriReport[];
 	/** The run's dd800 bulk process (the revert handle); null when nothing was applied. */
@@ -179,7 +176,7 @@ export async function runRdfImport(input: RdfRunInput): Promise<RdfImportResult>
 		try {
 			prepared.push(await prepareUri(uri, input, result));
 		} catch (error) {
-			result.errors.push({ uri, error: toErrorBody(toDedaloError(error)) });
+			result.errors.push({ uri, error: iriIssue(error, uri) });
 		}
 	}
 	if (prepared.length > 0) await applyPrepared(prepared, input, result);
@@ -521,9 +518,7 @@ async function applyPrepared(
 	const labels = new Map<string, string | null>();
 	for (const [index, entry] of prepared.entries()) {
 		const iri = executed.iris[index] as RdfIriReport;
-		if (iri.failure !== undefined) {
-			result.errors.push({ uri: entry.uri, error: toErrorBody(toDedaloError(iri.failure)) });
-		}
+		if (iri.issue !== undefined) result.errors.push({ uri: entry.uri, error: iri.issue });
 		result.report.push(await uriReport(entry, iri, labels));
 	}
 }

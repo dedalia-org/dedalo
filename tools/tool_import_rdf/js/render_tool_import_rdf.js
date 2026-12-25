@@ -31,7 +31,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {render_error_inline, error_text} from '../../../core/common/js/render_api_error.js'
+	import {render_error_inline, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {when_in_dom} from '../../../core/common/js/events.js'
 	import {get_caller_by_model} from '../../../core/common/js/utils/index.js'
 
@@ -305,8 +305,9 @@ export const render_default_lang = function(self, parent) {
 *     line too, marked `refused` — never an IRI failure: the rest of that IRI
 *     was written,
 *   - the parsed RDF subjects, collapsed (the pre-import dump, for checking).
-* Each failed URI gets one line: `error_text` (the user's-language label filled
-* from `details`, else the public `message`), never log text.
+* Each failed URI gets one line: `report_issue_text` (the user's-language label filled
+* from `details`, else the public `message`, and the request id that finds the cause
+* in the server log), never log text.
 *
 * Every value here is remote or record data: it is written as TEXT, never markup.
 * The per-URI failures are rendered even when NO URI loaded (the form sends one
@@ -349,7 +350,7 @@ export const render_rdf_payload = function(wrapper, rdf_payload) {
 
 	if (ar_uri_errors.length>0) {
 		const lines = ar_uri_errors.map(function(item) {
-			const message = (item && item.error) ? error_text(item.error) : ''
+			const message = (item && item.error) ? report_issue_text(item.error) : ''
 			return ((item && item.uri) || '') + ': ' + message
 		})
 		ui.create_dom_element({

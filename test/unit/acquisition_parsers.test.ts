@@ -440,7 +440,7 @@ describe('a lot text keeps its line breaks and blocks apart (RDA-1671)', () => {
 				'Rome',
 				'MBC',
 			]);
-			expect(findCatalogueCode(description, 'RIC')).toBe('207');
+			expect(findCatalogueCode(description, 'RIC')?.code).toBe('207');
 		});
 	}
 });

@@ -86,3 +86,9 @@
   ceilings go into the label text.
 - **Gate reconciliation:** none of the frozen parity fixtures carries the key; the registry rows
   only gain a `details_keys` entry, so no recorded body changes.
+
+## Addendum 2026-12-24 (RDA-1257) — an embedded refusal is logged and says under which id
+
+`toolErrorBody` answers a report issue (the same body plus `request_id`, never `debug`) and logs every
+error it converts, not only a refusal it replaces. The embedder gate holds for every tool, with keys or
+without. Shape: `WC-2026-12-24-acquisition-lot-values`.

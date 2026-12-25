@@ -13,7 +13,7 @@ HTML the operator's own browser already fetched, for a source that blocks automa
 (`numisdata224`) and Type (`numisdata3`), and importing its photo via the shared `cropCoinPair`
 obverse/reverse splitter.
 
-Use it to bulk-catalogue lots from a live or past auction at one of the five supported houses,
+Use it to bulk-catalogue lots from a live or past auction at one of the four supported houses (the adapters without a `cannotImport` sentence, which the refusal of any other URL lists),
 reviewed and curated before any record is created. For bibliographic data from a journal instead of
 numismatic auction lots, the sibling tool is [tool_bibliography_acquisition](tool_bibliography_acquisition.md)
 — same shape, different domain, no shared code.
@@ -62,7 +62,9 @@ Key behaviours to know:
 1. **`preview_url(context)`.** Reads `options.url`, picks the matching `SourceAdapter` by
    `matchesUrl` (refusing with `request.invalid_options` if none matches), and calls
    `adapter.acquire(url, onProgress)` — a multi-page fetch for sources that allow automated
-   retrieval, reporting page-by-page progress via `context.publishProgress`. The first page is
+   retrieval, reporting page-by-page progress via `context.publishProgress`. The listings numbered by a
+   query parameter (jesusvico `page`, biddr `p`) share one walker (`lib/acquisition/listing_walk.ts`): the
+   pasted URL loses the parameter, so page 1 is read first and each page once. The first page is
    parsed with `adapter.parseAuction`; every page's lots are parsed with `adapter.parseLots` and
    capped at `MAX_LOTS` (3000), reporting how many were truncated. A read-only
    `checkExistingAuctionStatus` then looks up the auction (by exact-name Entity match, then exact
@@ -116,10 +118,9 @@ Key behaviours to know:
      commits never deadlock — re-checks `findExistingLot` (exact match on the Auction relation + the
      Inventory number component) and `findExistingLotByUrl` (exact `==` match on `numisdata275`),
      and either returns the pre-existing record (`skipped: true`) or creates the new `numisdata4`
-     record and writes its scalar fields (weight/diameter parsed from `"6.75g"`-style strings,
+     record and writes its scalar fields (`lotFieldValues`: weight in grams and diameter in millimetres,
      inventory number, date text, obverse/reverse design split from a jesusvico-style
-     `"A/... R/..."` description, falling back to a general Public remark field when no such split is
-     found) plus the URL key itself into `numisdata275`, then links the resolved Auction
+     `"A/... R/..."` description, and the whole description in the Public remark, always) plus the URL key itself into `numisdata275`, then links the resolved Auction
      (`linkAuction`, `numisdata147`) and the matched Type (`linkType`, `numisdata161`) — all in that
      same transaction, so there is no post-commit window in which a link write could replace a
      curator's edit of the just-born record. A link failure rolls the whole lot back (reported in the
@@ -159,9 +160,18 @@ Key behaviours to know:
      `images_created` / `images_error`. Each face is created under the lot's row lock and refused when
      it holds an image (`createFaceRecord`), so two commits never give one lot two pairs.
 
+   `readGrams` / `readMillimetres` (`lib/extraction/parser-utils.ts`) read a printed measure: both
+   separators (the last is the decimal mark), several groups, a lone period (decimal) and `kg` (only the labelled `Weight:` form: the bare-weight scan of jesusvico and aureo reads grams). A lone comma
+   before exactly three digits can be read two ways and is not read: the field stays empty and the printed
+   text is in the lot's `fields_unread`. A citation (`findCatalogueCode`) is the whole code: `207b` and
+   `44/5a` are looked up as such, any longer form (a range, a third part, a part in brackets) is reported as printed and never
+   looked up. What a lot staged (the photo, and the halves of a pair that failed) is removed when its image
+   step ends, however it ends.
+
    Auction resolution, the Type lookup and the image import are each best-effort: their own error
-   is captured into the per-lot result (`auction_error`/`type_error`/`images_error`, each the error
-   system's wire body, `toErrorBody(toDedaloError(error))`, never a raw exception's text) and the
+   is captured into the per-lot result (`auction_error`/`type_error`/`images_error`, each a report
+   issue, `reportIssue(error, …)`: the thrown value goes to the server log, the line carries the
+   registered body and the request id of that log line, never a raw exception's text) and the
    lot is created without that link (or without images) rather than failed. `fields_written` and `images_created`
    carry display labels (the ontology term in the request's application language, `labelByTipo`),
    never raw tipos. The per-lot loop itself checks
@@ -260,12 +270,13 @@ media budget downloading/cropping images). `isAvailable` scopes the tool to
 | `section_id` | `null` only when the whole lot failed before anything was created (its transaction rolled back); `error` names why. |
 | `skipped` | `true` when a `numisdata4` record for this (Auction, Inventory number) already existed, or one with the lot's canonical URL — nothing else was attempted but its images, when it had none. |
 | `fields_written` | Labels of the components written on the record, in the request's application language (the tipo only when the ontology has no term for it). |
+| `fields_unread` | `"<field label>: <printed text>"` of a weight or diameter that can be read two ways: its field is empty. |
 | `auction_section_id` / `auction_created` / `auction_error` | The resolved Auction, whether it was newly created, or why linking it failed. |
 | `type_section_id` / `type_citation` / `type_error` | The matched Type (never created, only linked); a non-null citation with a null `type_section_id` means a citation was found but nothing in the catalog matched it. |
 | `images_created` / `images_error` | The `rsc170` image records created (one `"<portal label> #<id>"` per face; `null` when none was), or why the image import failed. |
 | `images_orphaned` | Ids of `rsc170` records a failed image import created and could not delete again: they may have no media and need removing by hand. Empty otherwise. |
 
-Each `*_error` field is the error system's wire body (`toErrorBody(toDedaloError(error))`) — never a
+Each `*_error` field is a report issue (`reportIssue(error, …)`: a registered body plus `request_id`) — never a
 raw exception's own text, which could carry tipos, ids and driver text to the client.
 
 ## How it is registered & surfaced
@@ -279,7 +290,7 @@ column-keyed matrix dump like the older in-repo tools):
 - `properties`: `{"open_as": "modal"}` — opens inline as a modal, not a separate window.
 - `labels`: every UI string the client reads via `get_tool_label(...)` — the URL placeholder, the
   HTML-upload fallback copy, the Company-picker strings, the selection-toolbar strings, and a set of
-  **per-lot commit-summary labels** (`lot_imported`, `lot_skipped`, `lot_not_imported`,
+  **per-lot commit-summary labels** (`lot_imported`, `lot_fields_unread`, `lot_skipped`, `lot_not_imported`,
   `lot_auction_linked`/`lot_auction_not_linked`, `lot_type_linked`/`lot_type_not_found`/
   `lot_type_not_linked`, `lot_images_created`/`lot_images_not_imported`, plus the shared
   `created`/`reused` status words) — added specifically so every line of the commit summary is

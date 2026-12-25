@@ -15,7 +15,12 @@
  *     (N vs 4N, test/helpers/linear_timing.ts);
  *  D  every scanner returns what the retired regex returned — the regexes
  *     are kept VERBATIM below as the oracle — on a realistic corpus and on
- *     seeded hostile short inputs;
+ *     seeded hostile short inputs. Two rules were changed on purpose since, and
+ *     their oracle is a regex of the NEW rule: a metal code cuts the reverse only
+ *     where the metrology starts (RDA-1459), a citation is the whole code
+ *     (RDA-1421);
+ *  V  the values: weights in grams whatever the separators and unit, or left
+ *     unread (RDA-1422); whole codes; the parenthesized heading;
  *  B  a price cell over MAX_PRICE_TEXT_CHARS parses to null (not a price),
  *     and preview_html refuses an `html` over MAX_PREVIEW_HTML_BYTES
  *     (request.invalid_options) before any parsing.
@@ -30,21 +35,24 @@ import {
 	tool,
 } from '../../tools/tool_numisdata_acquisition/server/index.ts';
 import {
+	__test,
 	extractDenomination,
+	extractDiameter,
 	extractMaterial,
 	extractRulerAndDate,
+	extractWeight,
 	findCatalogueCode,
-	findGramWeight,
 	findMetrologyStart,
-	findMillimetreSize,
+	findPrintedGrams,
 	MAX_PRICE_TEXT_CHARS,
 	parseEuropeanPrice,
 	parsePrice,
 	parsePriceRange,
+	readGrams,
+	readMillimetres,
 	scanAmountRange,
 	scanCodeAmount,
 	scanEuropeanAmount,
-	splitParenthesizedHeading,
 	stripDigitGroupingSpaces,
 } from '../../tools/tool_numisdata_acquisition/server/lib/extraction/parser-utils.ts';
 import { aureoAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/aureo/adapter.ts';
@@ -53,6 +61,8 @@ import { BIDDR_TITLE_PREFIX } from '../../tools/tool_numisdata_acquisition/serve
 import { jesusvicoAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/jesusvico/adapter.ts';
 import type { RawSource } from '../../tools/tool_numisdata_acquisition/server/lib/sources/types.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
+
+const { findGramWeight, findMillimetreSize, splitParenthesizedHeading } = __test;
 
 /** Largest adversarial run timed (the retired regexes took seconds well below it). */
 const MAX_N = 4_000_000;
@@ -156,16 +166,36 @@ const retired = {
 		const match = text.match(/(\d+(?:[.,]\d+)?)\s*g\.?(?=\s|$|[,;)])/i);
 		return match ? { start: match.index, amount: match[1] } : null;
 	},
-	millimetres: (text: string) => text.match(/(\d+(?:[.,]\d+)?)\s*mm\.?/i)?.[1] ?? null,
-	metrologyStart: (text: string) =>
-		text.match(/\b(?:AE|AR|AV|AU|BI|Æ)\b|\d+(?:[.,]\d+)?\s*g\.?(?=\s|$|[,;)])/i)?.index ?? null,
+	millimetres: (text: string) => {
+		const match = text.match(/(\d+(?:[.,]\d+)?)\s*mm\.?/i);
+		return match ? { start: match.index, amount: match[1] } : null;
+	},
+	/** The NEW rule (RDA-1459): a code before the weight, or a sentence of its own; else the weight. */
+	metrologyStart: (text: string) => {
+		const grams = text.match(/(?<!\d[.,]?)\d+(?:[.,]\d+)*\s*g\.?(?=\s|$|[,;)])/i)?.index ?? null;
+		const code = [
+			...text.matchAll(
+				/\b(?:AE|AR|AV|AU|BI|Æ)\b(?=[\s.,;:(–-]*\d+(?:[.,]\d+)*\s*g\.?(?:\s|$|[,;)]))|(?<=(?:^|[.;])\s*)\b(?:AE|AR|AV|AU|BI|Æ)\b(?=\.|$|[\s,;:(–-]*\d)/gi,
+			),
+		][0]?.index;
+		if (code === undefined) return grams;
+		return grams === null ? code : Math.min(code, grams);
+	},
 	parenthesizedHeading: (segment: string) => {
 		const match = segment.match(/^(.+?)\s*\(([^)]+)\)$/);
 		return match ? { ruler: match[1], datePeriod: match[2] } : null;
 	},
+	/** The NEW rule (RDA-1421): the whole code as printed, readable or not. */
 	catalogueCode: (text: string, name: string) => {
 		const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		return text.match(new RegExp(`\\b${escapedName}[\\s-]+(\\d+(?:[./]\\d+)?)`))?.[1] ?? null;
+		const printed = text.match(
+			new RegExp(
+				`\\b${escapedName}[\\s-]+(\\d(?:[\\p{L}\\p{N}]|\\.(?=\\d)|[/–-](?=[\\p{L}\\p{N}]))*(?:\\([\\p{L}\\p{N}]{1,8}\\))?)`,
+				'u',
+			),
+		)?.[1];
+		if (printed === undefined) return null;
+		return { printed, code: /^\d+(?:[./]\d+)?[a-z]?$/i.test(printed) ? printed : null };
 	},
 	biddrTitlePrefix: /^biddr\.com\s*-\s*.*?,\s*lot\s*\d+\.\s*/i,
 };
@@ -511,6 +541,20 @@ describe('T — every acquisition extractor scales linearly on adversarial runs'
 		assertLinear('findMillimetreSize', (n) => '1'.repeat(n), findMillimetreSize, 1_000, MAX_N);
 		assertLinear('findMetrologyStart', (n) => '1'.repeat(n), findMetrologyStart, 1_000, MAX_N);
 		assertLinear(
+			'findMetrologyStart codes',
+			(n) => `x AE${' '.repeat(20)}`.repeat(n),
+			findMetrologyStart,
+			200,
+			MAX_N,
+		);
+		assertLinear(
+			'findPrintedGrams groups',
+			(n) => `${'1.'.repeat(n)}1 g`,
+			findPrintedGrams,
+			1_000,
+			MAX_N,
+		);
+		assertLinear(
 			'extractMaterial labels',
 			(n) => 'material '.repeat(n),
 			extractMaterial,
@@ -628,7 +672,7 @@ describe('D — the scanners return what the retired regexes returned', () => {
 		expect(parsePriceRange('500 - 700 GBP')).toEqual({ low: 500, high: 700, currency: 'GBP' });
 		expect(parseEuropeanPrice('1.234,56 €')).toEqual({ amount: 1234.56, currency: 'EUR' });
 		expect(findGramWeight('A/ Escudo. R/ Cruz. AR. 26.92 g. 36.7 mm.')?.amount).toBe('26.92');
-		expect(findMillimetreSize('26.92 g. 36.7 mm.')).toBe('36.7');
+		expect(findMillimetreSize('26.92 g. 36.7 mm.')?.amount).toBe('36.7');
 		expect(extractMaterial('Metal: Silver.')).toBe('Silver');
 		expect(extractRulerAndDate('ENGLAND. Elizabeth I, 1558-1603.')).toEqual({
 			ruler: 'Elizabeth I',
@@ -638,7 +682,90 @@ describe('D — the scanners return what the retired regexes returned', () => {
 			ruler: 'Felipe II',
 			datePeriod: '1556-1598',
 		});
-		expect(findCatalogueCode('ACIP-1759; I-109', 'ACIP')).toBe('1759');
+		expect(findCatalogueCode('ACIP-1759; I-109', 'ACIP')?.code).toBe('1759');
+	});
+});
+
+describe('V — what a lot text is read as', () => {
+	test('V1 a labelled weight is grams, whatever its separators and unit; one that reads two ways is not read (RDA-1422)', () => {
+		const grams = (printed: string) => readGrams(extractWeight(`Weight: ${printed}`));
+		expect(
+			[
+				'7.68 g',
+				'7,68 g',
+				'1.25 kg',
+				'3,110.35 g',
+				'3.110,35 g',
+				'1,234.5 g',
+				'.98 g',
+				'1,234,567 g',
+			].map(grams),
+		).toEqual([7.68, 7.68, 1250, 3110.35, 3110.35, 1234.5, 0.98, 1234567]);
+		expect(['3.456 g', '0,123 g', '1.1 kg'].map(grams)).toEqual([3.456, 0.123, 1100]);
+		// 1.234 or 1234; and no grouping at all
+		expect(['1,234 g', '12,34.5 g', '1.2.3 g'].map(grams)).toEqual([null, null, null]);
+		// the printed text stays: the reviewer sees what was not read
+		expect(extractWeight('Weight: 1,234 g')).toBe('1,234 g');
+		expect(readMillimetres(extractDiameter('Diameter: 27,5 mm'))).toBe(27.5);
+		expect(readGrams('29 mm')).toBeNull();
+	});
+
+	test('V2 a bare weight keeps the digit groups before it (jesusvico, aureo)', () => {
+		const text = 'Lingote. AR. 3.110,35 g. 1850.';
+		expect(readGrams(parseOneLot(aureoAdapter, aureoCard(text))?.weight)).toBe(3110.35);
+		expect(readGrams(parseOneLot(jesusvicoAdapter, jesusvicoDetail(text))?.weight)).toBe(3110.35);
+		expect(findMetrologyStart('Cruz. 3.110,35 g.')).toBe(6);
+	});
+
+	test('V3 a metal code inside a legend or a design does not cut the reverse (RDA-1459)', () => {
+		const reverse = (text: string) => text.slice(0, findMetrologyStart(text) ?? undefined);
+		expect(reverse(' VICTORIA AV G. Victoria a izquierda. AR. 26,92 g. MBC.')).toBe(
+			' VICTORIA AV G. Victoria a izquierda. ',
+		);
+		expect(reverse(' Toro, encima AE. Ley. BILBILIS. AE. 12,3 g.')).toBe(
+			' Toro, encima AE. Ley. BILBILIS. ',
+		);
+		expect(reverse(' Cruz AE 12,3 g.')).toBe(' Cruz ');
+		expect(reverse(' Cruz. AR. MBC.')).toBe(' Cruz. ');
+		// the size printed before the weight
+		expect(reverse(' Cruz. AE 26 mm. 12,3 g.')).toBe(' Cruz. ');
+	});
+
+	test('V4 the whole code is cited, or none (RDA-1421)', () => {
+		const cited = (text: string, name = 'RIC') => findCatalogueCode(text, name);
+		expect(cited('RIC 207b. MBC')).toEqual({ printed: '207b', code: '207b' });
+		expect(cited('RPC 1234A', 'RPC')?.code).toBe('1234A');
+		expect(cited('Crawford 44/5a', 'Crawford')?.code).toBe('44/5a');
+		expect(cited('RIC 207.')?.code).toBe('207');
+		expect(cited('(RIC 207) (rare)')?.code).toBe('207');
+		for (const printed of ['207-210', '207–210', '207.5.1', '207bis', '207/b', '207(b)']) {
+			expect(cited(`RIC ${printed}, rare`)).toEqual({ printed, code: null });
+		}
+	});
+
+	test('V5 a listing card reads the date of the heading as the lot page does (RDA-1460)', () => {
+		const text = 'Felipe II (1556-1598). 8 escudos. Sevilla. AU. 27,02 g.';
+		const lots = [
+			parseOneLot(jesusvicoAdapter, jesusvicoCard(text, '')),
+			parseOneLot(aureoAdapter, aureoCard(text)),
+			parseOneLot(jesusvicoAdapter, jesusvicoDetail(text)),
+		];
+		for (const lot of lots) {
+			expect(lot).toMatchObject({ ruler: 'Felipe II', datePeriod: '1556-1598' });
+		}
+		// a period inside the parenthesis, and a century
+		const dated = (heading: string) =>
+			parseOneLot(aureoAdapter, aureoCard(`${heading}. Denario. AR. 3,9 g.`))?.datePeriod;
+		expect(dated('Augusto (27 a.C.-14 d.C.)')).toBe('27 a.C.-14 d.C.');
+		expect(dated('Al-Andalus (Siglo XI)')).toBe('Siglo XI');
+		// the comma form still reads, and a place in parentheses is no date
+		const comma = parseOneLot(
+			jesusvicoAdapter,
+			jesusvicoCard('ESPAÑA. Carlos III, 1759-1788.', ''),
+		);
+		expect(comma?.datePeriod).toBe('1759-1788');
+		const place = parseOneLot(aureoAdapter, aureoCard('Hispania (Carthago Nova). Semis.'));
+		expect(place?.datePeriod).toBeNull();
 	});
 });
 

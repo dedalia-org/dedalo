@@ -17,12 +17,14 @@
  *     (c) no `reason_*` label is dead (maps to no declared key);
  *     (d) the declaration is valid — the SAME check the loader runs: an object,
  *         every key matches REASON_KEY_PATTERN, every value a vetted sentence;
- *     (e) a tool that declares keys never names one of the converter's body
- *         builders (`toErrorBody` / `toErrorEnvelope` / `toStructuredErr` /
+ *     (e) no tool, whether it declares keys or not, names one of the converter's
+ *         body builders (two files excepted, with reasons: BUILDER_FILES) (`toErrorBody` / `toErrorEnvelope` / `toStructuredErr` /
  *         `toFailureRecord` / `toStreamFrame`) — not as a call, not in an import
  *         (aliased or not), not through a namespace or a destructure; a refusal
  *         it embeds in a payload goes through `toolErrorBody`, which runs the
- *         check the thrown path gets from the loader. The list of builders is
+ *         check the thrown path gets from the loader and logs the failure under
+ *         the request id its body carries (`reportIssue` where no key can ride;
+ *         RDA-1257). The list of builders is
  *         pinned complete against `errors/convert.ts` (section D), so a builder
  *         added there is red here until it is classified;
  *     (f) (retired) the sentence used to be a literal beside the throw, which the
@@ -189,8 +191,8 @@ function deadLabelViolations(facts: ToolFacts): string[] {
 /**
  * Every function `errors/convert.ts` exports that builds a wire error body (or a
  * surface carrying one): HTTP body, envelope, MCP structured error, persisted
- * failure record, stream frame. A tool that declares reasonKeys builds an
- * embedded refusal with `toolErrorBody` instead (the check lives there). The list
+ * failure record, stream frame. A tool builds an embedded refusal with
+ * `toolErrorBody` or `reportIssue` instead (the check and the log live there). The list
  * is pinned COMPLETE against the module itself (section D).
  */
 const BODY_BUILDERS = [
@@ -214,18 +216,31 @@ const BUILDER_IDENTIFIER = new RegExp(`(?<![\\w$])(${BODY_BUILDERS.join('|')})(?
 /** …and the computed spelling `errors['toErrorBody']`, which lives in a string (the KEPT view). */
 const BUILDER_COMPUTED = new RegExp(`\\[\\s*['"\`](${BODY_BUILDERS.join('|')})['"\`]\\s*\\]`, 'g');
 
-/** (e) a tool that declares keys does not build a wire body without the check. */
+/** The tool files that may name a body builder, each with why its body needs no log line here. */
+const BUILDER_FILES: Readonly<Record<string, string>> = {
+	'tools/tool_sitebuilder/server/wire.ts':
+		'the event frames of the agent stream: a refusal the site builder daemon already logged',
+	'tools/tool_export/server/export_job.ts':
+		'the code and details of a manifest, read off a cause the job itself logs',
+};
+
+/**
+ * (e) no tool builds a wire body by hand: a failure put in a payload is logged by `toolErrorBody`
+ * (a tool that declares keys: it checks them too) or `reportIssue`, and carries the request id. A
+ * bare body told the user a generic sentence and left the operator nothing (RDA-1257).
+ */
 function embedderViolations(facts: ToolFacts): string[] {
-	if (declaredKeys(facts).length === 0) return [];
 	const out: string[] = [];
+	const embed = declaredKeys(facts).length > 0 ? 'toolErrorBody' : 'toolErrorBody or reportIssue';
 	for (const [path, code] of Object.entries(facts.sources)) {
+		if (path in BUILDER_FILES) continue;
 		const named = [
 			...stripComments(code, { blankStrings: true }).matchAll(BUILDER_IDENTIFIER),
 			...stripComments(code).matchAll(BUILDER_COMPUTED),
 		];
 		for (const match of named) {
 			out.push(
-				`${path}: ${facts.name} declares reasonKeys but names ${match[1]} — use toolErrorBody(tool, action, error) so a reason_key cannot ride a payload past the declaration`,
+				`${path}: ${facts.name} names ${match[1]} — use ${embed}: the thrown error is logged, its request id is on the body, and no reason_key rides a payload past the declaration`,
 			);
 		}
 	}
@@ -748,7 +763,7 @@ describe('B. toolErrorBody — a refusal EMBEDDED in a payload gets the same che
 		const lines: string[] = [];
 		const sinks = (['error', 'warn', 'info'] as const).map((level) =>
 			spyOn(console, level).mockImplementation((...args: unknown[]) => {
-				lines.push(String(args[0]));
+				lines.push(args.map(String).join(' '));
 			}),
 		);
 		try {
@@ -801,12 +816,17 @@ describe('B. toolErrorBody — a refusal EMBEDDED in a payload gets the same che
 		expect(forged.lines[0]).not.toMatch(/\p{Cc}/u);
 	});
 
-	test('an acceptable refusal and a plain one log nothing here', () => {
+	test('an acceptable refusal, a plain one and an untyped fault are logged once each, with their cause (RDA-1257)', () => {
 		const { lines } = capture(() => {
-			toolErrorBody(module, 'batch', goodRefusal());
+			toolErrorBody(module, 'batch', goodRefusal(), { item: 'zz 7' });
 			toolErrorBody(module, 'batch', new DedaloError('perm.denied'));
+			toolErrorBody(module, 'batch', new TypeError('driver blew up'));
 		});
-		expect(lines).toEqual([]);
+		expect(lines).toHaveLength(3);
+		for (const line of lines) expect(line).toContain(`tool=${FIXTURE} action=batch`);
+		expect(lines[0]).toContain('item=zz 7');
+		expect(lines[1]).toContain('[tools] perm.denied');
+		expect(lines[2]).toContain('driver blew up');
 	});
 
 	test('a tool that declares none cannot embed one; a refusal without a key is the plain converter body', () => {
@@ -1158,7 +1178,7 @@ describe('D. anti-vacuity — each leg goes red on its planted offender', () => 
 		expect(declarationViolations({ ...clean, declared: {} })).toEqual([]);
 	});
 
-	test('(e) every body builder is red in a tool that declares keys, however it is spelled; toolErrorBody is not', () => {
+	test('(e) every body builder is red in a tool, however it is spelled; toolErrorBody is not', () => {
 		for (const builder of BODY_BUILDERS) {
 			const spellings = [
 				`return { uri, error: ${builder}(e) };`, // a call
@@ -1180,10 +1200,10 @@ describe('D. anti-vacuity — each leg goes red on its planted offender', () => 
 			sources: server("return { uri, error: toolErrorBody(tool, 'import', e) };"),
 		};
 		expect(embedderViolations(embedded)).toEqual([]);
-		// a tool that declares nothing keeps its direct calls (no key can ride them)
+		// a tool that declares nothing leaves no trace of the failure either
 		expect(
 			embedderViolations({ ...clean, declared: {}, sources: server('return toErrorBody(e);') }),
-		).toEqual([]);
+		).toHaveLength(1);
 		// a sentence that merely names the function is not a use of it, and neither is a longer identifier
 		expect(
 			embedderViolations({
@@ -1193,6 +1213,14 @@ describe('D. anti-vacuity — each leg goes red on its planted offender', () => 
 				),
 			}),
 		).toEqual([]);
+	});
+
+	test('(e) every named exception still names a builder', () => {
+		const files = new Map([...serverTrees().values()].flatMap((tree) => Object.entries(tree)));
+		for (const path of Object.keys(BUILDER_FILES)) {
+			const code = stripComments(files.get(path) ?? '', { blankStrings: true });
+			expect([...code.matchAll(BUILDER_IDENTIFIER)].length, path).toBeGreaterThan(0);
+		}
 	});
 
 	test('(e) the builder list is complete: every function convert.ts exports is a builder or named as not one', () => {

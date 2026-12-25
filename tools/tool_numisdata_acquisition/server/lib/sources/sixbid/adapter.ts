@@ -13,6 +13,9 @@ import {
 
 const SIXBID_HOST_PATTERN = /(^|\.)sixbid\.com$/i;
 
+const CANNOT_IMPORT =
+	'sixbid.com cannot be imported: its robots.txt blocks every automated agent, and its saved pages do not hold the lots in a form this tool can read.';
+
 /**
  * Adapter wrapping the sixbid JSON-API acquisition/extraction pipeline - a normal per-auction URL,
  * a single-lot URL (`/{company}/{auction}/{category}/{lotId}/{slug}`), and a site-wide search URL
@@ -31,6 +34,7 @@ const SIXBID_HOST_PATTERN = /(^|\.)sixbid\.com$/i;
 export const sixbidAdapter: SourceAdapter = {
 	id: 'sixbid',
 	sourceDomain: 'sixbid.com',
+	cannotImport: CANNOT_IMPORT,
 	// The API's global lotId under its company/auction, slugs dropped (keys.ts).
 	canonicalLotUrl: sixbidCanonicalLotUrl,
 
@@ -53,10 +57,7 @@ export const sixbidAdapter: SourceAdapter = {
 	otherPages: () => 0,
 
 	acquire() {
-		throw new DedaloError('tool.unsupported_target', {
-			publicMessage:
-				'sixbid.com cannot be imported: its robots.txt blocks every automated agent, and its saved pages do not hold the lots in a form this tool can read.',
-		});
+		throw new DedaloError('tool.unsupported_target', { publicMessage: CANNOT_IMPORT });
 	},
 
 	parseAuction: (firstPage, sourceUrl) => {

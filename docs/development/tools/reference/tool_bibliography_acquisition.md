@@ -128,7 +128,7 @@ Key behaviours to know:
 
    The Series/Author resolution and the PDF steps are independently best-effort: each error is
    captured into the per-publication result (`series_error`/`author_errors`/`document_error`, each
-   the error system's wire body, `errorBody(error)`, never a raw exception's text)
+   a report issue, `errorBody(error)`: a registered body plus the `request_id` of its log line, never a raw exception's text)
    and the record is born without that link. A Series or Person created for a publication whose
    birth transaction then rolls back stays — a complete find-or-create record the next import
    reuses. The per-publication loop
@@ -260,7 +260,7 @@ possibly-resolved real tipo).
 | `author_section_ids` / `author_errors` | The resolved Person records linked as authors, and why the others were not. At most 100 authors of one publication are looked up and linked (`MAX_AUTHORS_PER_PUBLICATION`): past that, every name still goes into the author-name text and one `tool.too_many_items` entry gives `details.count` and `details.limit`. |
 | `document_imported` / `document_error` | Whether the PDF was imported, or why it wasn't. `resource.conflict`: the record held a document by the time the download ended (asked under the component claim, `IngestInput.beforeMove`), and that one is kept. |
 
-Each `*_error` field is the error system's wire body (`toErrorBody(toDedaloError(error))`) — never a
+Each `*_error` field is a report issue (`toolErrorBody`: a registered body plus `request_id`) — never a
 raw exception's own text, which could carry tipos, ids and driver text to the client.
 
 ## How it is registered & surfaced

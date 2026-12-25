@@ -446,6 +446,11 @@ const get_content_data = (self) => {
 			: label;
 	};
 
+	// The failure of one item of a finished batch: the same sentence, then the id that
+	// finds its cause in the server log (a report issue carries one).
+	const item_error_text = (issue) =>
+		error_body_text(issue) + (issue?.request_id ? ` (request ${issue.request_id})` : '');
+
 	// One failure line, label-first; the tool's generic sentence only when there
 	// is nothing coded to say.
 	const render_error = (api_error) =>
@@ -1350,8 +1355,8 @@ const get_content_data = (self) => {
 				// section_id is null only when the whole lot failed before anything
 				// was created (its own transaction rolled back) - review item C1.
 				// Each *_error is the error system's wire body ({code, message, ...} — see
-				// server/index.ts's toErrorBody(toDedaloError(...)), review item E2), never a
-				// bare string, so every read below goes through error_body_text.
+				// server/index.ts's lotIssue, review item E2), never a
+				// bare string, so every read below goes through item_error_text.
 				if (result.section_id === null) {
 					ui.create_dom_element({
 						element_type: 'div',
@@ -1360,7 +1365,7 @@ const get_content_data = (self) => {
 							self.get_tool_label('lot_not_imported') || 'Lot {lot} NOT imported: {reason}'
 						)
 							.replace('{lot}', result.lot_identifier || '?')
-							.replace('{reason}', error_body_text(result.error)),
+							.replace('{reason}', item_error_text(result.error)),
 						parent: summary,
 					});
 					return;
@@ -1375,7 +1380,7 @@ const get_content_data = (self) => {
 							? (
 									self.get_tool_label('lot_images_not_imported') ||
 									' — images NOT imported: {reason}'
-								).replace('{reason}', error_body_text(result.images_error))
+								).replace('{reason}', item_error_text(result.images_error))
 							: '') +
 					// A failed pair is rolled back whole; only a record whose own cleanup
 					// ALSO failed is listed here (server-logged) for manual removal.
@@ -1409,7 +1414,7 @@ const get_content_data = (self) => {
 					: result.auction_error
 						? (
 								self.get_tool_label('lot_auction_not_linked') || ' — auction NOT linked: {reason}'
-							).replace('{reason}', error_body_text(result.auction_error))
+							).replace('{reason}', item_error_text(result.auction_error))
 						: '';
 				const type_bit = result.type_section_id
 					? (self.get_tool_label('lot_type_linked') || ' — type #{id} ({citation})')
@@ -1423,12 +1428,21 @@ const get_content_data = (self) => {
 						: result.type_error
 							? (
 									self.get_tool_label('lot_type_not_linked') || ' — type NOT linked: {reason}'
-								).replace('{reason}', error_body_text(result.type_error))
+								).replace('{reason}', item_error_text(result.type_error))
 							: '';
+				// a printed weight or diameter that can be read two ways ("1,234 g")
+				const unread = result.fields_unread || [];
+				const unread_bit = unread.length > 0
+					? (
+							self.get_tool_label('lot_fields_unread') ||
+							' — not imported, cannot be read for certain: {fields}'
+						).replace('{fields}', unread.join(', '))
+					: '';
 				const line =
 					(self.get_tool_label('lot_imported') || 'Lot #{id} (fields: {fields})')
 						.replace('{id}', result.section_id)
 						.replace('{fields}', result.fields_written.join(', ')) +
+					unread_bit +
 					auction_bit +
 					type_bit +
 					images_bit;
