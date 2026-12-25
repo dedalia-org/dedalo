@@ -629,10 +629,32 @@ describe('the conversion from the server — the legacy_passwords widget and its
 
 		test('a request never examines more than the batch, whatever `limit` asks', async () => {
 			const batch = ((await call(PANEL_RQO)).data as Record<string, number>).batch as number;
-			expect(batch).toBeGreaterThanOrEqual(SCRATCH.length);
-			const report = (await call(migrateRqo({ ...KEYS, after: AFTER, limit: 10_000 })))
-				.data as Record<string, number>;
-			expect(report.examined).toBeLessThanOrEqual(batch);
+			// one account more than the batch stands past the cursor (RDA-1688)
+			const first = (SCRATCH[0] as Scratch).id;
+			const extra = Array.from({ length: batch + 1 - SCRATCH.length }, (_, i) => first + 100 + i);
+			expect(extra.length).toBeGreaterThan(0);
+			await assertTestDatabase('legacy_password_migration batch cap');
+			try {
+				await sql.unsafe(
+					`INSERT INTO matrix_users (section_id, section_tipo, string)
+					 SELECT id, 'dd128', $2::text::jsonb FROM unnest($1::bigint[]) AS id`,
+					[
+						extra,
+						JSON.stringify({
+							dd133: [{ id: 1, lang: 'lg-nolan', value: legacyValue(SCRATCH[0] as Scratch) }],
+						}),
+					],
+				);
+				const report = (await call(migrateRqo({ ...KEYS, after: AFTER, limit: 10_000 })))
+					.data as Record<string, number>;
+				expect(report.examined).toBe(batch);
+				expect(report.next_after).toBe(extra.at(-2) as number);
+			} finally {
+				await sql.unsafe(
+					`DELETE FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = ANY($1::bigint[])`,
+					[extra],
+				);
+			}
 		});
 	});
 
