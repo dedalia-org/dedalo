@@ -284,8 +284,17 @@ never log in. An empty password file is refused: that login would ask for nothin
 To **replace a credential**, write the new value into the same file and run `provision apply`: it
 restarts the daemon, or writes the preview password file again. `check` reports the pending step.
 A reviewer you removed, or whose password you replaced, loses the old access with that run, also while
-the password file of another reviewer is missing: the one that is missing cannot log in until its
-file is there.
+the password file of another reviewer is missing.
+
+A **reviewer whose password file is missing** keeps the login they already had: `apply` leaves their
+line of the preview password file as it is, and goes on naming the missing file. A new reviewer cannot
+log in until their file is there. To take a login away, remove the reviewer from the declaration;
+deleting their password file does not do it.
+
+If you declare an existing password file of your own (`serving.preprod.auth.htpasswd`) **and**
+reviewers, the declaration decides who is in it: `apply` removes from it every login you did not
+declare. Until `apply` has written the file once, it leaves it alone while no declared reviewer has a
+password file or a login in it.
 
 **The one credential you do not create is `SERVICE_TOKEN`** — the bearer the engine
 authenticates with. `apply` mints 32 random bytes into

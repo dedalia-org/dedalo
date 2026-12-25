@@ -717,6 +717,113 @@ describe('a reviewer password a web server could not check, or need not', () => 
   });
 });
 
+/** RDF-3: the plaintext is needed once, to make the hash; what is judged is the password file itself. */
+describe('a reviewer whose password file is not there', () => {
+  const OWN = '$apr1$zz$made-by-the-operator';
+  const file = (instance: Instance) => instance.layout.htpasswd;
+  const passwordFile = (instance: Instance, name: string) => join(instance.layout.secretsDir, `zz_${name}`);
+  /** The same host with these reviewers declared, their password files as they are. */
+  const declare = (instance: Instance, names: readonly string[], htpasswd?: string): Instance => {
+    const document: InstanceManifest = structuredClone(instance.manifest);
+    Object.assign(document.serving.preprod.auth, {
+      users: names.map(name => ({ name, password_file: passwordFile(instance, name) })),
+      ...(htpasswd ? { htpasswd } : {}),
+    });
+    const manifest = parseManifest(document, { source: 'the reviewer gate' });
+    return { ...instance, manifest, layout: derive(manifest) };
+  };
+  /** A host where these reviewers were applied with their password files present. */
+  const applied = (...names: string[]) => {
+    const instance = declare(makeInstance(), names);
+    const io = makeIo(instance);
+    placeCredentials(instance, io);
+    provision(instance, io);
+    expect(logins(instance)).toEqual([...names].sort());
+    return { instance, io };
+  };
+  const text = (instance: Instance) => readFileSync(file(instance), 'utf8');
+  const lineOf = (instance: Instance, name: string) => text(instance).split('\n').find(line => line.startsWith(`${name}:`));
+  const logins = (instance: Instance) => text(instance).split('\n').filter(Boolean).map(line => line.slice(0, line.indexOf(':'))).sort();
+  const failures = (report: ReturnType<typeof apply>) => report.outcomes.filter(outcome => outcome.status === 'failed').map(outcome => outcome.detail);
+
+  test('keeps the login it has: with one password file gone, with all of them gone, and when another reviewer comes or goes', () => {
+    const { instance, io } = applied('ana', 'berta');
+    const before = text(instance);
+    rmSync(passwordFile(instance, 'ana'));
+    const waiting = provision(instance, io);
+    expect(text(instance)).toBe(before);
+    expect(waiting.report.awaiting).toEqual([passwordFile(instance, 'ana')]);
+    expect(JSON.stringify(waiting.report)).toContain('login stays as it is');
+    rmSync(passwordFile(instance, 'berta'));
+    provision(instance, io);
+    expect(text(instance)).toBe(before);
+
+    // Another one is declared, with a password; then one is taken out. Nobody else's line moves.
+    const grown = declare(instance, ['ana', 'berta', 'carla']);
+    plant(io, passwordFile(instance, 'carla'), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    expect(failures(provision(grown, io).report)).toEqual([]);
+    expect(logins(grown)).toEqual(['ana', 'berta', 'carla']);
+    for (const name of ['ana', 'berta']) expect(before).toContain(`${lineOf(grown, name)}\n`);
+    const fewer = declare(instance, ['berta']);
+    expect(failures(provision(fewer, io).report)).toEqual([]);
+    expect(text(fewer)).toBe(`${before.split('\n').find(line => line.startsWith('berta:'))}\n`);
+  });
+
+  test('a file the operator pinned keeps their hash for a declared login, and is not emptied for reviewers only awaited', () => {
+    const instance = makeInstance();
+    const legacy = (of: Instance) => join(of.prefix, 'etc/legacy.htpasswd');
+    const pinned = legacy(instance);
+    const io = makeIo(instance);
+    const own = `old_login:${OWN}\n`;
+    const adopted = declare(instance, ['ana'], pinned);
+    plant(io, pinned, own, 'root', instance.layout.identity.webGroup, 0o640);
+    provision(adopted, io);
+    expect(text(adopted)).toBe(own);
+    // Placed, the declaration is what the file holds.
+    plant(io, passwordFile(instance, 'ana'), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    provision(adopted, io);
+    expect(logins(adopted)).toEqual(['ana']);
+
+    const fresh = makeInstance();
+    const both = declare(fresh, ['old_login', 'ana'], legacy(fresh));
+    const second = makeIo(both);
+    plant(second, legacy(fresh), own, 'root', both.layout.identity.webGroup, 0o640);
+    plant(second, passwordFile(both, 'ana'), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    provision(both, second);
+    expect(logins(both)).toEqual(['ana', 'old_login']);
+    expect(lineOf(both, 'old_login')).toBe(`old_login:${OWN}`);
+  });
+
+  test('a pinned file apply has written stays under the declaration: a login kept there and then removed goes, whoever is awaited', () => {
+    const instance = makeInstance();
+    const pinned = join(instance.prefix, 'etc/legacy.htpasswd');
+    const io = makeIo(instance);
+    const both = declare(instance, ['ana', 'berta'], pinned);
+    plant(io, pinned, `old_login:${OWN}\n`, 'root', instance.layout.identity.webGroup, 0o640);
+    for (const name of ['ana', 'berta']) plant(io, passwordFile(instance, name), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    provision(both, io);
+    for (const name of ['ana', 'berta']) rmSync(passwordFile(instance, name));
+    const one = declare(instance, ['ana'], pinned);
+    provision(one, io);
+    expect(logins(one)).toEqual(['ana']);
+    // Nothing hashed in that run: the file is still the one apply made, not the operator's own.
+    const replaced = declare(instance, ['carla'], pinned);
+    provision(replaced, io);
+    expect(logins(replaced)).toEqual([]);
+  });
+
+  test('a login that must stay and cannot be read refuses the write: the file is left as it was', () => {
+    const { instance, io } = applied('ana', 'berta');
+    const before = text(instance);
+    rmSync(passwordFile(instance, 'ana'));
+    const declared = declare(instance, ['ana']);
+    const actions = plan(declared.layout, declared.manifest, observe(declared, io));
+    const report = apply(actions, { ...io, readFile: path => (path === file(instance) ? null : io.readFile(path)) });
+    expect(failures(report)[0]).toContain("the login of reviewer 'ana'");
+    expect(text(instance)).toBe(before);
+  });
+});
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * 2. A second apply does nothing — counted, not reported
  * ──────────────────────────────────────────────────────────────────────────────────── */

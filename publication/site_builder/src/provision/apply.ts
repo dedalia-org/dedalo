@@ -928,7 +928,7 @@ function materialize(action: FileAction, io: ProvisionIo): { readonly body: stri
       return { body: `${io.mintToken(content.bytes, content.encoding)}\n` };
 
     case 'htpasswd':
-      return htpasswdBody(content.users, io);
+      return htpasswdBody(content, action.path, io);
 
     case 'operator':
       // Only ever paired with `awaiting` or `metadata`, both of which returned above. A
@@ -952,9 +952,42 @@ const BCRYPT_MAX_BYTES = 72;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters ARE the refusal
 const UNTYPABLE = /[\u0000-\u001f\u007f]|^\ufeff/;
 
-function htpasswdBody(users: readonly HtpasswdUser[], io: ProvisionIo): { readonly body: string } | { readonly refused: string } {
+interface HtpasswdLine {
+  readonly name: string;
+  readonly line: string;
+}
+
+/** The logins of an htpasswd, each with its line as written. */
+function htpasswdLines(text: string): HtpasswdLine[] {
+  return text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => !line.startsWith('#') && line.indexOf(':') > 0)
+    .map(line => ({ name: line.slice(0, line.indexOf(':')), line }));
+}
+
+/** The lines of the logins that stay (the first of a name, the one a web server reads), or why one could not be kept. */
+function keptLines(keep: readonly string[], path: string, io: ProvisionIo): readonly string[] | { readonly refused: string } {
+  if (keep.length === 0) return [];
+  const present = htpasswdLines(io.readFile(path) ?? '');
   const lines: string[] = [];
-  for (const user of users) {
+  for (const name of keep) {
+    const found = present.find(entry => entry.name === name);
+    if (!found) return { refused: `the login of reviewer '${name}', whose password file is missing, could not be read from it, and writing it again would lose that login` };
+    lines.push(found.line);
+  }
+  return lines;
+}
+
+function htpasswdBody(
+  content: { readonly users: readonly HtpasswdUser[]; readonly keep: readonly string[] },
+  path: string,
+  io: ProvisionIo,
+): { readonly body: string } | { readonly refused: string } {
+  const kept = keptLines(content.keep, path, io);
+  if ('refused' in kept) return kept;
+  const lines: string[] = [...kept];
+  for (const user of content.users) {
     const text = io.readFile(user.passwordFile);
     if (text === null) return { refused: `the password file '${user.passwordFile}' of reviewer '${user.name}' could not be read` };
     // The trailing newline of a file an operator wrote with an editor is not part of the
@@ -1375,7 +1408,7 @@ function systemctlSays(verb: string, unit: string): boolean {
  * and forgets this file. What is here: the stamped artifacts (drift is a byte comparison)
  * and the root markers (§5 turns on which instance one names). What is deliberately not:
  * every credential file, and the htpasswd — whose LOGIN NAMES are observed separately and
- * whose hashes are not needed by anything.
+ * whose hashes no plan needs (`htpasswdBody` reads the lines it keeps when it writes the file).
  */
 /**
  * THE PATHS WHOSE BYTES THIS HOST OBSERVER MUST READ.
@@ -1415,12 +1448,7 @@ function htpasswdNames(path: string): readonly string[] | undefined {
   } catch {
     return undefined;
   }
-  return text
-    .split('\n')
-    .map(line => line.trim())
-    .filter(line => line !== '' && !line.startsWith('#'))
-    .map(line => line.slice(0, line.indexOf(':')))
-    .filter(name => name !== '');
+  return htpasswdLines(text).map(entry => entry.name);
 }
 
 /**

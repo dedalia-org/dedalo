@@ -425,14 +425,15 @@ export interface DirAction extends ActionBase {
  * `literal` is the only source whose bytes are IN the plan, and they are always bytes a
  * renderer produced from the declaration (or a marker's instance name). The others
  * are recipes: `random` mints, `htpasswd` hashes passwords read at apply time from files
- * this record only NAMES, `receipt` is the load receipt of a run that mints a credential (the
+ * this record only NAMES (and leaves the lines of the logins in `keep` as they are), `receipt`
+ * is the load receipt of a run that mints a credential (the
  * minted file's identity is filled in when it is written), and `operator` means the provisioner cannot produce this file at
  * all and is waiting for a human to place it.
  */
 export type FileContent =
   | { readonly source: 'literal'; readonly body: string }
   | { readonly source: 'random'; readonly bytes: number; readonly encoding: 'base64url' }
-  | { readonly source: 'htpasswd'; readonly users: readonly HtpasswdUser[] }
+  | { readonly source: 'htpasswd'; readonly users: readonly HtpasswdUser[]; readonly keep: readonly string[] }
   | { readonly source: 'receipt'; readonly body: string }
   | { readonly source: 'operator' };
 
@@ -776,9 +777,10 @@ interface LoadState {
 
 function loadState(layout: InstanceLayout, host: HostState, rendered: readonly Artifact[], agents: AgentPlan): LoadState {
   const groups = [...agents.allocation.identities.values()].map(k => identityNameOf(layout, k));
+  const recorded = parseReceipt(host.entries[layout.loadReceiptPath]?.content, layout.instance);
   return {
-    recorded: parseReceipt(host.entries[layout.loadReceiptPath]?.content, layout.instance),
-    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host), host.daemonCode, certificateHoldings(layout, host)),
+    recorded,
+    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host, recorded.reviewers), host.daemonCode, certificateHoldings(layout, host)),
   };
 }
 
@@ -792,7 +794,7 @@ function certificateHoldings(layout: InstanceLayout, host: HostState): Record<st
 }
 
 /** The credential files as they are now: the unit's (`LoadCredential=`) and the reviewers'. */
-function credentialPrints(layout: InstanceLayout, host: HostState): CredentialPrints {
+function credentialPrints(layout: InstanceLayout, host: HostState, hashedBefore: Receipt['reviewers'] = {}): CredentialPrints {
   const minted = new Set(credentialFiles(layout).filter(file => file.mintable && !host.entries[file.path]).map(file => file.path));
   const printOf = (path: string): string | undefined => {
     if (minted.has(path)) return unreadFingerprint(path);
@@ -805,9 +807,12 @@ function credentialPrints(layout: InstanceLayout, host: HostState): CredentialPr
   });
   // CLAIMED ONLY WHEN THIS PLAN MAKES THE FILE (RDA-616): a receipt that named a rotated password
   // file no hash was made from would keep the old password valid for good.
-  const users = managesHtpasswd(layout, host) ? admittedReviewers(layout, host) : [];
-  const reviewers = users.map(user => [user.name, printOf(user.password_file) as string] as const);
-  return { daemon: Object.fromEntries(daemon), reviewers: Object.fromEntries(reviewers) };
+  const { hashed, kept } = managesHtpasswd(layout, host) ? reviewerLines(layout, host) : { hashed: [], kept: [] };
+  const reviewers = hashed.map(user => [user.name, printOf(user.password_file) as string] as const);
+  // A line that stays was made from the password file on record, if from any: that record stays with it,
+  // and it is what tells a file `apply` wrote from the operator's own (`isOperatorsHtpasswd`).
+  const stays = Object.entries(hashedBefore).filter(([name]) => kept.includes(name));
+  return { daemon: Object.fromEntries(daemon), reviewers: Object.fromEntries([...reviewers, ...stays]) };
 }
 
 /** Does this program hold anything other than what is declared (or nothing on record)? */
@@ -1907,6 +1912,7 @@ interface CredentialFile {
 
 const UNIT_WAITS = 'the unit will not start until this file exists';
 const REVIEWER_WAITS = 'that reviewer cannot open the drafts until this file exists';
+const REVIEWER_KEEPS = 'that reviewer’s login stays as it is on the preview password file until this file exists';
 
 /**
  * EVERY CREDENTIAL FILE THIS DECLARATION NAMES — from all three places it can name one.
@@ -1966,6 +1972,8 @@ function preprodUsers(layout: InstanceLayout): readonly ManifestPreprodUser[] {
 function secretActions(layout: InstanceLayout, host: HostState): Action[] {
   const actions: Action[] = [];
   const secretMode = resolveMode(layout, 'secret');
+  const { kept } = reviewerLines(layout, host);
+  const keepsLogin = new Set(preprodUsers(layout).filter(user => kept.includes(user.name)).map(user => user.password_file));
 
   for (const file of credentialFiles(layout)) {
     const observed = host.entries[file.path];
@@ -1997,7 +2005,7 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
           ...secretMode,
           reason:
             `${file.what} must be placed by an operator — the provisioner cannot invent a ` +
-            `credential, and ${file.without}`,
+            `credential, and ${keepsLogin.has(file.path) ? REVIEWER_KEEPS : file.without}`,
         });
       }
       continue;
@@ -2494,11 +2502,44 @@ function managesHtpasswd(layout: InstanceLayout, host: HostState): boolean {
   return preprod.enabled || (preprodUsers(layout).length > 0 && host.entries[layout.htpasswd] !== undefined);
 }
 
-/** The declared reviewers a hash can be made for; none while the file does not exist and one is missing. */
-function admittedReviewers(layout: InstanceLayout, host: HostState): readonly ManifestPreprodUser[] {
+/** Who the password file is written with: the reviewers to hash, and the logins whose line stays as it is. */
+interface ReviewerLines {
+  readonly hashed: readonly ManifestPreprodUser[];
+  readonly kept: readonly string[];
+}
+
+/**
+ * A declared reviewer whose password file is here is hashed from it. One whose password file is NOT here
+ * keeps the line the file already has: a plaintext an operator moved away after the first apply takes no
+ * login with it (RDF-3). Names that could not be read count as there, and apply refuses rather than lose a
+ * line. A file that does not exist is made only once every password is here.
+ */
+function reviewerLines(layout: InstanceLayout, host: HostState): ReviewerLines {
   const users = preprodUsers(layout);
-  const placed = users.filter(user => host.entries[user.password_file]);
-  return placed.length < users.length && host.entries[layout.htpasswd] === undefined ? [] : placed;
+  const hashed = users.filter(user => host.entries[user.password_file]);
+  const missing = users.filter(user => !host.entries[user.password_file]).map(user => user.name);
+  if (host.entries[layout.htpasswd] === undefined) return { hashed: missing.length > 0 ? [] : hashed, kept: [] };
+  return { hashed, kept: missing.filter(name => host.htpasswdUsers?.includes(name) ?? true) };
+}
+
+/**
+ * Is it a password file the declaration PINS elsewhere, with no hash of ours recorded? Then it is still the
+ * operator's own, and it is not emptied while every declared reviewer is awaited (RDF-3).
+ */
+function isOperatorsHtpasswd(layout: InstanceLayout, load: LoadState): boolean {
+  return dirname(layout.htpasswd) !== layout.configDir && Object.keys(load.recorded.reviewers ?? {}).length === 0;
+}
+
+/** Why an existing password file must be written again, or null. */
+function htpasswdDrift(layout: InstanceLayout, host: HostState, load: LoadState, lines: ReviewerLines): string | null {
+  const wanted = [...lines.hashed.map(user => user.name), ...lines.kept].sort();
+  if (wanted.length === 0 && isOperatorsHtpasswd(layout, load)) return null;
+  if (JSON.stringify(wanted) !== JSON.stringify([...(host.htpasswdUsers ?? [])].sort())) {
+    return `the declared reviewers who have a password (${wanted.length > 0 ? wanted.join(', ') : 'none'}) are not the ones on the file`;
+  }
+  return owes(load, 'reviewers')
+    ? `a reviewer's password file is not the one the hash on disk was made from — it was rotated, or never recorded`
+    : null;
 }
 
 /**
@@ -2561,18 +2602,18 @@ function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadStat
   }
 
   // Every password must be on disk before a hash can be made of it: a missing one is stated by the
-  // `awaiting` action of the credential phase. No password file is CREATED until all are there;
-  // one that exists is brought to the reviewers whose password is, so a login that was removed or
-  // whose password was rotated stops working now, whoever else is still awaited (RDA-1759).
-  const admitted = admittedReviewers(layout, host);
-  if (!observed && admitted.length < users.length) return [];
-
+  // `awaiting` action of the credential phase. No password file is CREATED until all are there; one
+  // that exists is brought to the declaration now, so a login that was removed or whose password was
+  // rotated stops working whoever else is still awaited (RDA-1759) — and nobody else's does.
+  const lines = reviewerLines(layout, host);
   const recipe: FileContent = {
     source: 'htpasswd',
-    users: admitted.map(user => ({ name: user.name, passwordFile: user.password_file })),
+    users: lines.hashed.map(user => ({ name: user.name, passwordFile: user.password_file })),
+    keep: lines.kept,
   };
 
   if (!observed) {
+    if (lines.hashed.length < users.length) return [];
     return [
       {
         kind: 'file',
@@ -2586,26 +2627,9 @@ function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadStat
     ];
   }
 
-  const declared = admitted.map(user => user.name).sort();
-  const present = [...(host.htpasswdUsers ?? [])].sort();
-  const namesDiffer =
-    declared.length !== present.length || declared.some((name, index) => name !== present[index]);
-  const rotated = owes(load, 'reviewers');
-
-  if (namesDiffer || rotated) {
-    return [
-      {
-        kind: 'file',
-        phase: 'artifact',
-        path,
-        disposition: 'rewrite',
-        content: recipe,
-        ...expected,
-        reason: namesDiffer
-          ? `the declared reviewers with a password (${declared.join(', ') || 'none'}) are not the ones on the file`
-          : `a reviewer's password file is not the one the hash on disk was made from — it was rotated, or never recorded`,
-      },
-    ];
+  const drift = htpasswdDrift(layout, host, load, lines);
+  if (drift !== null) {
+    return [{ kind: 'file', phase: 'artifact', path, disposition: 'rewrite', content: recipe, ...expected, reason: drift }];
   }
 
   return metadataDrift(observed, expected)
@@ -3163,7 +3187,10 @@ function contentLabel(content: FileContent): string {
     case 'random':
       return `${content.bytes} random bytes, ${content.encoding}, never printed`;
     case 'htpasswd':
-      return `hashed from ${content.users.map(user => user.passwordFile).join(', ')}`;
+      return [
+        ...(content.users.length > 0 ? [`hashed from ${content.users.map(user => user.passwordFile).join(', ')}`] : []),
+        ...(content.keep.length > 0 ? [`the login of ${content.keep.join(', ')} kept as it is`] : []),
+      ].join('; ');
     case 'operator':
       return `supplied by an operator`;
     default: {

@@ -222,7 +222,7 @@ function simulate(host: HostState, actions: readonly Action[], layout: InstanceL
             ? settleReceipt(action.content.body, path => entries[path])
             : (previous?.content ?? '(opaque, never observed)');
         if (action.content.source === 'htpasswd') {
-          htpasswdUsers = action.content.users.map(user => user.name);
+          htpasswdUsers = [...action.content.users.map(user => user.name), ...action.content.keep];
         }
         entries[action.path] = {
           type: 'file',
@@ -933,6 +933,7 @@ describe('the preprod password file', () => {
     expect(action?.content).toEqual({
       source: 'htpasswd',
       users: [{ name: 'preview', passwordFile: '/etc/creds/PREPROD_PASSWORD' }],
+      keep: [],
     });
     expect(action?.group).toBe(decl.layout.identity.webGroup);
     expect(action?.mode).toBe(MODES.htpasswd.mode);

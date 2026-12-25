@@ -252,7 +252,7 @@ function simulate(host: HostState, actions: readonly Action[], layout: InstanceL
           action.content.source === 'literal' || action.content.source === 'receipt'
             ? settleReceipt(action.content.body, path => entries[path])
             : (previous?.content ?? '(opaque)');
-        if (action.content.source === 'htpasswd') htpasswdUsers = action.content.users.map((user: { name: string }) => user.name);
+        if (action.content.source === 'htpasswd') htpasswdUsers = [...action.content.users.map((user: { name: string }) => user.name), ...action.content.keep];
         entries[action.path] = { type: 'file', mode: action.mode, owner: action.owner, group: action.group, content, mtimeMs: 1 };
         break;
       }
