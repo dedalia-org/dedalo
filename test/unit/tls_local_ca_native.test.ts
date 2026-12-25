@@ -10,7 +10,8 @@
  *  A. THE AUTHORITY CAN ONLY CERTIFY THIS INSTALL'S NAMES. The authority
  *     workstations trust and the issuing authority whose key stays on the
  *     server both carry a critical nameConstraints extension listing exactly
- *     the requested names + localhost/127.0.0.1. The leaked-key scenario is
+ *     the requested names + localhost/127.0.0.1 (the certificate names 127.0.0.1 only when
+ *     asked). The leaked-key scenario is
  *     played for real: the gate signs rogue leaves WITH THE SERVER'S ISSUING
  *     KEY and `openssl verify` must REFUSE every one outside the list (another
  *     domain, a look-alike suffix, another IPv4, an IPv6 address — a type left
@@ -451,10 +452,11 @@ for (const openssl of OPENSSLS) {
 				'IP Address:192.168.1.20',
 				'DNS:lan.museo',
 				'DNS:localhost',
-				'IP Address:127.0.0.1',
 			]) {
 				expect({ san, present: text.includes(san) }).toEqual({ san, present: true });
 			}
+			// not asked for, so not named: an IP address shuts other Dédalo servers out (VM F7)
+			expect(text).not.toContain('IP Address:127.0.0.1');
 			const dates = ssl(['x509', '-in', leaf, '-noout', '-startdate', '-enddate']).out.split('\n');
 			const days = (certDate(dates[1] as string) - certDate(dates[0] as string)) / 86_400_000;
 			expect(days).toBeGreaterThan(390);

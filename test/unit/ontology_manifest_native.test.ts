@@ -249,19 +249,22 @@ describe('fetchOntologyManifest — a configured master, through the bounded tra
 	});
 
 	/**
-	 * VM F7. MEASURED on the real pair: the installer's own generator, and this runtime. It
-	 * is a canary too: the day Bun checks a restriction on an IP address, this fails, and
-	 * the sentence, docs/install/troubleshooting.md and the script's header must go.
+	 * VM F7. MEASURED on the real pair: the installer's own generator, and this runtime. The
+	 * refused half is a canary too: the day Bun checks a restriction on an IP address, it fails,
+	 * and the sentence, docs/install/troubleshooting.md and the script's header must go.
 	 */
-	test('a master with a Dédalo local authority, TRUSTED: refused by this runtime, and the reason says what it needs (VM F7)', async () => {
+	const withLocalAuthority = async (
+		hosts: string[],
+		check: (url: string, tls: { ca: string }) => Promise<void>,
+	): Promise<void> => {
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo_local_ca_'));
 		try {
 			const issued = Bun.spawnSync(
 				[
 					'bash',
 					join(import.meta.dir, '../../deploy/dedalo-tls-rotate.sh'),
-					...['--mode', 'local-ca', '--host', 'dedalo.test', '--dir', dir],
-					...['--no-reload', '--quiet'],
+					...['--mode', 'local-ca', '--dir', dir, '--no-reload', '--quiet'],
+					...hosts.flatMap((host) => ['--host', host]),
 				],
 				{ stderr: 'pipe' },
 			);
@@ -274,35 +277,44 @@ describe('fetchOntologyManifest — a configured master, through the bounded tra
 				fetch: () => new Response('{}'),
 			});
 			try {
-				const error = await fetchBoundedText(`https://localhost:${master.port}/`, {
-					init: { tls: { ca: pem('dedalo-local-ca.pem') } } as RequestInit,
-					timeoutMs: 5000,
-				}).then(
-					() => null,
-					(thrown: unknown) => thrown,
-				);
-				// the servers' probe calls fetch itself: the code is on the error, not on a cause
-				const bare = await fetch(`https://localhost:${master.port}/`, {
-					tls: { ca: pem('dedalo-local-ca.pem') },
-				}).then(
-					() => null,
-					(thrown: unknown) => thrown,
-				);
-				for (const thrown of [error, bare]) {
-					expect(thrown).not.toBeNull();
-					for (const kind of ['ontology', 'code'] as const) {
-						const reason = masterFailureReason('zz lan master', thrown, kind);
-						expect(reason).toStartWith('unreachable (certificate)');
-						expect(reason).toContain(`the ${kind} server 'zz lan master'`);
-						expect(reason).toContain('Dédalo local certificate authority');
-					}
-				}
+				await check(`https://localhost:${master.port}/`, { ca: pem('dedalo-local-ca.pem') });
 			} finally {
 				master.stop(true);
 			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	};
+	const thrownBy = (call: Promise<unknown>): Promise<unknown> =>
+		call.then(
+			() => null,
+			(thrown: unknown) => thrown,
+		);
+
+	test('a master with a Dédalo local authority and names only: read once the authority is trusted, refused before (VM F7)', async () => {
+		await withLocalAuthority(['dedalo.test'], async (url, tls) => {
+			expect(await (await fetch(url, { tls })).text()).toBe('{}');
+			expect(await thrownBy(fetch(url))).not.toBeNull();
+		});
+	}, 60_000);
+
+	test('… and one that names an IP address: refused although TRUSTED, and the reason says what it needs (VM F7)', async () => {
+		await withLocalAuthority(['dedalo.test', '127.0.0.1'], async (url, tls) => {
+			// the servers' probe calls fetch itself: the code is on the error, not on a cause
+			const bare = await thrownBy(fetch(url, { tls }));
+			const wrapped = await thrownBy(
+				fetchBoundedText(url, { init: { tls } as RequestInit, timeoutMs: 5000 }),
+			);
+			for (const thrown of [bare, wrapped]) {
+				expect(thrown).not.toBeNull();
+				for (const kind of ['ontology', 'code'] as const) {
+					const reason = masterFailureReason('zz lan master', thrown, kind);
+					expect(reason).toStartWith('unreachable (certificate)');
+					expect(reason).toContain(`the ${kind} server 'zz lan master'`);
+					expect(reason).toContain('names an IP address');
+				}
+			}
+		});
 	}, 60_000);
 
 	test('a body that is not JSON, or not an envelope v2, is a reason, not a throw', async () => {

@@ -31,7 +31,7 @@
 # the server to sign renewals) both carry
 #   nameConstraints = critical, permitted;DNS:<each name>, permitted;IP:<each ip>/32,
 #                     excluded;DNS:.<each name>   (exact names — see EXACT NAMES)
-# (plus localhost / 127.0.0.1, which every leaf names) and
+# (plus localhost and 127.0.0.1; a leaf names 127.0.0.1 only when it was asked for) and
 #   extendedKeyUsage = serverAuth
 # (the name types the constraint does not list — e-mail, the subject DN — would
 # otherwise stay open: see write_config). A leaked key on the server can then
@@ -86,15 +86,16 @@
 # (`museo.lan` + `dedalo.museo.lan`): the exclusion would refuse the second —
 # normalise_names refuses that list, and so does the installer's validator.
 #
-# NOT FOR SERVER-TO-SERVER CALLS (measured 2026-12-25, Bun 1.4.5). BoringSSL, the TLS
+# AN IP ADDRESS SHUTS OTHER DÉDALO SERVERS OUT (measured 2026-12-25, Bun 1.4.5). BoringSSL, the TLS
 # library of the runtime every Dédalo server calls others with, supports no name
 # constraint on an IP address: when an authority of the chain carries one AND the
 # certificate names an IP address, it refuses the chain (UNSUPPORTED_CONSTRAINT_TYPE),
-# trusted or not. Every certificate issued here names 127.0.0.1, so every one is
-# refused; the same authority with a certificate of DNS names only is accepted. The
-# browsers' verifiers above and curl are not affected. A server that others call
-# (code, ontology) needs a certificate from another authority (--mode existing, or
-# Let's Encrypt): docs/install/troubleshooting.md.
+# trusted or not. A certificate of DNS names only is accepted. So 127.0.0.1 is in the
+# authority's list (without an IP entry every IP address would be allowed) but in the
+# certificate only when asked for with --host (owner 2026-12-25); one issued before that
+# loses it at its next renewal. The browsers' verifiers above and curl are not affected. A
+# server that others call (code, ontology) at an IP address needs a certificate from another
+# authority (--mode existing): docs/install/troubleshooting.md.
 #
 # Existing (pre-2026-10-16) single-tier, UNCONSTRAINED authorities keep
 # working: `--mode renew` re-issues their leaf from `dedalo-local-ca.key` as
@@ -816,19 +817,20 @@ remember_key_group() {
 	fi
 }
 
-# The SAN list: every requested name + localhost + the loopback address.
+# The SAN list: every requested name + localhost. 127.0.0.1 only when requested: an IP
+# address in the certificate shuts other Dédalo servers out (header).
 # Browsers have ignored the legacy CN for years — a name missing from the SAN
 # is rejected outright.
 san_list() {
 	local name out=''
-	for name in "$@" localhost 127.0.0.1; do
+	for name in "$@" localhost; do
 		case ",$out," in *",DNS:$name,"*|*",IP:$name,"*) continue ;; esac
 		if is_ipv4 "$name"; then out="$out${out:+,}IP:$name"; else out="$out${out:+,}DNS:$name"; fi
 	done
 	printf '%s' "$out"
 }
 
-# The authority's permitted subtrees: the same list. localhost and 127.0.0.1
+# The authority's permitted subtrees: the same list and 127.0.0.1. localhost and 127.0.0.1
 # are ALWAYS present, so the DNS and the IP type are both constrained — a type
 # with no permitted entry would be UNCONSTRAINED (RFC 5280 §4.2.1.10), and an
 # IPv4 /32 also refuses every IPv6 address (address length mismatch).

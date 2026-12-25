@@ -9,8 +9,9 @@ import { outboundFailureReason } from '../security/ssrf_guard.ts';
  * The master's certificate comes from the installer's local certificate authority
  * (VM F7). That authority is restricted to its own addresses, IP ones included, and
  * BoringSSL — the TLS library of this runtime — supports no restriction on an IP
- * address: it refuses every certificate naming one, whoever is trusted. Trusting the
- * authority cannot help, so the panel says what does.
+ * address: it refuses every certificate naming one, whoever is trusted. A site asked for by
+ * name only gets a certificate without one; before 2026-12-25 each one named 127.0.0.1.
+ * Trusting the authority cannot help, so the panel says what does.
  */
 function isLocalAuthorityFailure(error: unknown): boolean {
 	const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
@@ -36,7 +37,7 @@ export function masterFailureReason(
 	}
 	if (typeof status === 'number') return `unreachable (HTTP ${status})`;
 	if (isLocalAuthorityFailure(error)) {
-		return `unreachable (certificate) — the ${kind} server '${serverName}' uses a certificate of a Dédalo local certificate authority, which another Dédalo server cannot check: it needs one from Let's Encrypt or from its institution`;
+		return `unreachable (certificate) — the ${kind} server '${serverName}' uses a certificate of a Dédalo local certificate authority that names an IP address, which another Dédalo server cannot check: renew that certificate if the server is used by its name only; otherwise it needs one from Let's Encrypt or from its institution`;
 	}
 	return `unreachable (${outboundFailureReason(coordinates) ?? 'transport'})`;
 }

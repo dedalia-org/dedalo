@@ -126,11 +126,21 @@ Every computer that opens the site needs the same CA, or its browser warns.
 
 ### A Dédalo server cannot read this one, or itself: `unsupported name constraint type` {#local-ca-server-to-server}
 
-**Cause.** This site uses the installer's **local certificate authority**, and the *other* Dédalo server calls it: to ask for a release (`CODE_SERVERS`) or an ontology (`ONTOLOGY_SERVERS`), for example. An ontology server that updates from its own *Local files* calls itself at its own address, so it fails in the same way. Browsers and `curl` accept the certificate once they trust the authority. A Dédalo server does not, even with the authority in `NODE_EXTRA_CA_CERTS`: its log says `UNSUPPORTED_CONSTRAINT_TYPE`, and its panel shows the server as unreachable, with the reason when you hold the pointer over it.
+**Cause.** This site uses a certificate of the installer's **local certificate authority** that names an IP address, and the *other* Dédalo server calls it: to ask for a release (`CODE_SERVERS`) or an ontology (`ONTOLOGY_SERVERS`), for example. An ontology server that updates from its own *Local files* calls itself at its own address, so it fails in the same way. Browsers and `curl` accept the certificate once they trust the authority. A Dédalo server does not, even with the authority in `NODE_EXTRA_CA_CERTS`: its log says `UNSUPPORTED_CONSTRAINT_TYPE`, and its panel shows the server as unreachable, with the reason when you hold the pointer over it.
 
-The authority is restricted to the addresses it was made for, IP addresses included, so that a stolen key is of no use elsewhere. The runtime Dédalo runs on (Bun) cannot check a restriction on IP addresses, and refuses every certificate that names one. All the certificates of the local authority do: they name the server itself, `127.0.0.1`.
+The authority is restricted to the addresses it was made for, IP addresses included, so that a stolen key is of no use elsewhere. The runtime Dédalo runs on (Bun) cannot check a restriction on IP addresses, and refuses every certificate that names one. That is a site installed with an IP address among its **Other addresses**, or one whose certificate was issued before 7.0.0: those all named the server itself, `127.0.0.1`.
 
-**Fix.** Give the server that is called a certificate from another authority:
+**Fix.** When the server that is called was installed with **names only**, renew its certificate: the new one has no IP address, and the staff computers trust nothing again. On Production, first bring root's copy of the script up to date with [`--refresh-units`](multi_instance.md#re-rendering-the-units), then, as root:
+
+```shell
+/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode renew --force --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit nginx
+```
+
+(`--unit apache2` or `--unit httpd` on Apache.) On the stack routes: `deploy/dedalo-tls-rotate.sh --mode renew --force`, from the checkout.
+
+On the server that calls, name the authority's file (`dedalo-local-ca.pem`, copied there) in `NODE_EXTRA_CA_CERTS`. A server that calls itself needs it too.
+
+When the server is called **at an IP address**, give it a certificate from another authority:
 
 - **Let's Encrypt**, when its name is public; or
 - a certificate your institution issues, for its **DNS name**, installed with `dedalo-tls-rotate.sh --mode existing` ([Production › Done](production.md#done)). On the server that calls, name your institution's authority in `NODE_EXTRA_CA_CERTS`. If that authority is itself restricted to IP addresses, the certificate must name none.

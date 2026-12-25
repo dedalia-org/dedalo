@@ -85,6 +85,8 @@ beforeAll(() => {
 		'local-ca',
 		'--host',
 		'localhost',
+		'--host',
+		'127.0.0.1', // DEV_LOOPBACK_NAMES: the developer route asks for both
 		'--dir',
 		CA_DIR,
 		'--no-reload',
@@ -263,8 +265,8 @@ describe('A. HTTPS with the local authority: a real handshake, trusted only thro
 
 			// Bun's own client refuses it too without the CA. (WITH the CA it still
 			// refuses, measured 2026-10-16 on Bun 1.4.3: its verifier rejects an IP
-			// name constraint — "unsupported name constraint type" — which the
-			// constrained authority always carries for 127.0.0.1. Browsers, curl and
+			// name constraint — "unsupported name constraint type" — when the certificate names
+			// an IP address, and this one is made for 127.0.0.1. Browsers, curl and
 			// openssl verify it; a Bun client of this listener needs another trust
 			// path. Not pinned here: it is Bun's limit, not this listener's contract.)
 			let rejected: unknown = null;

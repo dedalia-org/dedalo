@@ -507,7 +507,7 @@ TLS is not optional on this route: `SESSION_COOKIE_SECURE` is `true`, so over pl
 !!! note "The local CA: one step on each staff computer"
     A local certificate authority is trusted only where you install it, so until you do, browsers warn about the site. Install `deploy/certs/dedalo-local-ca.pem` on each computer that uses Dédalo. The authority can certify exactly the names it was issued for (the server name, any extra `--host` addresses, `localhost`) — not even a name below one of them, so no name may lie inside another (`museo.lan` with `dedalo.museo.lan` is refused): the key that stays on the server, `deploy/certs/dedalo-issuing-ca.key`, signs under that restriction, and the key of the authority itself is deleted the moment it has signed. Keep `deploy/certs/` private all the same — never committed, never inside an image. If the key may have escaped, rotate it.
 
-    It is for browsers only: [another Dédalo server cannot reach this one](troubleshooting.md#local-ca-server-to-server) through such a certificate, even when it trusts the authority.
+    It is made for browsers: [another Dédalo server can reach this one](troubleshooting.md#local-ca-server-to-server) only when the site has names and no IP address, and when that server trusts the authority.
 
     An authority issued before 2026-10-16 is not restricted: its key, `deploy/certs/dedalo-local-ca.key`, can mint a certificate for any hostname. It keeps working; your next rotation replaces it with a restricted one.
 
