@@ -8,7 +8,8 @@
  *     stage no COPY before the dependency install may bring application code (only the
  *     manifests and the single ImageMagick policy file), the system layers (apt, policy,
  *     image-channel marker, writable trees) come before the dependencies, and after the
- *     generated COPY block only the provenance ARG/RUN and image metadata may follow.
+ *     generated COPY block only the readable-modes step (E), the provenance ARG/RUN and
+ *     image metadata may follow.
  *     Judged by `layerOrderFaults` over the parsed instructions, with a planted control
  *     for each way of breaking it.
  *  B. THE BASE IS PINNED BY DIGEST (tag kept for the reader and Dependabot), and the
@@ -24,12 +25,26 @@
  *     archive expands it; build_stamp_native holds the committed placeholder).
  *  D. /srv/dedalo/client is created bun-owned (the engine publishes its client into the
  *     `client` volume mounted there).
+ *  E. EVERY FILE IS READABLE BY THE ENGINE'S USER, whatever the checkout's modes (VM F4):
+ *     COPY keeps them, and a clone under `umask 077` gave an image whose engine died with
+ *     EACCES. The step after the code is EXECUTED over a scratch tree cloned that way:
+ *     everything becomes readable, only what was executable is, and over an ordinary tree
+ *     nothing is touched (a touched file is a second copy of it in the image).
  *
  * DB-free; fs plus one `sh` per provenance case: hermetic tier.
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INSTALL_STAMP_PATH, parseInstallStamp } from '../../src/core/update/install_stamp.ts';
@@ -99,6 +114,9 @@ const isMarker = (one: Instruction) =>
 	one.keyword === 'RUN' && one.args.includes('/etc/dedalo/image_tree');
 const isWritableTrees = (one: Instruction) =>
 	one.keyword === 'RUN' && /^mkdir -p \/private\b/.test(one.args);
+/** The step that makes the copied code readable by `bun` (leg E). */
+const isReadableStep = (one: Instruction) =>
+	one.keyword === 'RUN' && /^find \. .*-exec chmod a\+rX \{\} \+$/.test(one.args);
 const isProvenance = (one: Instruction) =>
 	one.keyword === 'RUN' && one.args.includes(INSTALL_STAMP_PATH);
 
@@ -128,11 +146,12 @@ function layerOrderFaults(text: string): string[] {
 	if (lastCopy < deps) faults.push('no application COPY after the dependency install');
 	const after = stage.slice(lastCopy + 1);
 	for (const one of after)
-		if (!AFTER_CODE.has(one.keyword) && !isProvenance(one))
+		if (!AFTER_CODE.has(one.keyword) && !isProvenance(one) && !isReadableStep(one))
 			faults.push(
-				`\`${one.keyword} ${one.args.slice(0, 60)}\` follows the code (only provenance + metadata may)`,
+				`\`${one.keyword} ${one.args.slice(0, 60)}\` follows the code (only the readable-modes step, provenance and metadata may)`,
 			);
 	if (!after.some(isProvenance)) faults.push('the provenance RUN does not follow the code');
+	if (!after.some(isReadableStep)) faults.push('no step makes the copied code readable by bun');
 	return faults;
 }
 
@@ -338,5 +357,87 @@ describe('D. the client publication target exists, bun-owned', () => {
 		expect(made).toContain('/private');
 		expect(made).toContain('/srv/dedalo/client');
 		expect(owned).toContain('/srv/dedalo/client');
+	});
+});
+
+describe("E. the image is readable by the engine's user, whatever the checkout's modes (VM F4)", () => {
+	const mode = (path: string) => statSync(path).mode & 0o777;
+
+	/** The readable-modes step of the real Dockerfile, run over a tree with the given modes. */
+	const runOver = (modes: Record<string, number>) => {
+		const step = runtimeStage(DOCKERFILE).find(isReadableStep);
+		if (step === undefined) throw new Error('the Dockerfile has no readable-modes step');
+		const tree = mkdtempSync(join(tmpdir(), 'dedalo_image_modes_'));
+		try {
+			for (const dir of ['code/part', 'node_modules'])
+				mkdirSync(join(tree, dir), { recursive: true });
+			writeFileSync(join(tree, 'code/part/a.ts'), 'a');
+			writeFileSync(join(tree, 'code/part/run.sh'), 'b');
+			writeFileSync(join(tree, 'node_modules/kept'), 'c');
+			chmodSync(tree, 0o755);
+			for (const [path, bits] of Object.entries(modes)) chmodSync(join(tree, path), bits);
+			const paths = Object.keys(modes);
+			const before = paths.map((path) => statSync(join(tree, path)).ctimeMs);
+			Bun.sleepSync(20);
+			const run = Bun.spawnSync(['sh', '-c', step.args], { cwd: tree, stderr: 'pipe' });
+			expect(run.exitCode, run.stderr.toString()).toBe(0);
+			return {
+				modes: Object.fromEntries(paths.map((path) => [path, mode(join(tree, path))])),
+				touched: paths.filter((path, i) => statSync(join(tree, path)).ctimeMs !== before[i]),
+			};
+		} finally {
+			rmSync(tree, { recursive: true, force: true });
+		}
+	};
+
+	// children before their directory: a 0700 one still lets its owner in
+	const CLONED = (dir: number, file: number, exec: number, kept: number) => ({
+		'code/part/a.ts': file,
+		'code/part/run.sh': exec,
+		'code/part': dir,
+		code: dir,
+		'node_modules/kept': kept,
+	});
+
+	test('umask 077 and 027: every file is readable, and only what was executable is', () => {
+		for (const [dir, file, exec] of [
+			[0o700, 0o600, 0o700],
+			[0o750, 0o640, 0o750],
+		] as const) {
+			const { modes } = runOver(CLONED(dir, file, exec, 0o600));
+			for (const [path, wanted] of [
+				['code', 0o005],
+				['code/part', 0o005],
+				['code/part/a.ts', 0o004],
+				['code/part/run.sh', 0o005],
+			] as const)
+				expect({ path, other: (modes[path] as number) & 0o007 }).toEqual({ path, other: wanted });
+			// the dependencies are the build's own install, never the checkout's: left alone
+			expect(modes['node_modules/kept']).toBe(0o600);
+		}
+	});
+
+	test('an ordinary checkout (umask 022, 002): nothing is touched, so the layer is empty', () => {
+		expect(runOver(CLONED(0o755, 0o644, 0o755, 0o644)).touched).toEqual([]);
+		expect(runOver(CLONED(0o775, 0o664, 0o775, 0o664)).touched).toEqual([]);
+	});
+
+	test('the ImageMagick policy, copied before the code, has a stated mode', () => {
+		const install = runtimeStage(DOCKERFILE).find(isPolicyInstall)?.args ?? '';
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_image_policy_'));
+		try {
+			const source = join(dir, 'policy-in.xml');
+			writeFileSync(source, '<policymap/>');
+			chmodSync(source, 0o600);
+			const script = install
+				.replaceAll('/tmp/dedalo-magick-policy.xml', source)
+				.replaceAll('/etc/ImageMagick-', `${dir}/ImageMagick-`);
+			const run = Bun.spawnSync(['sh', '-c', script], { stderr: 'pipe' });
+			expect(run.exitCode, run.stderr.toString()).toBe(0);
+			for (const major of [6, 7])
+				expect(mode(join(dir, `ImageMagick-${major}`, 'policy.xml'))).toBe(0o644);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

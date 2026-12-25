@@ -28,11 +28,13 @@ export async function loadDirectTileHostsAtBoot(): Promise<void> {
 }
 
 /**
- * Accounts still on a v6 password value cannot log in (T2 D08-a), and
- * sequence-fed integer ids near their ceiling (E9, owner ruling 2026-12-13):
+ * What the database says about this installation: accounts still on a v6 password
+ * value, which cannot log in (T2 D08-a); sequence-fed integer ids near their
+ * ceiling (E9, owner ruling 2026-12-13); a request time limit that is not the
+ * configured one (a pooler dropped it, VM F8):
  * counted and reported NOW, never fatal.
  */
-export async function reportLegacyPasswordAndIdHeadroom(): Promise<void> {
+export async function reportDatabaseStateAtBoot(): Promise<void> {
 	// lazy:cold boot-only legacy password account count runs once
 	const { countLegacyPasswordAccounts } = await import(
 		'../../security/legacy_password_migration.ts'
@@ -41,6 +43,9 @@ export async function reportLegacyPasswordAndIdHeadroom(): Promise<void> {
 	// lazy:cold boot-only sequence headroom check runs once
 	const { warnLowIdHeadroom } = await import('../../db/id_headroom.ts');
 	await warnLowIdHeadroom();
+	// lazy:cold boot-only read of the statement ceiling in force runs once
+	const { warnStatementCeilingNotApplied } = await import('../../db/statement_ceiling_report.ts');
+	await warnStatementCeilingNotApplied();
 }
 
 /**

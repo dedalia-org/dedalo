@@ -26,16 +26,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	assertConfiguredMasterUrl,
 	fetchOntologyManifest,
 	type ManifestResult,
+	masterFailureReason,
 	parseOntologyManifest,
 	readLocalOntologyManifest,
 } from '../../src/core/ontology/ontology_manifest.ts';
+import { fetchBoundedText } from '../../src/core/security/ssrf_guard.ts';
 import {
 	buildOntologyPackage,
 	type FixtureOntologyTld,
@@ -245,6 +247,54 @@ describe('fetchOntologyManifest — a configured master, through the bounded tra
 		expect(reason).toMatch(/^unreachable \(/);
 		for (const text of [reason, 'unreachable (HTTP 418)']) expect(text).not.toContain('127.0.0.1');
 	});
+
+	/**
+	 * VM F7. MEASURED on the real pair: the installer's own generator, and this runtime. It
+	 * is a canary too: the day Bun checks a restriction on an IP address, this fails, and
+	 * the sentence, docs/install/troubleshooting.md and the script's header must go.
+	 */
+	test('a master with a Dédalo local authority, TRUSTED: refused by this runtime, and the reason says what it needs (VM F7)', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_local_ca_'));
+		try {
+			const issued = Bun.spawnSync(
+				[
+					'bash',
+					join(import.meta.dir, '../../deploy/dedalo-tls-rotate.sh'),
+					...['--mode', 'local-ca', '--host', 'dedalo.test', '--dir', dir],
+					...['--no-reload', '--quiet'],
+				],
+				{ stderr: 'pipe' },
+			);
+			expect(issued.exitCode, issued.stderr.toString()).toBe(0);
+			const pem = (name: string) => readFileSync(join(dir, name), 'utf8');
+			const master = Bun.serve({
+				port: 0,
+				hostname: '127.0.0.1',
+				tls: { key: pem('privkey.pem'), cert: pem('fullchain.pem') },
+				fetch: () => new Response('{}'),
+			});
+			try {
+				const error = await fetchBoundedText(`https://localhost:${master.port}/`, {
+					init: { tls: { ca: pem('dedalo-local-ca.pem') } } as RequestInit,
+					timeoutMs: 5000,
+				}).then(
+					() => null,
+					(thrown: unknown) => thrown,
+				);
+				expect(error).not.toBeNull();
+				for (const kind of ['ontology', 'code'] as const) {
+					const reason = masterFailureReason('zz lan master', error, kind);
+					expect(reason).toStartWith('unreachable (certificate)');
+					expect(reason).toContain(`the ${kind} server 'zz lan master'`);
+					expect(reason).toContain('Dédalo local certificate authority');
+				}
+			} finally {
+				master.stop(true);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
 
 	test('a body that is not JSON, or not an envelope v2, is a reason, not a throw', async () => {
 		expect(failure(await fetchFrom('garbage'))).toBe(

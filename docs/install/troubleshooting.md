@@ -20,6 +20,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | Docker, Compose, disk or image refusals | [Docker and trial refusals](#docker-and-trial-refusals) |
 | Let's Encrypt fails | [Let's Encrypt fails](#lets-encrypt-fails) |
 | `… which this machine does not trust`, or the last check fails with `the certificate chain is not trusted by this host` | [A certificate from your own CA](#a-certificate-from-your-own-certificate-authority) |
+| An update panel says `unreachable (certificate)`, or a log says `UNSUPPORTED_CONSTRAINT_TYPE` | [Another Dédalo server cannot reach this one](#local-ca-server-to-server) |
 | The install completed, but the site cannot be reached from other machines | [The firewall](#the-firewall-closes-the-sites-ports) |
 | `database '…' is not empty` | [Installing](#installing) |
 | The install stopped part-way | [Resuming and undoing an install](#resuming-and-undoing-an-install) |
@@ -122,6 +123,17 @@ sudo cp /path/to/<your CA>.crt /etc/pki/ca-trust/source/anchors/ && sudo update-
 ```
 
 Every computer that opens the site needs the same CA, or its browser warns.
+
+### Another Dédalo server cannot reach this one: `unsupported name constraint type` {#local-ca-server-to-server}
+
+**Cause.** This site uses the installer's **local certificate authority**, and the *other* Dédalo server calls it: to ask for a release (`CODE_SERVERS`) or an ontology (`ONTOLOGY_SERVERS`), for example. Browsers and `curl` accept the certificate once they trust the authority. A Dédalo server does not, even with the authority in `NODE_EXTRA_CA_CERTS`: its log says `UNSUPPORTED_CONSTRAINT_TYPE`, and its panel says that the certificate comes from a Dédalo local authority.
+
+The authority is restricted to the addresses it was made for, IP addresses included, so that a stolen key is of no use elsewhere. The runtime Dédalo runs on (Bun) cannot check a restriction on IP addresses, and refuses every certificate that names one. All the certificates of the local authority do: they name the server itself, `127.0.0.1`.
+
+**Fix.** Give the server that is called a certificate from another authority:
+
+- **Let's Encrypt**, when its name is public; or
+- a certificate your institution issues, for its **DNS name**, installed with `dedalo-tls-rotate.sh --mode existing` ([Production › Done](production.md#done)). On the server that calls, name your institution's authority in `NODE_EXTRA_CA_CERTS`. If that authority is itself restricted to IP addresses, the certificate must name none.
 
 ### `Apache lacks the modules … — enabling modules is the system administrator's`
 

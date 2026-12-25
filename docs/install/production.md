@@ -315,7 +315,7 @@ It then loads one host-wide policy module, `dedalo_engine` (`deploy/selinux/deda
 
 By hand: [Install by hand › `host_first_boot`](manual_install.md#manual-host_first_boot).
 
-Starts `dedalo-ts@<i>` and waits, with progress, for `/health` on the socket to answer `200` **and** for every database migration to be recorded. Under SELinux it also reads the running engine's domain and refuses a first boot whose engine is not in `dedalo_engine_t` (it would answer on its socket, but never through the site).
+Starts `dedalo-ts@<i>` and waits, with progress, for `/health` on the socket to answer `200` **and** for every database migration to be recorded. Under SELinux it also reads the running engine's domain and refuses a first boot whose engine is not in `dedalo_engine_t` (it would answer on its socket, but never through the site). When the server fails and systemd stops restarting it, the step ends at once, with systemd's result and the `journalctl` command to read: correct the cause, then `--resume`.
 
 - **Verify:**
 
@@ -416,6 +416,8 @@ With a **local CA**, the *To do on this host* list names the authority's file, `
 | Firefox (its own store, every system) | *Settings* → *Privacy & Security* → *Certificates* → *View Certificates* → *Authorities* → *Import*, then tick *Trust this CA to identify websites* (it is off by default) |
 
 Check from a staff computer: `curl --cacert dedalo-local-ca.pem https://<address>/health` answers `200`. The certificate renews itself; the authority lasts ten years. To replace it (a compromised server, an authority near its end), rotate it with the same script, as root: `/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode local-ca --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit <nginx|apache2|httpd> --host <address> [--host …]` — then each staff computer trusts the new authority and deletes the old one. Give exactly the addresses in `/opt/dedalo/instances/<i>/tls/dedalo-local-ca.names`, in its order (the address first): an address left out is no longer certified, and a `--resume` refuses an authority whose list differs from the install's. On nginx, an instance that claims an IP address keeps its site key readable by the web server's group through the rotation: the script reads the group from `tls/dedalo-key-group` ([Reaching an instance by IP address](reverse_proxy.md#reaching-an-instance-by-ip-address)).
+
+A local CA is for **browsers**. Another Dédalo server cannot call this one through it, even when it trusts the authority: do not choose it for an installation that serves code or an ontology to others ([Troubleshooting](troubleshooting.md#local-ca-server-to-server)).
 
 To change to a certificate your institution issues, run the same script as root: `/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode existing --cert <fullchain.pem> --key <privkey.pem> --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit <nginx|apache2|httpd>`. The daily renewal then finds nothing to do and says until when the certificate is valid: install the next one with the same command before that date.
 

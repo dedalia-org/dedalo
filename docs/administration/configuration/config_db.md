@@ -161,7 +161,9 @@ connection of its own while it runs; and every process keeps 2 connections open 
 whole life: one so other processes can tell it is alive, one to hear which of its cached
 answers another process has changed. That second one needs a direct connection, or a pooler
 in session mode: a pooler in transaction mode (PgBouncer) delivers nothing to it, and
-`/health` then lists `cache_notices_undelivered`. All processes together (the server,
+`/health` then lists `cache_notices_undelivered`. A pooler also has to be told to accept
+the time limits Dédalo sends, and then does not apply them: see `DB_STATEMENT_TIMEOUT_MS`.
+All processes together (the server,
 each diffusion runner, and the semantic index drain while it runs) must stay below the
 PostgreSQL server's `max_connections`. With semantic search on, add up to 4 connections for
 each process that uses its index (see `DB_POOL_MAX`).
@@ -287,6 +289,26 @@ exports on very large sections are part of daily work, measure them first (see
 as well, in the background lane too: an export whose selection takes longer to compute
 is refused with `db.statement_timeout` before its first line. Set `0` to restore the
 unbounded behaviour of earlier versions.
+
+**Behind a connection pooler the limit is not applied.** Dédalo sends this limit to
+PostgreSQL when it opens a connection (the startup parameter `statement_timeout`), and
+maintenance connections also send `lock_timeout`. PgBouncer refuses such a connection
+(`unsupported startup parameter: statement_timeout`), and the server waits for its
+database, until `pgbouncer.ini` lists both:
+
+```ini
+ignore_startup_parameters = statement_timeout,lock_timeout
+```
+
+"Ignore" is meant literally: PgBouncer drops the values. Dédalo then works, but a runaway
+statement is **no longer stopped** after this time, and maintenance may wait longer for a
+lock. At start-up the server compares the limit in force with this one and logs
+`statement_ceiling_not_applied` when they differ. Setting the limit on the database role
+instead is not equivalent: maintenance would be stopped by it too, because the pooler also
+drops the "no limit" its connections ask for. To have the limit, connect to PostgreSQL
+directly (Dédalo keeps its own pool of connections, `DB_POOL_MAX`). The semantic-search
+index sends the same limit on its own connections, so a pooler in front of that database
+needs the same line.
 
 ```bash
 DB_STATEMENT_TIMEOUT_MS=60000

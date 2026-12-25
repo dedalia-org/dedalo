@@ -175,6 +175,7 @@ import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { BUILD_INFO_PATH } from '../../src/core/update/release_identity.ts';
 import {
 	asService,
+	asServiceHome,
 	asServiceHomeDying,
 	BUN_PIN,
 	CERT_PATHS,
@@ -1942,7 +1943,7 @@ describe("a Let's Encrypt STAGING install completes (the probe cannot verify a t
 	});
 });
 
-describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5)', () => {
+describe('a unit that REFUSED to boot, or that systemd gave up on, stops the first-boot wait at once (phase 5, VM F5)', () => {
 	const SOCKET_HEALTH = '/usr/bin/curl -s -o /dev/null -w %{http_code} --max-time 10 --unix-socket';
 	const show = (property: string) =>
 		`/usr/bin/systemctl show -p ${property} --value dedalo-ts@${INSTANCE}.service`;
@@ -1982,13 +1983,74 @@ describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5
 		);
 	});
 
-	test('another failure exit is NOT read as a refusal: the wait runs to its bound (the check is not vacuous)', async () => {
+	/** Run an install over `responses`, five seconds a clock read: its outcome and how often each wait polled. */
+	const waited = async (responses: RecordedResponse[], variant: HostVariant = UBUNTU_NGINX_LE) => {
+		let clock = Date.now();
+		const { host, outcome } = await freshOn(variant, { responses }, {}, () => {
+			clock += 5_000;
+			return clock;
+		});
+		const log = loggedCommands(host.root);
+		return {
+			outcome,
+			healthPolls: log.filter((line) => line.startsWith(SOCKET_HEALTH)).length,
+			migrationPolls: log.filter((line) => line.includes('scripts/ops/boot_status.ts')).length,
+			publicPolls: log.filter((line) => line === PUBLIC_HEALTH).length,
+		};
+	};
+	const BOOT_STATUS = `${asServiceHome()} /opt/dedalo/bun/${BUN_PIN}/bun run scripts/ops/boot_status.ts --json`;
+	const GIVEN_UP = `dedalo-ts@${INSTANCE}.service failed and systemd will not start it again (Result=exit-code)`;
+	const gaveUp: RecordedResponse[] = [
+		{ match: show('ActiveState'), stdout: 'failed\n' },
+		{ match: show('Result'), stdout: 'exit-code\n' },
+		{ match: show('ExecMainStatus'), stdout: '1\n' },
+	];
+
+	test('the /health wait: a `failed` unit is refused on the first poll, naming the result and the journal', async () => {
+		const { outcome, healthPolls } = await waited([
+			{ match: SOCKET_HEALTH, exit: 7, stdout: '000' },
+			...gaveUp,
+		]);
+		expect(outcome.failedStep).toBe('host_first_boot');
+		expect(outcome.message).toContain(GIVEN_UP);
+		expect(outcome.message).toContain(`journalctl -u dedalo-ts@${INSTANCE}.service`);
+		expect(outcome.message).not.toContain('refused to boot');
+		expect(healthPolls).toBe(1);
+	});
+
+	test('the migrations wait: a unit that fails after it answered is refused on the first poll too', async () => {
+		const { outcome, migrationPolls } = await waited([
+			{ match: BOOT_STATUS, stdout: '{"pending":["0001_x.sql"]}\n' },
+			...gaveUp,
+		]);
+		expect(outcome.failedStep).toBe('host_first_boot');
+		expect(outcome.message).toContain(GIVEN_UP);
+		expect(migrationPolls).toBe(1);
+	});
+
+	test('the public address: a serving unit systemd gave up on ends the retries, the probe failure still said', async () => {
+		const web = '/usr/bin/systemctl show -p';
+		const { outcome, publicPolls } = await waited([
+			{ match: PUBLIC_HEALTH, stdout: '000' },
+			{ match: `${web} ActiveState --value nginx.service`, stdout: 'failed\n' },
+			{ match: `${web} Result --value nginx.service`, stdout: 'signal\n' },
+		]);
+		expect(outcome.failedStep).toBe('host_public_probe');
+		expect(outcome.message).toContain('/health through the public address: expected 200, got 000');
+		expect(outcome.message).toContain(
+			'nginx.service failed and systemd will not start it again (Result=signal) — see journalctl -u nginx.service',
+		);
+		expect(publicPolls).toBe(1);
+	});
+
+	test('a unit between two automatic restarts (`activating`) is waited for: the wait runs to its bound (the check is not vacuous)', async () => {
 		let clock = Date.now();
 		const { host, outcome } = await freshOn(
 			UBUNTU_NGINX_LE,
 			{
 				responses: [
 					{ match: SOCKET_HEALTH, exit: 7, stdout: '000' },
+					{ match: show('ActiveState'), stdout: 'activating\n' },
 					{ match: show('Result'), stdout: 'exit-code\n' },
 					{ match: show('ExecMainStatus'), stdout: '1\n' },
 				],

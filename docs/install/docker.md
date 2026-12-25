@@ -438,6 +438,8 @@ Then install with `--image-source custom --image-repository registry.example.org
 
 Building here needs this checkout and the network to fetch the base image, the system packages and the JavaScript dependencies. The first build is slow and parks several gigabytes of build cache (`docker builder prune -af` reclaims it once the build is done). Updates rebuild from the release's git tag, so the checkout must keep its git remote.
 
+The access rights of the checkout's files do not matter: the image is readable by its own user even when the checkout was cloned under `umask 077`.
+
 The installer and every later update build the same way, through one builder: `deploy/dedalo-image-build.sh` archives the checkout's last commit (`git archive`) into `.dedalo-install/image-context`, builds that directory, and removes it afterwards. So the image carries **committed files only** — an uncommitted edit, an untracked file, `.dedalo.env` or a certificate never reach it — and it reports the release of that commit — its git tag (`7.0.1`, `7.0.0-beta.7`), or `X.Y.Z.dev` for a commit without one — and the commit date. Its labels are its own: `org.opencontainers.image.version` is the tag and `org.opencontainers.image.revision` the commit; `source`, `url`, `description` and `licenses` name Dédalo (its repository, its site, `AGPL-3.0-only`) — never the labels of the Bun base image it starts from. Its `/health` shows `install_digest: null`: that field names the release archive a tree update installed, and a local build has none. To build by hand, use the same command:
 
 ```shell
@@ -504,6 +506,8 @@ TLS is not optional on this route: `SESSION_COOKIE_SECURE` is `true`, so over pl
 
 !!! note "The local CA: one step on each staff computer"
     A local certificate authority is trusted only where you install it, so until you do, browsers warn about the site. Install `deploy/certs/dedalo-local-ca.pem` on each computer that uses Dédalo. The authority can certify exactly the names it was issued for (the server name, any extra `--host` addresses, `localhost`) — not even a name below one of them, so no name may lie inside another (`museo.lan` with `dedalo.museo.lan` is refused): the key that stays on the server, `deploy/certs/dedalo-issuing-ca.key`, signs under that restriction, and the key of the authority itself is deleted the moment it has signed. Keep `deploy/certs/` private all the same — never committed, never inside an image. If the key may have escaped, rotate it.
+
+    It is for browsers only: [another Dédalo server cannot reach this one](troubleshooting.md#local-ca-server-to-server) through such a certificate, even when it trusts the authority.
 
     An authority issued before 2026-10-16 is not restricted: its key, `deploy/certs/dedalo-local-ca.key`, can mint a certificate for any hostname. It keeps working; your next rotation replaces it with a restricted one.
 

@@ -24,7 +24,7 @@ export {
 export {
 	loadDirectTileHostsAtBoot,
 	registerSectionIdCoercionObserverAtBoot,
-	reportLegacyPasswordAndIdHeadroom,
+	reportDatabaseStateAtBoot,
 	startSessionMediaSweeper,
 	startUploadStagingSweeper,
 } from './security_and_hooks.ts';

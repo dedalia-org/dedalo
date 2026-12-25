@@ -420,7 +420,7 @@ The engine steps fill the database and write the configuration: the seed, the on
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/install.ts" \
   --route production --instance "$I" --engine-only \
   --db-user "$U" --pg-bin-path "$PGBIN" --media-access-mode publication \
-  --backup-dir "$BACKUP_DIR" \
+  --backup-dir "$BACKUP_DIR" --server-name "$NAME" \
   --entity prado --entity-label 'Museo del Prado' --locale es-ES --timezone Europe/Madrid
 ```
 
@@ -428,6 +428,13 @@ $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" 
 - `--db-user "$U"` is required whenever the service user is not `ded_<i>`: the database user is the service user, and the default would be `ded_<i>`.
 - `--pg-bin-path "$PGBIN"` is written as `DEDALO_PG_BIN_PATH`, so the backups dump with the PostgreSQL 18 client.
 - `--backup-dir "$BACKUP_DIR"` is written as `DEDALO_BACKUP_DIR=$BACKUP_DIR/db`, the directory the backup units write. The server's own backups and its directory check then use that directory too, and the instance has one backup location.
+- `--server-name "$NAME"` is written as `DEDALO_HOST=$NAME` with `DEDALO_PROTOCOL=https://`: the address by which the server names itself to others. Without them it calls itself `http://localhost`. A code or ontology server then gives the others download links that lead to `localhost`, and they refuse the update (`Release URL is not on a configured code server`); nor can the server identify itself to the map providers. When HTTPS is on another port, add `--https-port <port>`: the address then carries it (`DEDALO_HOST=$NAME:<port>`). If you write `.env` yourself (from the [migration](migrating_from_v6.md), or for an instance installed without this flag), add the two lines by hand and restart the server:
+
+    ```dotenv
+    DEDALO_HOST=dedalo.example.org
+    DEDALO_PROTOCOL=https://
+    ```
+
 - `--media-access-mode publication` is the Production default, spelled out so the choice is visible. The installer writes it as `DEDALO_MEDIA_ACCESS_MODE`, with or without the flag, as the installer's own route does, so the first boot does not report an unconfigured mode. Choose `private` or `false` here if that is your choice: [Production › The media access mode](production.md#before-you-start).
 - Add any other answer as a flag or with `--answers <file>`, as on the installer's headless form: `--langs`, `--app-lang`, `--data-lang`, `--ontologies`, `--hierarchies`, `--media-access-mode`, `--diffusion --mysql-*`, `--mailer --smtp-*`. Every flag is in the [installer reference](installer_reference.md#command-line-flags). `--plan` prints the plan and changes nothing.
 
@@ -646,18 +653,19 @@ sudo rm -rf /var/lib/dedalo-install/release-by-hand
 
 Installer: [Production › `host_first_boot`](production.md#host_first_boot-the-first-start).
 
-Start the server, then wait until `/health` answers `200` on the socket **and** every database migration is recorded. The first boot runs the boot migrations, and on a large ontology that can take minutes. The installer waits up to 45 minutes.
+Start the server, then wait until `/health` answers `200` on the socket **and** every database migration is recorded. The first boot runs the boot migrations, and on a large ontology that can take minutes. The installer waits up to 45 minutes, and stops at once when systemd gives the unit up.
 
 ```shell
 sudo systemctl start "dedalo-ts@$I.service"
 until [ "$($RU /usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$SOCK" http://localhost/health)" = 200 ]; do
+  systemctl is-failed --quiet "dedalo-ts@$I.service" && { echo "the server failed: sudo journalctl -u dedalo-ts@$I"; break; }
   sleep 3
 done
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/ops/boot_status.ts" --json
 # {"applied":<n>,"pending":[]} — run it again until pending is empty
 ```
 
-If the loop never ends, check whether the server refused to boot. `systemctl show -p Result --value "dedalo-ts@$I"` printing `exit-code`, with `ExecMainStatus` `78`, means it is not installed for the unit's environment. Read the `[boot] REFUSED` line in `sudo journalctl -u "dedalo-ts@$I"`. A `503` whose body says `"data_version":{"state":"unreachable"}` is a database still on a Dédalo v6 data version: the v6 → v7 migration never ran on it ([Migrating from v6 › after you migrate](migrating_from_v6.md#symptom-cause-fix-after-you-migrate-v7-host-phase-d-onward)). A `503` whose body says `"boot_schema":"waiting"`, with `[boot] the installed data version could not be read` in the journal, is a server that does not reach its database: it starts serving by itself once it does. If you correct `.env` for it, restart the unit: the server reads its configuration only when it starts.
+If the loop says that the server failed, or never ends, check whether the server refused to boot. `systemctl show -p Result --value "dedalo-ts@$I"` printing `exit-code`, with `ExecMainStatus` `78`, means it is not installed for the unit's environment. Read the `[boot] REFUSED` line in `sudo journalctl -u "dedalo-ts@$I"`. A `503` whose body says `"data_version":{"state":"unreachable"}` is a database still on a Dédalo v6 data version: the v6 → v7 migration never ran on it ([Migrating from v6 › after you migrate](migrating_from_v6.md#symptom-cause-fix-after-you-migrate-v7-host-phase-d-onward)). A `503` whose body says `"boot_schema":"waiting"`, with `[boot] the installed data version could not be read` in the journal, is a server that does not reach its database: it starts serving by itself once it does. If you correct `.env` for it, restart the unit: the server reads its configuration only when it starts.
 
 On the RHEL family with SELinux, the engine must run in its own domain:
 
@@ -1063,6 +1071,8 @@ SocketBindDeny=any
 SocketBindAllow=tcp:@@BACKEND_PORT@@
 EOF
 ```
+
+The two `SocketBind` lines let the backend open its own port and no other. Only a systemd built with `+BPF_FRAMEWORK` enforces them (`systemctl --version` shows it). The one of RHEL 9 and the one of Ubuntu 24.04 are not, and ignore both lines: there, the backend's configuration alone says which port it opens.
 
 Start the backend. The unit tests its configuration itself before every start (the drop-in's `ExecStartPre`), as `dw_<i>` and after systemd has made its runtime directory `/run/dedalo-web-<i>`. Do not run `apache2 -t -f` / `httpd -t -f` on `backend.conf` as root before the first start: the configuration names that runtime directory, which exists only while the unit runs, so the test fails on the missing directory, whatever the configuration says. A failed test fails the start; `journalctl -u "dedalo-web@$I.service"` shows why.
 

@@ -549,7 +549,9 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   on `127.0.0.1:<web_backend_port>` (648–704, frozen at preflight, claimed in the host
   registry under the web lock). PRIVILEGED (review E4 #1): no local account can bind it while
   the backend is down — the unit grants `CAP_NET_BIND_SERVICE` only, the drop-in
-  `SocketBindDeny=any` + `SocketBindAllow=tcp:<port>`; preflight refuses
+  `SocketBindDeny=any` + `SocketBindAllow=tcp:<port>` (ignored by a systemd built without its BPF
+  framework, as on RHEL 9 and Ubuntu 24.04: there the backend's own configuration is what names
+  one port); preflight refuses
   `ip_unprivileged_port_start` ≤ the port; the run holds no port the SELinux targeted policy defines. Only the backend reads the client/media/rules; the host's
   Apache account is in NO instance group. A per-instance secret header
   (`X-Dedalo-Backend`, `frontend_secret.conf` 0600 root / `backend_secret.conf` 0640
@@ -646,6 +648,23 @@ every minute, logs `[cache_channel] degraded what=notices_undelivered`, and
 process serves its own caches as if it were alone: restart the others after a
 change. `idle_session_timeout` on the server closes the idle listener; it
 reconnects by itself, and drops every cache each time.
+
+**Behind PgBouncer the ceiling is NOT applied.** The bounds are STARTUP parameters
+(`buildSqlOptions`, `src/core/db/pool.ts`): `statement_timeout` on the request pool
+(omitted at 0), `statement_timeout = 0` + `lock_timeout` + `application_name` on the
+maintenance pool, `statement_timeout = 0` + `application_name` on its
+non-transactional twin, `application_name` on the dedicated connections; the vector
+pool (`src/ai/rag/vector_store.ts`) sends `statement_timeout` too, and Bun itself adds
+`client_encoding` and `DateStyle`. PgBouncer knows the last three names; the two timeouts it
+refuses (`unsupported startup parameter: statement_timeout`, 08P01: the boot holds,
+`/health` `db: down`) until `ignore_startup_parameters = statement_timeout,lock_timeout`
+— and then it DROPS them: no ceiling on request statements, no lock-wait bound on a
+maintenance statement outside a transaction that sets its own. The boot reads the
+value in force on the request pool and logs `statement_ceiling_not_applied`
+(`src/core/db/statement_ceiling_report.ts`) when it is not the configured one. An
+`ALTER ROLE … SET statement_timeout` is no substitute: the maintenance lanes' startup 0
+is dropped as well, so a REINDEX or a VACUUM would be stopped by it. The remedy is a
+direct connection; each process already pools its own.
 
 **Maintenance runs unbounded, on its own pool** (`withUnboundedStatements`,
 PERF-11). Before PERF-11 the ceiling could not be on by default: it is a
@@ -2074,6 +2093,12 @@ start goes on and the log says `directory_mode_not_kept`; one user needs nothing
 **Instances of several users: make the processes dir before the first start**
 (`install -d -g <group> -m 2770 <dir>`): what the engine makes inside inherits the bit
 and the group from the kernel (the units' `UMask=0007` keeps it group-writable).
+**On instances made by the installer** the shared folder must also be inside what each
+unit may write: the engine reads that list at boot and refuses a processes dir outside it
+(exit 78), a `ReadWritePaths=` drop-in of your own included. Put every service user in the
+group (`usermod -aG <group> <user>`), bind-mount the shared folder under each instance's
+own folder (`/srv/dedalo/<instance>/processes_shared`, in `/etc/fstab`) and name that path
+in the instance's `.env` (proven on two instances of two users, 2026-12-25).
 
 **Crash residue cleans itself — on the next attempts, not by a timer.** A dead
 holder's lock is reclaimed by an acquire once the rule above says so: on the

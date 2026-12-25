@@ -39,7 +39,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { type AddressInfo, connect, createServer, type Server } from 'node:net';
 import { SQL } from 'bun';
+import { config } from '../../src/config/config.ts';
+import { resolvePgTransport } from '../../src/config/pg_transport.ts';
 import {
 	DEDICATED_CONNECTIONS_MAX,
 	maintenanceConnectionsPerProcess,
@@ -1335,6 +1338,89 @@ describe('sql_lexer: statements are split outside literals only', () => {
 		);
 		expect(stripSqlLiterals('SELECT "a""b"', 'unquote')).toBe('SELECT a"b');
 	});
+});
+
+/**
+ * THE BOOT SAYS WHEN THE CEILING IS NOT APPLIED (VM F8). A PgBouncer that lists
+ * `statement_timeout` in `ignore_startup_parameters` drops it: every statement runs
+ * without the configured limit. Played here by a relay in front of the suite's own
+ * PostgreSQL that removes the parameter from the startup packet and passes every
+ * other byte; the boot check runs in a child whose pool connects through it.
+ */
+const CEILING_REPORT_DRIVER = `
+import { reportDatabaseStateAtBoot } from ${repoModule('src/core/boot/phases/index.ts')};
+import { sql } from ${repoModule('src/core/db/postgres.ts')};
+await reportDatabaseStateAtBoot();
+const [row] = await sql.unsafe("SELECT current_setting('statement_timeout') AS st", []);
+console.log('RESULT ' + JSON.stringify({ effective: row.st }));
+process.exit(0);
+`;
+
+/** A PostgreSQL startup packet without `statement_timeout` (length, protocol, `key\0value\0`…, `\0`). */
+function withoutStatementTimeout(packet: Buffer): Buffer {
+	const words = packet.subarray(8).toString('latin1').split('\0');
+	const at = words.indexOf('statement_timeout');
+	if (at !== -1) words.splice(at, 2);
+	const body = Buffer.from(words.join('\0'), 'latin1');
+	const head = Buffer.from(packet.subarray(0, 8));
+	head.writeUInt32BE(8 + body.length, 0);
+	return Buffer.concat([head, body]);
+}
+
+/** The relay: the suite's PostgreSQL behind a TCP port; `startup` may rewrite the first packet. */
+function relay(startup: (packet: Buffer) => Buffer): Server {
+	const transport = resolvePgTransport(config.db);
+	return createServer((client) => {
+		const upstream =
+			transport.kind === 'socket'
+				? connect(transport.socketPath)
+				: connect(transport.port, transport.hostname);
+		client.once('data', (packet) => {
+			upstream.write(startup(packet as Buffer));
+			client.pipe(upstream);
+			upstream.pipe(client);
+		});
+		client.on('error', () => upstream.destroy());
+		upstream.on('error', () => client.destroy());
+	});
+}
+
+describe('the boot says when the request ceiling is not the one in force (VM F8)', () => {
+	/** The boot check in a child whose pool goes through the relay. */
+	async function bootCheckThrough(startup: (packet: Buffer) => Buffer) {
+		const server = relay(startup);
+		await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+		try {
+			const run = await driver.run('ceiling_report_driver.ts', CEILING_REPORT_DRIVER, {
+				DB_HOST: '127.0.0.1',
+				DB_PORT: String((server.address() as AddressInfo).port),
+				DB_SOCKET: '',
+				DB_STATEMENT_TIMEOUT_MS: '45000',
+			});
+			expect(run.exitCode, run.stderr).toBe(0);
+			const { effective } = driverResult<{ effective: string }>(run.stdout, run.stderr);
+			const warnings = `${run.stdout}\n${run.stderr}`
+				.split('\n')
+				.filter((line) => line.includes('statement_ceiling_not_applied'));
+			return { effective, warnings };
+		} finally {
+			server.close();
+		}
+	}
+
+	test('dropped on the way, as PgBouncer drops it: one warning with both values', async () => {
+		const { effective, warnings } = await bootCheckThrough(withoutStatementTimeout);
+		expect(effective).not.toBe('45s');
+		expect(warnings.length).toBe(1);
+		expect(warnings[0]).toContain('45000');
+		expect(warnings[0]).toContain('ignore_startup_parameters');
+	}, 30_000);
+
+	test('control: the same relay passing the packet whole: the limit is in force, nothing is said', async () => {
+		const { effective, warnings } = await bootCheckThrough((packet) => packet);
+		expect(effective).toBe('45s');
+		expect(warnings).toEqual([]);
+	}, 30_000);
 });
 
 /** The shared GUC rules (db/sql_lexer.ts), read by the pool AND the update validator. */

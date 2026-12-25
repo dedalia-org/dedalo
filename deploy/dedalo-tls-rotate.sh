@@ -86,6 +86,16 @@
 # (`museo.lan` + `dedalo.museo.lan`): the exclusion would refuse the second —
 # normalise_names refuses that list, and so does the installer's validator.
 #
+# NOT FOR SERVER-TO-SERVER CALLS (measured 2026-12-25, Bun 1.4.5). BoringSSL, the TLS
+# library of the runtime every Dédalo server calls others with, supports no name
+# constraint on an IP address: when an authority of the chain carries one AND the
+# certificate names an IP address, it refuses the chain (UNSUPPORTED_CONSTRAINT_TYPE),
+# trusted or not. Every certificate issued here names 127.0.0.1, so every one is
+# refused; the same authority with a certificate of DNS names only is accepted. The
+# browsers' verifiers above and curl are not affected. A server that others call
+# (code, ontology) needs a certificate from another authority (--mode existing, or
+# Let's Encrypt): docs/install/troubleshooting.md.
+#
 # Existing (pre-2026-10-16) single-tier, UNCONSTRAINED authorities keep
 # working: `--mode renew` re-issues their leaf from `dedalo-local-ca.key` as
 # before. The next `--mode local-ca` rotation replaces them with a constrained

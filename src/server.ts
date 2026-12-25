@@ -68,7 +68,7 @@ import {
 	loadDirectTileHostsAtBoot,
 	provisionMediaAndRulesAtBoot,
 	registerSectionIdCoercionObserverAtBoot,
-	reportLegacyPasswordAndIdHeadroom,
+	reportDatabaseStateAtBoot,
 	startAlternateExtensionPreflight,
 	startDataCachePrewarm,
 	startDbStatsWipeProbe,
@@ -2333,7 +2333,7 @@ export async function startServer() {
 	// Serving boot phases (skipped in smoke boot — read-only by construction).
 	if (!smokeBoot) {
 		await loadDirectTileHostsAtBoot();
-		await reportLegacyPasswordAndIdHeadroom();
+		await reportDatabaseStateAtBoot();
 		await registerWriteProcessHooks();
 		await startSessionMediaSweeper();
 		await startUploadStagingSweeper();

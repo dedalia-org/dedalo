@@ -3,8 +3,11 @@
  * `systemctl start dedalo-ts@<i>`, then wait — bounded, with progress — for
  * the socket's /health to answer 200 AND for every migration file to be
  * recorded (online migrations included: scripts/ops/boot_status.ts, run as the
- * instance). Only then is the watchdog armed (the next step): campaign 2 L7 —
- * a watchdog armed with the service killed the first boot mid-migration.
+ * instance). Either wait ends AT ONCE when systemd gave the unit up (ActiveState
+ * `failed`): nothing starts it again, so the rest of the bound would be spent on
+ * a server that cannot answer. Only after both is the watchdog armed (the next
+ * step): campaign 2 L7 — a watchdog armed with the service killed the first boot
+ * mid-migration.
  *
  * Under SELinux the started engine must run in its OWN domain (dedalo_engine_t,
  * deploy/selinux/dedalo_engine.cil.tpl): the web server may connect to that
@@ -82,37 +85,58 @@ async function healthy(ctx: HostCtx): Promise<boolean> {
  */
 export const REFUSED_BOOT_EXIT = 78;
 
-/** `systemctl show -p <property> --value <unit>` — one property per call. */
-export function unitPropertyProbe(ctx: HostPlanCtx, property: string): ExecCommand {
-	return exec(
-		ctx,
-		'systemctl',
-		['show', '-p', property, '--value', serverUnit(ctx)],
-		`${serverUnit(ctx)} ${property}`,
-		{ mutates: false },
-	);
+/** `systemctl show -p <property> --value <unit>` — one property per call (default: the server's unit). */
+export function unitPropertyProbe(
+	ctx: HostPlanCtx,
+	property: string,
+	unit: string = serverUnit(ctx),
+): ExecCommand {
+	return exec(ctx, 'systemctl', ['show', '-p', property, '--value', unit], `${unit} ${property}`, {
+		mutates: false,
+	});
 }
 
 /**
- * The unit REFUSED to boot (exit 78 → RestartPreventExitStatus → `failed`, never
- * restarted): stop waiting at once, instead of polling /health for the whole
- * bound against a unit nothing will start again.
+ * Why `unit` will not come up by itself, or null: systemd GAVE IT UP
+ * (ActiveState `failed` — its restarts used up, or a failure it never restarts).
+ * A unit between two automatic restarts is `activating`, never `failed`, so a
+ * slow or once-crashed boot is still waited for.
  */
-async function refuseIfBootRefused(ctx: HostCtx): Promise<void> {
-	const result = (await probeText(ctx, unitPropertyProbe(ctx, 'Result'))).trim();
-	if (result !== 'exit-code') return;
-	const status = (await probeText(ctx, unitPropertyProbe(ctx, 'ExecMainStatus'))).trim();
-	if (status !== String(REFUSED_BOOT_EXIT)) return;
-	hostRefuse(
-		'install.step_failed',
-		`${serverUnit(ctx)} refused to boot (exit ${REFUSED_BOOT_EXIT}: not installed for the unit's environment) — see journalctl -u ${serverUnit(ctx)} for the [boot] REFUSED line`,
-	);
+export async function failedUnitProblem(ctx: HostCtx, unit: string): Promise<string | null> {
+	const state = (await probeText(ctx, unitPropertyProbe(ctx, 'ActiveState', unit))).trim();
+	if (state !== 'failed') return null;
+	const result = (await probeText(ctx, unitPropertyProbe(ctx, 'Result', unit))).trim();
+	return `${unit} failed and systemd will not start it again (Result=${result || 'unknown'}) — see journalctl -u ${unit}`;
 }
 
-/** Healthy yet? — refusing at once when the unit refused to boot. */
-async function healthyOrRefused(ctx: HostCtx): Promise<boolean> {
-	if (await healthy(ctx)) return true;
-	await refuseIfBootRefused(ctx);
+/** Did the server REFUSE to boot (exit 78 → RestartPreventExitStatus → never restarted)? */
+async function bootRefused(ctx: HostCtx): Promise<boolean> {
+	const result = (await probeText(ctx, unitPropertyProbe(ctx, 'Result'))).trim();
+	if (result !== 'exit-code') return false;
+	const status = (await probeText(ctx, unitPropertyProbe(ctx, 'ExecMainStatus'))).trim();
+	return status === String(REFUSED_BOOT_EXIT);
+}
+
+/**
+ * Stop waiting at once for a server nothing will start again, instead of polling
+ * for the whole bound: a refused boot (its own sentence), or a unit systemd gave
+ * up on.
+ */
+async function refuseIfUnitGivenUp(ctx: HostCtx): Promise<void> {
+	if (await bootRefused(ctx)) {
+		hostRefuse(
+			'install.step_failed',
+			`${serverUnit(ctx)} refused to boot (exit ${REFUSED_BOOT_EXIT}: not installed for the unit's environment) — see journalctl -u ${serverUnit(ctx)} for the [boot] REFUSED line`,
+		);
+	}
+	const problem = await failedUnitProblem(ctx, serverUnit(ctx));
+	if (problem !== null) hostRefuse('install.step_failed', problem);
+}
+
+/** `check`, refusing at once when it does not hold and the server's unit was given up. */
+async function holdsOrGivenUp(ctx: HostCtx, check: () => Promise<boolean>): Promise<boolean> {
+	if (await check()) return true;
+	await refuseIfUnitGivenUp(ctx);
 	return false;
 }
 
@@ -247,8 +271,16 @@ export const host_first_boot: HostStepDefinition = {
 		);
 		ctx.created.served = true;
 		ctx.save();
-		await pollUntil(ctx, () => healthyOrRefused(ctx), 'the engine answering /health');
-		await pollUntil(ctx, () => migrated(ctx), 'every migration recorded');
+		await pollUntil(
+			ctx,
+			() => holdsOrGivenUp(ctx, () => healthy(ctx)),
+			'the engine answering /health',
+		);
+		await pollUntil(
+			ctx,
+			() => holdsOrGivenUp(ctx, () => migrated(ctx)),
+			'every migration recorded',
+		);
 		const domain = await engineDomainProblem(ctx);
 		if (domain !== null) hostRefuse('install.step_failed', domain);
 		return ran(`${serverUnit(ctx)} is up; migrations complete`);

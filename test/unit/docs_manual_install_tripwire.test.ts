@@ -111,6 +111,8 @@ import {
 } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import {
+	answersFromCliArgs,
+	buildInstallPlan,
 	type InstallAnswers,
 	PRODUCTION_HOST_STEP_IDS,
 } from '../../src/core/install/install_plan.ts';
@@ -1137,6 +1139,45 @@ describe('manual_install.md: the unit loop never writes an empty template (7, ca
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("manual_install.md › host_engine: the page's own command names the instance by its address (VM F10)", () => {
+	/** The page's `scripts/install.ts` command, its variables filled, as an argv after the script. */
+	const pageArgv = (): string[] => {
+		const command = /scripts\/install\.ts" \\\n((?:.*\\\n)*.*)\n```/.exec(MANUAL)?.[1] ?? '';
+		const run = Bun.spawnSync(
+			['bash', '-c', `args() { printf '%s\\0' "$@"; }\nargs \\\n${command}`],
+			{
+				env: {
+					I: 'prado',
+					U: 'ded_prado',
+					PGBIN: '/usr/lib/postgresql/18/bin',
+					BACKUP_DIR: '/home/ded_prado/backups',
+					NAME: 'dedalo.example.org',
+				},
+			},
+		);
+		return run.stdout.toString().split('\0').slice(0, -1);
+	};
+	/** What the plan writes in `.env` for `argv`. */
+	const envOf = (argv: string[]): Record<string, string> => {
+		const invocation = answersFromCliArgs(argv);
+		expect(invocation.errors).toEqual([]);
+		const plan = buildInstallPlan(invocation.raw);
+		expect(plan.errors).toEqual([]);
+		return Object.fromEntries(
+			plan.env.flatMap((section) => section.entries.map(({ key, value }) => [key, value])),
+		);
+	};
+
+	test('DEDALO_HOST and DEDALO_PROTOCOL are written, never left to `http://localhost`', () => {
+		const argv = pageArgv();
+		expect(argv).toContain('--engine-only');
+		const env = envOf(argv);
+		expect(env.DEDALO_HOST).toBe('dedalo.example.org');
+		expect(env.DEDALO_PROTOCOL).toBe('https://');
+		expect(envOf([...argv, '--https-port', '8443']).DEDALO_HOST).toBe('dedalo.example.org:8443');
 	});
 });
 

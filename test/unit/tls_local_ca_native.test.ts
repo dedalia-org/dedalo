@@ -1261,7 +1261,7 @@ for (const openssl of OPENSSLS) {
 			expect(readdirSync(at)).not.toContain('dedalo-certificate-supplied');
 			expect(rotate([...timer, '--force'], true).code).toBe(0);
 			expect(servedByItsAuthority(at)).toEqual({ pair: true, chain: 0 });
-		});
+		}, 60_000);
 
 		const archives = (at: string) => readdirSync(at).filter((name) => name.startsWith('rotated-'));
 

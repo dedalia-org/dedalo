@@ -659,7 +659,9 @@ dedalo_tag_part() {
 # passed through (BUILDKIT_PROGRESS from the caller). The image's OCI labels are
 # its own (dedalo_image_labels over the snapshot), never the base image's. A TAG
 # that names another release than the snapshot's identity is BUILT (the tag is
-# the operator's name for it) but SAID: the label tells the truth. Status: 0
+# the operator's name for it) but SAID: the label tells the truth. The snapshot is
+# extracted under umask 022, whatever the caller's: COPY keeps the modes, and the
+# engine runs as another user than the files' owner. Status: 0
 # built, 1 failed, 2 usage, 3 refused (no git, or a -dev tag — the sentence on stderr).
 dedalo_image_build() {
 	local checkout="${1-}" tag="${2-}" docker="${3:-docker}" dir='' status=0 line='' label='' named=''
@@ -676,9 +678,9 @@ dedalo_image_build() {
 		return 3
 	fi
 	dir="$checkout/$DEDALO_IMAGE_CONTEXT"
-	rm -rf "$dir" "$dir.tar" && mkdir -p "$dir" || return 1
+	rm -rf "$dir" "$dir.tar" && (umask 022 && mkdir -p "$dir") || return 1
 	if git -c "safe.directory=$checkout" -c core.fsmonitor=false -C "$checkout" \
-		archive --format=tar -o "$dir.tar" HEAD && tar -xf "$dir.tar" -C "$dir" && rm -f "$dir.tar" &&
+		archive --format=tar -o "$dir.tar" HEAD && (umask 022 && tar -xf "$dir.tar" -C "$dir") && rm -f "$dir.tar" &&
 		line="$(dedalo_image_labels "$checkout" "$dir")"; then
 		while IFS= read -r label; do labels+=(--label "$label"); done <<<"$line"
 		named="$(printf '%s\n' "$line" | sed -n 's/^org\.opencontainers\.image\.version=//p')"

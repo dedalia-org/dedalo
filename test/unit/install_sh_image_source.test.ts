@@ -877,6 +877,32 @@ describe('F. the installer verifies the image as the library does (stack_image)'
 		expect(existsSync(`${context}.tar`)).toBe(false);
 	});
 
+	test("VM F4: built under umask 077, the context's files are still readable by the image's user, executables kept", () => {
+		const { repo, seen, docker } = builderFixture();
+		chmodSync(join(repo, 'deploy', 'dedalo-image-build.sh'), 0o755);
+		const run = Bun.spawnSync(
+			[
+				'/bin/bash',
+				'-c',
+				'umask 077; git add -A && git -c user.name=gate -c user.email=gate@example.org commit -q -m exec && exec bash deploy/dedalo-image-build.sh "$PWD" localhost/dedalo:7.0.1 "$1"',
+				'bash',
+				docker,
+			],
+			{
+				cwd: repo,
+				env: { PATH: '/usr/bin:/bin', STUB_SEEN: seen, HOME: repo, GIT_CONFIG_NOSYSTEM: '1' },
+			},
+		);
+		expect(run.exitCode, run.stderr.toString()).toBe(0);
+		const other = (path: string) => statSync(join(seen, path)).mode & 0o007;
+		expect({
+			root: other('.'),
+			folder: other('src/core'),
+			file: other('tracked.txt'),
+			script: other('deploy/dedalo-image-build.sh'),
+		}).toEqual({ root: 5, folder: 5, file: 4, script: 5 });
+	});
+
 	// Release identity, gate 6 (design §2.5): a prerelease installer's Build is tagged, labelled
 	// AND self-named by its identity — the three agree, and none of them is the bare data version.
 	test('prerelease + Build: tag, version label and the built engine’s own identity are all X.Y.Z-beta.N', async () => {
@@ -979,7 +1005,7 @@ function builderFixture(options: { fail?: boolean; tag?: string } = {}): {
 	if (options.tag !== undefined) git('tag', '-a', options.tag, '-m', options.tag);
 	writeFileSync(
 		docker,
-		`#!/bin/bash\nfor a in "$@"; do last="$a"; done\nprintf '%s\\n' "$*" > "$STUB_SEEN.argv"\ncp -R "$last" "$STUB_SEEN"\n${options.fail === true ? 'exit 1' : 'exit 0'}\n`,
+		`#!/bin/bash\nfor a in "$@"; do last="$a"; done\nprintf '%s\\n' "$*" > "$STUB_SEEN.argv"\ncp -Rp "$last" "$STUB_SEEN"\n${options.fail === true ? 'exit 1' : 'exit 0'}\n`,
 	);
 	chmodSync(docker, 0o755);
 	return { repo, seen, docker };
