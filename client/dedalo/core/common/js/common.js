@@ -10,7 +10,7 @@
 	import {has_ended, instance_scope, renew_render_scope, dispose_instance_scopes} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {delete_instance} from '../../common/js/instances.js'
-	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input} from '../../common/js/events.js'
+	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input, drop_replaced_fields} from '../../common/js/events.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_inserted_rules} from '../../page/js/css.js'
 	import {render_may_be_running, render_stream, store_process_handle} from '../../common/js/render_common.js'
@@ -768,6 +768,9 @@ common.prototype.render = async function (options={}) {
 					return node
 			}//end switch(render_level)
 		})()//end result_node fn
+
+	// fields the new nodes replaced: what was typed in them is gone (events.js)
+		drop_replaced_fields()
 
 	// status update
 		self.status = 'rendered'

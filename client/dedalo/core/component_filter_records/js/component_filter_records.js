@@ -36,10 +36,10 @@
 		component_common,
 		forget_refused_edits,
 		has_pending_edit,
-		settle_unknown_save
+		settle_unknown_save,
+		clear_failure_mark
 	} from '../../component_common/js/component_common.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {set_before_unload} from '../../common/js/events.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_edit_component_filter_records} from '../../component_filter_records/js/render_edit_component_filter_records.js'
 	import {render_list_component_filter_records} from '../../component_filter_records/js/render_list_component_filter_records.js'
@@ -211,34 +211,6 @@ const is_valid_id_text = (text) => {
 
 
 /**
-* MARK_REFUSED_TEXT
-* Shows, or takes back, that a row holds a text that was not saved.
-* @param {HTMLElement|null} input_node
-* @param {boolean} valid
-* @returns {void}
-*/
-const mark_refused_text = (input_node, valid) => {
-
-	if (!input_node) {
-		return
-	}
-	if (!valid) {
-		input_node.setAttribute('aria-invalid', 'true')
-		ui.component.error(true, input_node)
-		return
-	}
-	if (input_node.hasAttribute('aria-invalid')) {
-		input_node.removeAttribute('aria-invalid')
-		// another row may still hold a refused text
-		if (!input_node.closest('.content_data')?.querySelector('[aria-invalid]')) {
-			ui.component.error(false, input_node)
-		}
-	}
-}//end mark_refused_text
-
-
-
-/**
 * FORGET_UNSTORED_ENTRY
 * Takes back the entry of a row whose save failed: the server holds nothing of it, so the
 * row emptied now has nothing left to send.
@@ -253,7 +225,7 @@ const forget_unstored_entry = function(self, tipo) {
 	self.data.entries = self.data.entries.filter(entry => entry?.tipo!==tipo)
 	// the failure mark goes with the last failed edit
 	if (!has_pending_edit(self) && self.node?.classList.contains('save_failed')) {
-		self.node.classList.remove('error', 'save_failed')
+		clear_failure_mark(self.node)
 	}
 }//end forget_unstored_entry
 
@@ -313,8 +285,6 @@ const leave_unstored_row = function(self, entry, input_node) {
 	if (entry) {
 		forget_unstored_entry(self, entry.tipo)
 	}
-	// nothing was saved, so no save takes back the assertion of the keystrokes
-	set_before_unload(false)
 }//end leave_unstored_row
 
 
@@ -361,7 +331,7 @@ component_filter_records.prototype.change_handler = async function(options) {
 	// which the engine reads as "no restriction" (RDA-1379). The field keeps the text,
 	// marked as an error; the stored list stays until a valid one, or an empty field, is given.
 		const valid = self.mode==='search' || is_valid_id_text(raw_value)
-		mark_refused_text(input_node, valid)
+		ui.component.error(!valid, input_node)
 		if (!valid) {
 			return false
 		}
@@ -424,7 +394,8 @@ component_filter_records.prototype.change_handler = async function(options) {
 		// update safe value in input text
 		// Write the sanitised array back to the DOM so the displayed value matches
 		// what was actually stored (removes duplicates and non-integer tokens).
-			if (value && input_node) {
+		// (!) not over a text typed while the save was on the wire: only the field holds it
+			if (value && input_node?.value===raw_value) {
 				input_node.value = value.value.join(',')
 			}
 	}

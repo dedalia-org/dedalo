@@ -9,7 +9,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {render_scope_of} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
-	import {mark_coordinate_field, parse_coordinate, read_coordinate} from './coordinate_field.js'
+	import {parse_coordinate, read_coordinate, show_coordinate} from './coordinate_field.js'
 
 
 
@@ -211,7 +211,7 @@ export const get_content_value = (i, stored_entry, self) =>{
 			// a text that is not one legal number is refused where it was typed: nothing is
 			// written, and the field says so
 			const {valid, value} = parse_coordinate(name, node.value)
-			mark_coordinate_field(node, valid)
+			ui.component.error(!valid, node)
 			if (!valid) {
 				return
 			}
@@ -339,7 +339,7 @@ export const get_content_value = (i, stored_entry, self) =>{
 					// no stored value → restore absence (camera FIRST, see above)
 						fn_move_camera()
 						inputs_container.querySelectorAll('input[data-name]').forEach(
-							(input) => { input.value = ''; mark_coordinate_field(input, true) }
+							(input) => show_coordinate(input, null)
 						)
 						self.discard_edit(i)
 					return
@@ -356,10 +356,7 @@ export const get_content_value = (i, stored_entry, self) =>{
 				// alt is not written by update_input_values (it READS it back from the
 				// DOM), so restore it here or the stale altitude survives a refresh
 					const alt_node = inputs_container.querySelector("input[data-name='alt']")
-					if (alt_node) {
-						alt_node.value = fn_input_value(entry.alt)
-						mark_coordinate_field(alt_node, true)
-					}
+					show_coordinate(alt_node, entry.alt)
 
 				// Update input values (writes the inputs AND current_value[i]) —
 				// these are the STORED values being restored.

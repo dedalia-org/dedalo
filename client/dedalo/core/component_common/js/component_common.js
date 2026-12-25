@@ -71,7 +71,7 @@
 // imports
 	import { clone, dd_console, is_equal, broadcast_record_save } from '../../common/js/utils/index.js'
 	import { event_manager } from '../../common/js/event_manager.js'
-	import { set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
+	import { has_refused_field, set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
 	import { data_manager } from '../../common/js/data_manager.js'
 	import { get_instance, get_all_instances, get_instance_by_id, delete_instance } from '../../common/js/instances.js'
 	import { set_context_vars, create_source, declared_properties_of, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
@@ -1026,7 +1026,8 @@ const run_save = async function(self, new_changed_data, own) {
 	// and the user saw orange-then-green instead of the green line alone.
 	// The error branch below re-adds it, so a failed save still flags unsaved data.
 		if (self.node) {
-			self.node.classList.remove('error', 'save_failed', 'save_success', 'modified')
+			clear_failure_mark(self.node)
+			self.node.classList.remove('save_success', 'modified')
 			self.node.classList.add('saving')
 		}
 
@@ -1175,7 +1176,7 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 				broadcast_record_save('failed', self)
 			// restore 'modified': the data is still unsaved, so the orange marker
 			// must come back (it was cleared when the request started). 'save_failed' tells
-			// this 'error' from a value the component refused (events.js is_refused_field)
+			// this 'error' from a value the component refused (ui.component.error)
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
 				self.node.classList.add('error', 'save_failed', 'modified')
@@ -1209,7 +1210,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			const {recovered} = await recover_save_error(self, api_response.error)
 			if (recovered===true) {
 				// restore styles
-				self.node?.classList.remove('error', 'save_failed')
+				if (self.node) {
+					clear_failure_mark(self.node)
+				}
 				// release the concurrency guard BEFORE repeating the call, or the
 				// retry hits the "already saving" short-circuit at the top. The
 				// repeated save publishes its own 'save' event.
@@ -1462,6 +1465,23 @@ export const settle_unknown_save = async function(self) {
 
 
 /**
+* CLEAR_FAILURE_MARK
+* Takes back the red mark of a failed save. (!) Not that of a refused value: while a field
+* shows a text the component did not take, the component stays marked (ui.component.error).
+* @param {HTMLElement} node - The component wrapper
+* @returns {void}
+*/
+export const clear_failure_mark = function(node) {
+
+	node.classList.remove('save_failed')
+	if (!has_refused_field(node)) {
+		node.classList.remove('error')
+	}
+}//end clear_failure_mark
+
+
+
+/**
 * DROP_UNSAVED_EDIT
 * Forgets what the instance still holds to send and its unsaved registration: its record
 * is gone, so the edit has nowhere to go.
@@ -1527,7 +1547,8 @@ const replay_unknown_save = async function(self, new_changed_data, own) {
 
 	// 3. replay
 		if (self.node) {
-			self.node.classList.remove('error', 'save_failed', 'save_success', 'modified')
+			clear_failure_mark(self.node)
+			self.node.classList.remove('save_success', 'modified')
 			self.node.classList.add('saving', 'loading')
 		}
 		broadcast_record_save('saving', self)

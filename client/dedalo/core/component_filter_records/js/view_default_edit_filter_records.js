@@ -8,7 +8,6 @@
 	import {ui} from '../../common/js/ui.js'
 	import {a11y} from '../../common/js/a11y.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
-	import {set_before_unload} from '../../common/js/events.js'
 
 
 
@@ -363,17 +362,13 @@ const stored_row = (entry, datalist) => {
 *   3. input[type=text].input_value — a free-text field pre-filled with any
 *      previously stored comma-separated record IDs for this section.
 *
-* Two events are wired on the input:
+* One event is wired on the input:
 *   'change' — delegates to self.change_handler, which validates the raw string,
 *     normalises it to an array of positive integers, and persists immediately.
 *     The input value is then updated with the normalised string (e.g. leading
 *     zeros and duplicates removed).
-*   'keyup'  — calls set_before_unload(true) so the browser warns the user if they try
-*     to navigate away with unsaved changes. Not on Enter: the browser itself fires
-*     'change' for an edited text input then, and the save is on its way.
-*
-* Note: only the 'change' event triggers a server save; 'keyup' merely guards
-* against accidental data loss.
+* A text typed and not committed yet is guarded by the page (events.js, the unsaved-field
+* rule). A 'keyup' assertion here left the page unsaved after a Tab through the row.
 *
 * @param {number} i - Zero-based index into the datalist array (used by the caller
 *   to set the content_data[i] pointer; not embedded in the DOM here).
@@ -437,20 +432,6 @@ const get_content_value = (i, datalist_item, self) => {
 				})
 			}
 			input_node.addEventListener('change', input_change_handler)
-
-		// keyup event
-			const input_keyup_handler = function(e) {
-				// Enter: the browser has fired its own 'change' on key down. A second one from here
-				// ran the save twice, and a new row was stored twice (RDA-901)
-					if (e.key==='Enter') {
-						return
-					}
-
-				// set as changed to prevent accidentally loose unsaved data
-				// Note that because this component have a validator, only change event will be used to save values
-					set_before_unload(true)
-			}
-			input_node.addEventListener('keyup', input_keyup_handler)
 
 
 	return content_value

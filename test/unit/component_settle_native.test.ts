@@ -127,6 +127,9 @@
  * transport is monkey-patched IN PLACE on the real data_manager and restored in
  * afterAll. Instances are bare objects whose prototype is component_common's,
  * exactly as client_data_model_guard builds them. No DB, no server.
+ *  THE UNSAVED-FIELD RULE (last F block): a field is in the unsaved guard exactly while
+ *     it shows a text no instance holds. Real listeners, real ui.component.error, a small
+ *     DOM: refusal is a fact of one field, and code that writes over a field releases it.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
@@ -1577,82 +1580,468 @@ else {
 	});
 
 	// ──────────────────────────────────────────────────────────────────────────
-	describe('F. RDF-22: a field of a failed save, and one the component refused', () => {
-		type Listener = { type: string; capture: boolean; handler: (e: unknown) => void };
+	describe('F. the unsaved-field rule: a field is unsaved while only it holds its text', () => {
+		// The real listeners of events.js, the real ui.component.error and the real views, over
+		// a small DOM (classes, attributes, a tree and the three event phases).
+		type Handler = (e: unknown) => unknown;
+		type Listener = { type: string; capture: boolean; handler: Handler };
 		const listeners: Listener[] = [];
-		const saved_document = globals.document;
-		beforeAll(() => {
+		const kept: Record<string, unknown> = {};
+
+		/** one compound selector: tag, .class, [attr], [attr="value"] */
+		const matches_one = (node: Dom, query: string): boolean =>
+			(query.match(/^[a-z]+|\.[\w-]+|\[[^\]]+\]/g) ?? []).every((part) => {
+				if (part.startsWith('.')) return node.classes.has(part.slice(1));
+				if (!part.startsWith('[')) return node.tagName === part.toUpperCase();
+				const [name = '', value] = part.slice(1, -1).split('=');
+				const held = node.getAttribute(name);
+				return held !== null && (value === undefined || held === value.replace(/['"]/g, ''));
+			});
+		class Dom {
+			[key: string]: Any;
+			nodeType = 1;
+			parentNode: Dom | null = null;
+			children: Dom[] = [];
+			classes = new Set<string>();
+			attributes = new Map<string, string>();
+			handlers: { type: string; handler: Handler }[] = [];
+			textContent = '';
+			value: Any = '';
+			dataset: Record<string, string> = {};
+			tagName: string;
+			classList = {
+				add: (...names: string[]) => void names.forEach((name) => void this.classes.add(name)),
+				remove: (...names: string[]) =>
+					void names.forEach((name) => void this.classes.delete(name)),
+				contains: (name: string) => this.classes.has(name),
+				toggle: (name: string, on: boolean) =>
+					void (on ? this.classes.add(name) : this.classes.delete(name)),
+			};
+			constructor(options: Any = {}) {
+				this.tagName = String(options.element_type ?? 'div').toUpperCase();
+				if (options.type) this.type = options.type;
+				for (const name of (options.class_name ?? '').split(' ')) if (name) this.classes.add(name);
+				this.value = options.value ?? '';
+				this.dataset = { ...options.dataset };
+				this.textContent = String(options.text_content ?? options.inner_html ?? '');
+				options.parent?.append(this);
+			}
+			append(...nodes: Dom[]) {
+				for (const node of nodes) {
+					node.remove();
+					node.parentNode = this;
+					this.children.push(node);
+				}
+			}
+			appendChild(node: Dom) {
+				this.append(node);
+				return node;
+			}
+			remove() {
+				if (this.parentNode) {
+					this.parentNode.children = this.parentNode.children.filter((el) => el !== this);
+				}
+				this.parentNode = null;
+			}
+			replaceWith(node: Dom) {
+				this.parentNode?.append(node);
+				this.remove();
+			}
+			setAttribute(name: string, value: string) {
+				this.attributes.set(name, String(value));
+			}
+			getAttribute(name: string): string | null {
+				return this.attributes.get(name) ?? this.dataset[name.replace(/^data-/, '')] ?? null;
+			}
+			removeAttribute(name: string) {
+				this.attributes.delete(name);
+			}
+			hasAttribute(name: string) {
+				return this.getAttribute(name) !== null;
+			}
+			matches(query: string) {
+				return query.split(',').some((one) => matches_one(this, one.trim()));
+			}
+			closest(query: string): Dom | null {
+				return this.matches(query) ? this : (this.parentNode?.closest(query) ?? null);
+			}
+			contains(node: Dom | null): boolean {
+				return node !== null && (node === this || this.contains(node.parentNode));
+			}
+			querySelectorAll(query: string): Dom[] {
+				if (query.startsWith(':scope>')) {
+					return this.children.filter((el) => el.matches(query.slice(7)));
+				}
+				return this.children.flatMap((el) => [
+					...(el.matches(query) ? [el] : []),
+					...el.querySelectorAll(query),
+				]);
+			}
+			querySelector(query: string): Dom | null {
+				return this.querySelectorAll(query)[0] ?? null;
+			}
+			focus() {}
+			addEventListener(type: string, handler: Handler) {
+				this.handlers.push({ type, handler });
+			}
+			/** the browser's order: the document's capture phase, the view's own handler, bubble */
+			fire(type: string, event: Any = {}) {
+				const e = { target: this, stopPropagation() {}, preventDefault() {}, ...event };
+				const on_document = (capture: boolean) => {
+					for (const el of listeners) if (el.type === type && el.capture === capture) el.handler(e);
+				};
+				on_document(true);
+				for (const el of this.handlers) if (el.type === type) el.handler.call(this, e);
+				on_document(false);
+			}
+			/** what the user does: types the text and leaves the field */
+			enter(text: string) {
+				this.type_in(text);
+				this.fire('change');
+				this.fire('focusout');
+			}
+			type_in(text: string) {
+				this.value = text;
+				this.fire('input');
+			}
+			/** goes into the field and out again, by keyboard */
+			visit() {
+				this.fire('keyup', { key: 'Tab' });
+				this.fire('focusout');
+			}
+		}
+		const page = new Dom({ element_type: 'body' });
+
+		beforeAll(async () => {
+			for (const key of ['document', 'DocumentFragment', 'HTMLElement', 'IntersectionObserver']) {
+				kept[key] = globals[key];
+			}
 			globals.document = {
-				contains: () => true,
-				addEventListener: (type: string, handler: Listener['handler'], options?: Any) =>
+				contains: (node: Dom) => page.contains(node),
+				addEventListener: (type: string, handler: Handler, options?: Any) =>
 					listeners.push({ type, handler, capture: options?.capture === true }),
 			};
+			globals.DocumentFragment = Dom;
+			globals.IntersectionObserver = class {
+				observe() {}
+				disconnect() {}
+			};
 			events.events_init();
+			// the masked ui.js, by another name: its own component.error
+			const real_ui = (await import(`${UI_PATH}?unsaved_field_rule`)).ui;
+			globals.HTMLElement = Dom; // after ui.js, whose dialog element would register itself
+			ui_overrides.error = real_ui.component.error;
+			ui_overrides.create_dom_element = (options: Any) => new Dom(options);
+			ui_overrides.build_content_data = () => new Dom({ class_name: 'content_data' });
+			ui_overrides.build_wrapper_edit = (_self: Any, { content_data }: Any) => {
+				const wrapper = new Dom({ class_name: 'wrapper_component edit' });
+				wrapper.append(content_data);
+				return wrapper;
+			};
 		});
 		afterAll(() => {
-			if (saved_document === undefined) Reflect.deleteProperty(globals, 'document');
-			else globals.document = saved_document;
+			for (const name of Object.keys(ui_overrides)) Reflect.deleteProperty(ui_overrides, name);
+			for (const [key, value] of Object.entries(kept)) {
+				if (value === undefined) Reflect.deleteProperty(globals, key);
+				else globals[key] = value;
+			}
+		});
+		beforeEach(() => {
+			for (const node of [...page.children]) node.remove();
 		});
 
-		/** an edit-mode component of one input, as the guard's listeners see it */
-		const make_field = () => {
+		const unsaved = () => globals.unsaved_data;
+		const settle = (self: Any) => cc.component_common.prototype.settle.call(self);
+		/** an edit-mode component on the page, with `fields` inputs */
+		const make_fields = (fields: number) => {
 			const self = make_instance();
-			const wrapper = self.node;
-			wrapper.classList.add('wrapper_component', 'edit');
-			const field: Any = { nodeType: 1, tagName: 'INPUT' };
-			field.closest = (query: string) =>
-				[field, wrapper].find((node) => node.classList?.contains(query.slice(1))) ?? null;
-			wrapper.contains = (node: unknown) => node === field || node === wrapper;
-			/** the browser's order: capture, the view's own handler, bubble */
-			const fire = (type: string, view = () => {}) => {
-				const run = (capture: boolean) => {
-					for (const el of listeners) {
-						if (el.type === type && el.capture === capture) el.handler({ target: field });
-					}
-				};
-				run(true);
-				view();
-				run(false);
-			};
-			return { self, wrapper, fire };
+			const wrapper = new Dom({ class_name: 'wrapper_component edit', parent: page });
+			self.node = wrapper;
+			const inputs = Array.from(
+				{ length: fields },
+				() => new Dom({ element_type: 'input', parent: wrapper }),
+			);
+			return { self, wrapper, inputs, field: inputs[0] as Dom };
 		};
+		const store = (self: Any, value: string) =>
+			self.change_value({ changed_data: EDIT(value), refresh: false });
 		const failed_field = async () => {
-			const made = make_field();
+			const made = make_fields(1);
 			responders.push(() => failure('client.aborted'));
-			await made.self.change_value({ changed_data: EDIT('typed'), refresh: false });
+			await store(made.self, 'typed');
 			expect(made.wrapper.classList.contains('error')).toBe(true);
 			return made;
 		};
+		/** a field whose view takes only digits, as component_number's */
+		const only_digits = (self: Any, input: Dom) =>
+			input.addEventListener('change', () => {
+				const valid = /^\d*$/.test(input.value);
+				ui_stub.component.error(!valid, input);
+				if (valid) return store(self, input.value);
+			});
 
 		test('F1. typed into and undone after a failed save: the retry that succeeds leaves nothing unsaved', async () => {
-			const { self, fire } = await failed_field();
-			for (const type of ['input', 'input', 'focusout']) fire(type);
-			expect(globals.unsaved_data, 'the failed edit itself is unsaved').toBe(true);
+			const { self, field } = await failed_field();
+			for (const type of ['input', 'input', 'focusout']) field.fire(type);
+			expect(unsaved(), 'the failed edit itself is unsaved').toBe(true);
 			await self.save();
-			expect(globals.unsaved_data, 'everything is stored').toBe(false);
+			expect(unsaved(), 'everything is stored').toBe(false);
 		});
 
 		test('F2. and so does another value typed over the failed one', async () => {
-			const { self, fire } = await failed_field();
-			fire('input');
-			fire('change', () => self.change_value({ changed_data: EDIT('again'), refresh: false }));
-			fire('focusout');
-			await self.settle();
+			const { self, field } = await failed_field();
+			field.addEventListener('change', () => store(self, 'again'));
+			field.enter('again');
+			await settle(self);
 			expect(requests.at(-1).data.changed_data[0].value).toBe('again');
-			expect(globals.unsaved_data).toBe(false);
+			expect(unsaved()).toBe(false);
 		});
 
 		test('F3. a refused text stays guarded, also when another value of the component fails to save', async () => {
-			const { self, wrapper, fire } = make_field();
-			fire('input');
-			fire('change', () => wrapper.classList.add('error'));
-			fire('focusout');
-			expect(globals.unsaved_data).toBe(true);
+			const { self, field } = make_fields(1);
+			only_digits(self, field);
+			field.enter('abc');
+			expect(unsaved()).toBe(true);
 			responders.push(() => failure('client.aborted'));
-			await self.change_value({ changed_data: EDIT('other'), refresh: false });
-			fire('focusout'); // visited, not changed
+			await store(self, 'other');
+			field.visit();
 			await self.save();
-			expect(globals.unsaved_data, 'only the field holds the refused text').toBe(true);
+			field.visit();
+			expect(unsaved(), 'only the field holds the refused text').toBe(true);
+			field.enter('5');
+			await settle(self);
+			expect(unsaved()).toBe(false);
+		});
+
+		test('F4. each field answers for itself: one accepted never releases, nor marks, another (RDF-54)', async () => {
+			const { self, wrapper, inputs } = make_fields(2);
+			const [first, second] = inputs as [Dom, Dom];
+			for (const input of inputs) only_digits(self, input);
+			first.enter('abc');
+			second.enter('7');
+			await settle(self);
+			first.visit();
+			second.visit();
+			expect(unsaved(), 'the first text is nowhere else').toBe(true);
+			expect(first.getAttribute('aria-invalid')).toBe('true');
+			expect(second.hasAttribute('aria-invalid')).toBe(false);
+			expect(wrapper.classList.contains('error'), 'a save does not hide the refused one').toBe(
+				true,
+			);
+			// a component drawn inside this one marks itself, not this one
+			const inner = new Dom({ class_name: 'wrapper_component edit', parent: wrapper });
+			ui_stub.component.error(true, new Dom({ element_type: 'input', parent: inner }));
+			first.enter('12');
+			await settle(self);
+			expect(wrapper.classList.contains('error')).toBe(false);
+			inner.remove();
+			events.drop_replaced_fields();
+			expect(unsaved(), 'both are stored').toBe(false);
+			expect(wrapper.classList.contains('error')).toBe(false);
+		});
+
+		test('F11. a lookup box, the panel of the 3D viewer and a list filter hold nothing of the record', () => {
+			const { wrapper, field } = make_fields(1);
+			for (const class_name of [
+				'wrapper_service_autocomplete',
+				'gui-wrapper',
+				'wrapper_component search',
+			]) {
+				const box = new Dom({ class_name, parent: wrapper });
+				new Dom({ element_type: 'input', parent: box }).type_in('query');
+				expect(unsaved(), class_name).toBe(false);
+			}
+			field.type_in('typed');
+			expect(unsaved(), 'control: a field of the record').toBe(true);
+		});
+
+		test('F5. the records filter: its filter box and a Tab through its rows are nothing to save (RDF-54)', async () => {
+			const js = join(CLIENT_ROOT, 'core', 'component_filter_records', 'js');
+			const { component_filter_records } = await import(join(js, 'component_filter_records.js'));
+			const { view_default_edit_filter_records } = await import(
+				join(js, 'view_default_edit_filter_records.js')
+			);
+			const self = make_instance({
+				model: 'component_filter_records',
+				context: {},
+				show_interface: {},
+			});
+			Object.setPrototypeOf(self, component_filter_records.prototype);
+			self.data.entries = [];
+			self.db_data.entries = [];
+			self.data.datalist = ['zzflt1', 'zzflt2'].map((tipo) => ({ tipo, label: tipo }));
+			self.node = await view_default_edit_filter_records.render(self, {});
+			page.append(self.node);
+			const [row, other] = self.node.querySelectorAll('.input_value');
+			const filter_box = self.node.querySelector('.filter_input');
+
+			row.enter('abc');
+			expect(unsaved()).toBe(true);
+			filter_box.enter('query');
+			other.visit();
+			row.enter('5');
+			await settle(self);
+			expect(self.data.entries).toMatchObject([{ tipo: 'zzflt1', value: [5] }]);
+			expect(unsaved(), 'the only edit is stored').toBe(false);
+			other.visit();
+			expect(unsaved(), 'nothing was typed').toBe(false);
+			filter_box.type_in('query');
+			expect(unsaved(), 'a filter being typed').toBe(false);
+
+			// typed again while the save is on the wire: the save writes its list over nothing
+			const wire = deferred();
+			responders.push(async (body: Any) => {
+				await wire.promise;
+				return success_for(body);
+			});
+			row.enter('5,5,7');
+			row.type_in('5,7,9');
+			wire.resolve(true);
+			await settle(self);
+			await tick();
+			expect(row.value, 'the text typed meanwhile stays').toBe('5,7,9');
+			expect(unsaved()).toBe(true);
+		});
+
+		test('F6. the map: a refused coordinate that Reload or a pan replaced is not unsaved (RDF-55)', async () => {
+			const js = join(CLIENT_ROOT, 'core', 'component_geolocation', 'js');
+			const { component_geolocation } = await import(join(js, 'component_geolocation.js'));
+			const { get_content_value } = await import(join(js, 'view_default_edit_geolocation.js'));
+			for (const stored of [{ id: 1, lat: 10, lon: 20, zoom: 5, alt: 3 }, null]) {
+				const { self, wrapper } = make_fields(0);
+				Object.setPrototypeOf(self, component_geolocation.prototype);
+				const entries = stored ? [stored] : [];
+				Object.assign(self, {
+					model: 'component_geolocation',
+					events_tokens: [],
+					current_value: [],
+					FeatureGroup: {},
+					default_view: { lat: 0, lon: 0, zoom: 1 },
+				});
+				self.data.entries = structuredClone(entries);
+				self.db_data.entries = structuredClone(entries);
+				const content_value = get_content_value(0, stored, self);
+				wrapper.append(content_value);
+				const input = (name: string) => content_value.querySelector(`input[data-name="${name}"]`);
+
+				input('lat').enter('abc');
+				input('alt').enter('high');
+				expect(unsaved()).toBe(true);
+				content_value.querySelector('.map_reload').fire('click');
+				expect(input('lat').value).toBe(stored?.lat ?? '');
+				expect(input('alt').value).toBe(stored?.alt ?? '');
+				expect(unsaved(), 'the stored values are shown again').toBe(false);
+				expect(wrapper.classList.contains('error')).toBe(false);
+
+				input('lat').enter('abc');
+				input('alt').enter('high');
+				const pan = () =>
+					self.update_input_values(0, { lat: 0, lon: 2, zoom: 3 }, content_value.map_container);
+				pan();
+				expect(input('lat').value).toBe(0);
+				expect(input('lat').hasAttribute('aria-invalid')).toBe(false);
+				expect(unsaved(), 'the altitude is no part of the view: its text is still there').toBe(
+					true,
+				);
+				expect(wrapper.classList.contains('error')).toBe(true);
+				input('alt').enter('12');
+				expect(unsaved()).toBe(false);
+				wrapper.classList.add('error', 'save_failed');
+				pan();
+				expect(wrapper.classList.contains('error'), 'the mark of a failed save').toBe(true);
+			}
+		});
+
+		test('F7. a refused date part stands for its whole group, and so does its correction', async () => {
+			const { change_handler } = await import(
+				join(CLIENT_ROOT, 'core', 'component_date', 'js', 'render_edit_component_date.js')
+			);
+			const { self, wrapper } = make_fields(0);
+			self.data.entries = [];
+			self.parse_string_period = ({ year }: { year: string }) =>
+				year === 'x' ? { error: new ApiError({ code: 'validation.value' }) } : { data: { year } };
+			const input_wrap = new Dom({ class_name: 'input-group', parent: wrapper });
+			const parts = ['year', 'day'].map(
+				() => new Dom({ element_type: 'input', parent: input_wrap }),
+			);
+			const [year, day] = parts as [Dom, Dom];
+			for (const part of parts) {
+				part.addEventListener('change', () =>
+					change_handler({
+						self,
+						input_value: { year: year.value, day: day.value },
+						key: 0,
+						input_wrap,
+						type: 'period',
+					}),
+				);
+			}
+			year.enter('x');
+			day.enter('3');
+			expect(unsaved(), 'neither part is stored').toBe(true);
+			year.enter('2');
+			await self.settle();
+			expect(unsaved()).toBe(false);
+			expect(input_wrap.classList.contains('error')).toBe(false);
+		});
+
+		test('F8. a new render takes its refused fields with it', async () => {
+			const { self, field, wrapper } = make_fields(1);
+			only_digits(self, field);
+			field.enter('abc');
+			expect(unsaved()).toBe(true);
+			const content_data = new Dom({ class_name: 'content_data', parent: wrapper });
+			content_data.append(field);
+			Object.assign(wrapper, { content_data });
+			self.context = {};
+			self.status = 'built';
+			self.edit = async () => new Dom({ class_name: 'content_data' });
+			await common.common.prototype.render.call(self, { render_level: 'content' });
+			expect(page.contains(field)).toBe(false);
+			expect(unsaved(), 'the text is gone with the field').toBe(false);
+		});
+
+		test('F9. an address the IRI field refused is guarded until it is corrected', async () => {
+			const { view_default_edit_iri } = await import(
+				join(CLIENT_ROOT, 'core', 'component_iri', 'js', 'view_default_edit_iri.js')
+			);
+			const { component_iri } = await import(
+				join(CLIENT_ROOT, 'core', 'component_iri', 'js', 'component_iri.js')
+			);
+			const self = make_instance({
+				model: 'component_iri',
+				context: { properties: { use_title: false } },
+				show_interface: {},
+				ar_instances: [],
+			});
+			Object.setPrototypeOf(self, component_iri.prototype);
+			self.data.entries = [{ id: 1, iri: 'https://test.example' }];
+			self.db_data.entries = structuredClone(self.data.entries);
+			self.node = await view_default_edit_iri.render(self, {});
+			page.append(self.node);
+			await tick();
+			const address = self.node.querySelector('.url');
+			address.enter('test.example');
+			address.visit();
+			expect(address.classList.contains('error')).toBe(true);
+			expect(unsaved()).toBe(true);
+			address.enter('https://test.example/2');
+			await self.save();
+			expect(unsaved()).toBe(false);
+		});
+
+		test('F10. a password draft emptied by Escape is not unsaved, with the field still in focus', async () => {
+			const { view_default_edit_password } = await import(
+				join(CLIENT_ROOT, 'core', 'component_password', 'js', 'view_default_edit_password.js')
+			);
+			const { self, wrapper } = make_fields(0);
+			self.model = 'component_password';
+			wrapper.append(await view_default_edit_password.render(self, { render_level: 'content' }));
+			for (const input of wrapper.querySelectorAll('input')) input.type_in('draft');
+			expect(unsaved()).toBe(true);
+			wrapper.querySelector('input')?.fire('keydown', { key: 'Escape' });
+			expect(wrapper.querySelectorAll('input').map((el) => el.value)).toEqual(['', '']);
+			expect(unsaved()).toBe(false);
 		});
 	});
 
@@ -2187,7 +2576,6 @@ else {
 			self.db_data.entries = [];
 			const type = (value: string) => self.change_handler({ value, tipo: 'zzflt1', row: 0 });
 
-			events.set_before_unload(true); // the keystrokes (view_default_edit_filter_records)
 			expect(await type('abc')).toBe(false);
 			expect(await type('')).toBe(true);
 			expect(alerts).toEqual([]);

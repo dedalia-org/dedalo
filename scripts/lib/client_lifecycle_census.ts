@@ -210,14 +210,6 @@ export const PAGE_LIFETIME: ReadonlyArray<{
 		reason: 'events_init (once per page): the commit half of the same uncommitted-input guard.',
 	},
 	{
-		// a second listener of the same event: this one bubbles, the first captures
-		file: 'client/dedalo/core/common/js/events.js',
-		kind: 'global_listener',
-		detail: 'document:change',
-		reason:
-			"events_init (once per page): the refusal half of the same guard. It runs in the bubble phase, after the view's own 'change' handler gave its verdict, and registers again a field the component refused.",
-	},
-	{
 		file: 'client/dedalo/core/common/js/events.js',
 		kind: 'global_listener',
 		detail: 'document:focusout',

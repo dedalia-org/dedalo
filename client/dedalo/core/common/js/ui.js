@@ -12,7 +12,7 @@
 		same_section_id,
 		safe_url
 	} from '../../common/js/utils/index.js'
-	import {when_in_dom,dd_request_idle_callback,set_tool_event} from '../../common/js/events.js'
+	import {when_in_dom,dd_request_idle_callback,has_refused_field,set_field_refused,set_tool_event} from '../../common/js/events.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {instance_scope, render_scope_of} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
@@ -1326,6 +1326,13 @@ export const ui = {
 		* Applies or removes the 'error' CSS class on a component wrapper to reflect
 		* validation state, and moves focus to the problematic input when error=true.
 		*
+		* THE DOOR of a refused value. It also tells the unsaved guard, field by field
+		* (events.js set_field_refused): error=true — the field holds a text the component did
+		* not take; error=false — the value was accepted, or code wrote another one over it. A
+		* target that is not a field (the input group of a date) stands for every field inside.
+		* The wrapper keeps its mark while another of its fields is refused, or while the mark
+		* is that of a failed save.
+		*
 		* UIUX-05 tolerance: the second argument may be either the component wrapper itself
 		* OR a child field element (input/textarea/select). When a field is passed the method
 		* climbs the DOM to locate the enclosing wrapper before applying the class, and uses
@@ -1350,10 +1357,17 @@ export const ui = {
 				? (input_wrap.closest('.wrapper_component, .input_component, .component') || input_wrap)
 				: input_wrap
 
+			const fields = is_field
+				? [input_wrap]
+				: [...wrapper.querySelectorAll('input, textarea, select')]
+			for (const field of fields) {
+				set_field_refused(field, error)
+			}
+
 			if (error) {
 
 				wrapper.classList.add('error')
-				// a refused value now, whatever an earlier save left (events.js is_refused_field)
+				// a refused value now, whatever an earlier save left
 				wrapper.classList.remove('save_failed')
 
 				const input_node = is_field
@@ -1363,7 +1377,7 @@ export const ui = {
 					input_node.focus();
 				}
 
-			}else{
+			}else if (!wrapper.classList.contains('save_failed') && !has_refused_field(wrapper)) {
 				wrapper.classList.remove('error')
 			}
 

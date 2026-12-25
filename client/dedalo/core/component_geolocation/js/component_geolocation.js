@@ -118,7 +118,7 @@
 	import {escape_html} from '../../common/js/utils/render_escape.js'
 	import {drain_body, request_failed, skip_reason} from '../../common/js/api_error.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {mark_coordinate_field, read_coordinate} from '../../component_geolocation/js/coordinate_field.js'
+	import {read_coordinate, show_coordinate} from '../../component_geolocation/js/coordinate_field.js'
 	import {render_edit_component_geolocation, render_popup_text, render_color_picker} from '../../component_geolocation/js/render_edit_component_geolocation.js'
 	import {render_list_component_geolocation} from '../../component_geolocation/js/render_list_component_geolocation.js'
 
@@ -2005,16 +2005,10 @@ component_geolocation.prototype.update_input_values = function(key, data, map_co
 	// in the VALUE fields, which add-point and handle_coord_change read back. 0
 	// survives — it is a legal coordinate. The buffer below keeps the raw value,
 	// so absence is never persisted as ''.
-		const fn_node_value = (value) => (value===null || value===undefined)
-			? ''
-			: value
-		if (input_lat) input_lat.value	= fn_node_value(data.lat)
-		if (input_lon) input_lon.value	= fn_node_value(data.lon)
-		if (input_zoom) input_zoom.value = fn_node_value(data.zoom)
-		// what these fields show now is the view itself: a refused text is gone from them
-		mark_coordinate_field(input_lat, true)
-		mark_coordinate_field(input_lon, true)
-		mark_coordinate_field(input_zoom, true)
+		// What these fields show now is the view itself: a refused text is gone from them.
+		show_coordinate(input_lat, data.lat)
+		show_coordinate(input_lon, data.lon)
+		show_coordinate(input_zoom, data.zoom)
 
 	// get the value from alt input — altitude is not provided by Leaflet events; read from the DOM
 		if (input_alt) {

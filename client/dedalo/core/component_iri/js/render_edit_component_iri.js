@@ -12,7 +12,7 @@
 	import {view_line_edit_iri} from './view_line_edit_iri.js'
 	import {view_mini_iri} from './view_mini_iri.js'
 	import {get_dataframe} from '../../component_common/js/component_common.js'
-	import {dd_request_idle_callback} from '../../common/js/events.js'
+	import {dd_request_idle_callback, set_field_refused} from '../../common/js/events.js'
 
 
 
@@ -323,9 +323,12 @@ const get_content_value = (i, current_value, self) => {
 						const valid_value = self.check_iri_value( input_iri.value )
 						// if the value is not valid stop the change and show error style
 						if( !valid_value ){
+							set_field_refused(input_iri, true)
 							input_iri.classList.add('error')
 							return false
 						}
+
+						ui.component.error(false, input_iri)
 
 						// clean error class if exists
 						// if the new value is valid, remove previous error style

@@ -1645,7 +1645,8 @@ else {
 				const attributes = new Set<string>();
 				const input_node = {
 					value,
-					classList: { add() {}, remove() {} },
+					classList: { add() {}, remove() {}, contains: () => false },
+					matches: () => true,
 					closest: () => null,
 					querySelector: () => null,
 					focus() {},

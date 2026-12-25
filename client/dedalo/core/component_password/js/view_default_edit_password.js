@@ -7,7 +7,7 @@
 // imports
 	import {format_label} from '../../common/js/common.js'
 	import {has_pending_edit} from '../../component_common/js/component_common.js'
-	import {deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
+	import {deregister_uncommitted_input, deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
 	import {error_text} from '../../common/js/render_api_error.js'
 	import {ui} from '../../common/js/ui.js'
 	import {save_password} from './component_password.js'
@@ -336,6 +336,9 @@ const get_content_value = function(i, self) {
 		const reset = () => {
 			input.value			= ''
 			confirm_input.value	= ''
+			// emptied by code: nothing typed is left in them (events.js, the unsaved-field rule)
+			deregister_uncommitted_input(input)
+			deregister_uncommitted_input(confirm_input)
 			input.type			= 'password'
 			confirm_input.type	= 'password'
 			toggle.setAttribute('aria-pressed', 'false')

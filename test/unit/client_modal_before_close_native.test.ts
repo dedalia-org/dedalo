@@ -49,6 +49,7 @@ else {
 		init_events_subscription: unreached('init_events_subscription'),
 		save_unsaved_components: unreached('save_unsaved_components'),
 		orphan_unsaved_instance: unreached('orphan_unsaved_instance'),
+		clear_failure_mark: unreached('clear_failure_mark'),
 		switch_component_lang: unreached('switch_component_lang'),
 		deactivate_components: unreached('deactivate_components'),
 		run_escape_ladder: unreached('run_escape_ladder'),

@@ -6,7 +6,7 @@
 /**
 * COORDINATE_FIELD
 * The one door between the text of a coordinate input (lat, lon, zoom, alt) and the number
-* the record holds: reading it, and showing that a text was refused.
+* the record holds: reading it, and showing a number in place of what is there.
 */
 
 
@@ -74,31 +74,22 @@ export const parse_coordinate = function(name, text) {
 
 
 /**
-* MARK_COORDINATE_FIELD
-* Shows, or takes back, that a coordinate field holds a text the record did not take. The
-* component keeps its error state while ANY of its fields is refused.
-* @param {HTMLElement|null} input - The field
-* @param {boolean} valid
+* SHOW_COORDINATE
+* Writes a number of the record, or of the map, over whatever the field shows: the one way
+* code changes a coordinate field. A text the field had refused is gone with it.
+* @param {HTMLElement|null} input - The field; null when the view has none
+* @param {number|string|null|undefined} value - (!) absence shows EMPTY, never 'undefined';
+*   0 is a legal coordinate and stays
 * @returns {void}
 */
-export const mark_coordinate_field = function(input, valid) {
+export const show_coordinate = function(input, value) {
 
 	if (!input) {
 		return
 	}
-	if (!valid) {
-		input.setAttribute('aria-invalid', 'true')
-		ui.component.error(true, input)
-		return
-	}
-	if (!input.hasAttribute('aria-invalid')) {
-		return
-	}
-	input.removeAttribute('aria-invalid')
-	if (!input.parentNode?.querySelector('[aria-invalid]')) {
-		ui.component.error(false, input)
-	}
-}//end mark_coordinate_field
+	input.value = value ?? ''
+	ui.component.error(false, input)
+}//end show_coordinate
 
 
 

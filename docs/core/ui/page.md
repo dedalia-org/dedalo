@@ -356,8 +356,8 @@ overwritten by the next recompute.
 | source | armed by | retired by | what it covers |
 | --- | --- | --- | --- |
 | component-instance registry | `register_unsaved_instance(instance)` | `deregister_unsaved_instance(instance)` | a component whose current value differs from its `db_data` snapshot (the verdict in `set_changed_data`) |
-| uncommitted-typing registry | `register_uncommitted_input(node)` | `deregister_uncommitted_input(node)` | a field being typed into **right now**, before its view commits the value |
-| coarse assertion | `set_before_unload(true)` | `set_before_unload(false)` | keystroke guards with no component instance to register |
+| uncommitted-typing registry | `register_uncommitted_input(node)` | `deregister_uncommitted_input(node)` | a field that shows a text no component instance holds: typed **right now** and not committed, or refused by the component |
+| coarse assertion | `set_before_unload(true)` | `set_before_unload(false)` | a change with no component instance to register (the permission matrix) |
 
 An entry may only ever retire **itself**. This is the point of the registries:
 one component reverting its own edit must not disarm the guard for every other
@@ -385,14 +385,28 @@ So `events_init()` (called once from `index.js`) attaches one document-level,
 - `input` → arm the field, before any commit.
 - `change` → retire the field. Capture phase runs *before* the view's own
   handler, so the component's verdict is what survives.
-- `focusout` → retire the field. Covers type-then-revert, where `change` never
-  fires at all.
+- `focusout` → retire the field, unless its value was refused. Covers
+  type-then-revert, where `change` never fires at all.
+
+A component that does **not** take a value (an address without `http://`, a text
+that is no number) calls `ui.component.error(true, field)`: the field is marked
+`aria-invalid` and armed again, because it is the only copy of that text. Each
+field answers for itself; the `error` class of the wrapper is only what the user
+sees. `ui.component.error(false, field)` retires it.
+
+!!! warning "Code that writes over a field must say so"
+    Assigning `input.value` fires no event. Outside the field's own `change`
+    handler, call `ui.component.error(false, field)` (or
+    `deregister_uncommitted_input(field)`) after it, as the map does when it is
+    moved or reloaded. And never write over a text typed meanwhile, for example
+    when a save answers.
 
 Only real editors of a component in **edit** mode arm it: the nearest component
 wrapper decides, so search forms and list filters do not. A portal's search box
 (`.wrapper_service_autocomplete`) is rendered straight into the edit portal's
 wrapper, so it is excluded by name — a typed query is not record data, and
-closing a window after only searching must not ask to discard changes.
+closing a window after only searching must not ask to discard changes. So is any
+`<input type="search">`: a filter box inside a component must have that type.
 
 !!! warning "Only edit-mode record fields are guarded"
     A field is guarded when its **nearest** `.wrapper_component` ancestor carries
@@ -402,8 +416,8 @@ closing a window after only searching must not ask to discard changes.
     otherwise every lookup would prompt on reload.
 
 Entries whose node has left the document — a save or a refresh re-renders the
-component and throws the old input away — are pruned on every recompute, so a
-detached field cannot pin the guard armed forever.
+component and throws the old input away — are pruned on every recompute, and each
+render asks for one, so a detached field cannot pin the guard armed.
 
 ### The `beforeunload` step
 
@@ -415,7 +429,8 @@ prompt.
 
 !!! note "Gates"
     The registry contract and the wiring shape are pinned by
-    `test/unit/client_unsaved_registry.test.ts` (no server, no browser). The
+    `test/unit/client_unsaved_registry.test.ts`, and what arms and releases a
+    field by `test/unit/component_settle_native.test.ts` (no server, no browser). The
     end-to-end property — *typing into an edit-mode field of any component model
     arms the guard before any commit* — is pinned per model by the browser suite
     `test_unsaved_guard`, driven off the client test `elements.js` list so a new
