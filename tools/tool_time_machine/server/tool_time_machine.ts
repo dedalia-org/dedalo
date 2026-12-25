@@ -76,6 +76,7 @@ import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { MATRIX_JSONB_COLUMNS, readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import {
 	absorbComponentItemIds,
+	lockMatrixRowsForUpdate,
 	type MatrixWriteValues,
 	readMatrixKeyForUpdate,
 } from '../../../src/core/db/matrix_write.ts';
@@ -251,7 +252,8 @@ export async function restoreSection(
 							door,
 							principal,
 						);
-			await recordRecoverRow(sectionTipo, sectionId, userId);
+			// the recover's own row: the record as written
+			await recordStoredRow(sectionTipo, sectionId, userId);
 			return written;
 		});
 		mediaErrors = await restoreSectionMedia(sectionTipo, sectionId, columns, avHold);
@@ -372,15 +374,17 @@ async function judgeStateAtDelete(
 }
 
 /**
- * THE RECOVER'S OWN AUDIT ROW: one whole-record TM row (tipo = section_tipo,
- * lg-nolan, data = the record AS WRITTEN — the archive restore's shape), in
- * the restore's transaction. It makes the recover revertible and listed, and
+ * ONE WHOLE-RECORD TM ROW OF THE RECORD AS IT STANDS (tipo = section_tipo,
+ * lg-nolan — the archive restore's shape), in the restore's transaction. Written
+ * twice: BEFORE a live record is overwritten (its values may be in no history row:
+ * an import, a migration — RDA-1708), and AFTER every restore, the recover's own
+ * row. That one makes the recover revertible and listed, and
  * it is what classifies the snapshot it restored: a whole-record row followed
  * by another whole-record row is a DELETE (frame_as_of.ts wholeRowIsDelete),
  * so the deleted record's snapshot keeps previewing its frame children as of
  * the delete, never the delete_target-wiped live state.
  */
-async function recordRecoverRow(
+async function recordStoredRow(
 	sectionTipo: string,
 	sectionId: number,
 	userId: number,
@@ -441,6 +445,9 @@ export async function restoreSectionRow(
 	// by the chokepoint under the row lock. Inert on every other record.
 	const target = { table: image.table, sectionTipo, sectionId };
 	await withTransaction(async () => {
+		// THE REPLACED STATE goes to the history first, read under the row's writer lock.
+		await lockMatrixRowsForUpdate([target]);
+		await recordStoredRow(sectionTipo, sectionId, userId);
 		// THE RESTORE RELATION RULE (RCD-21 sibling + RCY-073): every parent link /
 		// project / preset owner the image adds over the live row — read under its
 		// lock, in this transaction.

@@ -504,9 +504,12 @@ describe('R3 — a whole-record history row is gated key by key', () => {
 			SELECT data FROM matrix_time_machine
 			 WHERE section_tipo = ${SECTION} AND section_id = ${id} AND tipo = ${SECTION}
 			   AND id > ${rowId}
+			 ORDER BY id
 		`) as { data: Record<string, Record<string, { value: unknown }[]>> }[];
-		expect(newer).toHaveLength(1);
-		const written = newer[0]?.data ?? {};
+		// first the state the restore replaced (RDA-1708), then the record as written
+		expect(newer).toHaveLength(2);
+		expect(newer[0]?.data.string?.[TEXT_AREA]?.map((item) => item.value)).toEqual(['<p>ahora</p>']);
+		const written = newer[1]?.data ?? {};
 		expect(JSON.stringify(written)).not.toMatch(/on(mouseover|error)/i);
 		expect(written.string?.[TEXT_AREA]?.map((item) => item.value)).toEqual([stored]);
 		expect(written.number?.[NUMBER]?.map((item) => item.value)).toEqual([1.2346]);

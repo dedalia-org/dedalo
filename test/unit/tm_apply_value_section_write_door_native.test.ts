@@ -475,6 +475,43 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		expect(await liveKey('matrix_test', 'date', AUTHZ_SECTION, id, 'dd271')).toEqual(date);
 	}, 60_000);
 
+	test('a restore over a live record first keeps the replaced state in the history: a value no row held can be put back (RDA-1708)', async () => {
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		const column = getColumnNameByModel((await getModelByTipo(AUTHZ_TEXT_AREA)) ?? '') ?? '';
+		const imported = [{ id: 1, lang: 'lg-eng', value: '<p>only here</p>' }];
+		const older = [{ id: 1, lang: 'lg-eng', value: '<p>older</p>' }];
+		const id = await createDoorRecord(AUTHZ_SECTION, AUTHZ_PROJECT_P, [
+			{ tipo: AUTHZ_TEXT_AREA, lang: 'lg-eng', value: imported },
+		]);
+		createdTest3.push(id);
+		const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		image[column] = { ...(image[column] ?? {}), [AUTHZ_TEXT_AREA]: older };
+		// The value reached the record outside the save path: no history row holds it.
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2::int',
+			[AUTHZ_SECTION, id],
+		);
+		const target = await wholeRecordRow(AUTHZ_SECTION, id, image);
+
+		expect((await restoreAs(editor, AUTHZ_SECTION, id, target)).ok).toBe(true);
+
+		const rows = (await sql.unsafe(
+			`SELECT id, user_id, data->$3 AS bag FROM matrix_time_machine
+			 WHERE section_tipo = $1 AND section_id = $2::int AND id > $4::int ORDER BY id`,
+			[AUTHZ_SECTION, id, column, target],
+		)) as { id: number; user_id: number; bag: Record<string, unknown> }[];
+		// Two rows, in order: what the restore replaced, then the record it wrote.
+		expect(rows.map((row) => row.bag[AUTHZ_TEXT_AREA])).toEqual([imported, older]);
+		expect(rows.map((row) => Number(row.user_id))).toEqual([editor.userId, editor.userId]);
+		expect(
+			(await restoreAs(editor, AUTHZ_SECTION, id, Number(rows[0]?.id))).ok,
+			'the replaced state is itself restorable',
+		).toBe(true);
+		expect(await liveKey('matrix_test', column, AUTHZ_SECTION, id, AUTHZ_TEXT_AREA)).toEqual(
+			imported,
+		);
+	}, 60_000);
+
 	test('a deleted record and a row that is not its own: whoever may not see it is not told it is gone (RDA-163)', async () => {
 		const id = await projectRecord();
 		const other = await projectRecord();

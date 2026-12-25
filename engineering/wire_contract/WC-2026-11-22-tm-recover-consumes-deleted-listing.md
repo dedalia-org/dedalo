@@ -76,3 +76,11 @@ fixture change, no re-harvest.
   always sends it (its only whole-record restore is the deleted-records list) and reads the list
   again on the refusal. Without the option a live record is still overwritten, as documented.
 - Gate: `tm_recover_lifecycle_native` (recover, edit, recover again: refused, edit kept, no row).
+
+## Addendum 2026-12-24 — the state a restore replaces is history too (RDA-1708)
+
+- **Before:** a section restore over a live record wrote ONE whole-record row, the record as
+  restored. A value that no history row held (an import, a migration) was lost.
+- **Now:** it writes TWO, in its transaction: the replaced state, read under the row lock, then
+  the record as restored. The record's own history lists both. An undelete still writes one.
+- Gate: `tm_apply_value_section_write_door_native` (value in no row; then put back from it).
