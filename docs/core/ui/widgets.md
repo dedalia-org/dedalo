@@ -292,11 +292,11 @@ the pre-aggregated user-stats pipeline (`src/core/area_maintenance/user_stats.ts
     pipeline exists to avoid.
 
 !!! note "Where the saved days come from"
-    Every night at 03:00 in the installation's time zone (`DEDALO_TIMEZONE`, the
-    clock every activity row is recorded in), and once shortly after the server
+    Every night at 03:00 in the installation's time zone (`DEDALO_TIMEZONE`), and once shortly after the server
     starts, Dédalo runs a background job on the maintenance lane that saves each
-    user's activity days up to yesterday on that same clock — a day is saved only
-    once it is over there, whatever the host's own clock says — for every user with activity since
+    user's activity days up to yesterday on the **database's** clock, the one that
+    dates every activity row — a day is saved only once it is over there, whatever
+    `DEDALO_TIMEZONE` or the host's own clock says — for every user with activity since
     their last saved day, starting from that day (`user_stats_scheduler.ts`,
     `runUserStatsCatchUp`). So on a running installation the live tail is today plus
     any day since the last pass, and a user with no saved history is one who has not

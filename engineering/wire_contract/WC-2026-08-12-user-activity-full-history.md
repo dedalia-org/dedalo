@@ -204,6 +204,5 @@ saved a day whose rows were still being written, and they were lost from the his
 the database: the fill, the full rebuild, the catch-up's selection and the area dashboard's activity
 window use it. The nightly hour stays 03:00 of DEDALO_TIMEZONE (a quiet hour, no longer a correctness
 condition). A day of these statistics is therefore a day of the database's clock. The widget's live
-tail still bounds itself with DEDALO_TIMEZONE's day: where the database is ahead, rows stamped
-"tomorrow" show once that day begins; none is lost. Wire shapes unchanged. Gate:
+tail ends on that same day (`activityWindow(await activityToday())`). Wire shapes unchanged. Gate:
 `user_stats_catchup_native` leg 5 (a row logged through `logActivity`, sessions 25 hours apart).
