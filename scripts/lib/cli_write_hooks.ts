@@ -8,6 +8,9 @@
  * The registrations announce themselves with `console.log`; a command's stdout is its answer
  * (`--json`), so those lines go to stderr.
  *
+ * It also opens the cache channel's connection (RDA-1445), which keeps the process alive:
+ * the command must end with `process.exit`.
+ *
  * Gate: test/unit/mcp_stdio_write_hooks_native.test.ts derives the commands from their code.
  */
 import { setLogSink, stderrSink } from '../../src/core/log/sink.ts';
@@ -16,7 +19,7 @@ import { registerWriteProcessHooks } from '../../src/write_process_boot.ts';
 export async function registerCliWriteHooks(): Promise<void> {
 	const restoreSink = setLogSink(() => stderrSink);
 	try {
-		await registerWriteProcessHooks();
+		await registerWriteProcessHooks('awaited');
 	} finally {
 		restoreSink();
 	}

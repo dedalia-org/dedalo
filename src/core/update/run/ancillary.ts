@@ -37,7 +37,7 @@ import {
 	type SearchStoreDerivationResult,
 	type SearchStoreTable,
 } from '../../db/db_assets.ts';
-import { withUnboundedStatements } from '../../db/postgres.ts';
+import { settleCacheNotices, withUnboundedStatements } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getRulesStatus, writeRuleFiles } from '../../media/protection.ts';
 import { clearSearchStoreCache } from '../../search/search_store.ts';
@@ -190,7 +190,11 @@ async function reconcileSearchStoresUnbounded({
 		refuse(`search stores could not be ensured (${ensured.errors.length} error(s), see the log)`);
 	}
 	const derivation = await deps.reconcileSearchStoreDerivation(ensured.backfilledTables);
-	if (!ensured.healthy || derivation.rederived.length > 0) deps.clearSearchStoreCache();
+	if (!ensured.healthy || derivation.rederived.length > 0) {
+		deps.clearSearchStoreCache();
+		// From a terminal (ops/ancillary_phase.ts) the running service hears of it.
+		await settleCacheNotices();
+	}
 	if (derivation.errors > 0) {
 		refuse(`search stores could not be re-derived (${derivation.errors} error(s), see the log)`);
 	}

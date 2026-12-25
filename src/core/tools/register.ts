@@ -30,8 +30,8 @@ import {
 import { sql, withTransaction } from '../db/postgres.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { fireSaveEvent } from '../section_record/save_event.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
-import { invalidateAllToolCaches } from './cache.ts';
 import { getLoadedTool } from './loader.ts';
 import { DD64_SECTION_TIPO, TIPO, TOOLS_REGISTER_SECTION_TIPO } from './ontology_map.ts';
 import { getRoots } from './paths.ts';
@@ -669,6 +669,10 @@ function registerIssue(error: unknown, subject: string): ReportIssue {
  * survives an update, and a toggle committed while the import runs is never
  * reverted by a value read before it (review 2026-10-30, #25). An override of
  * that tool outranks it.
+ *
+ * The registry writer bypasses the record chokepoint, so a real import fires the save
+ * event itself: it clears the tool caches of this process and of the others (a tool
+ * switched off stays callable where they are kept).
  */
 export async function importTools(
 	options: {
@@ -771,7 +775,7 @@ export async function importTools(
 		report.push(item);
 	}
 
-	if (!dryRun) invalidateAllToolCaches();
+	if (!dryRun) await fireSaveEvent(TOOLS_REGISTER_SECTION_TIPO);
 	return report;
 }
 

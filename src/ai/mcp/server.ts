@@ -47,6 +47,7 @@ import { readEnv } from '../../config/env.ts';
 import { readOptionalList } from '../../config/readers.ts';
 import { UNKNOWN_ACTIVITY_HOST } from '../../core/api/handlers/activity_log.ts';
 import { RequestBudget, runWithRequestBudget } from '../../core/api/request_budget.ts';
+import { stopCacheChannel } from '../../core/db/postgres.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { setLogSink, stderrSink } from '../../core/log/sink.ts';
@@ -244,7 +245,7 @@ export async function currentServicePrincipal(
 ): Promise<{ userId: number; isGlobalAdmin: boolean; isDeveloper: boolean } | DedaloError> {
 	const state = await readAccountStateById(startup.userId);
 	if (state === 'absent' || state === 'inactive') {
-		return new DedaloError('perm.denied', {
+		return new DedaloError('mcp.service_account_refused', {
 			publicMessage:
 				state === 'absent'
 					? 'The MCP service account no longer exists. Point DEDALO_MCP_USER_ID at a live dd128 user and restart the server.'
@@ -254,7 +255,7 @@ export async function currentServicePrincipal(
 	}
 	const current = await resolvePrincipal(startup.userId);
 	if (gates.allowWrite === true && current.isGlobalAdmin) {
-		return new DedaloError('perm.denied', {
+		return new DedaloError('mcp.service_account_refused', {
 			publicMessage:
 				'The MCP service account has become a global admin while the server was running. Write mode requires a least-privilege user (confused-deputy defense) and is refused until the grant is removed or the server is restarted read-only.',
 			coordinates: { user_id: startup.userId },
@@ -331,5 +332,8 @@ function reserveStdoutForProtocol(): void {
 if (import.meta.main) {
 	reserveStdoutForProtocol();
 	const server = await prepareStdioMcp();
+	// The client is gone: the listening connection of the cache channel is all that keeps
+	// this process alive. A call still running finishes, and announces its writes awaited.
+	process.stdin.once('end', () => void stopCacheChannel());
 	await server.connect(new StdioServerTransport());
 }

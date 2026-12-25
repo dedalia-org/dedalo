@@ -91,7 +91,7 @@ export function createSecurityCache<K, V>(
 		if (!invalidatedBy.includes(sectionTipo)) return;
 		bumpSecurityGeneration();
 		cache.clear();
-	});
+	}, bumpSecurityGeneration);
 	const peek = (key: K): V | undefined => {
 		const entry = entries.get(key);
 		if (entry === undefined) return undefined;

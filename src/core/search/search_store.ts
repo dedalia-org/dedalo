@@ -16,13 +16,14 @@
  *
  * DDL presence changes only through the database_info maintenance widget
  * (recreate_db_assets / rebuild actions), which calls clearSearchStoreCache()
- * so a fresh enablement is picked up without a server restart. The cache is
+ * so a fresh enablement is picked up without a server restart, in the other
+ * processes too (db/cache_channel.ts: they drop everything). The cache is
  * factory-constructed (cache discipline); its data-event listener is a no-op
  * because record writes never change DDL.
  */
 
 import { SEARCH_STORE_BACKFILLS } from '../db/db_assets.ts';
-import { sql } from '../db/postgres.ts';
+import { announceCacheChange, sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { TIME_MACHINE_TABLES } from './builders/types.ts';
@@ -169,7 +170,11 @@ export async function leafReadClassOf(table: string): Promise<string> {
 	return `records|${await searchStoreCovers(table)}|${await relationIndexCovers([table])}`;
 }
 
-/** Called by the database_info maintenance widget after asset rebuilds. */
+/**
+ * Called after asset rebuilds (the database_info maintenance widget, the boot, the
+ * ancillary phase). A process that ends with process.exit awaits settleCacheNotices after it.
+ */
 export function clearSearchStoreCache(): void {
 	triggerPresenceCache.clear();
+	announceCacheChange('everything');
 }

@@ -65,7 +65,12 @@
  */
 
 import { SCALAR_BOUNDS } from '../concepts/scalar_bounds.ts';
-import { deferPostTransaction, isInTransaction } from '../db/postgres.ts';
+import {
+	announceCacheChange,
+	deferPostTransaction,
+	isInTransaction,
+	settleCacheNotices,
+} from '../db/postgres.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from './cache_origins.ts';
 
 type CacheClearer = () => void;
@@ -297,6 +302,17 @@ function fireRegisteredClearers(): void {
  * Inside a transaction the drop is deferred to COMMIT/ROLLBACK (see header).
  */
 export async function clearOntologyDerivedCaches(): Promise<void> {
-	if (deferPostTransaction(fireRegisteredClearers)) return;
+	if (!deferPostTransaction(publishOntologyClear)) publishOntologyClear();
+	await settleCacheNotices();
+}
+
+/** A local write's clear, here and in the other processes of this database (RDA-1445). */
+function publishOntologyClear(): void {
+	fireRegisteredClearers();
+	announceCacheChange('ontology');
+}
+
+/** The clear another process's ontology write asks for (section_record/cache_relay.ts): never announced again. */
+export function replayOntologyClear(): void {
 	fireRegisteredClearers();
 }

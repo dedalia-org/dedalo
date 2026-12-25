@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { Glob } from 'bun';
 import { prepareStdioMcp } from '../../src/ai/mcp/server.ts';
 import { ensureRagQueueTable } from '../../src/ai/rag/queue.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { cacheChannelState, sql, stopCacheChannel } from '../../src/core/db/postgres.ts';
 import {
 	cancelAccountRuns,
 	registerAccountRunCanceller,
@@ -60,6 +60,7 @@ const WRITE_SIDE = [
 	'src/core/diffusion_bridge/diffusion_delete.ts#registerNativeMediaIndex',
 	'src/core/diffusion_bridge/account_runs.ts#registerAccountRunCanceller',
 	'src/core/tools/account_work.ts#registerAccountWorkStopper',
+	'src/core/db/cache_channel.ts#startCacheChannel',
 ];
 
 const SECTION = 'test3';
@@ -108,6 +109,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	await stopCacheChannel();
 	await sql.unsafe('DELETE FROM rag_index_queue WHERE section_tipo = $1 AND section_id = $2', [
 		SECTION,
 		RECORD,
@@ -171,6 +173,8 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
 		await fireMediaIngestEvent(INGEST);
 		filled['src/core/media/ingest/ingest_event.ts#registerMediaIngestHook'] =
 			(await markers()) === 1;
+		// the other processes' cache notices: this process listens (cache_channel_native measures it)
+		filled['src/core/db/cache_channel.ts#startCacheChannel'] = cacheChannelState() !== 'off';
 		expect(filled).toEqual(Object.fromEntries(WRITE_SIDE.map((key) => [key, true])));
 	});
 });

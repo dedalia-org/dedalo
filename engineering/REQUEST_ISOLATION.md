@@ -106,6 +106,27 @@ reach for.
   the install defaults when submitted with no scope. Mutation-proven: without
   the pin in `runWorker` every leg is red.
 
+## Several processes, one database (RDA-1445)
+
+A module-level cache is one process's memory. The web server, a stand-alone MCP server, a
+diffusion runner and a repo command each hold their own, so "invalidated in-process" is not
+"invalidated":
+
+- Every invalidation goes through one of the two hooks (`section_record/save_event.ts`
+  `fireSaveEvent`, `ontology/cache_invalidation.ts` `clearOntologyDerivedCaches`), and each
+  hook also ANNOUNCES it on the cache channel (`core/db/cache_channel.ts`, Postgres
+  `NOTIFY` after the transaction settled, coalesced). A peer replays it through the same
+  hooks (`section_record/cache_relay.ts`). A cache cleared by any other call is stale in
+  every other process: use the hooks. For a cache neither hook covers (the search stores' DDL
+  answers, `search/search_store.ts`), `announceCacheChange('everything')` empties the peers.
+- A listener that (re)subscribes clears EVERY cache, because what it missed is lost. So a
+  record-derived cache gives the hook its whole clear: `createDataCache` does; a direct
+  `registerSectionDataListener` passes `reset`, or its cache is also hub-cleared.
+- The notice carries section tipos and nothing of the request: no user, record id or value.
+- Limits: a peer is stale for the milliseconds a notice takes; a pooler in transaction mode
+  delivers nothing (`PRODUCTION.md` §4 *Cache channel*); manual psql announces nothing.
+- Gate: `test/unit/cache_channel_native.test.ts` (two real processes).
+
 ## Watch items
 
 - The `userId`-keyed caches (`permissions.ts` `permissionsTableCache` /

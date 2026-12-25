@@ -256,8 +256,8 @@ minimum \`1\`.
 
 Raise it on a machine with spare cores and database connections; each runner opens its
 own database connections, as many as the server itself:
-\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4\` (18 with the defaults). Multiply that by
-\`1 + DEDALO_DIFFUSION_MAX_RUNNERS\` (54 with the defaults) and keep it below the PostgreSQL
+\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5\` (19 with the defaults). Multiply that by
+\`1 + DEDALO_DIFFUSION_MAX_RUNNERS\` (57 with the defaults) and keep it below the PostgreSQL
 server's \`max_connections\`; with semantic search on, add what \`DB_POOL_MAX\` says it needs.
 
 \`\`\`bash

@@ -105,10 +105,10 @@ The limit is **per process**, and a Dédalo installation runs more than one: the
 itself, plus one process per concurrent publication runner
 (`DEDALO_DIFFUSION_MAX_RUNNERS`), plus background workers. Each process may also hold
 its maintenance connections and a few of its own — up to
-`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` in all (see `DB_MAINTENANCE_POOL_MAX`).
+`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5` in all (see `DB_MAINTENANCE_POOL_MAX`).
 All of them together must stay below the PostgreSQL server's own `max_connections`
 (typically 100). With the defaults — a server and two runners — the installation uses
-at most 54 connections, which leaves ample room. Raise this only when the database server
+at most 57 connections, which leaves ample room. Raise this only when the database server
 has the connections to spare.
 
 That sum does **not** count semantic search. With `DEDALO_RAG_ENABLED=true`, every process
@@ -153,12 +153,15 @@ request could later be handed. The pool is opened only when maintenance work fir
 runs, and its idle connections close after 30 seconds.
 
 Count these connections in the installation's budget TWICE: every process may hold up
-to `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` connections (18 with the defaults).
+to `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5` connections (19 with the defaults).
 The index-rebuild lane (REINDEX/VACUUM) is a second set of these connections that keeps
 its own idle ones for 30 seconds; a stop or an update verdict opens up to 2
 short-lived connections of its own; a database update that runs after start-up holds 1
-connection of its own while it runs; and every process keeps 1 connection open for its
-whole life so other processes can tell it is alive. All processes together (the server,
+connection of its own while it runs; and every process keeps 2 connections open for its
+whole life: one so other processes can tell it is alive, one to hear which of its cached
+answers another process has changed. That second one needs a direct connection, or a pooler
+in session mode: a pooler in transaction mode (PgBouncer) delivers nothing to it, and
+`/health` then lists `cache_notices_undelivered`. All processes together (the server,
 each diffusion runner, and the semantic index drain while it runs) must stay below the
 PostgreSQL server's `max_connections`. With semantic search on, add up to 4 connections for
 each process that uses its index (see `DB_POOL_MAX`).

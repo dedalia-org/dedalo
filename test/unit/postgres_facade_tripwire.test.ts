@@ -2,13 +2,13 @@
  * THE POSTGRES FACADE (plan Q3.8, 2026-12-20).
  *
  * `src/core/db/postgres.ts` was one 2,837-line module (pool, statement policy,
- * transaction runtime, locks, backend cancel). It is split into five modules
+ * transaction runtime, locks, backend cancel). It is split into six modules
  * under `src/core/db/` and stays the ONE door every other module imports:
  *
  *  1. FACADE ONLY — postgres.ts holds re-export statements and comments, nothing
  *     else: no declaration, no import, no side effect; every re-export names one
- *     of the five modules, and each module is re-exported (a dead module = red).
- *  2. NO DIRECT IMPORT — no file but the five modules themselves (the other
+ *     of the six modules, and each module is re-exported (a dead module = red).
+ *  2. NO DIRECT IMPORT — no file but the six modules themselves (the other
  *     src/core/db/ modules included) reaches a sub-module by an import, a
  *     re-export, a dynamic `import()`, an `import('…')` type, a `require()` or a
  *     `mock.module()`. The importers that may are a SHRINK-ONLY list, empty
@@ -20,7 +20,7 @@
  *     it), each with its reason, stale rows red. A declared reader still gets
  *     rule 2's load check.
  *  3. LAYERED — each module loads only those BEFORE it in SUB_MODULES (pool →
- *     statement_policy → backend_cancel → tx_runtime → locks), never the facade.
+ *     statement_policy → backend_cancel → tx_runtime → cache_channel → locks), never the facade.
  *
  * HOW A PATH IS READ (canon: the engineering/TRIPWIRES.md row): strings are
  * CONSTANT-FOLDED into a SET of readings — literals, templates, `+`, a path
@@ -47,7 +47,7 @@
  *
  * Corpus: every tracked file plus the walked engine tree (registered listers —
  * an untracked engine file is judged too), `.ts` only, minus the facade and the
- * five modules (a scope control proves the db peers are IN it). One parse per
+ * six modules (a scope control proves the db peers are IN it). One parse per
  * file; only the findings are kept. Planted controls for each shape.
  */
 
@@ -69,6 +69,7 @@ const SUB_MODULES: readonly string[] = [
 	`${DB_DIR}/statement_policy.ts`,
 	`${DB_DIR}/backend_cancel.ts`,
 	`${DB_DIR}/tx_runtime.ts`,
+	`${DB_DIR}/cache_channel.ts`,
 	`${DB_DIR}/locks.ts`,
 ];
 
@@ -88,6 +89,8 @@ const NAMES_AS_DATA: Readonly<Record<string, string>> = {
 		"a planted module-state key ('core/db/pool.ts:pool') in the walker rule's control.",
 	'test/unit/error_taxonomy_tripwire.test.ts':
 		'RAISERS: statement_policy.ts raises db.statement_timeout — a source census.',
+	'test/unit/mcp_stdio_write_hooks_native.test.ts':
+		'the derived slot key of cache_channel.ts startCacheChannel in its WRITE_SIDE list, never loaded.',
 	'test/unit/module_state_tripwire.test.ts':
 		"the module-state keys of the pool lanes (pool.ts) and the liveness lease (locks.ts), and runDetachedFromTransaction's home (tx_runtime.ts).",
 	'test/unit/ops_runtime_pin.test.ts': 'reads pool.ts SOURCE for the TLS / runtime pin.',
@@ -500,7 +503,7 @@ function tidy(path: string): string {
 
 const stemOf = (path: string): string => path.replace(/\.(?:ts|js|mjs)$/, '');
 
-/** The split module (facade or one of the five) a reading names, as written in `file`, or null. */
+/** The split module (facade or one of the six) a reading names, as written in `file`, or null. */
 function splitTargetOf(file: string, reading: string): string | null {
 	const split = [FACADE, ...SUB_MODULES];
 	const match = (candidate: string): string | null =>
@@ -517,7 +520,7 @@ function splitTargetOf(file: string, reading: string): string | null {
 	return sibling !== null ? match(`${DB_DIR}/${sibling[1]}.ts`) : null;
 }
 
-/** Does a LOAD reading name one of the five (not the facade)? */
+/** Does a LOAD reading name one of the six (not the facade)? */
 function namesSubModule(file: string, reading: string): boolean {
 	const target = splitTargetOf(file, reading);
 	return target !== null && target !== FACADE;
@@ -643,7 +646,7 @@ function layerViolations(file: string, source: string): string[] {
 	});
 }
 
-/** The corpus: tracked files and the walked engine tree, `.ts`, minus the facade and the five modules. */
+/** The corpus: tracked files and the walked engine tree, `.ts`, minus the facade and the six modules. */
 function corpus(): string[] {
 	const files = new Set<string>([
 		...trackedRepoFiles(),
@@ -679,8 +682,8 @@ function corpusCensus(): { files: string[]; reaches: Reach[]; spellings: Reach[]
  */
 const MOCK_MODULE = ['mock', 'module'].join('.');
 
-describe('postgres.ts is a facade over src/core/db/{pool,statement_policy,backend_cancel,tx_runtime,locks}.ts', () => {
-	test('1. the facade holds re-exports of the five modules only, and re-exports each', () => {
+describe('postgres.ts is a facade over src/core/db/{pool,statement_policy,backend_cancel,tx_runtime,cache_channel,locks}.ts', () => {
+	test('1. the facade holds re-exports of the six modules only, and re-exports each', () => {
 		const program = parseProgram(readFileSync(join(ROOT, FACADE), 'utf8'), FACADE);
 		const statements = program.body as AstNode[];
 		const offenders = statements
@@ -712,7 +715,7 @@ describe('postgres.ts is a facade over src/core/db/{pool,statement_policy,backen
 		expect(excluded).toEqual([FACADE, ...SUB_MODULES].sort());
 	}, 120_000);
 
-	test('2. nothing but the five modules imports a sub-module (shrink-only list, empty)', () => {
+	test('2. nothing but the six modules imports a sub-module (shrink-only list, empty)', () => {
 		const { files, reaches } = corpusCensus();
 		expect(files.length).toBeGreaterThan(CORPUS_FLOOR);
 		const unexpected = reaches.filter((reach) => DIRECT_IMPORTERS[reach.file] === undefined);
@@ -744,7 +747,7 @@ describe('postgres.ts is a facade over src/core/db/{pool,statement_policy,backen
 		const violations = SUB_MODULES.flatMap((file) =>
 			layerViolations(file, readFileSync(join(ROOT, file), 'utf8')),
 		);
-		expect(SUB_MODULES.length).toBe(5);
+		expect(SUB_MODULES.length).toBe(6);
 		expect(violations).toEqual([]);
 	});
 });

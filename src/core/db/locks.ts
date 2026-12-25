@@ -11,6 +11,7 @@ import type { SQL } from 'bun';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { cancelMaintenanceStatements } from './backend_cancel.ts';
+import { stopCacheChannel } from './cache_channel.ts';
 import { closePoolLanes, dedicatedSessions, openDedicatedConnection } from './pool.ts';
 import { isInTransaction, sql } from './tx_runtime.ts';
 
@@ -323,6 +324,8 @@ export async function isProcessAlive(bootId: string): Promise<boolean> {
  * CONCURRENTLY build leaves an invalid index).
  */
 export async function closeDatabasePool(): Promise<void> {
+	// Its own connection, and the notices still pending need the request pool.
+	await stopCacheChannel();
 	// The liveness lease's reserved connection first: held, it keeps `pool.end()` waiting.
 	await releaseProcessLiveness();
 	await closePoolLanes(cancelMaintenanceStatements);

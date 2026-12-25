@@ -13,6 +13,7 @@
  * Leaf module: no config, no DB, no fs (type-only imports).
  */
 
+import type { CacheChannelState } from '../db/postgres.ts';
 import type {
 	BootSchemaStateName,
 	DataVersionState,
@@ -85,7 +86,10 @@ export interface HealthPayload {
 	 */
 	update_run?: UpdateRunFacts;
 	/**
-	 * Things an operator should act on that do NOT make the probe red. Today one:
+	 * Things an operator should act on that do NOT make the probe red. Two:
+	 * `cache_notices_undelivered` — this process does not hear the changes other
+	 * processes make (db/cache_channel.ts: a pooler in transaction mode, a lost
+	 * connection), so its caches can be stale until a restart; and
 	 * `legacy_password_accounts` — some accounts still hold a v6 password value
 	 * and cannot log in until `bun run dedalo:migrate-passwords` ran (T2 D08-a).
 	 * A closed list of names, never a number: the probe answers anyone, and the
@@ -120,7 +124,7 @@ export interface HealthPayload {
 }
 
 /** The closed vocabulary of {@link HealthPayload.notices}. */
-export type HealthNotice = 'legacy_password_accounts';
+export type HealthNotice = 'legacy_password_accounts' | 'cache_notices_undelivered';
 
 /** Red on a fact a restart re-reads unchanged ({@link HealthPayload.needs_human}). */
 export function restartCannotHeal(
@@ -174,9 +178,11 @@ export function buildHealthPayload(options: {
 	updateRun?: UpdateRunFacts | null;
 	/** Accounts on a non-Argon2 stored password (boot_state.ts); null/undefined = not counted. */
 	legacyPasswordAccounts?: number | null;
+	/** db/cache_channel.ts cacheChannelState; undefined = not asked. */
+	cacheChannel?: CacheChannelState;
 }): HealthPayload {
 	const healthy = isHealthy(options);
-	const notices = healthNotices(options.legacyPasswordAccounts);
+	const notices = healthNotices(options.legacyPasswordAccounts, options.cacheChannel);
 	return {
 		result: healthy ? 'ok' : 'error',
 		entity: options.entity,
@@ -218,10 +224,12 @@ function noRollbackFlag(facts: {
 /** The notices to serve, or undefined when there is nothing to say (the key is then omitted). */
 function healthNotices(
 	legacyPasswordAccounts: number | null | undefined,
+	cacheChannel: CacheChannelState | undefined,
 ): HealthNotice[] | undefined {
-	return typeof legacyPasswordAccounts === 'number' && legacyPasswordAccounts > 0
-		? ['legacy_password_accounts']
-		: undefined;
+	const notices: HealthNotice[] = [];
+	if ((legacyPasswordAccounts ?? 0) > 0) notices.push('legacy_password_accounts');
+	if (cacheChannel === 'undelivered') notices.push('cache_notices_undelivered');
+	return notices.length === 0 ? undefined : notices;
 }
 
 /**

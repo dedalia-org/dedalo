@@ -618,7 +618,7 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 			U.deleteSectionData,
 			U.stripSlotOrphans,
 		],
-		why: 'the REMOVAL law (every relation model re-indexed) is the four removal doors’ (the dataframe orphan fix strips frames under it — RCX-276) — any other writer gets the save law.',
+		why: 'the REMOVAL law (an `_hi` key re-indexed, any other key’s index dropped) is the four removal doors’ (the dataframe orphan fix strips frames under it — RCX-276) — any other writer gets the save law.',
 	},
 	{
 		target: U.persistObserverMirrorKeys,
@@ -1541,12 +1541,19 @@ describe('C. cache invalidation is deferred past COMMIT on every branch (DATA-28
 		// fireSaveEvent = the once-per-transaction check + queueSaveEvent (RCY-236).
 		expect(bodyOf(SAVE_EVENT, 'fireSaveEvent')).toContain('await queueSaveEvent(sectionTipo)');
 		const fire = bodyOf(SAVE_EVENT, 'queueSaveEvent');
-		expect(everyCallDeferred(fire, 'invalidateAllToolCaches')).toBe(true);
-		expect(everyCallDeferred(fire, 'notifySectionDataListeners')).toBe(true);
+		// publishSectionData = the listener fan-out + the notice to other processes (RDA-1445)
+		expect(everyCallDeferred(fire, 'publishSectionData')).toBe(true);
+		expect(fire).not.toContain('notifySectionDataListeners');
+		expect(bodyOf(SAVE_EVENT, 'publishSectionData')).toContain(
+			'notifySectionDataListeners(sectionTipo)',
+		);
+		expect(fire).toContain('await invalidateSectionSpecials(sectionTipo)');
+		const specials = bodyOf(SAVE_EVENT, 'invalidateSectionSpecials');
+		expect(everyCallDeferred(specials, 'invalidateAllToolCaches')).toBe(true);
 		// the ontology branch defers INSIDE its target
 		const ontology = bodyOf(CACHE_INVALIDATION, 'clearOntologyDerivedCaches');
 		expect(ontology).toContain('deferPostTransaction(');
-		expect(fire).toContain('clearOntologyDerivedCaches()');
+		expect(specials).toContain('clearOntologyDerivedCaches()');
 	});
 });
 

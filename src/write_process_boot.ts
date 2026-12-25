@@ -25,11 +25,20 @@
  */
 
 import { isRagEnabled } from './ai/api/settings.ts';
+import type { CacheDelivery } from './core/db/postgres.ts';
 import { registerAccountRunCanceller } from './core/diffusion_bridge/account_runs.ts';
+import { startCacheRelay } from './core/section_record/cache_relay.ts';
 import { registerAccountWorkStopper } from './core/tools/account_work.ts';
 
-/** Register every write-side hook this process's writes fire into. */
-export async function registerWriteProcessHooks(): Promise<void> {
+/**
+ * Register every write-side hook this process's writes fire into, and listen for the
+ * other processes' cache notices (RDA-1445). A command passes `awaited`: it ends with
+ * process.exit, so its last notices cannot wait for a timer (db/cache_channel.ts).
+ */
+export async function registerWriteProcessHooks(
+	cacheDelivery: CacheDelivery = 'background',
+): Promise<void> {
+	await startCacheRelay(cacheDelivery);
 	// RAG save/delete/ingest → index-queue hooks (left empty when RAG is off).
 	await registerRagHooks();
 	await registerDiffusionDelete();

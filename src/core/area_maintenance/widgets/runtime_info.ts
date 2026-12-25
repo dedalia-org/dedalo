@@ -10,6 +10,7 @@
  * stay unregistered.
  */
 
+import { announceCacheChange } from '../../db/postgres.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 
 /** The moment the server module loaded (uptime baseline). */
@@ -69,6 +70,8 @@ async function runtimeInfoClearCaches(): Promise<WidgetResponse> {
 	await clearOntologyDerivedCaches();
 	const { invalidateAllToolCaches } = await import('../../tools/cache.ts');
 	invalidateAllToolCaches();
+	// The other processes of this database drop what they hold too (db/cache_channel.ts).
+	announceCacheChange('everything');
 	return { data: { cleared: ['ontology_derived', 'tools'] } };
 }
 

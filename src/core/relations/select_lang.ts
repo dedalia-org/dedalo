@@ -83,7 +83,7 @@ const langCodeCache = createDataCache<number, string | null>((cache, sectionTipo
 // record rebuilds the list on next read (S1-11 channel; WS-B lifecycle sweep).
 registerSectionDataListener((sectionTipo) => {
 	if (sectionTipo === LANGS_SECTION_TIPO) resolvedLangsCache = null;
-});
+}, clearSelectLangCache);
 
 /**
  * PHP lang::get_section_id_from_code — the lg1 record id for a lang code,
@@ -350,7 +350,7 @@ export async function getSelectLangListValue(
 	return labels;
 }
 
-/** Test-only cache reset. */
+/** Drop both langs caches (missed notices of other processes; tests). */
 export function clearSelectLangCache(): void {
 	resolvedLangsCache = null;
 	langCodeCache.clear();

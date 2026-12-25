@@ -64,6 +64,7 @@ import {
 	TOOLS_REGISTER_SECTION_TIPO,
 } from '../../src/core/tools/ontology_map.ts';
 import { getRoots } from '../../src/core/tools/paths.ts';
+import { importTools } from '../../src/core/tools/register.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -335,9 +336,14 @@ describe('invalidateAllToolCaches is total', () => {
 	 * invalidate for itself. Stated in register.ts; asserted here, because losing
 	 * that one line would leave every user's menu stale after a real import.
 	 */
-	test('a real (non-dry-run) importTools invalidates for itself', () => {
-		const register = src('src/core/tools/register.ts');
-		expect(register).toContain("import { invalidateAllToolCaches } from './cache.ts'");
-		expect(register).toContain('if (!dryRun) invalidateAllToolCaches();');
+	test('a real (non-dry-run) importTools invalidates for itself; a dry run does not', async () => {
+		for (const dryRun of [true, false]) {
+			let runs = 0;
+			registerToolCacheReset(() => {
+				runs++;
+			});
+			await importTools({ dryRun, writeRecord: async () => {} });
+			expect(runs > 0).toBe(!dryRun);
+		}
 	});
 });
