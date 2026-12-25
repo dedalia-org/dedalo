@@ -91,12 +91,18 @@ async function collectReachedSections(
 ): Promise<void> {
 	if (typeof node !== 'object' || node === null) return;
 	const record = node as Record<string, unknown>; // a list walks alike: its items are its values
-	if (Array.isArray(record.path)) await addPathReach(record.path as PathStep[], mains, out);
-	else await addFieldReach(record, mains, out);
+	const path = pathOf(record);
+	if (path === null) await addFieldReach(record, mains, out);
+	else await addPathReach(path, mains, out);
 	for (const [key, value] of Object.entries(record)) {
 		if (key === 'path') continue; // read above, step by step
 		await collectReachedSections(value, searchedSections(key, value, mains), out);
 	}
+}
+
+/** A rule's steps, or null: an EMPTY path is no path — the search then reads the rule's field (RDF-17). */
+function pathOf({ path }: Record<string, unknown>): PathStep[] | null {
+	return Array.isArray(path) && path.length > 0 ? path : null;
 }
 
 /** A `referenced_by` source is a search of its own, over the sections it names. */

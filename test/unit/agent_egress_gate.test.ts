@@ -321,6 +321,10 @@ describe('gateAgentToolCall (pre-execution)', () => {
 				{ filter: { and: [{ field: `zzegi ${INDEX}`, op: 'empty' }] } },
 			],
 			count: ['dedalo_count_records', { filter: { field: INDEX, op: 'not_empty' } }],
+			'empty path beside the field': [
+				'dedalo_count_records',
+				{ filter: { field: INDEX, op: 'not_empty', path: [] } },
+			],
 			'one-step path': ['dedalo_count_records', { filter: { op: 'empty', path: one } }],
 			'raw filter': [
 				'dedalo_search_records',

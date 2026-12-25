@@ -42,3 +42,10 @@ over-refuses: the wire does not say which one it was. The refusal is unchanged (
 
 Gates: `agent_egress_gate` RDA-1073 (seven call shapes, an index of every section, the children) and RDA-903/1716 (seven
 hosts read through the real tool), `agent_loop` RDA-923.
+
+## Addendum 2026-12-25 — an empty `path` is no path (RDF-17)
+
+**Before.** A rule with `field` and `path: []` was judged by its empty path alone, so the field was not
+read and the call was admitted; the search ignores an empty path and asks the field. **After.** The gate
+reads the field whenever the path is absent or empty, as the search does. Gate: `agent_egress_gate`
+RDA-1073 (`empty path beside the field`).
