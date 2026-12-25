@@ -18,6 +18,8 @@
  * - F5 the WHOLE grid (buildIndexationGrid): a refused folder empties that one
  *   image cell (no URL), the grid answers; an admitted folder is in the URL.
  *
+ * - F6 a translatable picture is named by its stored item's language (RDA-1395).
+ *
  * Scratch: TLD `zzigmf` (nodes + ONE situation record in matrix_test, swept by
  * dropSituation). F1-F4 hand in-memory snapshots to the door.
  */
@@ -50,6 +52,7 @@ const PLAIN_IMG = 'zzigmf5';
 const MAX_ITEMS = 1000;
 const SECTION_ID = 4321;
 const INDEX = 'zzigmf6';
+const LANG_IMG = 'zzigmf9';
 /** The record the whole-grid leg reads (a situation record: explicit id, swept). */
 const GRID_ID = 7;
 /** A term the record indexes (a locator only — the grid never reads the term). */
@@ -76,6 +79,13 @@ const ONTOLOGY = situation({
 			order_number: 3,
 			properties: { max_items_folder: `${MAX_ITEMS}` },
 		},
+		{
+			tipo: LANG_IMG,
+			parent: 'zzigmf2',
+			model: 'component_image',
+			order_number: 5,
+			is_translatable: true,
+		},
 		{ tipo: INDEX, parent: 'zzigmf2', model: 'component_relation_index', order_number: 4 },
 		{
 			tipo: 'zzigmf7',
@@ -83,7 +93,15 @@ const ONTOLOGY = situation({
 			model: 'indexation_list',
 			order_number: 2,
 			properties: {
-				row: { show: { ddo_map: [{ tipo: IMG, parent: 'self', section_tipo: 'self' }] } },
+				row: {
+					show: {
+						ddo_map: [IMG, LANG_IMG].map((tipo) => ({
+							tipo,
+							parent: 'self',
+							section_tipo: 'self',
+						})),
+					},
+				},
 			},
 		},
 	],
@@ -203,7 +221,8 @@ describe('F5 the whole grid: a refused folder empties ONE cell, never the grid',
 			UPDATE matrix_test SET string = ${JSON.stringify(bag)}::text::jsonb
 			WHERE section_tipo = ${SECTION} AND section_id = ${GRID_ID}`;
 	};
-	const imageCells = async (): Promise<unknown[]> => {
+	/** The picture of the row's image column `column` (0 = IMG, 1 = LANG_IMG). */
+	const imageCells = async (column = 0): Promise<unknown[]> => {
 		const cells = await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, () =>
 			buildIndexationGrid(
 				{
@@ -230,7 +249,8 @@ describe('F5 the whole grid: a refused folder empties ONE cell, never the grid',
 			}
 		};
 		walk(cells);
-		return found;
+		expect(found.length).toBe(2);
+		return found.slice(column, column + 1);
 	};
 
 	test('refused → [""]; admitted → the writer folder in the thumb URL', async () => {
@@ -252,6 +272,24 @@ describe('F5 the whole grid: a refused folder empties ONE cell, never the grid',
 			expect(await imageCells()).toEqual([`${url}?dv=${Math.trunc(mtimeMs)}-${size}`]);
 		} finally {
 			rmSync(file, { force: true });
+		}
+	});
+
+	test('F6 a translatable picture is named by the language its item is stored in', async () => {
+		const base = `${LANG_IMG}_${SECTION}_${GRID_ID}`;
+		// the reader works in lg-spa (imageCells)
+		for (const [langs, name] of [
+			[['lg-eng'], `${base}_lg-eng.jpg`],
+			[['lg-eng', 'lg-spa'], `${base}_lg-spa.jpg`],
+			[[undefined], `${base}.jpg`],
+		] as const) {
+			const items = langs.map((lang, index) => ({ id: index + 1, lang, files_info: [] }));
+			await sql`
+				UPDATE matrix_test
+				SET media = media || ${JSON.stringify({ [LANG_IMG]: items })}::text::jsonb
+				WHERE section_tipo = ${SECTION} AND section_id = ${GRID_ID}`;
+			const [url] = (await imageCells(1)) as [string];
+			expect(url.split('/').at(-1)).toBe(name);
 		}
 	});
 });

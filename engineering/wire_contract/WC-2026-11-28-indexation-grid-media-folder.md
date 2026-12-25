@@ -37,3 +37,11 @@
   Mutations red: catch dropped (rethrow), `''` not falling to the bucket,
   numeric-string max dropped, cell `null` check dropped, catch answering `''`,
   grid record not passed to the resolver.
+
+## Addendum 2026-12-24 — a translatable picture is named by its stored item's language (RDA-1395)
+
+**Before:** the cell of a translatable media column was named by the session's data language, whatever was stored: a
+picture stored in Spanish gave a user working in English a link to `…_lg-eng.jpg`, which was never written.
+**After:** by the language of the stored item, the data language's first when there are several, and with no language
+for an item that carries none: the name the ingest writes and the section list reads. A non-translatable column is
+unchanged. Gate: `indexation_grid_media_folder_native` F6.

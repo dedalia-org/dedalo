@@ -69,6 +69,15 @@ function callDefault(options: { record?: boolean } = {}): string {
 	return ask(KEY, legacyRel, privateRel);
 }
 
+/** The names beside the state file, its kernel lock (RDA-1553) left out: a temp sibling shows here. */
+function stateFiles(): string[] {
+	return readdirSync(dirname(statePath))
+		.filter(
+			(name) => name.startsWith(basename(statePath)) && name !== `${basename(statePath)}.lock`,
+		)
+		.sort();
+}
+
 function stickyRecorded(): unknown {
 	if (!existsSync(statePath)) return undefined;
 	const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
@@ -218,10 +227,7 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 				chmodSync(statePath, 0o600);
 			}
 			expect(readFileSync(statePath, 'utf8')).toBe('{"maintenance_mode": true}\n');
-			const named = readdirSync(dirname(statePath)).filter((name) =>
-				name.startsWith(basename(statePath)),
-			);
-			expect(named).toEqual([basename(statePath)]); // no temp sibling was ever left
+			expect(stateFiles()).toEqual([basename(statePath)]); // no temp sibling was ever left
 		},
 	);
 
@@ -233,10 +239,7 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 		expect(statSync(statePath).ino).not.toBe(statSync(held).ino);
 		expect(readFileSync(held, 'utf8')).toBe('{}\n'); // an in-place write would have changed it
 		// Exactly the two names on the state file's prefix: no `.tmp-` sibling left.
-		const named = readdirSync(dirname(statePath))
-			.filter((name) => name.startsWith(basename(statePath)))
-			.sort();
-		expect(named).toEqual([basename(statePath), basename(held)].sort());
+		expect(stateFiles()).toEqual([basename(statePath), basename(held)].sort());
 		expect(stickyRecorded()).toBe('modern');
 	});
 

@@ -24,6 +24,8 @@
  *
  *  T6 media access answers `private` while the file is damaged or unreadable (RDA-319).
  *
+ *  T7 a writer killed while it saved blocks nobody (RDA-1553).
+ *
  * The file is the per-run scratch state the preload points the process at
  * (DEDALO_TS_STATE_PATH) — never the installation's; restored after.
  */
@@ -39,8 +41,9 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
+import type { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { writeFileDurably } from '../../src/core/files/durable.ts';
 import { resolveMediaAccessModeDetail } from '../../src/core/media/protection.ts';
 import {
@@ -219,8 +222,59 @@ describe('T4 the writer cannot tear the file', () => {
 		// SEC7-227: the state holds secrets — a wider mode is tightened, never kept
 		expect(statSync(STATE_PATH).mode & 0o777).toBe(0o600);
 		const siblings = readdirSync(dirname(STATE_PATH)).filter(
-			(name) => name.startsWith(basename(STATE_PATH)) && name !== basename(STATE_PATH),
+			(name) =>
+				name.startsWith(basename(STATE_PATH)) &&
+				// the kernel lock's file stays: it is held or free, never stale
+				![basename(STATE_PATH), `${basename(STATE_PATH)}.lock`].includes(name),
 		);
 		expect(siblings).toEqual([basename(LINK)]);
 	});
+});
+
+describe('T7 a writer killed while it saved blocks nobody (RDA-1553)', () => {
+	const LOCK = `${STATE_PATH}.lock`;
+	afterAll(() => rmSync(LOCK, { force: true }));
+
+	/** A process that takes the state lock, says so, and never lets go. */
+	const HOLDER = `
+import { withJsonFileLock } from ${JSON.stringify(join(import.meta.dir, '../../src/core/files/atomic_json.ts'))};
+withJsonFileLock(${JSON.stringify(STATE_PATH)}, () => {
+	require('node:fs').writeSync(1, 'held');
+	Bun.sleepSync(60_000);
+});`;
+
+	const refusal = (): DedaloError | null => {
+		try {
+			setServerState({ maintenance_mode: false });
+			return null;
+		} catch (error) {
+			return error as DedaloError;
+		}
+	};
+
+	test('a lock file left behind, just now, is no lock', () => {
+		writeFileSync(LOCK, '');
+		const began = performance.now();
+		setServerState({ notification: 'saved' });
+		expect(performance.now() - began).toBeLessThan(400);
+		expect(getServerState().notification).toBe('saved');
+	});
+
+	test('a live writer is waited for briefly and named; killed, the next save goes through', async () => {
+		const child = Bun.spawn([process.execPath, '-e', HOLDER], { stdout: 'pipe', stderr: 'ignore' });
+		try {
+			const { value } = await child.stdout.getReader().read();
+			expect(new TextDecoder().decode(value)).toBe('held');
+			const began = performance.now();
+			const error = refusal();
+			expect(error?.code).toBe('resource.conflict');
+			expect(error?.publicMessage).toMatch(/nothing was saved, try again/);
+			// the whole server waits with it: bounded well under the 5 s it was
+			expect(performance.now() - began).toBeLessThan(2_000);
+		} finally {
+			child.kill('SIGKILL');
+			await child.exited;
+		}
+		expect(refusal()).toBeNull();
+	}, 30_000);
 });

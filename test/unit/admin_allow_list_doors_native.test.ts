@@ -35,6 +35,7 @@ import { ok } from '../../src/core/errors/convert.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { applyDataframeDeletePolicy } from '../../src/core/relations/dataframe.ts';
 import { currentRecordWithholding } from '../../src/core/relations/relation_core.ts';
+import { scopeIndexationGroups } from '../../src/core/section/indexation_grid.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { frontierRecordAllowed } from '../../src/core/security/frontier_scope.ts';
@@ -508,6 +509,24 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		const listed = await exportRecordScope(restricted);
 		expect(listed).not.toBe(flagOnly);
 		expect(await withoutList(() => exportRecordScope(restricted))).toBe(flagOnly);
+	});
+
+	// RDA-1506: a grid group carries its top record's id and head cells, and is scoped apart
+	// from its rows: the rows' own check does not stand for it.
+	test('the indexation grid drops a group whose top record is outside the admin’s list', async () => {
+		const groups = () =>
+			new Map([
+				[SECTION, new Map([IN_LIST, OUT_OF_LIST].map((id) => [String(id), [{ row: IN_LIST }]]))],
+			]);
+		const tops = async (principal: Principal) => [
+			...((await scopeIndexationGroups(groups(), principal)).get(SECTION)?.keys() ?? []),
+		];
+		expect(await tops(restricted)).toEqual([String(IN_LIST)]);
+		expect(await withoutList(() => tops(restricted))).toEqual([
+			String(IN_LIST),
+			String(OUT_OF_LIST),
+		]);
+		expect(await tops(CONTROL)).toEqual([String(IN_LIST), String(OUT_OF_LIST)]);
 	});
 
 	// RCZ-286: the tool site — tool_numisdata_acquisition's company pick — by its
@@ -1470,6 +1489,8 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		'principalCanAccessRecord',
 		'filterLocatorsInScope',
 		'scopeRecords',
+		'scopeInverseReferenceHits',
+		'scopeRecordHits',
 		'readableCompanyEntityId',
 		'frontierRecordAllowed',
 		'rowScopeFor',
