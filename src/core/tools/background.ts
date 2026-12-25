@@ -225,7 +225,7 @@ export function runAdmission(
  * on the maintenance lane reaches it — scheduleBackground is the one door
  * (maintenance_lane_cap_tripwire).
  */
-export function admitMaintenanceLane(
+function admitMaintenanceLane(
 	lane: JobLane,
 	userId: number,
 	coordinates: { tool: string; method: string },
@@ -425,3 +425,6 @@ export function scheduleBackground(
 		},
 	});
 }
+
+/** For the gate only (maintenance_lane_cap_tripwire): scheduleBackground is the one caller. */
+export const __test = { admitMaintenanceLane };
