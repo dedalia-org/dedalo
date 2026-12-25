@@ -68,7 +68,8 @@
 
 ## Addendum 2026-12-24 — `delete_diffusion_records` removed
 
-- The delete dialogs no longer offer to keep the published copy (every delete unpublishes), so no
+- The delete dialogs no longer offer to keep the published copy (every `delete_record`
+  unpublishes; a `delete_data` leaves the published copy as it is), so no
   code reads the label. Removed from the master, every catalog and, as a `removals` row, the map.
 
 ## Addendum 2026-12-24 — seven labels reworded

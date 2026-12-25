@@ -57,5 +57,6 @@ does not leak back into pooled traffic.
 `*` on a `component_json` counted ENTRIES: an emptied editor stores `{id, value: null}`, so the record answered both
 `*` and `!*`. `*`, and the "has a value" half of `!=` / `-`, are now `EXISTS (an entry whose value is not null and not
 '')`, the exact complement of `!*`, in place of the `@?` guard (one evaluation of the path for another). An emptied
-field is empty and nothing else. The string and iri `!=` keep their entries guard. Gates:
+field is empty and nothing else. The string and iri `!=` follow in
+WC-2026-12-24-search-different-asks-for-a-value. Gates:
 `search_deep_semantics_native` (an emptied item per family), `search_json_builder`, `search_exists_envelope_guard`.

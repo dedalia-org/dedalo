@@ -2862,7 +2862,7 @@ Merged since the last release; these ship with the next one.
 
     In the private and publication modes the web server serves a published record's public quality anonymously. A media folder named like a folder the engine itself writes (the SVG envelope, the audio transcription tier, the subtitles folder or the rich-text image folder) could be used to reach a file that should have stayed private.
 
-    The generated `.htaccess` and nginx rules now refuse every such name. The rule template version is now 8, so each installation rewrites its rule files at the next start. A web server that reads root's own copy of the rules needs that copy made again: with the `--refresh-units` command on an instance of the installer, or by hand on a host set up by hand ([Upgrading](./install/upgrading.md#a-host-set-up-by-hand)). A reload alone is not enough.
+    The generated `.htaccess` and nginx rules now refuse every such name. The rule template version changed, so each installation rewrites its rule files at the next start. A web server that reads root's own copy of the rules needs that copy made again: with the `--refresh-units` command on an instance of the installer, or by hand on a host set up by hand ([Upgrading](./install/upgrading.md#a-host-set-up-by-hand)). A reload alone is not enough.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
 
@@ -4151,10 +4151,6 @@ Merged since the last release; these ship with the next one.
 - **A derived value left pending by a stopped server is retried until it is settled.**
 
     If recomputing the values that depend on a record failed while the server recovered the work of a stopped process, the task waited for the next restart. It is now tried again at the next periodic pass.
-
-- **A job deadline of more than 24 days no longer stops every job at once**
-
-    A `DEDALO_JOB_DEADLINE_*` value above 2147483 seconds stopped each job of that lane as soon as it started. Such a value is now respected.
 
 - **Texts in every language with a two-letter code are imported, published and transcribed under it.**
 

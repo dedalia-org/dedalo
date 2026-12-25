@@ -47,9 +47,10 @@ one corrupts data:
 > id and never lowers it — **raise, never lower** — so it can never be
 > re-allocated. Never read the counter and write it back yourself: call the
 > allocators (`allocateComponentItemId` / `absorbComponentItemIds`, in
-> `src/core/db/matrix_write.ts`). A new `section_id` is another matter: it is
-> allocated under an advisory lock per section
-> (`insertMatrixRecordWithCounter`, same file).
+> `src/core/db/matrix_write.ts`). A new `section_id` is another matter: one
+> statement raises the section's row in `matrix_counter` and inserts the record
+> (`insertMatrixRecordWithCounter`, same file); that row's lock orders concurrent
+> creates. Only an insert with an explicit id takes an advisory lock per section.
 
 > **DELETE PIPELINE ORDER** (the sequence is the guarantee): ONE transaction runs
 > (1) Time Machine snapshot via `SELECT … FOR UPDATE`; (2) Time Machine audit row
