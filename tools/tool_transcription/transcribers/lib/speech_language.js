@@ -2,7 +2,7 @@
 /**
  * SPEECH_LANGUAGE
  * The language a recogniser is told the recording is in. ONE rule for the browser engine
- * and for the server submit (tool_transcription/server/index.ts): the 139 languages of
+ * and for the server submit (tool_transcription/server/index.ts): the languages of
  * core/common/js/lang.json plus the codes below, held to the ones the speech model knows.
  *
  * It never answers a language that is not the one asked for (RDA-1417): a recording
@@ -28,7 +28,6 @@ export const MODEL_LANGUAGES = new Set(
 const OWN_CODES = {
 	'lg-arb': 'ar',
 	'lg-bod': 'bo',
-	'lg-chi': 'zh', // the code the installer offers (install/lang_catalog.ts); lang.json: lg-zho
 	'lg-cmn': 'zh',
 	'lg-haw': 'haw',
 	'lg-jav': 'jw',

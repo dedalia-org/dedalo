@@ -555,11 +555,12 @@ describe('the language a recogniser is told', () => {
 	});
 
 	test('every language the installer offers can be transcribed', () => {
-		// lg-chi is not in lang.json (it says lg-zho): a Chinese installation was refused
+		// the installer stores Chinese as lg-chi; lg-zho is the same language
 		for (const lang of INSTALL_LANG_CODES) {
 			expect(speech_language(langList, lang), lang).not.toBeNull();
 		}
 		expect(speech_language(langList, 'lg-chi')).toBe('zh');
+		expect(speech_language(langList, 'lg-zho')).toBe('zh');
 	});
 
 	test('languages lang.json lacks or spells otherwise, and the ones no model knows', () => {
