@@ -3388,8 +3388,9 @@ Merged since the last release; these ship with the next one.
     When one server runs several publication host instances, each one's Publication API v2 now
     listens only on its own unix socket, under `/run/dedalo_publication_v2/<instance>/`, and so does
     the test copy of a new release (see the API v2 unix socket entry). No instance can listen in
-    another's place. systemd enforces it as well: no v2 service of any instance may bind a network
-    port, so the units now need systemd 249 (every supported system ships 252 or newer).
+    another's place. Where systemd is built for it, it also refuses the v2 services any network
+    port (RHEL 9 and Ubuntu 24.04 ignore that line). The units now need systemd 249 (every
+    supported system ships 252 or newer).
     `provision check`/`apply` refuses two instances whose agents listen on the same local TLS port,
     whichever instance is applied second. It also refuses an instance whose v2 group, or the group
     that opens its agent socket, is held by another instance's accounts, compared by group id (a
@@ -3990,6 +3991,32 @@ Merged since the last release; these ship with the next one.
     [which values share a row](./diffusion/parsers.md#which-values-share-a-row).
 
     Wire contract: `WC-2026-12-24-diffusion-composed-cells`.
+
+- **A Docker image built from a checkout cloned under `umask 077` now starts.**
+
+    Such a checkout holds files only their owner can read, and the image kept those access rights: the installation stopped at `stack_engine` with `EACCES`, because the engine runs in the container as another user. The image is now readable by that user whatever the rights of the checkout. Images built from an ordinary checkout do not grow.
+
+- **A production install stops at once when the server fails to start.**
+
+    When systemd had given up on the new server, the installer went on printing *waiting* for up to 45 minutes. It now ends the step at once, with systemd's result and the `journalctl` command that shows the cause. The same holds while it waits for the migrations, and for the public address when the engine or the web server has failed. See [Production](./install/production.md#host_first_boot-the-first-start).
+
+- **When a code or ontology server cannot be reached because it uses Dédalo's local certificate authority, the panel now says so.**
+
+    The installer's local certificate authority works in browsers, but another Dédalo server cannot check its certificates, even when it trusts the authority. The update panels said only `unreachable (transport)`. They now name the cause and what the other server needs: a certificate from Let's Encrypt or from its institution. The manual says it where the certificate is chosen, and in [Troubleshooting](./install/troubleshooting.md#local-ca-server-to-server).
+
+- **An installation made by hand now knows its own public address.**
+
+    The command of [Install by hand](./install/manual_install.md#manual-host_engine) did not give the installer the address of the site, so `DEDALO_HOST` and `DEDALO_PROTOCOL` were missing from `.env` and the server called itself `http://localhost`. A code or ontology server installed this way gave the others download links that did not work. The command now includes the address. If you installed by hand before, add the two lines to `../private/.env` and restart the server.
+
+- **The server now warns when a connection pooler drops the time limit of database statements.**
+
+    Behind PgBouncer, Dédalo connects only when `ignore_startup_parameters` lists `statement_timeout` and `lock_timeout`, and then `DB_STATEMENT_TIMEOUT_MS` is not applied: a runaway statement is not stopped. Nothing said so. The server now compares the limit in force with the configured one when it starts, and logs `statement_ceiling_not_applied` when they differ. The setting PgBouncer needs, and what is lost with it, are in the [configuration reference](./administration/configuration/config_db.md).
+
+- **A production installation starts under systemd again**
+
+    A new production installation did not start: the service stopped with `EPERM: operation not permitted, mkdir '…/private/processes'`. The systemd units refuse to a service any folder mode with the setgid bit, and Dédalo asked for one. It now makes the folder without it and goes on; the log says `directory_mode_not_kept` once. Docker was not affected.
+
+    One case needs a step of yours: several instances that run as **different users** and share one processes folder. Make that folder before the first start, with their common group: `install -d -g <group> -m 2770 <folder>`.
 
 - **A publication host with a long instance name installs.**
 
