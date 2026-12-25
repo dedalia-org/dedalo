@@ -35,6 +35,7 @@ import {
 	MEASURED_BOOLEANS,
 	miniV2Server,
 	rotationHold,
+	stampedUnitFilesScript,
 	type UninstallTraces,
 	uninstallVerdict,
 	v2AnswersScript,
@@ -159,6 +160,17 @@ describe('the audit rotation held while the rules are aside', () => {
 		const { hold } = rotationHold('zz');
 		const printed = await sh(/printf '[^']*'/.exec(hold)?.[0] ?? 'exit 9');
 		expect(printed).toEqual({ code: 0, out: '[Unit]\nConditionPathExists=/nonexistent/dd-hold\n' });
+	});
+});
+
+test('the stamped unit files are listed with exit 0 beside the folders systemd keeps there (F12, GNU grep)', async () => {
+	const dir = join(scratch, 'units');
+	mkdirSync(join(dir, 'timers.target.wants'), { recursive: true });
+	writeFileSync(join(dir, 'ours.service'), `# dedalo-provision: ${INSTANCE} abc\n[Unit]\n`);
+	writeFileSync(join(dir, 'theirs.service'), '# dedalo-provision: another abc\n[Unit]\n');
+	expect(await sh(stampedUnitFilesScript(INSTANCE, dir))).toEqual({
+		code: 0,
+		out: `${join(dir, 'ours.service')}\n`,
 	});
 });
 

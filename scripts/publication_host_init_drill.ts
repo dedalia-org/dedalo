@@ -1009,6 +1009,11 @@ export function v2AnswersScript(
 	return `for i in $(seq 1 ${tries}); do ${get} 2>/dev/null | grep -q '"release":"${marker}"' && exit 0; sleep 0.5; done; ${get}; journalctl -u ${v2.v2Unit} -n 10 --no-pager 2>/dev/null; exit 1`;
 }
 
+/** The unit files that carry the instance's stamp, one per line. Folders skipped: systemd keeps its `.wants` and `.d` ones there, and GNU grep exits 2 on them (measured, EL 9 and 10). */
+export function stampedUnitFilesScript(instance: string, dir = '/etc/systemd/system'): string {
+	return `grep -d skip -lsE '^# dedalo-provision: ${instance} ' ${dir}/*`;
+}
+
 /** What a host shows of one instance's units before and after `provision uninstall`. */
 export interface UninstallTraces {
 	/** Paths of the unit files that carried the instance's stamp BEFORE. */
@@ -3578,11 +3583,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 async function uninstallInstance(ctx: Ctx, instance: string): Promise<void> {
 	const lines = (out: string): string[] => out.split('\n').filter((line) => line.trim() !== '');
 	const before = lines(
-		await must(
-			ctx,
-			`grep -lsE '^# dedalo-provision: ${instance} ' /etc/systemd/system/*`,
-			`${instance}: its unit files`,
-		),
+		await must(ctx, stampedUnitFilesScript(instance), `${instance}: its unit files`),
 	);
 	const run = await drivePty(
 		ctx.runner,
