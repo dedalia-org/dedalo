@@ -63,6 +63,9 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
 !!! note "Long tables"
     A relation with very many rows is printed whole. If a column that crosses several relations prevents it, the table ends with a line that says how many rows it shows, such as `⚠ 1000 / 2400`.
 
+!!! note "A relation that could not be read"
+    When the server does not answer for a relation, the preview and the printed page show `⚠` and the name of the field where its table would be. It is not an empty relation: print the sheet again.
+
 !!! note
     Long `component_text_area` values render in edit mode inside the layout so the **full** text prints (list mode truncates text areas). The printed page is white, so component values use fixed colours rather than the interface theme.
 

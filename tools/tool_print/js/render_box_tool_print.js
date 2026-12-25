@@ -424,14 +424,16 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 				id_variant		: 'tool_print_' + box.id,
 				caller			: self
 			})
-			await component.build(true)
+			if (!await read_portal_meta(box, component)) {
+				// neither its columns nor its rows are known: the cell shows the error, not an
+				// empty relation, and nothing is kept, so the next render asks again
+				try { component.destroy(true, true, true) } catch (e) { /* noop */ }
+				throw new Error('tool_print: the relation could not be read: ' + ref.tipo)
+			}
 			component = await load_all_entries(self, component, {
 				model: ref.model, tipo: ref.tipo, section_tipo: ref.section_tipo,
 				section_id: preview_id, lang, view: ref.view, box_id: box.id
 			})
-
-			box.available_columns		= get_default_columns(component)
-			box.related_section_tipos	= related_sections(component)
 
 			entries = (component.data && Array.isArray(component.data.entries))
 				? component.data.entries.map(e => ({ section_id: e.section_id, section_tipo: e.section_tipo }))
@@ -529,6 +531,24 @@ const add_cut_row = function(table, shown, total) {
 
 
 /**
+* READ_PORTAL_META
+* Builds a relation from the server and keeps on the box what every record shares: its
+* default columns and the sections it points at. A failed read answers false, it does not
+* throw: its columns are then unknown, not 'the Id alone', and the box is left as it was.
+* @param {Object} box
+* @param {Object} component - the relation instance, not built yet
+* @returns {Promise<boolean>} true when the relation was read
+*/
+const read_portal_meta = async function(box, component) {
+	if (await component.build(true)===false || !component.context) return false
+	box.available_columns		= get_default_columns(component)
+	box.related_section_tipos	= related_sections(component)
+	return true
+}//end read_portal_meta
+
+
+
+/**
 * ENSURE_PORTAL_META
 * Resolves a portal box's METADATA — its full default column set
 * (box.available_columns) + the sections it points at — record-independent and cached
@@ -555,12 +575,7 @@ export const ensure_portal_meta = async function(self, box, section_id_override)
 			section_id: section_id, lang: page_globals.dedalo_data_lang, mode: 'edit',
 			permissions: 1, view: ref.view || 'default', id_variant: 'tp_meta_' + box.id, caller: self
 		})
-		// a failed read answers false, it does not throw: its columns are unknown, not 'the Id alone'
-		const known = await meta.build(true)!==false && !!meta.context
-		if (known) {
-			box.available_columns		= get_default_columns(meta)
-			box.related_section_tipos	= related_sections(meta)
-		}
+		const known = await read_portal_meta(box, meta)
 		try { meta.destroy(true, true, true) } catch (e) { /* noop */ }
 		return known
 	} catch (e) {
@@ -985,6 +1000,7 @@ const build_relation_node = function(component) {
 * @param {Object} opts - rebuild parameters:
 *   {model, tipo, section_tipo, section_id, lang, view: string, box_id: string|number}
 * @returns {Promise<Object>} component instance with all entries in .data.entries
+* @throws {Error} when the rebuild could not be read
 */
 export const load_all_entries = async function(self, component, opts) {
 
@@ -1021,7 +1037,11 @@ export const load_all_entries = async function(self, component, opts) {
 		request_config	: rc,
 		caller			: self
 	})
-	await full.build(true)
+	if (await full.build(true)===false) {
+		// its first page is not the relation (render_box_content shows the error)
+		try { full.destroy(true, true, true) } catch (e) { /* noop */ }
+		throw new Error('tool_print: the whole relation could not be read: ' + opts.tipo)
+	}
 
 
 	return full

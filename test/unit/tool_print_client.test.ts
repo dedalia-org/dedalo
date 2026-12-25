@@ -19,6 +19,9 @@ const NAME = 'test52';
 const asked: string[] = [];
 const alerts: string[] = [];
 let portalAnswers: boolean | 'false' = true;
+/** The rows the relation has; the first read carries ONE, and only `fullRead` the rest. */
+let portalRows = 0;
+let fullRead = true;
 /** The one stored template, when there is one, and every palette level drawn. */
 let template: Record<string, unknown> | null = null;
 // biome-ignore lint/suspicious/noExplicitAny: the options of render_components_list
@@ -98,8 +101,13 @@ const served = serveToolClient(
 					portalAnswers === true
 						? { request_config: [{ sqo: { section_tipo: [RELATED] }, show: { ddo_map: COLUMNS } }] }
 						: undefined,
-				data: { entries: [], value: [] },
+				data: {
+					entries: portalRows > 0 ? [{ section_tipo: RELATED, section_id: '4' }] : [],
+					pagination: { total: portalRows },
+					value: [],
+				},
 				build: async () => {
+					if (!fullRead && String(options.id_variant).endsWith('_all')) return false;
 					if (!portalAnswers) throw new Error('refused');
 					return portalAnswers === true;
 				},
@@ -146,6 +154,8 @@ beforeEach(() => {
 	stored = {};
 	template = null;
 	portalAnswers = true;
+	portalRows = 0;
+	fullRead = true;
 });
 
 const step = (section_tipo: string, component_tipo: string, name: string, model: string) => ({
@@ -404,6 +414,11 @@ describe('a field dropped on a relation table (RDA-1382)', () => {
 			);
 			expect(block.table_columns).toBeNull();
 			expect(alerts).toHaveLength(1);
+			// asked again, refused again: the first drop left nothing that looks like columns
+			const again = canvas.add_table_column(toolWith(block), block, ddo, [toPortal, toName]);
+			expect(await again).toBe(true);
+			expect(block.table_columns).toBeNull();
+			expect(alerts.splice(1)).toHaveLength(1);
 			// a field of an unknown relation is not guessed into a table with columns of its own
 			const chosen = { ...table(), table_columns: [{ type: 'id' }] };
 			const elsewhere = [{ ...toPortal, component_tipo: NESTED }, toName];
@@ -412,6 +427,37 @@ describe('a field dropped on a relation table (RDA-1382)', () => {
 			expect(alerts).toHaveLength(2);
 		},
 	);
+
+	test('nor does a failed preview read pass the Id for the columns (RDF-41)', async () => {
+		portalAnswers = 'false';
+		const block = table();
+		const node = new FakeNode();
+		Object.assign(block, { content_node: node });
+		const tool = toolWith(block, { _print_datum: null });
+		await box.render_box_content(tool, block);
+		expect(node.textContent, 'an error, not an empty relation').toContain('⚠');
+		expect(await canvas.add_table_column(tool, block, ddo, [toPortal, toName])).toBe(true);
+		expect(block.table_columns).toBeNull();
+		expect(alerts).toHaveLength(1);
+		// the server is back: the same cell, the same drop
+		portalAnswers = true;
+		await box.render_box_content(tool, block);
+		expect(node.textContent).not.toContain('⚠');
+		await canvas.add_table_column(tool, block, ddo, [toPortal, toName]);
+		expect(keys(block)).toEqual(['id', 'test17', 'test18', NAME]);
+	});
+
+	test('a relation whose further rows cannot be read shows the error, and keeps nothing (RDF-41)', async () => {
+		portalRows = 2;
+		fullRead = false;
+		const block = table();
+		const node = new FakeNode();
+		Object.assign(block, { content_node: node });
+		const tool = toolWith(block, { _print_datum: null });
+		await box.render_box_content(tool, block);
+		expect(node.textContent).toContain('⚠');
+		expect(block._table_render, 'no half-read rows are kept').toBeUndefined();
+	});
 
 	test('a field of another relation is no column: the caller replaces the cell', async () => {
 		const elsewhere = { ...ddo, section_tipo: 'test2' };
@@ -474,6 +520,20 @@ const opened = async (extra: Record<string, unknown> = {}) => {
 	await Bun.sleep(5);
 	return { tool, editor };
 };
+
+test('a stored template with the wrong block is repaired when the editor loads it (RDF-42)', async () => {
+	const block = { type: 'component', component_ref: { ...ddo }, path: [toPortal, toName] };
+	template = {
+		schema_version: 2,
+		name: 'Coins',
+		target_section_tipo: MAIN,
+		flow: { rows: [{ id: 'r1', cells: [{ id: 'c1', block }] }] },
+	};
+	const { tool } = await opened();
+	expect(tool.current_template_id).toBe('41');
+	const [cell] = tool.layout.flow.rows[0].cells;
+	expect(cell.block.component_ref).toMatchObject({ tipo: PORTAL, section_tipo: MAIN });
+});
 
 describe('the Page panel shows the template that loaded (RDA-1338)', () => {
 	const A3 = {
