@@ -1942,8 +1942,9 @@ systemd (`init_t`) reads the agent's `current`/`scratch` links there and httpd r
 agent creates there inherits the type). The tree is `<host_base>/api_v2/<instance>` since 2026-12-23
 (§3); `v2.env` is under /etc and has no rule of ours. Before, both were in the state root, whose types
 systemd may not read (`user_home_t`: measured, RHEL 9.8, found by the EL drill's first v2 push; `var_t`
-under /srv: sesearch), which is why the module exists. Its body is unchanged. Owed: the EL drill on the
-new place.
+under /srv: sesearch), which is why the module was written. In the new place systemd reads the default
+type as well (measured by the EL drill, RHEL 9.8 and 10.3); the module stays for the other half, httpd
+reading nothing there. Its body is unchanged.
 The home layout's tree was first typed `data_home_t` — the one policy type, before the module,
 that `init_t` reads (as a `gnome_home_type`, with write) and `httpd_t` reads only under
 `httpd_read_user_content` (a `user_home_type`). The module's type keeps every constraint that
@@ -2116,7 +2117,7 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   release started by systemd and answering, sesearch granting `init_t` and not `httpd_t`, and the
   control — one world-readable file served as `httpd_sys_content_t`, denied to httpd once it carries
   `dedalo_publication_v2_t`; it also records `system_default_readable`, whether `init_t` may read
-  the default type under /srv), an empty AVC search (that control's one denial aside, and no other:
+  the default type beside the v2 tree: yes on both since the tree is under /var/lib), an empty AVC search (that control's one denial aside, and no other:
   v2 is proxied over a unix socket, so no network boolean is measured and no `name_connect` is
   excused), `systemd-analyze verify` with no warning naming a rendered unit, and, LAST, `uninstall`
   (§9.18, through the kept install.sh and its question: the first instance, and one whose audit

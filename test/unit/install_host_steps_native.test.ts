@@ -2018,6 +2018,19 @@ describe('a unit that REFUSED to boot, or that systemd gave up on, stops the fir
 		expect(healthPolls).toBe(1);
 	});
 
+	test('each start forgets the failed ones before it, so a resume after the cause was corrected is not refused by StartLimitBurst', async () => {
+		const { host } = await freshOn(DEBIAN_APACHE_LE);
+		const log = loggedCommands(host.root);
+		for (const [verb, unit] of [
+			['start', `dedalo-ts@${INSTANCE}.service`],
+			['restart', `dedalo-web@${INSTANCE}.service`],
+		]) {
+			const at = log.indexOf(`/usr/bin/systemctl ${verb} ${unit}`);
+			expect(at).toBeGreaterThan(0);
+			expect(log[at - 1]).toBe(`/usr/bin/systemctl reset-failed ${unit}`);
+		}
+	});
+
 	test('the migrations wait: a unit that fails after it answered is refused on the first poll too', async () => {
 		const { outcome, migrationPolls } = await waited([
 			{ match: BOOT_STATUS, stdout: '{"pending":["0001_x.sql"]}\n' },

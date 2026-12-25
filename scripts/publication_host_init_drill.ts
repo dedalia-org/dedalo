@@ -951,13 +951,21 @@ export const MEASURED_BOOLEANS = [
 ] as const;
 
 /**
- * booleans-measured's verdict for one boolean, or null when the ON half is what its `what` says: the
- * probe answers 200 and logs no AVC. The OFF half is a measurement, recorded as it is.
+ * booleans-measured's verdict for one boolean, or null when both halves are what its `what` says: ON, the
+ * probe answers 200 and logs no AVC; OFF, it still answers 200. OFF's denials are a measurement, recorded.
  */
-export function booleanProbeVerdict(name: string, probe: string, on: BooleanProbe): string | null {
+export function booleanProbeVerdict(
+	name: string,
+	probe: string,
+	on: BooleanProbe,
+	off: BooleanProbe,
+): string | null {
 	if (on.avcs !== 0) return `${name} on: ${probe} still logged ${on.avcs} AVC denial(s)`;
 	if (on.status !== 200) {
 		return `${name} on: the v1 probe answered ${on.status} (run v1-handler-probe first)`;
+	}
+	if (off.status !== 200) {
+		return `${name} off: ${probe} answered ${off.status} — the H rule does not replace the boolean`;
 	}
 	return null;
 }
@@ -3378,9 +3386,16 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			const probeOnce = async (path: string): Promise<BooleanProbe> => {
 				const since = (await must(ctx, 'sleep 1.1; date +%T', 'the probe start')).trim();
 				const got = await webCheck(ctx, DOMAIN, path);
-				const avc = await ctx.runner.sh(
-					`sleep 1; ausearch -m AVC -ts ${since} 2>/dev/null || true`,
+				// The window's own floor: a unit of ours started inside it, which ausearch must find.
+				await must(
+					ctx,
+					'systemd-run --quiet --wait --collect --unit dedalo-publication-host-dd-window true',
+					'a unit start inside the window',
 				);
+				const starts = await ctx.runner.sh(`sleep 1; ausearch -m SERVICE_START -ts ${since} 2>&1`);
+				const avc = await ctx.runner.sh(`ausearch -m AVC -ts ${since} 2>&1`);
+				const unread = auditHalfVerdict(starts, avc);
+				check(unread === null, unread ?? '');
 				return { status: got.status, avcs: countProbeDenials(avc.out) };
 			};
 			for (const { name, neededFor, probe } of MEASURED_BOOLEANS) {
@@ -3390,7 +3405,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					const on = await probeOnce(probe);
 					await must(ctx, `setsebool ${name} off`, `${name} off`);
 					const off = await probeOnce(probe);
-					const verdict = booleanProbeVerdict(name, probe, on);
+					const verdict = booleanProbeVerdict(name, probe, on, off);
 					check(verdict === null, verdict ?? '');
 					measured[name] = {
 						needed_for: neededFor,

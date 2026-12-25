@@ -18,7 +18,7 @@
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
-import { exec, probeText, ran, systemctl, verdictOf } from './common.ts';
+import { exec, probeText, ran, resetFailed, systemctl, verdictOf } from './common.ts';
 import { ENGINE_DOMAIN, selinuxApplies } from './selinux.ts';
 import { serverUnit } from './units.ts';
 
@@ -234,6 +234,12 @@ export async function pollUntil(
 	}
 }
 
+/** The start, whatever failed before it (a resume after the cause was corrected). */
+function startCommands(ctx: HostPlanCtx): ExecCommand[] {
+	const unit = serverUnit(ctx);
+	return [resetFailed(ctx, unit), systemctl(ctx, 'start', [unit], `start ${unit}`)];
+}
+
 export const host_first_boot: HostStepDefinition = {
 	id: 'host_first_boot',
 	privilege: 'root',
@@ -242,11 +248,7 @@ export const host_first_boot: HostStepDefinition = {
 	// A start: re-run on a resume when the unit stopped since (C3-8/C3-10).
 	restartable: true,
 	label: () => 'first boot: start, /health on the socket, every migration recorded',
-	commands: (ctx) => [
-		systemctl(ctx, 'start', [serverUnit(ctx)], `start ${serverUnit(ctx)}`),
-		healthProbe(ctx),
-		bootStatusProbe(ctx),
-	],
+	commands: (ctx) => [...startCommands(ctx), healthProbe(ctx), bootStatusProbe(ctx)],
 	verify: async (ctx) => {
 		const domain = await engineDomainProblem(ctx);
 		return verdictOf(
@@ -265,10 +267,7 @@ export const host_first_boot: HostStepDefinition = {
 		// `systemctl start` returned the unit ran: SERVED — an abort keeps it (C3-11).
 		ctx.created.start_issued = true;
 		ctx.save();
-		await executeCommands(
-			[systemctl(ctx, 'start', [serverUnit(ctx)], `start ${serverUnit(ctx)}`)],
-			ctx,
-		);
+		await executeCommands(startCommands(ctx), ctx);
 		ctx.created.served = true;
 		ctx.save();
 		await pollUntil(

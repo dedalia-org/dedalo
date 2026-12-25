@@ -1894,7 +1894,10 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		const restart = order.indexOf(`<root> /usr/bin/systemctl restart ${UNIT}`);
 		expect(reload).toBeGreaterThan(-1);
 		expect(restart).toBeGreaterThan(reload);
-		expect(order[restart - 1]).toBe('<root> /usr/bin/systemctl daemon-reload');
+		expect(order.slice(restart - 2, restart)).toEqual([
+			'<root> /usr/bin/systemctl daemon-reload',
+			`<root> /usr/bin/systemctl reset-failed ${UNIT}`,
+		]);
 		expect(order).not.toContain(`<root> /usr/bin/systemctl disable --now ${UNIT}`);
 
 		// RDA-770: refused before the unit was signalled (its account, its configuration test):

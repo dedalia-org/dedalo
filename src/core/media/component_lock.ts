@@ -1092,8 +1092,9 @@ function openCreatedChain(dir: string, first: string, tellRefusal: boolean): voi
  * One directory this process just made: false when the path is gone (ENOENT). Left alone when
  * it inherited the whole mode. Where setgid is refused (EPERM: the unit's filter, exFAT and FAT)
  * the group still gets its access, and the refusal is logged for the tree's own folders
- * (`tellRefusal`: made once in an installation's life, not one per lock) and for any folder the
- * group cannot write. Thrown, it stopped the start of every systemd installation.
+ * (`tellRefusal`: made once in an installation's life, not one per lock). A folder the group
+ * cannot write is always logged, lock by lock: another user's instance is shut out there (a
+ * customised unit whose umask is not 0007). Thrown, it stopped the start of every systemd installation.
  */
 function openToGroup(path: string, tellRefusal: boolean): boolean {
 	try {

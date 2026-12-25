@@ -140,11 +140,19 @@ describe('the processes tree is group-writable (RCY-352)', () => {
 			false,
 			true,
 		]);
-		const named = [...new Bun.Glob('src/**/*.ts').scanSync({ cwd: root })].filter((file) =>
+		// `& 0o7777` READS a mode, setgid included: allowed in the files that only compare it
+		const readers = ['src/core/install/host/fs.ts', 'src/core/publication_host/engine_group.ts'];
+		const unmask = (file: string, line: string): string =>
+			readers.includes(file) ? line.replace(/& 0o7777\b/g, '') : line;
+		const files = ['src/**/*.ts', 'tools/*/server/**/*.ts'].flatMap((glob) => [
+			...new Bun.Glob(glob).scanSync({ cwd: root }),
+		]);
+		expect(files.length).toBeGreaterThan(1500);
+		const named = files.filter((file) =>
 			fs
 				.readFileSync(join(root, file), 'utf8')
 				.split('\n')
-				.some((line) => naming(line.replace(/^\s*(\*|\/\/).*/, '').replace(/& 0o7777\b/g, ''))),
+				.some((line) => naming(unmask(file, line.replace(/^\s*(\*|\/\/).*/, '')))),
 		);
 		expect(named).toEqual(['src/core/media/component_lock.ts']);
 	});

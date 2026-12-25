@@ -268,10 +268,11 @@ unbounded behaviour of earlier versions.
 PostgreSQL when it opens a connection (the startup parameter \`statement_timeout\`), and
 maintenance connections also send \`lock_timeout\`. PgBouncer refuses such a connection
 (\`unsupported startup parameter: statement_timeout\`), and the server waits for its
-database, until \`pgbouncer.ini\` lists both:
+database, until \`pgbouncer.ini\` lists them. The programs Dédalo runs (\`psql\`: ontology
+updates, imports, restores) also send connection \`options\`, refused in the same way:
 
 \`\`\`ini
-ignore_startup_parameters = statement_timeout,lock_timeout
+ignore_startup_parameters = statement_timeout,lock_timeout,options
 \`\`\`
 
 "Ignore" is meant literally: PgBouncer drops the values. Dédalo then works, but a runaway

@@ -286,7 +286,9 @@ function settleRestored(
 ): void {
 	const systemctl = binaryOf(ctx.row, 'systemctl');
 	deps.runRoot([systemctl, 'daemon-reload']);
-	if (reached) deps.runRoot([systemctl, 'restart', unit]);
+	if (!reached) return;
+	deps.runRoot([systemctl, 'reset-failed', unit]);
+	deps.runRoot([systemctl, 'restart', unit]);
 }
 
 /**
@@ -376,7 +378,10 @@ function startBackend(
 	if (running) mustRun(deps, backendConfigTest(ctx).argv, "the web backend's configuration test");
 	deps.systemctl(['enable', unit]);
 	reaching();
-	deps.systemctl([running && !restart ? 'reload' : 'restart', unit]);
+	const reload = running && !restart;
+	// Earlier failed starts count against StartLimitBurst (resetFailed, common.ts); best effort.
+	if (!reload) deps.runRoot([binaryOf(ctx.row, 'systemctl'), 'reset-failed', unit]);
+	deps.systemctl([reload ? 'reload' : 'restart', unit]);
 }
 
 /**

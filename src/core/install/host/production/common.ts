@@ -53,6 +53,18 @@ export function systemctl(
 	return exec(ctx, 'systemctl', [verb, ...units], label);
 }
 
+/**
+ * Forget the unit's failed starts, before a start of ours: past StartLimitBurst systemd
+ * refuses every start for the rest of the window (5 in 300 s for the engine and the
+ * instance's Apache), so a resume right after the cause was corrected failed for no reason
+ * left. A unit systemd has not loaded has nothing to forget: exit 1.
+ */
+export function resetFailed(ctx: HostPlanCtx, unit: string): ExecCommand {
+	return exec(ctx, 'systemctl', ['reset-failed', unit], `forget earlier failed starts of ${unit}`, {
+		okExit: [0, 1],
+	});
+}
+
 /** Run a probe; answers whether it exited with an accepted code. */
 export async function probeOk(ctx: HostCtx, command: ExecCommand): Promise<boolean> {
 	return succeeded(command, await ctx.runner.run(requestOf(command, ctx)));

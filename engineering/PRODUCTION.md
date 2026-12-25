@@ -657,7 +657,9 @@ non-transactional twin, `application_name` on the dedicated connections; the vec
 pool (`src/ai/rag/vector_store.ts`) sends `statement_timeout` too, and Bun itself adds
 `client_encoding` and `DateStyle`. PgBouncer knows the last three names; the two timeouts it
 refuses (`unsupported startup parameter: statement_timeout`, 08P01: the boot holds,
-`/health` `db: down`) until `ignore_startup_parameters = statement_timeout,lock_timeout`
+`/health` `db: down`) until `ignore_startup_parameters = statement_timeout,lock_timeout,options`
+(`options`: the keepalive settings every psql child sends, `installSessionEnv`,
+`src/core/install/pg_exec.ts`; measured on PgBouncer 1.24.1 and 1.25.1)
 — and then it DROPS them: no ceiling on request statements, no lock-wait bound on a
 maintenance statement outside a transaction that sets its own. The boot reads the
 value in force on the request pool and logs `statement_ceiling_not_applied`

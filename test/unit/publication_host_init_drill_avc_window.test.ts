@@ -107,12 +107,17 @@ describe('booleans-measured: ON must be a clean answer', () => {
 	const V1 = '/dedalo/publication/server_api/v1/probe.php';
 
 	test('200 without a denial is measured; a denial, or another status, is refused', () => {
-		expect(booleanProbeVerdict(NAME, V1, { status: 200, avcs: 0 })).toBe(null);
-		expect(String(booleanProbeVerdict(NAME, V1, { status: 200, avcs: 2 }))).toContain(
+		const good = { status: 200, avcs: 0 };
+		expect(booleanProbeVerdict(NAME, V1, good, good)).toBe(null);
+		expect(booleanProbeVerdict(NAME, V1, good, { status: 200, avcs: 1 })).toBe(null);
+		expect(String(booleanProbeVerdict(NAME, V1, { status: 200, avcs: 2 }, good))).toContain(
 			'still logged 2 AVC',
 		);
-		expect(String(booleanProbeVerdict(NAME, V1, { status: 404, avcs: 0 }))).toContain(
+		expect(String(booleanProbeVerdict(NAME, V1, { status: 404, avcs: 0 }, good))).toContain(
 			'answered 404',
+		);
+		expect(String(booleanProbeVerdict(NAME, V1, good, { status: 403, avcs: 0 }))).toContain(
+			'off: ',
 		);
 	});
 
