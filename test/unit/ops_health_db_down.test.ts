@@ -9,8 +9,10 @@
  * - the server still BOOTS (fault-tolerant posture, S1-15: boot migrations log
  *   and continue on DB failure — a DB blip must not stop the process);
  * - /health answers HTTP 503 with result:'error', db:'down';
- * - the answer arrives well inside the 2 s probe race + margin — a wedged pool
- *   must degrade the probe, never hang it. The budget is 4x the race, NOT a
+ * - against a database that ACCEPTS and never answers (its own leg: a refused
+ *   connection rejects by itself, so it says nothing about the race) the answer
+ *   arrives when the 2 s probe race ends — a wedged pool must degrade the probe,
+ *   never hang it. The budget is 4x the race, NOT a
  *   number tuned to this desk: see PROBE_ANSWER_BUDGET_MS below.
  *
  * Isolation mirrors ops_shutdown.test.ts: scheduler off, scratch
@@ -133,7 +135,7 @@ afterAll(async () => {
 });
 
 describe('/health with the database DOWN (S3-48 db:down branch)', () => {
-	test('server boots, /health answers 503 db:down, and fast (2 s probe race)', async () => {
+	test('server boots, /health answers 503 db:down, and fast (connection refused)', async () => {
 		server = Bun.spawn([process.execPath, 'run', 'src/server.ts'], {
 			cwd: ROOT,
 			env: childEnv as Record<string, string>,
@@ -151,8 +153,8 @@ describe('/health with the database DOWN (S3-48 db:down branch)', () => {
 		expect(typeof firstBody.request_id).toBe('string');
 
 		// Timing bound on a request that actually PROBES (the result cache has
-		// expired by then): the Promise.race must bound the answer — see
-		// PROBE_ANSWER_BUDGET_MS for what the number is relative to.
+		// expired by then) — see PROBE_ANSWER_BUDGET_MS for what the number is
+		// relative to. The race itself is measured by the WEDGED leg below.
 		await Bun.sleep(CACHE_EXPIRY_SLEEP_MS);
 		const startedAt = performance.now();
 		const probed = await fetch('http://localhost/health', { unix: SOCKET });
@@ -208,6 +210,44 @@ describe('/health with the database DOWN (S3-48 db:down branch)', () => {
 		expect(code).toBe(0);
 		expect(existsSync(SOCKET)).toBe(false);
 	}, 30000);
+});
+
+describe('/health with a WEDGED database (accepts, never answers)', () => {
+	// RDA-1552: only the timer arm of checkDbHealth can answer here. The lower bound
+	// proves it did; without the race the request hangs until the test's own abort.
+	test('503 db:down when the 2 s race ends — not before, not never', async () => {
+		const wedged = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+		const socket = join(scratch, `dedalo_ts_wedged_${process.pid}.sock`);
+		const child = Bun.spawn([process.execPath, 'run', 'src/server.ts'], {
+			cwd: ROOT,
+			env: {
+				...childEnv,
+				SERVER_UNIX_SOCKET: socket,
+				DB_PORT: String(wedged.port),
+			} as Record<string, string>,
+			stdout: 'ignore',
+			stderr: 'ignore',
+		});
+		try {
+			const deadline = Date.now() + 45_000;
+			while (!existsSync(socket) && Date.now() < deadline) await Bun.sleep(100);
+			// The server's first probe: nothing cached yet, so this request runs the race.
+			const startedAt = performance.now();
+			const response = await fetch('http://localhost/health', {
+				unix: socket,
+				signal: AbortSignal.timeout(PROBE_ANSWER_BUDGET_MS),
+			});
+			const elapsedMs = performance.now() - startedAt;
+			expect(response.status).toBe(503);
+			expect(((await response.json()) as Record<string, unknown>).db).toBe('down');
+			expect(elapsedMs).toBeGreaterThan(DB_HEALTH_PROBE_RACE_MS * 0.9);
+			expect(elapsedMs).toBeLessThan(PROBE_ANSWER_BUDGET_MS);
+		} finally {
+			child.kill('SIGKILL');
+			await child.exited;
+			wedged.stop(true);
+		}
+	}, 75_000);
 });
 
 describe('the holding listener refuses a half bind', () => {

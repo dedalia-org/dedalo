@@ -373,6 +373,9 @@ export function legacyPasswordAccounts(): number | null {
  */
 export const LEGACY_PASSWORD_RECOUNT_MS = 60_000;
 
+/** How long a /health probe waits for a recount: the bound of its database ping. */
+const LEGACY_PASSWORD_WAIT_MS = 2_000;
+
 /**
  * The legacy-password count /health serves (T2 B1 review, S3-5/7): the boot's
  * count while it is younger than {@link LEGACY_PASSWORD_RECOUNT_MS}, else taken
@@ -382,6 +385,11 @@ export const LEGACY_PASSWORD_RECOUNT_MS = 60_000;
  * one), and appears within a minute of an account being put back on a legacy
  * value — no restart either way. A process whose boot never counted (a smoke
  * boot) has no counter and answers what is recorded. A change is logged once.
+ *
+ * BOUNDED (RDA-1581): the recount reads `matrix_users`, which an operator's
+ * exclusive lock can hold past every probe's patience while the engine is
+ * healthy. A caller waits {@link LEGACY_PASSWORD_WAIT_MS} at most, then gets the
+ * recorded count; the recount goes on and its result serves the next probe.
  */
 export async function currentLegacyPasswordAccounts(
 	now: number = Date.now(),
@@ -391,29 +399,52 @@ export async function currentLegacyPasswordAccounts(
 	if (now - bootState.legacyPasswordsAt < LEGACY_PASSWORD_RECOUNT_MS) {
 		return bootState.legacyPasswords;
 	}
-	bootState.legacyPasswordRecount ??= (async () => {
-		const generation = bootState.legacyPasswordGeneration;
-		try {
-			const accounts = await countLegacyPasswords(count, '[health]');
-			// A count recorded meanwhile (the panel's run) is NEWER than this
-			// query's view of the table: it stands, and so does its window.
-			if (bootState.legacyPasswordGeneration !== generation) return bootState.legacyPasswords;
-			const before = bootState.legacyPasswords;
-			bootState.legacyPasswords = accounts;
-			bootState.legacyPasswordsAt = now;
-			if (accounts !== null && before !== null && accounts !== before) {
-				console.warn(
-					accounts === 0
-						? `[health] LEGACY PASSWORDS: none left (was ${before}) — the /health notice is withdrawn`
-						: `[health] LEGACY PASSWORDS: ${accounts} account(s) still hold a Dédalo v6 password value (was ${before}) — run \`${MIGRATE_PASSWORDS_COMMAND}\` against this database`,
-				);
-			}
-			return accounts;
-		} finally {
-			bootState.legacyPasswordRecount = null;
-		}
-	})();
-	return bootState.legacyPasswordRecount;
+	bootState.legacyPasswordRecount ??= recountLegacyPasswords(count, now, (before, accounts) => {
+		console.warn(
+			accounts === 0
+				? `[health] LEGACY PASSWORDS: none left (was ${before}) — the /health notice is withdrawn`
+				: `[health] LEGACY PASSWORDS: ${accounts} account(s) still hold a Dédalo v6 password value (was ${before}) — run \`${MIGRATE_PASSWORDS_COMMAND}\` against this database`,
+		);
+	});
+	return withinProbeBound(bootState.legacyPasswordRecount);
+}
+
+/** A probe's wait for a recount in flight; the recorded count when it takes longer. */
+async function withinProbeBound(recount: Promise<number | null>): Promise<number | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const bound = new Promise<number | null>((resolve) => {
+		timer = setTimeout(() => resolve(bootState.legacyPasswords), LEGACY_PASSWORD_WAIT_MS);
+	});
+	try {
+		return await Promise.race([recount, bound]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** The one recount in flight. Never rejects (countLegacyPasswords answers a failure as null). */
+async function recountLegacyPasswords(
+	count: () => Promise<number>,
+	now: number,
+	changed: (before: number, accounts: number) => void,
+): Promise<number | null> {
+	const startedAt = performance.now();
+	const generation = bootState.legacyPasswordGeneration;
+	try {
+		const accounts = await countLegacyPasswords(count, '[health]');
+		// A count recorded meanwhile (the panel's run) is NEWER than this
+		// query's view of the table: it stands, and so does its window.
+		if (bootState.legacyPasswordGeneration !== generation) return bootState.legacyPasswords;
+		const before = bootState.legacyPasswords;
+		bootState.legacyPasswords = accounts;
+		// The window runs from the END: a count that took longer than the window
+		// would otherwise be expired as it lands, and the next probe would wait again.
+		bootState.legacyPasswordsAt = now + (performance.now() - startedAt);
+		if (accounts !== null && before !== null && accounts !== before) changed(before, accounts);
+		return accounts;
+	} finally {
+		bootState.legacyPasswordRecount = null;
+	}
 }
 
 /**
