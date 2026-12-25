@@ -41,6 +41,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
 import { stripComments } from '../helpers/strip_comments.ts';
+import { spelledReads, tableStatements } from '../helpers/table_statements.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CENSUS_ROOTS = ['src', 'tools'] as const;
@@ -54,7 +55,7 @@ const CENSUS_ROOTS = ['src', 'tools'] as const;
  * `UPDATE`/`DELETE` — was invisible to every case in this file, including the
  * anti-vacuity one.
  */
-const TM_SELECT = /(?:FROM|JOIN|UPDATE|DELETE\s+FROM)\s+matrix_time_machine/gi;
+const TM_SELECT = tableStatements(String.raw`\b(?:FROM|JOIN|UPDATE)`, 'matrix_time_machine');
 
 /**
  * The ways a statement declares itself narrowed to one generation. withTmHistory
@@ -210,6 +211,14 @@ describe('time-machine epoch tripwire', () => {
 		]) {
 			expect(files.has(door)).toBe(true);
 		}
+	});
+
+	test('RDA-1544: a reader is seen however it spells the name — quoted, with a schema, ONLY', () => {
+		for (const source of spelledReads('matrix_time_machine')) {
+			const reader = measure('x.ts', source);
+			expect([reader.reads, reader.narrowSites], source).toEqual([1, 0]);
+		}
+		expect(measure('x.ts', 'q(`DELETE FROM "matrix_time_machine"`)').reads).toBe(1);
 	});
 
 	test('the classifier is honest: prose is not a narrowing (nor a statement)', () => {

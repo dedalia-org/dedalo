@@ -55,6 +55,11 @@ import {
 } from '../../src/core/db/record_generation.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
+	interpolatedStatements,
+	spelledReads,
+	tableStatements,
+} from '../helpers/table_statements.ts';
+import {
 	REPO_ROOT,
 	WRITE_PATH_CORPUS_FLOOR,
 	writePathSourceFiles,
@@ -65,13 +70,20 @@ import {
  * the `FROM` of a `DELETE FROM` (a write — sweeps are not history readers).
  * An `UPDATE … FROM matrix_time_machine` would still count as a read.
  */
-const TM_READ = /(?<!DELETE\s+)\b(?:FROM|JOIN)\s+matrix_time_machine\b/gi;
+const READ_CLAUSE = String.raw`(?<!DELETE\s+)\b(?:FROM|JOIN)`;
+const TM_READ = tableStatements(READ_CLAUSE, 'matrix_time_machine');
+
+/** Any statement on the table: its quoted name there is an identifier, never a value. */
+const TM_STATEMENT = tableStatements(
+	String.raw`\b(?:FROM|JOIN|UPDATE|INTO)`,
+	'matrix_time_machine',
+);
 
 /** The table's name as a VALUE (a constant, a table-list entry, an argument) — RCZ-280. */
 const TM_VALUE = /(['"`])matrix_time_machine\1/g;
 
 /** A read through an INTERPOLATED table identifier (`FROM "${t}"`, `JOIN ${t}`), sweeps excluded. */
-const INTERPOLATED_READ = /(?<!DELETE\s+)\b(?:FROM|JOIN)\s+"?\$\{[^}]+\}"?/gi;
+const INTERPOLATED_READ = interpolatedStatements(READ_CLAUSE);
 
 /** The two ways a statement declares itself visibility-narrowed. */
 const TM_VISIBLE = /\bwithTmHistory\(|\btmVisiblePredicate\(/g;
@@ -98,7 +110,7 @@ function measure(file: string, source: string): TmReader {
 		file,
 		reads: (body.match(TM_READ) ?? []).length,
 		visible: (body.match(TM_VISIBLE) ?? []).length,
-		tmValues: (body.match(TM_VALUE) ?? []).length,
+		tmValues: (body.replace(TM_STATEMENT, 'FROM it').match(TM_VALUE) ?? []).length,
 		interpolatedReads: (body.match(INTERPOLATED_READ) ?? []).length,
 	};
 }
@@ -329,6 +341,17 @@ describe('TM history visibility tripwire', () => {
 			"const p='/*'; await sql`SELECT data FROM matrix_time_machine`; const q='*/';",
 		);
 		expect([blockPair.reads, blockPair.visible]).toEqual([1, 0]);
+	});
+
+	test('RDA-1544: a reader is seen however it spells the name — quoted, with a schema, ONLY', () => {
+		for (const source of spelledReads('matrix_time_machine')) {
+			const reader = measure('x.ts', source);
+			expect([reader.reads, reader.visible], source).toEqual([1, 0]);
+			// the quoted identifier is not also counted as the name held as a value
+			expect(reader.tmValues, source).toBe(0);
+		}
+		expect(measure('x.ts', 'q(`DELETE FROM "matrix_time_machine"`)').reads).toBe(0);
+		expect(measure('x.ts', 'q(`SELECT 1 FROM matrix_time_machine_epoch`)').reads).toBe(0);
 	});
 
 	test('every TM reader is visibility-narrowed, or exempt with a reason', () => {
