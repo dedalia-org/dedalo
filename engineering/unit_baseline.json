@@ -624,6 +624,11 @@
 			"skipped": 0,
 			"assertions": 225
 		},
+		"test/unit/cache_channel_native.test.ts": {
+			"tests": 12,
+			"skipped": 0,
+			"assertions": 23
+		},
 		"test/unit/cache_lifecycle_wsb.test.ts": {
 			"tests": 8,
 			"skipped": 0,
@@ -823,6 +828,11 @@
 			"tests": 100,
 			"skipped": 0,
 			"assertions": 444
+		},
+		"test/unit/client_identify_value_names.test.ts": {
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 53
 		},
 		"test/unit/client_import_report_render.test.ts": {
 			"tests": 4,
@@ -6719,6 +6729,11 @@
 			"skipped": 0,
 			"assertions": 26
 		},
+		"test/unit/read_full_count_native.test.ts": {
+			"tests": 2,
+			"skipped": 0,
+			"assertions": 9
+		},
 		"test/unit/read_path_record_reuse_native.test.ts": {
 			"tests": 3,
 			"skipped": 0,
@@ -6753,6 +6768,11 @@
 			"tests": 6,
 			"skipped": 0,
 			"assertions": 68
+		},
+		"test/unit/reconcile_cli_args_native.test.ts": {
+			"tests": 11,
+			"skipped": 0,
+			"assertions": 13
 		},
 		"test/unit/reconcile_registry_native.test.ts": {
 			"tests": 25,
@@ -9279,6 +9299,11 @@
 			"skipped": 0,
 			"assertions": 70
 		},
+		"test/unit/tool_print_client.test.ts": {
+			"tests": 32,
+			"skipped": 0,
+			"assertions": 98
+		},
 		"test/unit/tool_propagate_component_data_drive.test.ts": {
 			"tests": 11,
 			"skipped": 0,
@@ -9323,6 +9348,11 @@
 			"tests": 32,
 			"skipped": 0,
 			"assertions": 179
+		},
+		"test/unit/tool_stream_session_native.test.ts": {
+			"tests": 7,
+			"skipped": 0,
+			"assertions": 19
 		},
 		"test/unit/tool_string_lang_fallback.test.ts": {
 			"tests": 10,
