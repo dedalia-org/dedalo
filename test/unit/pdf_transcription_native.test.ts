@@ -72,6 +72,7 @@ import {
 	submitPdfOcr,
 } from '../../src/core/media/pdf_ocr.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
+import * as pdfExtract from '../../src/core/media/tools/pdf_extract.ts';
 import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
@@ -867,6 +868,71 @@ describe.if(HAVE_PDF_TOOLS)(
 			// The holder + the waiting sweep, both on the request pool.
 			expect(samples.every((sample) => sample.main >= 2)).toBe(true);
 			expect(outcome.messages.join(' ')).toContain('locked by another session');
+			expect(await sliceValue(id)).toBe('');
+		}, 120_000);
+
+		test('RDA-1304: update_cache NAMES the record whose transcription another session held', async () => {
+			const id = await newRecord();
+			await textPdf(stagedPath('held_sweep.pdf'), ['HELD SWEEP TEXT']);
+			expect((await uploadViaTool(id, 'held_sweep.pdf')).ok).toBe(true);
+			await setText(id, null);
+			// Another session takes the row AFTER the media write and before the text save:
+			// it locks while the text is being extracted, and holds it until the run ends.
+			const hold = Promise.withResolvers<void>();
+			const holders: Promise<void>[] = [];
+			const extract = pdfExtract.extractPdfFileText;
+			const spy = spyOn(pdfExtract, 'extractPdfFileText').mockImplementation(async (...args) => {
+				const locked = Promise.withResolvers<void>();
+				holders.push(
+					withTransaction(async () => {
+						await sql.unsafe(
+							`SELECT section_id FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+							[SECTION, id],
+						);
+						locked.resolve();
+						await hold.promise;
+					}),
+				);
+				await locked.promise;
+				return await extract(...args);
+			});
+			const loaded = await getLoadedTool('tool_update_cache');
+			const sweep = mustGet(loaded?.module.apiActions.update_cache, 'update_cache').handler;
+			let swept: ToolResponse;
+			try {
+				swept = await sweep(
+					await context({
+						section_tipo: SECTION,
+						components_selection: [{ tipo: PDF }],
+						sqo: {
+							section_tipo: [SECTION],
+							filter_by_locators: [{ section_tipo: SECTION, section_id: String(id) }],
+						},
+					}),
+				);
+			} finally {
+				spy.mockRestore();
+				hold.resolve();
+				await Promise.all(holders);
+			}
+			const data = swept.data as {
+				bulk_process_id: number;
+				regenerated: number;
+				locked: number;
+				transcriptions_locked: number;
+				transcription_errors: number;
+				errors: string[];
+			};
+			runs.push(data.bulk_process_id);
+			expect(holders).toHaveLength(1);
+			// the media half landed; only the transcription was held, counted apart
+			expect(data.regenerated).toBe(1);
+			expect(data.locked).toBe(0);
+			expect(data.transcriptions_locked).toBe(1);
+			expect(data.transcription_errors).toBe(0);
+			expect(data.errors).toHaveLength(1);
+			expect(data.errors[0]).toStartWith(`${PDF}#${id}: `);
+			expect(data.errors[0]).toContain('locked by another session');
 			expect(await sliceValue(id)).toBe('');
 		}, 120_000);
 	},

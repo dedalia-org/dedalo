@@ -379,13 +379,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	 * KEPT and counted. A PDF with no text layer is counted, not an error — a
 	 * sweep over scanned PDFs must not drown the run's real failures.
 	 */
-	const transcriptions: TranscriptionTally = {
-		written: 0,
-		kept: 0,
-		no_text: 0,
-		locked: 0,
-		errors: new CappedLines(),
-	};
+	const transcriptions = emptyTranscriptionTally();
 	/** External-mirror refreshes (regenerateExternal), merged into the run's counts after the loop. */
 	const external: ExternalTally = {
 		refreshed: 0,
@@ -653,6 +647,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 			['external mirrors not refreshed', external.errors],
 			['targets refused by the write door', refusedTargets],
 			['transcription failures', transcriptions.errors],
+			['transcriptions locked by another session', transcriptions.locked],
 		]),
 		regenerated,
 		refused: refusedTargets.total,
@@ -671,7 +666,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 		transcriptions_filled: transcriptions.written,
 		transcriptions_kept: transcriptions.kept,
 		transcriptions_no_text: transcriptions.no_text,
-		transcriptions_locked: transcriptions.locked,
+		transcriptions_locked: transcriptions.locked.total,
 		transcription_errors: transcriptions.errors.total,
 	};
 	return ok(result, { requestId: toolRequestId(ctx) });
@@ -682,20 +677,32 @@ interface TranscriptionTally {
 	written: number;
 	kept: number;
 	no_text: number;
-	/** The text_area row was held past the per-record lock wait — nothing written. */
-	locked: number;
+	/** The text_area row was held past the per-record lock wait — nothing written; one line each. */
+	locked: CappedLines;
 	errors: CappedLines;
 }
 
-/** Count one transcribeStoredPdf outcome; a failure keeps its messages, prefixed `tipo#id`. */
+function emptyTranscriptionTally(): TranscriptionTally {
+	return {
+		written: 0,
+		kept: 0,
+		no_text: 0,
+		locked: new CappedLines(),
+		errors: new CappedLines(),
+	};
+}
+
+/** Count one transcribeStoredPdf outcome; a failed or held one is named by its `tipo#id` (RDA-1304). */
 function tallyTranscription(
 	tally: TranscriptionTally,
 	outcome: { status: string; messages: string[] },
 	where: string,
 ): void {
 	const { status } = outcome;
-	if (status === 'written' || status === 'kept' || status === 'no_text' || status === 'locked') {
+	if (status === 'written' || status === 'kept' || status === 'no_text') {
 		tally[status] += 1;
+	} else if (status === 'locked') {
+		tally.locked.add(`${where}: ${outcome.messages.join('; ')}`);
 	} else if (status === 'failed') {
 		tally.errors.add(...outcome.messages.map((message) => `${where}: ${message}`));
 	}
@@ -710,9 +717,9 @@ function transcriptionNote(tally: TranscriptionTally): string {
 		parts.push(`${tally.kept} transcription(s) kept (not empty — never overwritten)`);
 	if (tally.no_text > 0)
 		parts.push(`${tally.no_text} PDF(s) without a text layer (nothing written)`);
-	if (tally.locked > 0)
+	if (tally.locked.total > 0)
 		parts.push(
-			`${tally.locked} transcription(s) locked by another session (nothing written; run again)`,
+			`${tally.locked.total} transcription(s) locked by another session (nothing written; run again)`,
 		);
 	if (tally.errors.total > 0)
 		parts.push(`${tally.errors.total} transcription failure(s) (nothing written)`);
