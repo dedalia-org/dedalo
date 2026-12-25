@@ -59,7 +59,10 @@ function phase(options: {
 	source?: string;
 	/** The failed door's problems (default: one fixed sentence). */
 	problems?: ReportEntry[];
+	/** The running job's stop signal. */
+	signal?: AbortSignal;
 }) {
+	const signals: (AbortSignal | undefined)[] = [];
 	const calls: { url: string; tlds: string[]; picked?: boolean }[] = [];
 	const run = runOntologyPhase(
 		{ kind: 'ontology', ...(options.min ? { min: options.min } : {}) },
@@ -68,11 +71,13 @@ function phase(options: {
 			catalog: { servers: options.servers, isOntologyServer: options.master === true },
 			...(options.scope === undefined ? {} : { scope: options.scope }),
 			...(options.source === undefined ? {} : { source: options.source }),
+			...(options.signal === undefined ? {} : { signal: options.signal }),
 			activeTlds: options.active ?? ['zzupopa', 'zzupopb', 'localontology'],
 			readManifest: async (source) =>
 				options.manifests[source.server.url] ?? { ok: false, reason: 'unreachable (HTTP 404)' },
 			update: async (raw, _userId, doorDeps) => {
 				const request = raw as { server: { url: string }; files: { tld: string }[] };
+				signals.push(doorDeps?.signal);
 				calls.push({
 					url: request.server.url,
 					tlds: request.files.map((file) => file.tld),
@@ -88,7 +93,7 @@ function phase(options: {
 			},
 		},
 	);
-	return { run, calls };
+	return { run, calls, signals };
 }
 
 describe('the run computes the ontology request itself', () => {
@@ -124,6 +129,18 @@ describe('the run computes the ontology request itself', () => {
 			{ url: `${ORIGIN_A}/api/`, tlds: ['zzupopa', 'matrix_dd'] },
 			{ url: `${ORIGIN_B}/api/`, tlds: ['zzupopb'] },
 		]);
+	});
+
+	test('RDA-1662: the job’s stop signal reaches the door, on the unattended run and on a pick', async () => {
+		const { signal } = new AbortController();
+		const servers = [{ url: `${ORIGIN_A}/api/`, code: 'k' }];
+		const manifests = { [`${ORIGIN_A}/api/`]: manifestOf(ORIGIN_A, ['zzupopa']) };
+		for (const pick of [{}, { source: `${ORIGIN_A}/api/`, scope: ['zzupopa'] }]) {
+			const { run, signals } = phase({ servers, manifests, signal, ...pick });
+			expect((await run).outcome).toBe('ok');
+			expect(signals).toHaveLength(1);
+			expect(signals[0]).toBe(signal);
+		}
 	});
 
 	test('RDA-1091: an active TLD no declaring master lists is named, never silently left behind', async () => {

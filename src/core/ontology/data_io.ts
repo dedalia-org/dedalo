@@ -589,7 +589,9 @@ async function manifestText(
  * COPY dumps (tool_ontology_parser runExportOntologies). The ontology18 record
  * itself stays digest-free — the digests describe files, not the ontology.
  */
-export async function exportOntologyInfo(): Promise<OntologyIoResponse> {
+export async function exportOntologyInfo(
+	deps: Pick<CopyExportDeps, 'ioBaseDir'> = {},
+): Promise<OntologyIoResponse> {
 	const response: OntologyIoResponse = {
 		ok: false,
 		msg: 'Error. Request failed',
@@ -614,7 +616,7 @@ export async function exportOntologyInfo(): Promise<OntologyIoResponse> {
 		? ((rawItems[0] as { value?: unknown } | undefined)?.value ?? null)
 		: null;
 
-	const ioPath = setOntologyIoPath();
+	const ioPath = setOntologyIoPath(deps.ioBaseDir);
 	if (typeof ioPath !== 'string') {
 		response.msg = 'Error. Invalid IO directory';
 		response.errors.push(ioPath.error);
@@ -890,14 +892,16 @@ export async function exportPrivateListsToFile(
  * <io>/ontology_llm_map.json (PHP export_llm_map). Per-section failures are
  * skipped-and-collected inside the builder (PHP catch-and-continue).
  */
-export async function exportLlmMap(): Promise<OntologyIoResponse> {
+export async function exportLlmMap(
+	deps: Pick<CopyExportDeps, 'ioBaseDir'> = {},
+): Promise<OntologyIoResponse> {
 	const response: OntologyIoResponse = {
 		ok: false,
 		msg: 'Error. Request failed',
 		errors: [],
 	};
 
-	const ioPath = setOntologyIoPath();
+	const ioPath = setOntologyIoPath(deps.ioBaseDir);
 	if (typeof ioPath !== 'string') {
 		response.msg = 'Error. Unable to create/access IO directory';
 		response.errors.push(ioPath.error);

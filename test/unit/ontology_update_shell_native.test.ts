@@ -73,6 +73,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { config } from '../../src/config/config.ts';
+import * as ddOntology from '../../src/core/db/dd_ontology.ts';
 import { validateDdOntologyIdentifierConstraints } from '../../src/core/db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
@@ -209,13 +210,14 @@ interface Fixture {
 	stop: () => void;
 }
 
-function serveFiles(files: Record<string, Buffer>): Fixture {
+function serveFiles(files: Record<string, Buffer>, onServe?: (name: string) => void): Fixture {
 	const server = Bun.serve({
 		port: 0,
 		fetch(request) {
 			const name = new URL(request.url).pathname.split('/').pop() as string;
 			const body = files[name];
 			if (body === undefined) return new Response('nope', { status: 404 });
+			onServe?.(name);
 			return new Response(gzipSync(body));
 		},
 	});
@@ -859,12 +861,18 @@ describe('the tail and the stop of an update', () => {
 
 	test('RDA-398: a job stopped while the packages were staged imports nothing', async () => {
 		const dirs = makeDirs();
-		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+		// the stop lands while the package is on its way: the door is already past its start
 		const job = new AbortController();
-		job.abort();
+		const served: string[] = [];
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') }, (name) => {
+			served.push(name);
+			job.abort();
+		});
 		await assertScratchOnly(async () => {
+			expect(job.signal.aborted).toBe(false);
 			const out = await runOf(fixture.origin, dirs, job.signal);
 			fixture.stop();
+			expect(served).toEqual(['zzd.copy.gz']);
 			expect(out.ok).toBe(false);
 			expect(out.msg).toContain('stopped before the import');
 			expect(await scratchRows()).toEqual([]);
@@ -874,6 +882,42 @@ describe('the tail and the stop of an update', () => {
 			again.stop();
 		});
 		await sweepScratch(true);
+	}, 120_000);
+
+	test('RDA-1547: a final step that throws after the import landed rolls nothing back', async () => {
+		// a previous slice, so a rollback would have something to put back
+		const first = serveFiles({ 'zzd.copy.gz': validPayload('zzd0', [942510]) });
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+		const real = ddOntology.readDdOntologyRow;
+		const landedWhenAsked: number[][] = [];
+		try {
+			await assertScratchOnly(async () => {
+				expect((await runOf(first.origin, makeDirs())).ok).toBe(true);
+				expect((await scratchRows()).map((row) => row.section_id)).toEqual([942510]);
+				// the root_info read-back: the LAST step, after every write of the update
+				const spy = spyOn(ddOntology, 'readDdOntologyRow').mockImplementation(async (tipo) => {
+					const ids = (await scratchRows()).map((row) => row.section_id);
+					if (tipo !== 'dd1' || !ids.includes(IMPORT_IDS[0] as number)) return real(tipo);
+					landedWhenAsked.push(ids);
+					throw new Error('zz the last read failed');
+				});
+				const out = await runOf(fixture.origin, makeDirs()).finally(() => spy.mockRestore());
+				// FLOOR: the step that threw is the one after the import
+				expect(landedWhenAsked).toEqual([IMPORT_IDS]);
+				expect(out.ok).toBe(false);
+				expect(out.msg).toBe(
+					'Error. The ontology update landed, but a final step failed (see the server log)',
+				);
+				expect(JSON.stringify(out)).not.toContain('zz the last read failed');
+				// the rows and the dd_ontology derived from them still agree
+				expect((await scratchRows()).map((row) => row.section_id)).toEqual(IMPORT_IDS);
+				expect(await scratchOntologyTipos()).toEqual(['zzd0', 'zzd942500', 'zzd942501']);
+			});
+		} finally {
+			first.stop();
+			fixture.stop();
+			await sweepScratch(true);
+		}
 	}, 120_000);
 
 	test('RDA-327: a REINDEX that fails reaches the report as a coded issue, psql’s own text only the log', async () => {

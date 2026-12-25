@@ -29,6 +29,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,6 +38,8 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { writeTextFileDurablyAsync as writeTextFileAtomic } from '../../src/core/files/durable_async.ts';
 import {
 	type CopyExportRunner,
+	exportLlmMap,
+	exportOntologyInfo,
 	exportPrivateListsToFile,
 	exportToFile,
 	setOntologyIoPath,
@@ -209,4 +212,44 @@ describe('U-21 atomic ontology export', () => {
 		expect(existsSync(join(blocked, 'keep'))).toBe(true);
 		expect(leftovers(ioPath)).toEqual([]);
 	});
+
+	/**
+	 * The two text exports run WHOLE (RDA-1700): the test above drives the writer, and an
+	 * export that stopped calling it would still leave it green. The served name is a
+	 * symlink to the previous file: a publish by rename replaces the NAME and leaves the
+	 * file a reader holds untouched; a write in place goes through the link into it.
+	 */
+	const TEXT_EXPORTS = [
+		{ name: 'ontology.json', run: exportOntologyInfo },
+		{ name: 'ontology_llm_map.json', run: exportLlmMap },
+	] as const;
+
+	for (const { name, run } of TEXT_EXPORTS) {
+		test(`${name}: the export publishes by rename, never by writing the served bytes`, async () => {
+			const { ioBaseDir, ioPath } = situation('unused.copy.gz');
+			const held = join(ioBaseDir, 'held.json');
+			writeFileSync(held, '{"previous":true}');
+			symlinkSync(held, join(ioPath, name));
+			const out = await run({ ioBaseDir });
+			expect(out).toMatchObject({ ok: true, errors: [] });
+			// what is served now is whole, and is what the answer says was written
+			const text = readFileSync(join(ioPath, name), 'utf8');
+			expect(JSON.parse(text)).not.toEqual({ previous: true });
+			expect(Buffer.byteLength(text)).toBe(Number(out.size));
+			// the file served before kept its bytes: nothing was written through the name
+			expect(readFileSync(held, 'utf8')).toBe('{"previous":true}');
+			expect(readdirSync(ioPath).sort()).toEqual([name, 'unused.copy.gz']);
+		}, 60_000);
+
+		test(`${name}: a publish that fails is reported and leaves no temp`, async () => {
+			const { ioBaseDir, ioPath } = situation('unused.copy.gz');
+			mkdirSync(join(ioPath, name, 'keep'), { recursive: true });
+			const out = await run({ ioBaseDir });
+			expect(out.ok).toBe(false);
+			expect(out.errors).toHaveLength(1);
+			expect(out.errors[0]).toMatchObject({ code: 'maintenance.action_failed' });
+			expect(existsSync(join(ioPath, name, 'keep'))).toBe(true);
+			expect(readdirSync(ioPath).sort()).toEqual([name, 'unused.copy.gz']);
+		}, 60_000);
+	}
 });
