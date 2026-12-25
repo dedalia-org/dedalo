@@ -756,7 +756,7 @@ Merged since the last release; these ship with the next one.
 
 - **A long task whose connection is lost is no longer shown as finished.**
 
-    While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The list of running tasks no longer shows such a task as failed. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one and its *Import* button stays disabled, so that the same files are not imported twice: open the tool again to follow the import or to see how it ended. An export, and a file prepared from it, are no longer said to have failed: the export is asked for again, and the file's button is free again. An acquisition keeps its button disabled until *Check again* finds how the task ended.
+    While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The list of running tasks no longer shows such a task as failed. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one and its *Import* button stays disabled, so that the same files are not imported twice: open the tool again to follow the import or to see how it ended. An export, and a file prepared from it, are no longer said to have failed: the export is asked for again, and the file's button is free again. The panel of a publication says the same, and *Publish* no longer says that the publication did not start when it was only the answer that was lost. An acquisition keeps its button disabled until *Check again* finds how the task ended.
 
 - **The media versions panel says what an action did, and Cancel does nothing.**
 
@@ -839,7 +839,7 @@ Merged since the last release; these ship with the next one.
 
 - **A related field placed on a printed page shows the related record, not the record that has the same number.**
 
-    In the Print tool, a field reached by opening a relation and dropped into a cell or onto the page printed the value of whichever related record had the same id as the printed one. It now prints the relation with that field as its column. A saved template with such a cell is corrected when you open it; save it to keep the correction, and check sheets printed with it before. Dropping a field on a table no longer replaces its default columns either. A field reached through two relations also prints for the rows of every kind of record the first one points to (the places of every country, not only of the one you picked it in), and a field reached through *Projects* or a dataframe slot prints as a column instead of the project's name. See [Print](./using/tools/using_print.md).
+    In the Print tool, a field reached by opening a relation and dropped into a cell or onto the page printed the value of whichever related record had the same id as the printed one. It now prints the relation with that field as its column. A saved template with such a cell is corrected when you open it; save it to keep the correction, and check sheets printed with it before. Dropping a field on a table no longer replaces its default columns either, and a relation that could not be read is marked with ⚠ instead of printing as empty. A field reached through two relations also prints for the rows of every kind of record the first one points to (the places of every country, not only of the one you picked it in), and a field reached through *Projects* or a dataframe slot prints as a column instead of the project's name. See [Print](./using/tools/using_print.md).
 
 - **Free text on a printed page keeps words in angle brackets.**
 
@@ -999,7 +999,7 @@ Merged since the last release; these ship with the next one.
 
 - **The text typed just before leaving a formatted text field is saved.**
 
-    What was typed in the last half second in a formatted text, or in a JSON field, was not yet counted as a change: closing a tool or changing page right after typing lost it without a question. It now counts, and is saved when you leave the field. JSON that is not yet valid cannot be saved: you are asked before it is lost, also when an earlier change of the same field was just saved. If you decide to stay when asked about unsaved changes, the page buttons of the list work again; before, they stayed blocked. The display settings of the 3D viewer (background, lights) no longer count as unsaved text of the record.
+    What was typed in the last half second in a formatted text, or in a JSON field, was not yet counted as a change: closing a tool or changing page right after typing lost it without a question. It now counts, and is saved when you leave the field. JSON that is not yet valid cannot be saved: you are asked before it is lost, also when an earlier change of the same field was just saved. When a JSON or password field is read again from the server and what you had typed is no longer in it, you are not asked about it any more. If you decide to stay when asked about unsaved changes, the page buttons of the list work again; before, they stayed blocked. The display settings of the 3D viewer (background, lights) no longer count as unsaved text of the record.
 
 - **Restoring a whole record from its history keeps what it replaced.**
 
@@ -4040,7 +4040,8 @@ Merged since the last release; these ship with the next one.
 
     `parser_date::string_date` and `parser_date::unix_timestamp` publish the first stored date unless their `keys` option
     names others. On a record with several dates they published all of them, and a field asking for the second date
-    published nothing. **Publish again** the sections whose dates use these parsers and hold more than one date. Records
+    published nothing. The step `parser_date::select_keys` follows the same rule, but counts only the dates the steps
+    before it left. **Publish again** the sections whose dates use these parsers and hold more than one date. Records
     with one date are not affected. See [publishing a date](./diffusion/parsers.md).
 
     Wire contract: `WC-2026-12-24-diffusion-date-keys`.

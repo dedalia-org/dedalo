@@ -11,7 +11,7 @@
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
-		"complexityExcess": 6828,
+		"complexityExcess": 6825,
 		"lengthExcess": 12786
 	},
 	"ledger": [
@@ -674,6 +674,15 @@
 			"complexityExcess": 6828,
 			"lengthExcess": 12786,
 			"reason": "final review pass two fixes of G4 and G5: import pairing, egress path, parsers and v6 reader changed their shape"
+		},
+		{
+			"generated": "2026-12-25",
+			"functionsOverCap": 1222,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6825,
+			"lengthExcess": 12786,
+			"reason": "final review pass three fixes of G4 and G5: date parser steps got simpler, complexity excess fell a little"
 		}
 	],
 	"files": {
@@ -1188,10 +1197,10 @@
 	},
 	"debt": {
 		"complexity": {
-			"1": 273,
+			"1": 274,
 			"2": 212,
 			"3": 145,
-			"4": 112,
+			"4": 111,
 			"5": 92,
 			"6": 70,
 			"7": 52,
