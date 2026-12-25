@@ -39,7 +39,15 @@
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { HostCtx, HostStepDefinition } from '../../src/core/install/host/contract.ts';
@@ -450,6 +458,15 @@ describe('the image is verified; the System check refuses before anything change
 				responses: [{ match: `${DOCKER} volume ls --format`, stdout: 'dedalo_private\n' }],
 			},
 			sentence: 'this machine already has a Dédalo instance (volume dedalo_private)',
+		},
+		{
+			// RDA-1752: PostgreSQL keeps its old password on it; the engine step failed much later.
+			name: 'a database volume an earlier instance left alone',
+			raw: TRIAL,
+			options: {
+				responses: [{ match: `${DOCKER} volume ls --format`, stdout: 'dedalo_pgdata\n' }],
+			},
+			sentence: 'the database of an earlier Dédalo instance (volume dedalo_pgdata)',
 		},
 		{
 			// RDA-263: a listing that failed was read as "no volume here".
@@ -1126,6 +1143,66 @@ describe('abort removes only what this install created (f)', () => {
 		const fs = hostFs(host.root);
 		expect(fs.exists(join(REPO_ROOT, '.dedalo.env'))).toBe(false);
 		expect(fs.exists(join(REPO_ROOT, 'compose.override.yaml'))).toBe(false);
+	});
+});
+
+describe('RDA-1752: an --abort says a volume is gone only when it is', () => {
+	const failedInstall = async (volumesAfter: string, extra: readonly RecordedResponse[] = []) => {
+		const run = `${composePrefix('trial')} run --rm --name dedalo-install-engine -T dedalo bun run scripts/install.ts`;
+		const host = machine(TRIAL, {
+			responses: [
+				{ match: `${run} --request-stdin`, exit: 9 },
+				...extra,
+				{ match: `${DOCKER} volume rm`, exit: 1, stderr: 'Error response from daemon: volume' },
+				{
+					match: `${DOCKER} volume ls --format`,
+					after: `${DOCKER} volume rm`,
+					stdout: volumesAfter,
+				},
+			],
+		});
+		const { plan, request } = fresh(TRIAL);
+		expect((await runHost(host, request)).outcome.failedStep).toBe('stack_engine');
+		const aborted = await runHost(host, laterRequest('abort', plan, 'dedalo'));
+		return { host, outcome: aborted.outcome, said: aborted.transcript.lines.join('\n') };
+	};
+	const envFile = join(REPO_ROOT, '.dedalo.env');
+
+	test('the database volume is still there: refused by name; the record and .dedalo.env stay', async () => {
+		const { host, outcome, said } = await failedInstall('dedalo_pgdata\ndedalo_unrelated\n');
+		expect(outcome.result).not.toBe('aborted');
+		expect(outcome.message).toContain('docker did not remove the volume dedalo_pgdata');
+		expect(outcome.message).toContain('Error response from daemon');
+		expect(said).not.toContain('volumes removed');
+		expect(hostFs(host.root).exists(envFile)).toBe(true);
+		// Only what is left is still ours to remove: the next --abort asks for it again.
+		expect(stateOf(host)?.created.host?.stack?.volumes).toEqual(['dedalo_pgdata']);
+	});
+
+	test('CONTROL: the same exit 1 with nothing left (a repeated abort) ends the abort', async () => {
+		const { host, outcome, said } = await failedInstall('dedalo_unrelated\n');
+		expect(outcome.result).toBe('aborted');
+		expect(said).toContain('volumes removed: ');
+		expect(hostFs(host.root).exists(envFile)).toBe(false);
+	});
+
+	test('`compose down` that leaves a container is refused before any volume is touched; one that found nothing is not', async () => {
+		const down = {
+			match: `${composePrefix('trial')} down`,
+			exit: 1,
+			stderr: 'Error: cannot stop container',
+		};
+		const left = await failedInstall('', [
+			down,
+			{ match: `${DOCKER} ps --all --filter`, stdout: 'dedalo-postgres-1\n' },
+		]);
+		expect(left.outcome.result).not.toBe('aborted');
+		expect(left.outcome.message).toContain(
+			"the stack's containers are still there (dedalo-postgres-1)",
+		);
+		expect(loggedCommands(left.host.root).some((line) => line.includes(' volume rm '))).toBe(false);
+		const none = await failedInstall('', [down]);
+		expect(none.outcome.result).toBe('aborted');
 	});
 });
 
@@ -1997,9 +2074,9 @@ describe('an install-time build of a checkout goes through the shared clean-snap
 });
 
 describe('the image makes the media root at the tree mode (C3-19: every install and boot warned mode_differs)', () => {
-	/** The Dockerfile's base image (its first FROM, digest included). */
+	/** The Dockerfile's base image (its first FROM), digest included: the one the gate pulls. */
 	const dockerfile = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8');
-	const base = (dockerfile.match(/^FROM (\S+)/m)?.[1] ?? '').split('@')[0] as string;
+	const base = dockerfile.match(/^FROM (\S+)/m)?.[1] as string;
 
 	/** The RUN instruction that creates /srv/dedalo/media, continuation lines joined — exactly the build's. */
 	function mediaRootRun(): string {
@@ -2010,6 +2087,17 @@ describe('the image makes the media root at the tree mode (C3-19: every install 
 		expect(runs.length).toBe(1);
 		return (runs[0] as string).slice(4);
 	}
+
+	// Where no Docker answers (every CI tier runs inside an image that has none): the same RUN, on a
+	// scratch root with the image's `bun` account played by a stub, still says what mode it leaves.
+	test("the Dockerfile's own RUN leaves the media root at MEDIA_DIR_MODE whatever the umask", () => {
+		const root = join(scratchBase, 'image_root');
+		mkdirSync(root, { recursive: true });
+		const run = mediaRootRun().replace(/ (\/(?:private|srv|run|backups)\b)/g, ` ${root}$1`);
+		const ran = spawnSync('sh', ['-c', `umask 022; chown() { :; }; ${run}`], { encoding: 'utf8' });
+		expect(ran.status, ran.stderr).toBe(0);
+		expect(statSync(join(root, 'srv/dedalo/media')).mode & 0o7777).toBe(MEDIA_DIR_MODE);
+	});
 
 	const dockerReady = (): boolean =>
 		spawnSync('docker', ['image', 'inspect', base], { timeout: 20_000 }).status === 0;

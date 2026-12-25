@@ -1044,7 +1044,8 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 				.split('\n')
 				.map((line) => line.trim().split(/\s{2,}/))
 				.filter((cols) => /^ALLOW\b/.test(cols[1] ?? ''))
-				.map((cols) => (cols[0] as string).replace(/\s*\(v6\)$/, '').replace(/\s+on\s+\S+$/, ''));
+				// the interface comes last: `Anywhere (v6) on lo` (RDA-1583)
+				.map((cols) => (cols[0] as string).replace(/\s+on\s+\S+$/, '').replace(/\s*\(v6\)$/, ''));
 			return { active, allowed: [...new Set(allowed)] };
 		};
 		const words = [

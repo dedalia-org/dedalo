@@ -33,6 +33,7 @@ import type { HostExecutorOptions } from './host_executor.ts';
 import { type HostReviewBlock, hostReview } from './host_table.ts';
 import { type InstancePaths, instancePaths, pathsFor } from './layout.ts';
 import { OS_ROWS, osRowById } from './os_support.ts';
+import { dirsUsedAsIs } from './production/identity.ts';
 import { ocrLangsTold } from './production/packages.ts';
 import { operatorTodo, webServerClash } from './production/preflight.ts';
 import { institutionCertVerdict } from './production/tls.ts';
@@ -116,8 +117,11 @@ function mkdirPath(line: string): string | null {
  * The suffix of a `mkdir` line whose directory already exists (campaign 3b
  * N26 / C3-57). Not "used as is": the step's mkdir still sets the mode and
  * owner the line shows (fs.ts fixDirectory) — it only does not create it.
+ * host_identity's shared root directories are the exception: its run skips
+ * them (identity.ts dirsUsedAsIs), so their line says USED_AS_IS (RDA-1145).
  */
 export const EXISTS_NOT_CREATED = ' — exists: not created, mode and owner set as shown';
+const USED_AS_IS = ' — exists: used as it is, never re-moded';
 
 /**
  * Each block's label, with the directories it would create that already exist
@@ -128,6 +132,7 @@ export const EXISTS_NOT_CREATED = ' — exists: not created, mode and owner set 
 function markExisting(
 	blocks: readonly HostReviewBlock[],
 	fs: Pick<HostFs, 'exists'>,
+	usedAsIs: readonly string[],
 ): HostReviewBlock[] {
 	return blocks.map((block) => {
 		const isExisting = (line: string): boolean => {
@@ -136,12 +141,13 @@ function markExisting(
 		};
 		const existing = block.commands.filter(isExisting).map((line) => mkdirPath(line) as string);
 		if (existing.length === 0) return block;
+		const kept = block.step === 'host_identity' ? usedAsIs : [];
+		const mark = (line: string): string =>
+			kept.includes(mkdirPath(line) ?? '') ? USED_AS_IS : EXISTS_NOT_CREATED;
 		return {
 			...block,
 			label: `${block.label} — exists, not created: ${existing.join(', ')}`,
-			commands: block.commands.map((line) =>
-				isExisting(line) ? `${line}${EXISTS_NOT_CREATED}` : line,
-			),
+			commands: block.commands.map((line) => (isExisting(line) ? `${line}${mark(line)}` : line)),
 		};
 	});
 }
@@ -200,7 +206,10 @@ export async function reviewHostCommands(
 	const ctx = reviewContext(plan, facts, pin, source);
 	if (plan.answers.route !== 'production') return stackReviewBlocks(ctx, measure);
 	const { fs } = reviewMachine();
-	return [...todoBlocks(reviewTodo(ctx, fs, Date.now())), ...markExisting(hostReview(ctx), fs)];
+	return [
+		...todoBlocks(reviewTodo(ctx, fs, Date.now())),
+		...markExisting(hostReview(ctx), fs, dirsUsedAsIs(ctx, fs)),
+	];
 }
 
 /** Whether the image verdict carries a problem or a warning (the digest is then not asked). */
@@ -282,3 +291,5 @@ export async function reviewPreflightRefusals(
 	const { hostPlanRefusals } = await import('./host_executor.ts');
 	return (await hostPlanRefusals(buildPlanFile(plan, {}), options)).errors;
 }
+
+export const __test = { USED_AS_IS };

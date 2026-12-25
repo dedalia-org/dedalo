@@ -52,6 +52,7 @@ import { gatherStackFacts, type StackFacts } from './facts.ts';
 import { type ImageProbeOutcome, probeImageAvailability } from './image_verify.ts';
 import {
 	acceptedImageVersions,
+	DATABASE_VOLUME,
 	ENV_FILE,
 	imageRefOf,
 	imageRefusalMessage,
@@ -176,6 +177,18 @@ export interface ExistingStackPlace {
 }
 
 /**
+ * A database volume alone (its instance's private volume is gone): PostgreSQL ignores a new
+ * password on an old data directory, so the install would only fail at the engine step (RDA-1752).
+ */
+function leftDatabase(facts: StackFacts): string[] {
+	return facts.volumes?.includes(DATABASE_VOLUME)
+		? [
+				`this machine still holds the database of an earlier Dédalo instance (volume ${DATABASE_VOLUME}) — the seed restore needs an empty database: keep it, or remove it if nobody needs it any more (docker volume rm ${DATABASE_VOLUME}, which deletes that database)`,
+			]
+		: [];
+}
+
+/**
  * A Dédalo instance (its private volume), or an earlier install's stack files,
  * already here — ONE wording for the run, the Review and the System check
  * (T1-P08: screen 2 says it, not the Review after every question).
@@ -193,7 +206,7 @@ export function existingStackProblems(place: ExistingStackPlace, facts: StackFac
 			? [
 					`this machine already has a Dédalo instance (volume ${PRIVATE_VOLUME}) — the seed restore needs an empty database: keep that instance, or destroy it first (docker compose -f ${stackFile} --env-file ${ENV_FILE} down -v)`,
 				]
-			: []),
+			: leftDatabase(facts)),
 		...[ENV_FILE, OVERRIDE_FILE]
 			.filter((name) => fs.exists(join(source, name)))
 			.map(

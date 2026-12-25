@@ -77,6 +77,11 @@ export interface AccountFacts {
 	/** The service group's resolved name and entry (null: absent — the installer creates it). */
 	groupName: string;
 	group: GroupEntry | null;
+	/**
+	 * Is the service group in this host's /etc/group? False: a directory service's
+	 * (LDAP/sssd), which no local command can add a member to (RDA-1605).
+	 */
+	groupLocal: boolean;
 	/** The group named like the user, when the user is absent (a leftover). */
 	sameNamedGroup: GroupEntry | null;
 	/** Every group the existing user is in (primary included), by `id` ([]: no such user yet; null: they could not be read). */
@@ -292,6 +297,12 @@ export function folderFacts(fs: HostFs, dir: string): Pick<AccountFacts, 'folder
 	};
 }
 
+/** Is `name` in this host's /etc/group (a file that cannot be read says nothing: yes)? */
+function localGroup(fs: HostFs, name: string): boolean {
+	const text = fs.readText('/etc/group');
+	return text === null || text.split('\n').some((line) => line.startsWith(`${name}:`));
+}
+
 /** The group the service runs as, and the user's same-named leftover (see the header). */
 async function groupFacts(
 	runner: CommandRunner,
@@ -322,6 +333,7 @@ export async function gatherAccountFacts(
 	return {
 		user,
 		...groups,
+		groupLocal: groups.group === null || localGroup(fs, groups.groupName),
 		memberOf: await memberships(runner, row, user),
 		primaryUsers: await primaryUsersOf(runner, row, groups.group, answers.service_user),
 		loginDefs: parseLoginDefs(fs.readText('/etc/login.defs') ?? ''),
@@ -336,6 +348,7 @@ export function pendingAccountFacts(): AccountFacts {
 		user: null,
 		groupName: '',
 		group: null,
+		groupLocal: true,
 		sameNamedGroup: null,
 		memberOf: [],
 		primaryUsers: [],

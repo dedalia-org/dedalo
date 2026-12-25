@@ -128,6 +128,8 @@ export interface ScratchIdentity {
 	existing: boolean;
 	/** The group is on the host before the install (default: `existing`). */
 	groupExisting?: boolean;
+	/** The existing account is a directory service's (LDAP/sssd): getent knows it, /etc/passwd does not. */
+	directory?: boolean;
 	/** The account's home in passwd (default: the install folder). */
 	home?: string;
 	/** The existing account's supplementary groups (`id -G` beyond its own). */
@@ -403,19 +405,28 @@ export const SCRATCH_ASSET = 'bun-linux-x64.zip';
 /**
  * A supported, EMPTY host of `variant` (nothing of Dédalo on it): its os-release,
  * accounts, CPU, systemd, the bootstrap's verified Bun zip, SELinux on EL, and
- * (files mode) the institution's certificate.
+ * (files mode) the institution's certificate. The accounts `identity` says are
+ * there before the install are in its passwd and group files — unless it is a
+ * directory service's (`directory`): then only getent answers for them.
  */
 export function hostFiles(
 	variant: HostVariant,
 	certificate: { cert: string; key: string } | null = null,
+	identity: ScratchIdentity = DEFAULT_IDENTITY,
 ): HostFiles {
+	const local = identity.directory !== true;
+	const userLine = local && identity.existing ? passwdLine(identity) : '';
+	const groupLine =
+		local && (identity.groupExisting ?? identity.existing)
+			? `${identity.group}:x:${identity.gid}:\n`
+			: '';
 	const files: HostFiles = new Map([
 		['/etc/os-release', OS_RELEASE[variant.os]],
 		[
 			'/etc/passwd',
-			'root:x:0:0:root:/root:/bin/bash\npostgres:x:120:120::/var/lib/postgresql:/bin/sh\n',
+			`root:x:0:0:root:/root:/bin/bash\npostgres:x:120:120::/var/lib/postgresql:/bin/sh\n${userLine}`,
 		],
-		['/etc/group', 'root:x:0:\npostgres:x:120:\n'],
+		['/etc/group', `root:x:0:\npostgres:x:120:\n${groupLine}`],
 		['/proc/cpuinfo', 'processor : 0\nflags : fpu sse sse2 avx avx2\n'],
 		// the kernel's default: ports below 1024 are root's (the Apache backend's port — E4)
 		['/proc/sys/net/ipv4/ip_unprivileged_port_start', '1024\n'],
@@ -1164,6 +1175,15 @@ export function mergedUnit(template: string, dropins: readonly string[]): Map<st
 		}
 	}
 	return merged;
+}
+
+/**
+ * Does systemd run a unit as ROOT? With no `User=`, and with an explicit one that names root:
+ * `root`, its uid, or an empty value (RDA-1750). The one predicate of every "root runs nothing the
+ * instance owns" gate.
+ */
+export function unitRunsAsRoot(unit: ReadonlyMap<string, readonly string[]>): boolean {
+	return ['', 'root', '0'].includes((unit.get('Service.User')?.at(-1) ?? '').trim());
 }
 
 /**

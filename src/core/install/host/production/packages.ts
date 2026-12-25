@@ -371,7 +371,9 @@ export const host_packages: HostStepDefinition = {
 	},
 	run: runPackages,
 	intent: (ctx) => {
-		for (const name of missingPackages(ctx)) remember(ctx.created.packages, name);
+		// The optional ones too (RDA-1146): keptOnHost names only what the host then has.
+		const optional = optionalTransactions(ctx).flatMap((group) => group.packages);
+		for (const name of [...missingPackages(ctx), ...optional]) remember(ctx.created.packages, name);
 		for (const name of addedRepos(ctx)) remember(ctx.created.repos, name);
 	},
 	undo: async (ctx) => {

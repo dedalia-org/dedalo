@@ -403,7 +403,7 @@ describe('System check — the firewall row: a warning with the command, never a
 
 	test('ufw: active without the ports WARNs with `ufw allow 80,443/tcp`; inactive or allowing: ok; none: ok, said so', () => {
 		const allowing = (target: string): UfwRule[] => [
-			{ target, allows: true, source: 'Anywhere', bound: false },
+			{ target, allows: true, source: 'Anywhere', device: null, v6: false },
 		];
 		const closed = firewallRow({ tool: 'ufw', active: true, rules: allowing('22/tcp') });
 		expect(closed.state).toBe('warn');
@@ -434,16 +434,54 @@ describe('System check — the firewall row: a warning with the command, never a
 		const parsed = parseUfwStatus(
 			'Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\nNginx Full                 ALLOW       Anywhere\n80/tcp                     DENY        Anywhere\n22/tcp (v6)                ALLOW       Anywhere (v6)\n',
 		);
-		const row = (target: string, allows = true) => ({
+		const row = (target: string, allows = true, v6 = false) => ({
 			target,
 			allows,
 			source: 'Anywhere',
-			bound: false,
+			device: null,
+			v6,
 		});
 		expect(parsed).toEqual({
 			active: true,
-			rules: [row('22/tcp'), row('Nginx Full'), row('80/tcp', false), row('22/tcp')],
+			rules: [row('22/tcp'), row('Nginx Full'), row('80/tcp', false), row('22/tcp', true, true)],
 		});
+	});
+
+	test('RDA-1583: an ALLOW for one interface or for IPv6 alone does not open the site, and is named', () => {
+		const judged = (...rows: [string, string, string][]) => {
+			const { active, rules } = parseUfwStatus(
+				['Status: active', '', ...rows.map((cols) => cols.join('      '))].join('\n'),
+			);
+			return firewallRow({ tool: 'ufw', active, rules });
+		};
+		const ssh: [string, string, string] = ['22/tcp', 'ALLOW', 'Anywhere'];
+		const cases: [string, [string, string, string][]][] = [
+			['only on lo', [['Anywhere on lo', 'ALLOW', 'Anywhere']]],
+			[
+				'only on tailscale0',
+				[
+					['Anywhere on tailscale0', 'ALLOW IN', 'Anywhere'],
+					['Anywhere (v6) on tailscale0', 'ALLOW IN', 'Anywhere (v6)'],
+				],
+			],
+			[
+				'only on lo',
+				[
+					['80/tcp on lo', 'ALLOW', 'Anywhere'],
+					['443/tcp on lo', 'ALLOW', 'Anywhere'],
+				],
+			],
+			['only over IPv6', [['80,443/tcp (v6)', 'ALLOW', 'Anywhere (v6)']]],
+			['only from 10.0.0.0/8 on eth1', [['80,443/tcp on eth1', 'ALLOW', '10.0.0.0/8']]],
+		];
+		for (const [only, rows] of cases) {
+			const row = judged(ssh, ...rows);
+			expect(row.state, only).toBe('warn');
+			expect(row.detail).toContain(only);
+			expect(row.detail).toContain('ufw allow 80,443/tcp');
+			// The control: the same rows and one rule for everybody.
+			expect(judged(ssh, ...rows, ['80,443/tcp', 'ALLOW', 'Anywhere']).state, only).toBe('ok');
+		}
 	});
 });
 

@@ -2613,19 +2613,19 @@ const LEVEL_1: readonly string[] = ['install_dir', 'service_user', 'service_grou
  * The defaults `key` is compared with: level 0 (route, instance, entity)
  * against the no-answer defaults; level 1 (the install folder and the service
  * account) against the defaults level 0 derives; every other answer against
- * the defaults levels 0 and 1 derive (the backup dir and the role follow the
- * install folder and the service user).
+ * the default ALL the other answers give it (the backup dir and the role follow
+ * the install folder and the service user; the socket follows db_mode —
+ * RDA-1289: a fixed list of deciding answers missed that one). No default of
+ * those depends on itself, so the replay, which leaves the omitted ones out,
+ * derives the same values.
  */
 function baselineOf(answers: InstallAnswers, key: string): InstallAnswers {
 	if (LEVEL_0.includes(key)) return normalizeInstallAnswers({}).answers;
 	const level0 = { route: answers.route, instance: answers.instance, entity: answers.entity };
 	if (LEVEL_1.includes(key)) return normalizeInstallAnswers(level0).answers;
-	return normalizeInstallAnswers({
-		...level0,
-		install_dir: answers.install_dir,
-		service_user: answers.service_user,
-		service_group: answers.service_group,
-	}).answers;
+	const others = answersFileOf(answers).answers;
+	delete others[key];
+	return normalizeInstallAnswers(others).answers;
 }
 
 /**

@@ -34,8 +34,8 @@ export const TRAVERSE = 1;
  * child runs as `runuser -u <user> -g <group>` (execute.ts): with -g, runuser
  * sets exactly that group and skips initgroups — the account's other groups do
  * NOT apply (measured on Ubuntu 26.04, 2026-11-08: `id` under `runuser -g`
- * lists one group). Ids are kept beside the names: a stat names an owner from
- * the LOCAL passwd/group files only, so an LDAP/sssd owner reads as its number.
+ * lists one group). Ids are kept beside the names: an owner that neither the
+ * local files nor the name service (host/fs.ts) can name reads as its number.
  */
 export interface Reader {
 	user: string;

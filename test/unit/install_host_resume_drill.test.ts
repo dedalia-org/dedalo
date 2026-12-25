@@ -123,7 +123,7 @@ let counter = 0;
 function scratchRoot(layout: Layout | null = null): string {
 	counter += 1;
 	const root = join(scratchBase, `r${counter}`);
-	plant(root, hostFiles(VARIANT));
+	plant(root, hostFiles(VARIANT, null, layout?.identity));
 	plant(root, new Map([DECOY]));
 	for (const [path, owned] of layout?.owned ?? []) plantOwned(root, path, owned);
 	mkdirSync(join(root, SCRATCH_DIR), { recursive: true });

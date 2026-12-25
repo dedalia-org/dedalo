@@ -180,7 +180,7 @@ give falls back to. It never changes the steps, and a flag you give always wins.
 | install folder (`--install-dir`) | — | `/home/ded_<i>` | — |
 | service user / group | — | `ded_<i>` / its own group | — |
 | database user | — (required) | the service user — its PEER role (no password at rest; `--db-mode create`) | `dedalo` |
-| database socket | — | `/var/run/postgresql` | — |
+| database socket | — | `/var/run/postgresql` with `--db-mode create`; none (TCP) with `existing` | — |
 | media root (`MEDIA_PATH`) | not written | `/srv/dedalo/<i>/dedalo/media` (the web root rule: the site's `root` is `/srv/dedalo/<i>`, so `/dedalo/media/…` is `MEDIA_PATH/…`; a production `MEDIA_PATH` must end in `/dedalo/media`) | `/srv/dedalo/media` |
 | backups | — | `<install folder>/backups` | the `backups` volume |
 | certificate (`--tls`) | `local_ca` (the development listener's) | `letsencrypt` | `letsencrypt` (`trial`: none) |

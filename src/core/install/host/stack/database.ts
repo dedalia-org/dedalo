@@ -15,11 +15,12 @@ import { executeCommands } from '../execute.ts';
 import { probeOk, ran, verdictOf } from '../production/common.ts';
 import { hostRefuse } from '../refuse.ts';
 import { pollUntil, rememberNewVolumes, stackCreated } from './common.ts';
-import { composeCommand, composeProbe, dockerCommand, dockerProbe } from './compose.ts';
+import { composeCommand, composeProbe, dockerProbe } from './compose.ts';
 import { stackFactsOf } from './facts.ts';
 import { certbotImage, postgresImage, serviceImages } from './images.ts';
 import { DATABASE_VOLUME, ENV_FILE, imageRefOf, stackFileOf } from './layout.ts';
 import { runningImageCtx } from './running_image.ts';
+import { removeVolumes, stackDown } from './volumes.ts';
 
 /** `pg_isready` inside the postgres container. */
 export function readyProbe(ctx: HostPlanCtx): HostCommand & { kind: 'exec' } {
@@ -60,18 +61,6 @@ async function runDatabase(ctx: HostCtx) {
 	return ran(`PostgreSQL is up (database ${ctx.answers.db_database})`);
 }
 
-/** The stack's containers down (volumes kept). */
-async function stackDown(ctx: HostCtx): Promise<void> {
-	await executeCommands(
-		[
-			composeCommand(ctx, ['down', '--remove-orphans'], 'stop and remove the stack containers', {
-				okExit: [0, 1],
-			}),
-		],
-		ctx,
-	);
-}
-
 /** Remove the volumes this install created — only with the database confirmed. */
 async function removeCreatedVolumes(ctx: HostCtx): Promise<string> {
 	const created = stackCreated(ctx);
@@ -83,15 +72,7 @@ async function removeCreatedVolumes(ctx: HostCtx): Promise<string> {
 		);
 	}
 	const names = [...created.volumes];
-	await executeCommands(
-		[
-			dockerCommand(ctx, ['volume', 'rm', ...names], 'remove the volumes this install created', {
-				okExit: [0, 1],
-			}),
-		],
-		ctx,
-	);
-	created.volumes = [];
+	await removeVolumes(ctx, names, 'remove the volumes this install created');
 	return `; volumes removed: ${names.join(', ')}`;
 }
 

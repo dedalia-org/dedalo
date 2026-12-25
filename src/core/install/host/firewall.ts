@@ -11,7 +11,8 @@
  *    interface bound to another zone is not read: the line names the zone;
  *  - ufw: `ufw status` — inactive filters nothing; active: its INBOUND rules
  *    in order (ports, ranges, lists, and the web servers' application profiles):
- *    the first one that judges every source decides (RDA-705);
+ *    the first one that judges every IPv4 source on every interface decides
+ *    (RDA-705, RDA-1583); an ALLOW for less than that is named, not counted;
  *  - neither: nothing was read (an nftables/iptables ruleset is not parsed).
  *
  * `closed` carries the exact command that opens the missing ports (shown on the
@@ -42,8 +43,10 @@ export interface UfwRule {
 	allows: boolean;
 	/** Its From column (`Anywhere`: every source). */
 	source: string;
-	/** Bound to one interface (`80/tcp on eth0`). */
-	bound: boolean;
+	/** The one interface it is bound to (`80/tcp on eth0`), or null: all of them. */
+	device: string | null;
+	/** An IPv6 row (`80/tcp (v6)`): it judges no IPv4 browser. */
+	v6: boolean;
 }
 
 export interface FirewallVerdict {
@@ -104,13 +107,15 @@ function ufwInbound(action = ''): boolean {
 
 /** One `ufw status` row's columns as a rule. */
 function ufwRule([to = '', action = '', from = '']: string[]): UfwRule {
-	const named = withoutV6Suffix(to);
-	const target = withoutInterfaceSuffix(named);
+	// ufw prints the family before the interface: `Anywhere (v6) on lo`.
+	const family = withoutInterfaceSuffix(to);
+	const target = withoutV6Suffix(family);
 	return {
 		target,
 		allows: action.startsWith('ALLOW'),
 		source: withoutV6Suffix(from),
-		bound: target !== named,
+		device: family === to ? null : to.slice(trailingRunStart(to, isNotWhitespace)),
+		v6: target !== family,
 	};
 }
 
@@ -204,22 +209,31 @@ interface UfwPort {
 	open: boolean;
 	/** The rule that refuses every source stands BEFORE any that allows it. */
 	refused: boolean;
-	/** The sources an ALLOW names, when no rule for every source opens the port. */
+	/** Whom an ALLOW names (`from 10.0.0.0/8`, `on lo`, `over IPv6`), when no rule opens the port to all. */
 	only: string[];
 }
 
+/** Whom a rule judges when that is less than every IPv4 browser; '' when it judges them all. */
+function ufwReach(rule: UfwRule): string {
+	const parts = [
+		rule.source === 'Anywhere' ? '' : `from ${rule.source}`,
+		rule.device === null ? '' : `on ${rule.device}`,
+		rule.v6 ? 'over IPv6' : '',
+	];
+	return parts.filter(Boolean).join(' ');
+}
+
 /**
- * ufw reads its rules in order and the first match decides. Only a rule for EVERY source
- * answers for browsers elsewhere: one source's ALLOW opens the port to that source alone,
- * one source's (or one interface's) DENY leaves it to the later rules.
+ * ufw reads its rules in order and the first match decides. Only a rule for EVERY source, on
+ * every interface, over IPv4 answers for browsers elsewhere: the ALLOW of one source or one
+ * interface (`ufw allow in on lo`, a VPN) opens the port to that one alone, its DENY leaves
+ * the port to the later rules.
  */
 function ufwPort(rules: readonly UfwRule[], port: string): UfwPort {
 	const covering = rules.filter((rule) => ufwTargetOpens(rule.target, port));
-	const decides = covering.find(
-		(rule) => rule.source === 'Anywhere' && (rule.allows || !rule.bound),
-	);
+	const decides = covering.find((rule) => ufwReach(rule) === '');
 	const before = decides === undefined ? covering : covering.slice(0, covering.indexOf(decides));
-	const named = before.filter((rule) => rule.allows).map((rule) => rule.source);
+	const named = before.filter((rule) => rule.allows).map(ufwReach);
 	return {
 		port,
 		open: decides?.allows === true,
@@ -240,7 +254,7 @@ function ufwClosed(closed: readonly UfwPort[]): FirewallVerdict {
 	const sources = [...new Set(closed.flatMap((item) => item.only))].join(', ');
 	return {
 		state: 'closed',
-		line: `ufw (active) allows port ${ports.join(' and ')} only from ${sources} — browsers anywhere else cannot reach the site; if they should, open it yourself (the installer never changes the firewall): ${command}`,
+		line: `ufw (active) allows port ${ports.join(' and ')} only ${sources} — browsers anywhere else cannot reach the site; if they should, open it yourself (the installer never changes the firewall): ${command}`,
 		command,
 	};
 }

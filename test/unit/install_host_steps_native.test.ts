@@ -123,6 +123,7 @@ import {
 	EXISTS_NOT_CREATED,
 	REVIEW_TODO_STEP,
 	reviewHostCommands,
+	__test as reviewTest,
 	reviewTodo,
 } from '../../src/core/install/host/review.ts';
 import {
@@ -584,6 +585,7 @@ describe('the Review shown before the run lists the commands the run executes (a
 			const normalize = (line: string) =>
 				line
 					.replace(EXISTS_NOT_CREATED, '')
+					.replace(reviewTest.USED_AS_IS, '')
 					.split(host.source)
 					.join('<source>')
 					.split(REPO_ROOT)
@@ -816,6 +818,23 @@ describe('an abort keeps only the packages the host HAS (campaign 3b N17)', () =
 		const text = aborted.transcript.lines.join('\n');
 		expect(text).not.toContain('apache2');
 		expect(text).toContain('no package was added');
+	});
+
+	test('RDA-1146: on EL the optional packages it installed are named too (ocrmypdf, the Tesseract packs)', async () => {
+		const el = HOST_VARIANTS.find((variant) => variant.os === 'el10') as HostVariant;
+		const { host, plan, outcome } = await freshOn(el, {
+			responses: [{ match: '/usr/sbin/useradd', exit: 1, stderr: 'useradd: failure' }],
+		});
+		// The step after the packages failed: the abort speaks of what is on the host by now.
+		expect(outcome.failedStep).toBe('host_identity');
+		const ran = loggedCommands(host.root).filter((line) => line.startsWith('/usr/bin/dnf install'));
+		expect(ran).toContain('/usr/bin/dnf install -y ocrmypdf');
+		const packs = ran.flatMap((line) => /tesseract-\S+$/.exec(line) ?? []);
+		expect(packs.length).toBeGreaterThan(0);
+		const aborted = await runHost(host, laterRequest('abort', plan, DB));
+		const kept =
+			aborted.transcript.lines.find((line) => line.includes('kept (shared host state')) ?? '';
+		for (const name of ['ocrmypdf', ...packs]) expect(kept).toContain(name);
 	});
 });
 
@@ -1708,7 +1727,10 @@ describe('what the operator must do is on the Review BEFORE the install (campaig
 		const lines = (review: typeof blocks): string[] => review.flatMap((block) => block.commands);
 		const bare = (review: typeof blocks, path: string): string[] =>
 			lines(review).filter(
-				(line) => line.startsWith(`mkdir ${path} (`) && !line.endsWith(EXISTS_NOT_CREATED),
+				(line) =>
+					line.startsWith(`mkdir ${path} (`) &&
+					!line.endsWith(EXISTS_NOT_CREATED) &&
+					!line.endsWith(reviewTest.USED_AS_IS),
 			);
 		expect(lines(blocks).filter((line) => line.startsWith('mkdir /srv/dedalo (')).length).toBe(1);
 		expect(bare(blocks, '/srv/dedalo')).toEqual([]);
@@ -1719,6 +1741,29 @@ describe('what the operator must do is on the Review BEFORE the install (campaig
 		expect(bare(fresh, cache)).toEqual([]);
 		// a directory that does not exist keeps its plain mkdir line (not vacuous)
 		expect(bare(fresh, '/srv/dedalo')).toHaveLength(1);
+	});
+
+	test('RDA-1145: what the Review says of an existing directory is what the run does to it', async () => {
+		const existing = ['/srv/dedalo', '/opt/dedalo', `/var/lib/dedalo-install/bun/${BUN_PIN}`];
+		const host = scratchHost(UBUNTU_NGINX_LE, {
+			files: new Map(existing.map((path) => [`${path}/`, ''])),
+			modes: existing.map((path) => [path, 0o711] as const),
+		});
+		const { plan, planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const lines = (await reviewOn(host, plan)).flatMap((block) => block.commands);
+		expect((await runHost(host, freshRequest(planFile))).outcome.result).toBe('complete');
+		const said = existing.map((path) => {
+			const line = lines.find((text) => text.startsWith(`mkdir ${path} (`)) ?? '';
+			const mode = statSync(join(host.root, path)).mode & 0o7777;
+			const shown = Number.parseInt(/\((\d+) /.exec(line)?.[1] ?? '', 8);
+			if (line.endsWith(reviewTest.USED_AS_IS)) return [path, 'kept', mode === 0o711];
+			return [path, 'set as shown', line.endsWith(EXISTS_NOT_CREATED) && mode === shown];
+		});
+		expect(said).toEqual([
+			['/srv/dedalo', 'kept', true],
+			['/opt/dedalo', 'kept', true],
+			[`/var/lib/dedalo-install/bun/${BUN_PIN}`, 'set as shown', true],
+		]);
 	});
 });
 
@@ -2839,7 +2884,7 @@ describe('a local ontology source the service user cannot read is refused before
 	// The plan reads the catalog for real (as root would); the System check judges the
 	// SCRATCH host's copy of the same absolute path — planted, its home moded per case.
 	const release = join(REPO_ROOT, 'install/import/ontology/7.0');
-	const realHome = join(mkdtempSync(join(tmpdir(), 'dedalo_onto_src_')), 'home', 'op');
+	const realHome = join(scratchBase, 'onto_src', 'home', 'op');
 	const source = join(realHome, '7.0');
 	mkdirSync(source, { recursive: true });
 	const manifest = readFileSync(join(release, 'ontology.json'), 'utf8');

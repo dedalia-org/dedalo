@@ -51,6 +51,7 @@ import {
 	LE_WEBROOT_VOLUME,
 	LOCAL_CA_FILE,
 } from './layout.ts';
+import { removeVolumes } from './volumes.ts';
 
 /** The certificate files in deploy/certs (host paths). */
 /** The SERVED names (deploy/certs/served/…, through `current`): what nginx mounts. */
@@ -405,22 +406,7 @@ async function undoTls(ctx: HostCtx): Promise<string> {
 		ctx,
 		created.certs.filter((path) => !kept.includes(path)),
 	);
-	if (volumes.length > 0) {
-		await executeCommands(
-			[
-				dockerCommand(
-					ctx,
-					['volume', 'rm', ...volumes],
-					'remove the certificate volumes this install created',
-					{
-						okExit: [0, 1],
-					},
-				),
-			],
-			ctx,
-		);
-	}
-	created.volumes = created.volumes.filter((name) => !volumes.includes(name));
+	await removeVolumes(ctx, volumes, 'remove the certificate volumes this install created');
 	created.certs = [];
 	created.flat_certs = undefined;
 	const mine =
