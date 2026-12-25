@@ -294,7 +294,14 @@ describe('fetchOntologyManifest — a configured master, through the bounded tra
 	test('a master with a Dédalo local authority and names only: read once the authority is trusted, refused before (VM F7)', async () => {
 		await withLocalAuthority(['dedalo.test'], async (url, tls) => {
 			expect(await (await fetch(url, { tls })).text()).toBe('{}');
-			expect(await thrownBy(fetch(url))).not.toBeNull();
+			for (const thrown of [
+				await thrownBy(fetch(url)),
+				await thrownBy(fetchBoundedText(url, { timeoutMs: 5000 })),
+			]) {
+				expect(masterFailureReason('zz lan master', thrown)).toContain(
+					"does not trust the authority of the ontology server 'zz lan master': name that authority's file in NODE_EXTRA_CA_CERTS",
+				);
+			}
 		});
 	}, 60_000);
 

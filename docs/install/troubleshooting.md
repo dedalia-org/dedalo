@@ -130,7 +130,7 @@ Every computer that opens the site needs the same CA, or its browser warns.
 
 The authority is restricted to the addresses it was made for, IP addresses included, so that a stolen key is of no use elsewhere. The runtime Dédalo runs on (Bun) cannot check a restriction on IP addresses, and refuses every certificate that names one. That is a site installed with an IP address among its **Other addresses**, or one whose certificate was issued before 7.0.0: those all named the server itself, `127.0.0.1`.
 
-**Fix.** When the server that is called was installed with **names only**, renew its certificate: the new one has no IP address, and the staff computers trust nothing again. On Production, first bring root's copy of the script up to date with [`--refresh-units`](multi_instance.md#re-rendering-the-units), then, as root:
+**Fix.** When the server that is called was installed with **names only**, renew its certificate: the new one has no IP address, and the staff computers trust nothing again. On Production, first update the instance to this release or a later one; then bring root's copy of the script up to date with [`--refresh-units`](multi_instance.md#re-rendering-the-units), then, as root:
 
 ```shell
 /opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode renew --force --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit nginx
@@ -138,7 +138,14 @@ The authority is restricted to the addresses it was made for, IP addresses inclu
 
 (`--unit apache2` or `--unit httpd` on Apache.) On the stack routes: `deploy/dedalo-tls-rotate.sh --mode renew --force`, from the checkout.
 
-On the server that calls, name the authority's file (`dedalo-local-ca.pem`, copied there) in `NODE_EXTRA_CA_CERTS`. A server that calls itself needs it too.
+The server that calls must also **trust the authority**; until then its panel says so. A server that calls itself needs this too. Copy the other server's `dedalo-local-ca.pem` to a file its service user can read, and name that file in `NODE_EXTRA_CA_CERTS`. In `private/.env` the variable has no effect: it belongs to the service's environment. On Production, create `/etc/systemd/system/dedalo-ts@<i>.service.d/20-ca.conf`:
+
+```ini
+[Service]
+Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/dedalo-other-authorities.pem
+```
+
+Then run `sudo systemctl daemon-reload` and `sudo systemctl restart dedalo-ts@<i>`. Later updates keep this file. The variable takes one file only: to trust several authorities, join them in it (`cat a.pem b.pem > dedalo-other-authorities.pem`).
 
 When the server is called **at an IP address**, give it a certificate from another authority:
 

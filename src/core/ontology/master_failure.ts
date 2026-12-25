@@ -14,9 +14,22 @@ import { outboundFailureReason } from '../security/ssrf_guard.ts';
  * Trusting the authority cannot help, so the panel says what does.
  */
 function isLocalAuthorityFailure(error: unknown): boolean {
+	return failureCodes(error).includes('UNSUPPORTED_CONSTRAINT_TYPE');
+}
+
+/** The runtime's codes for a certificate whose authority this server does not trust. */
+const UNTRUSTED_AUTHORITY: ReadonlySet<unknown> = new Set([
+	'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+	'UNABLE_TO_GET_ISSUER_CERT',
+	'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+	'SELF_SIGNED_CERT_IN_CHAIN',
+	'DEPTH_ZERO_SELF_SIGNED_CERT',
+]);
+
+/** Bare from fetch (the servers' probe), on a cause from the outbound door (every other call). */
+function failureCodes(error: unknown): unknown[] {
 	const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
-	// bare from fetch (the servers' probe), wrapped by the outbound door (every other call)
-	return [failure?.code, failure?.cause?.code].includes('UNSUPPORTED_CONSTRAINT_TYPE');
+	return [failure?.code, failure?.cause?.code];
 }
 
 /**
@@ -38,6 +51,9 @@ export function masterFailureReason(
 	if (typeof status === 'number') return `unreachable (HTTP ${status})`;
 	if (isLocalAuthorityFailure(error)) {
 		return `unreachable (certificate) — the ${kind} server '${serverName}' uses a certificate of a Dédalo local certificate authority that names an IP address, which another Dédalo server cannot check: renew that certificate if the server is used by its name only; otherwise it needs one from Let's Encrypt or from its institution`;
+	}
+	if (failureCodes(error).some((code) => UNTRUSTED_AUTHORITY.has(code))) {
+		return `unreachable (certificate) — this server does not trust the authority of the ${kind} server '${serverName}': name that authority's file in NODE_EXTRA_CA_CERTS, in the service's environment`;
 	}
 	return `unreachable (${outboundFailureReason(coordinates) ?? 'transport'})`;
 }
