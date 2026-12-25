@@ -14,13 +14,17 @@
 // which keeps it out of the install-TLD census's `<tld><digits>` token grammar.
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { rqoSchema } from '../../src/core/concepts/rqo.ts';
 import {
 	CLIENT_MAX_LIMIT,
+	SERVER_ONLY_SQO_KEYS,
 	sanitizeClientSqo,
 	sqoFilterLeafSchema,
 	sqoSchema,
 } from '../../src/core/concepts/sqo.ts';
+import { firstPartyClientFiles } from '../helpers/browser_corpus.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 // The exact filtered-search RQO the client emits (Id = 5 over testmint1).
@@ -231,4 +235,20 @@ describe('SQO wire contract: malformed shapes are REJECTED', () => {
 			/node count/i,
 		);
 	});
+});
+
+test('no client code sends a key the server strips without a word (RDA-1497)', () => {
+	// find_equal sent `skip_projects_filter` and its header promised a search of the whole
+	// installation; sanitizeClientSqo had always dropped it. Only the keys that are no
+	// ordinary word can be judged by name.
+	const keys = SERVER_ONLY_SQO_KEYS.filter((key) => key.includes('_'));
+	expect(keys).toContain('skip_projects_filter');
+	const files = firstPartyClientFiles();
+	expect(files.length).toBeGreaterThan(500);
+	const root = join(import.meta.dir, '../..');
+	const senders = files.filter((file) => {
+		const source = readFileSync(join(root, file), 'utf8');
+		return keys.some((key) => source.includes(key));
+	});
+	expect(senders).toEqual([]);
 });

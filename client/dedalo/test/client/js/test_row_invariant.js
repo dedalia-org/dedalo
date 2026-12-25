@@ -147,7 +147,6 @@ const history_sqo = () => {
 		limit: 10,
 		offset: 0,
 		order: [{ direction: 'DESC', path: [{ component_tipo: 'id' }] }],
-		skip_projects_filter: true,
 		filter_by_locators: [{ section_tipo: 'test3', section_id: 1 }],
 	};
 	sqo.mode = 'tm'; // the ROW SOURCE (never a render mode)

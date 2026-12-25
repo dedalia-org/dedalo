@@ -2601,7 +2601,6 @@ const load_time_machine_list_instance = async function(self) {
 					limit		: 10,
 					offset		: 0,
 					order		: [{ direction : 'DESC', path : [{ component_tipo : 'id' }] }],
-					skip_projects_filter : true,
 					filter_by_locators : [{
 						section_tipo	: self.caller.section_tipo,
 						section_id		: self.caller.section_id
@@ -2834,7 +2833,6 @@ const load_component_history_instance = async function(self, component) {
 					limit		: 10,
 					offset		: 0,
 					order		: [{ direction : 'DESC', path : [{ component_tipo : 'id' }] }],
-					skip_projects_filter : true,
 					filter_by_locators : [{
 						section_tipo	: self.caller.section_tipo,
 						section_id		: self.caller.section_id,

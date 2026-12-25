@@ -55,7 +55,7 @@
 
 - Free short text the cataloguer types directly: *Title*, *Object name*, *Alternative name*, *Inventory number*, *Author note*.
 - Codes and identifiers that are literal strings rather than relations: *Signature*, *Old catalogue code*, numismatic *Legend* (`[Ac]` style bracketed text is accepted).
-- Values that need light client-side input shaping (regex `validation`), duplicate detection across the section (`unique`), or a colour value (`colorpicker` view).
+- Values that need light client-side input shaping (regex `validation`), duplicate detection in the section (`unique`), or a colour value (`colorpicker` view).
 
 **When not to use it.**
 
@@ -153,6 +153,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 
 - **Values:** `true` | `false` (default `false`).
 - **Effect:** on input the client calls `find_equal()` — a search over the same `section_tipo` excluding the current record — and, if a duplicate value is found, shows an inline alert with a link to the matching record. It is a soft warning (cached, debounced, re-checked on activation), not a hard save block.
+- **What it does not see:** the search covers the records the user can read. A duplicate in a record of a project the user does not belong to gives no warning, and nothing says so; a global administrator is warned about every one. Do not rely on `unique` alone for a number that must not repeat in the whole installation.
 
 ### mandatory
 

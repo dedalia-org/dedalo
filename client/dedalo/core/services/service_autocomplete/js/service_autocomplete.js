@@ -530,8 +530,6 @@ service_autocomplete.prototype.autocomplete_search = async function(options={}) 
 *   - Deletes rqo_search.sqo_options from the cloned RQO (server does not need it).
 *   - Sets sqo.allow_sub_select_by_id = true to enable deep field matching.
 *   - Sets sqo.limit from self.limit.
-*   - Sets sqo.skip_projects_filter = true because autocomplete is read-only and
-*     must not restrict the user to their project scope.
 *
 * (!) `rqo_search` is mutated in place. The caller (dedalo_engine) always passes
 *     a fresh clone(self.rqo_search) so the canonical baseline is never corrupted.
@@ -643,10 +641,6 @@ service_autocomplete.prototype.rebuild_search_query_object = async function(opti
 
 	// limit
 		sqo.limit = self.limit
-
-	// filter. Note that no project filter should be applied here. The user can
-	// select any target record as read. Only editing has project restriction
-		sqo.skip_projects_filter = true
 
 
 	return rqo_search
@@ -919,9 +913,10 @@ const get_filter_free_q = function(self) {
 * server-side now by `formatExternalSearchData`, so the rendering path below is
 * untouched. Ledger: engineering/wire_contract/WC-2026-08-06-external-search-request.md.
 *
-* On failure the engine answers HTTP 200 with `result:false` and a
-* `source_status` — the same typed provenance object the record path emits —
-* which `render_search_notice` turns into a localized notice. The old code
+* When the catalogue is down or refuses, the engine answers `ok:true` with empty data, one
+* coded notice (`external.<kind>` or `rate.limited`) and a `source_status` — the same typed
+* provenance object the record path emits — which `render_search_notice` turns into a
+* localized notice (WC-2026-08-15-external-degradation-is-a-notice). The old code
 * rejected with a generic network-error Error built at the XHR site, which the
 * caller logged and swallowed: the curator saw an empty list and could not tell
 * "the catalogue is down" from "this install has not allowlisted the host".
@@ -930,7 +925,8 @@ const get_filter_free_q = function(self) {
 *   search aborts this one); the same signature as dedalo_engine.
 * @returns {Promise<Object>} the API response:
 *   { ok:true, data: { context: Array, data: Array } } on success,
-*   { ok:false, error: ApiError, source_status?: Object } on failure,
+*   { ok:true, data: { context: [], data: [] }, notices, source_status } when the source is
+*   degraded, { ok:false, error: ApiError } on any other failure,
 *   { ok:true, data: { data: [] }, source_status: {state:'empty_query'} } when
 *   nothing was typed (no request is made).
 */

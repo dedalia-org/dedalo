@@ -191,9 +191,9 @@ component_input_text.prototype.init = async function(options) {
 *     typed again while the request was in flight), the stale response is discarded and null
 *     is returned rather than showing a potentially wrong warning.
 *
-* The SQO uses `skip_projects_filter: true` so that duplicates are detected across all
-* projects in the installation, not only the current project's records. This is intentional
-* for fields such as inventory numbers that must be globally unique.
+* The search covers the records THIS USER can read: the server applies the projects of the
+* user, and no client request can lift that. A duplicate in a record of another project is
+* not found (a global admin sees every one).
 * `ddo_map: []` in `show` suppresses component data in the response, reducing payload size.
 *
 * @param {string} value - The text string to look up. Empty strings return null immediately.
@@ -224,10 +224,9 @@ component_input_text.prototype.find_equal = async function(value) {
 
 	// sqo
 		const sqo = {
-			section_tipo			: [self.section_tipo],
-			skip_projects_filter	: true,
-			limit					: 1,
-			filter					: {
+			section_tipo	: [self.section_tipo],
+			limit			: 1,
+			filter			: {
 				$and : [
 					{
 						q			: {value : value},
