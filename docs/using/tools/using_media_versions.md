@@ -71,7 +71,10 @@ and pressed from the keyboard (Enter or Space), and a screen reader announces wh
 greyed one is unavailable.
 If a build fails, or the
 server is restarted while it runs, the column says so with the reason and
-offers the rebuild again — it does not go back to looking empty.
+offers the rebuild again — it does not go back to looking empty. If the
+connection is lost, or your session ends, while it runs, the column says that the
+work may still be running and does not offer the rebuild: open the tool again to
+see how it stands.
 
 !!! note "When there is no percentage"
     Some source files do not declare how long they are, and for those the

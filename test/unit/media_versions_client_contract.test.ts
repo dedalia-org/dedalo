@@ -340,6 +340,10 @@ describe('the mutating actions of the panel, from the click to the settled panel
 	let served: ServedToolClient;
 	let requests: Sent[] = [];
 	let answer: Envelope = { ok: true, data: {} };
+	interface Followed {
+		on_done: (frame: unknown) => unknown;
+	}
+	const followed: Followed[] = [];
 
 	/** A banner, in the node it is written to: a repaint that drops the node drops it. */
 	const say = (wrapper: FakeNode, text: string) => {
@@ -365,7 +369,18 @@ describe('the mutating actions of the panel, from the click to the settled panel
 					},
 				},
 				create_source: (_self: unknown, action: string) => ({ action }),
-				create_job_follower_group: () => ({ cancel_all() {}, follow() {} }),
+				create_job_follower_group: () => ({
+					cancel_all() {},
+					follow: (_job_id: string, handlers: Followed) => followed.push(handlers),
+				}),
+				render_job_progress: (_job: unknown, cell: FakeNode) => ({
+					node: fakeElement({ parent: cell }),
+					stop() {},
+					update() {},
+				}),
+				render_may_be_running: (cell: FakeNode, class_name: string) =>
+					fakeElement({ class_name, text_content: 'MAY BE RUNNING', parent: cell }),
+				error_text: (error: { code: string }) => `ERROR ${error.code}`,
 				common: function common() {},
 				tool_common: function tool_common() {},
 				handle_api_error: async (error: { code: string }, at: { wrapper: FakeNode }) =>
@@ -518,6 +533,65 @@ describe('the mutating actions of the panel, from the click to the settled panel
 			expect(shown(panel)).toBe('ERROR client.timeout');
 		},
 	);
+
+	test('RDF-7: a build whose following was refused or cut is not shown as failed, and is not offered again', async () => {
+		const refusal = (code: string) => ({
+			is_running: false,
+			errors: ['refused'],
+			error: { code, message: 'refused' },
+		});
+		const { render_build_version } = await served.load(
+			'tools/tool_media_versions/js/render_tool_media_versions.js',
+		);
+		const job = {
+			job_id: 'zz_job',
+			label: '404',
+			status: 'running',
+			scope: 'component',
+			record: { component_tipo: 'test99' },
+		};
+		for (const started_here of [true, false]) {
+			for (const [frame, says] of [
+				[refusal('auth.maintenance'), 'ERROR auth.maintenance MAY BE RUNNING'],
+				[refusal('auth.not_logged'), 'ERROR auth.not_logged MAY BE RUNNING'],
+				[null, 'MAY BE RUNNING'],
+				// CONTROL: a build that failed says so
+				[{ is_running: false, status: 'error', errors: ['no space'] }, 'Error: '],
+			] as const) {
+				const { self, painted } = await paint();
+				let released = 0;
+				Object.assign(self, {
+					record_jobs: started_here ? [] : [job],
+					build_version: async () => ({ ok: true, data: {}, job_id: 'zz_job' }),
+					get_files_info: async () => [],
+				});
+				self.main_element.model = 'component_av';
+				self.node.querySelectorAll = (selector: string) => {
+					if (selector.endsWith('.component_busy')) released++;
+					return [];
+				};
+				followed.length = 0;
+				const cell: FakeNode = render_build_version('404', self);
+				const gear = cell.querySelector('.gear');
+				expect(gear === null).toBe(!started_here);
+				if (gear !== null) {
+					gear.remove = () => {
+						cell.children = cell.children.filter((child) => child !== gear);
+					};
+					await gear.fire('click');
+				}
+				expect(followed.length).toBe(1);
+				painted.grids = 0;
+				await followed[0]?.on_done(frame);
+				await Bun.sleep(5);
+				const failed = says === 'Error: ';
+				expect(cell.querySelector('.build_error')?.text).toStartWith(says);
+				expect(cell.querySelector('.gear') !== null).toBe(failed && started_here);
+				expect(released).toBe(failed ? 1 : 0);
+				expect(painted.grids).toBe(0);
+			}
+		}
+	});
 
 	test('a refused delete says why and leaves the grid alone', async () => {
 		const { ApiError } = await served.load('core/common/js/api_error.js');

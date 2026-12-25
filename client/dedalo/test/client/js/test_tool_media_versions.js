@@ -195,7 +195,7 @@ describe('TOOL_MEDIA_VERSIONS: a busy av component greys every tier (A1-01)', fu
 		const follower = calls.followers.find(entry => entry.job_id==='a101_job')
 		assert.ok(follower, 'expected the building tier to follow its job')
 		// a run's errors are sentences or coded report issues: neither reads as [object Object]
-		follower.handlers.on_done({errors: ['a101: encode failed', {code: 'zz.coded', message: 'No space left', subject: '404'}]})
+		follower.handlers.on_done({is_running: false, errors: ['a101: encode failed', {code: 'zz.coded', message: 'No space left', subject: '404'}]})
 
 		assert.equal(gear.classList.contains('component_busy'), false, 'expected the gear released')
 		assert.equal(gear.hasAttribute('aria-disabled'), false, 'expected aria-disabled removed')
@@ -247,7 +247,7 @@ describe('TOOL_MEDIA_VERSIONS: the busy state is immediate, per lang and accessi
 
 		const follower = calls.followers.find(entry => entry.job_id==='a101_own')
 		assert.ok(follower, 'expected the started build followed')
-		await follower.handlers.on_done({errors: ['a101: encode failed']})
+		await follower.handlers.on_done({is_running: false, errors: ['a101: encode failed']})
 		for (const quality of ['1080', '720']) {
 			const gear = gear_of(cells[quality])
 			assert.equal(gear.classList.contains('component_busy'), false, `expected ${quality} released`)

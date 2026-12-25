@@ -2330,6 +2330,34 @@ else {
 				await self.commit_typing();
 				expect(self.data.changed_data).toEqual([]);
 				expect(unsaved()).toBe(true);
+				// RDF-8: an earlier valid edit that is saved does not take the mark of the text
+				// still in the editor, whoever saves it
+				const settle = () => cc.component_common.prototype.settle.call(self);
+				const settle_during_save = async () => {
+					self.save();
+					expect(await settle()).toBe(false);
+				};
+				for (const save of [() => self.save(), settle, settle_during_save]) {
+					type('{"a":3}');
+					await self.commit_typing();
+					type('{"a":3', { parseError: 'x' });
+					requests = [];
+					await save();
+					expect(requests.length).toBe(1);
+					expect(unsaved()).toBe(true);
+					type('{"a":1}');
+					await self.commit_typing();
+					await self.save();
+					expect(unsaved()).toBe(false);
+				}
+				type('{"a":', { parseError: 'x' });
+				// Save refuses it, and it stays unsaved work
+				expect(await self.save_sequence({ validate: () => ({ parseError: 'x' }) })).toBe(false);
+				type('{"a":2}');
+				await self.commit_typing();
+				type('{"a":2', { parseError: 'x' });
+				await self.save();
+				expect(unsaved()).toBe(true);
 				// an emptied editor is a parse error that means "no value"
 				type(' ', { parseError: 'x' });
 				await self.commit_typing();
@@ -2852,6 +2880,36 @@ else {
 					tray.fade();
 					expect(tray.shown().length).toBe(stays ? 1 : 0);
 				});
+			}
+		});
+
+		test('Y6. RDF-7: a stream refused for the session paints no failure, and the job is followed again', async () => {
+			for (const code of ['auth.maintenance', 'auth.not_logged']) {
+				const put_back = dispatch.set_relogin_renderer_for_test(async () => {});
+				try {
+					await with_tray(async (tray) => {
+						tray.answer = [job('video', 'running')];
+						await tray.controller.refresh();
+						await tray.flush();
+						const refusal = {
+							is_running: false,
+							data: null,
+							errors: ['refused'],
+							error: { code, message: 'refused' },
+						};
+						tray.streams[0].enqueue(
+							new TextEncoder().encode(`data:\n${JSON.stringify(refusal)}\n\n`),
+						);
+						for (let n = 0; n < 5; n++) await tray.flush();
+						expect(tray.shown()).toEqual([['video', 'running']]);
+						await tray.pass(10);
+						expect(tray.streams.length).toBe(2);
+						expect(tray.shown()).toEqual([['video', 'running']]);
+					});
+				} finally {
+					put_back();
+					dispatch.reset_error_dispatch_state();
+				}
 			}
 		});
 

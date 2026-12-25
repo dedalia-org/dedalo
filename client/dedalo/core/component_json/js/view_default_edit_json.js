@@ -360,6 +360,10 @@ const get_content_value = (key, current_value, self) => {
 					try { self.editors[key].destroy(); } catch (e) {}
 					self.editors[key] = null;
 				}
+				// the text that did not parse went with the previous editor
+				if (self.held_changes[key] === null) {
+					delete self.held_changes[key];
+				}
 
 				// Create editor with error handling
 				let editor;

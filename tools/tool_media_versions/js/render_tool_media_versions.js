@@ -8,10 +8,11 @@
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {format_elapsed} from '../../../core/common/js/job_follow.js'
 	import {render_job_progress} from '../../../core/common/js/job_progress.js'
+	import {render_may_be_running} from '../../../core/common/js/render_common.js'
 	import {ui} from '../../../core/common/js/ui.js'
-	import {client_skipped, request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
+	import {client_skipped, following_lost, normalize_stream_error, request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {render_error_toast, report_issue_text} from '../../../core/common/js/render_api_error.js'
+	import {error_text, render_error_toast, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {bytes_format, download_file, open_window} from '../../../core/common/js/utils/index.js'
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 
@@ -1681,6 +1682,29 @@ export const grey_component_gears = function(self, building) {
 
 
 
+/**
+* SHOW_BUILD_LOST
+* The cell of a build whose following ended while its own fate is unknown (following_lost).
+* The gears stay as they are: the server may still be building.
+*
+* @param {Object|null} frame - the last frame; a session refusal says why
+* @param {Object} progress_ui - render_job_progress handle
+* @param {HTMLElement} cell
+* @returns {void}
+*/
+const show_build_lost = function(frame, progress_ui, cell) {
+
+	progress_ui.stop()
+	progress_ui.node.remove()
+	const line	= render_may_be_running(cell, 'build_error')
+	const cause	= normalize_stream_error(frame)
+	if (cause) {
+		line.textContent = error_text(cause) + ' ' + line.textContent
+	}
+}//end show_build_lost
+
+
+
 // The 2 s poll ladder and its one-hour cap are GONE (2026-08-12): the panel now
 // follows a job over dd_utils_api::get_job_events, which pushes a frame on every
 // transition and ends on the terminal one. The cap existed because a poller that
@@ -1728,6 +1752,9 @@ export const render_build_version = function(quality, self) {
 				},
 				on_done : function(frame) {
 					progress_ui.stop()
+					if (following_lost(frame)) {
+						return show_build_lost(frame, progress_ui, file_info_node)
+					}
 					const reported	= frame && frame.errors
 					const errors	= Array.isArray(reported) ? reported : []
 					if (errors.length>0) {
@@ -1937,15 +1964,13 @@ export const render_build_version = function(quality, self) {
 					on_done : async function(frame) {
 						progress_ui.stop()
 
-						// No terminal frame: the stream died with the server. In-process
-						// jobs do not survive that, so this is "not running any more",
-						// never "still working" — but the file may have landed before
-						// the restart, so ask the disk before calling it a failure.
-						if (!frame) {
-							if (await file_is_ready()) {
+						// No terminal frame, or the session's refusal: the FOLLOWING ended,
+						// the build may go on. With no frame the file may be there already.
+						if (following_lost(frame)) {
+							if (!frame && await file_is_ready()) {
 								return done()
 							}
-							return give_up('job lost (the server restarted while it ran)')
+							return show_build_lost(frame, progress_ui, file_info_node)
 						}
 
 						// Errors win over everything else.

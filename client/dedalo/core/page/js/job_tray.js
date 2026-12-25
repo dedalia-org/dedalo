@@ -44,7 +44,7 @@
 	// The ONE error model: a terminal frame's failure is read through
 	// normalize_stream_error and SHOWN through error_text. The dispatch (relogin,
 	// toast) is job_follow's — routing it twice would double every notice.
-	import {normalize_stream_error, request_failed, response_data} from '../../common/js/api_error.js'
+	import {following_lost, normalize_stream_error, request_failed, response_data} from '../../common/js/api_error.js'
 	import {error_text} from '../../common/js/render_api_error.js'
 
 
@@ -198,10 +198,11 @@ export const render_job_tray = function() {
 				}
 			},
 			on_done : function(frame) {
-				if (!frame) {
-					// The stream closed without a terminal frame: the FOLLOWING ended, which
-					// says nothing about the job. No outcome is painted here; the next refresh
-					// asks the server, and follows the job again if it still runs.
+				if (following_lost(frame)) {
+					// The stream closed without a terminal frame, or was refused for the session
+					// (auth.*): the FOLLOWING ended, which says nothing about the job. No outcome
+					// is painted here; the next refresh asks the server, and follows the job
+					// again if it still runs.
 					entry.cancel_follow	= null
 					entry.lost			= true
 					update(row.status, null)

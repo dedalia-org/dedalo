@@ -7,6 +7,7 @@
 // imports
 	import {common} from '../../common/js/common.js'
 	import {component_common} from '../../component_common/js/component_common.js'
+	import {register_unsaved_instance} from '../../common/js/events.js'
 	import {render_edit_component_json} from '../../component_json/js/render_edit_component_json.js'
 	import {render_list_component_json} from '../../component_json/js/render_list_component_json.js'
 
@@ -66,7 +67,7 @@ export const component_json = function(){
 
 	this.editors			= []
 	this.change_timers		= {} // pending debounced onChange per editor key
-	this.held_changes		= {} // what each of those timers will hand over (hold_change)
+	this.held_changes		= {} // what only each editor holds (hold_change): the hand-over its timer runs, or null
 
 	// save_on_deactivate. Like every component, a pending (parse-valid) edit is
 	// saved when the component is deactivated. With false it was skipped on
@@ -105,7 +106,6 @@ export const component_json = function(){
 	}
 
 	// change data
-	component_json.prototype.save				= component_common.prototype.save
 	component_json.prototype.update_data_value	= component_common.prototype.update_data_value
 	component_json.prototype.update_datum		= component_common.prototype.update_datum
 	component_json.prototype.change_value		= component_common.prototype.change_value
@@ -300,6 +300,26 @@ component_json.prototype.set_value = async function(value, key=0) {
 
 
 /**
+* SAVE
+* component_common's save, less one thing: its success takes the instance out of the unsaved
+* registry, and an editor may still hold text it did not send (typed since, or that does not
+* parse). The registration is put back before anything that waits for the save runs.
+* @param {Array} [new_changed_data]
+* @returns {Promise<Object>} the save's own answer
+*/
+component_json.prototype.save = function(new_changed_data) {
+
+	return component_common.prototype.save.call(this, new_changed_data).then(answer => {
+		if (Object.keys(this.held_changes).length>0) {
+			register_unsaved_instance(this)
+		}
+		return answer
+	})
+}//end save
+
+
+
+/**
 * SAVE_SEQUENCE
 * Validates the current JSONEditor state and persists it to the server if
 * both the value is valid JSON and the value has actually changed since the
@@ -333,18 +353,18 @@ component_json.prototype.cancel_pending_changes = function() {
 * HOLD_CHANGE
 * Debounce one editor's change: the newest replaces the one waiting.
 * @param {number} key - editor key
-* @param {Function|null} hand_over - hands the edit to the component; null: nothing to hand over
+* @param {Function|null} hand_over - hands the edit to the component; null: the text does not
+*   parse. Kept as null: still unsaved work (save), with nothing to hand over
 * @param {number} wait - ms
 * @returns {void}
 */
 component_json.prototype.hold_change = function(key, hand_over, wait) {
 
 	clearTimeout(this.change_timers[key])
-	delete this.held_changes[key]
+	this.held_changes[key] = hand_over
 	if (!hand_over) {
 		return
 	}
-	this.held_changes[key]	= hand_over
 	this.change_timers[key]	= setTimeout(() => {
 		delete this.held_changes[key]
 		hand_over()
@@ -356,14 +376,16 @@ component_json.prototype.hold_change = function(key, hand_over, wait) {
 /**
 * COMMIT_TYPING
 * Hand over NOW the changes still waiting for their timer: every door that asks whether
-* there is something to save calls it (see component_text_area commit_typing).
+* there is something to save calls it (see component_text_area commit_typing). Text that does
+* not parse stays held: it is still only in its editor.
 * @returns {Promise<void>}
 */
 component_json.prototype.commit_typing = async function() {
 
-	const waiting = Object.values(this.held_changes)
-	this.cancel_pending_changes()
-	for (const hand_over of waiting) {
+	const waiting = Object.entries(this.held_changes).filter(([, hand_over]) => hand_over)
+	for (const [key, hand_over] of waiting) {
+		clearTimeout(this.change_timers[key])
+		delete this.held_changes[key]
 		hand_over()
 	}
 }//end commit_typing
@@ -374,15 +396,15 @@ component_json.prototype.save_sequence = async function(editor) {
 
 	const self = this
 
-	// a pending debounced onChange must not re-dirty the value after this save
-		self.cancel_pending_changes()
-
 	// check if the editor validate the current value
 		const validate = editor.validate()
 
 		if(typeof validate!=='undefined'){
 			return false;
 		}
+
+	// a pending debounced onChange must not re-dirty the value after this save
+		self.cancel_pending_changes()
 
 	// check data has really changed. If not, stop save
 		if (!handle_json_change(self, editor.get())) {
