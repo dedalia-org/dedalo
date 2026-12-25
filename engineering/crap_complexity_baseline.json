@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1567,
-		"functions": 31122,
-		"functionsOverCap": 1222,
+		"files": 1571,
+		"functions": 31186,
+		"functionsOverCap": 1221,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
-		"complexityExcess": 6824,
-		"lengthExcess": 12786
+		"complexityExcess": 6819,
+		"lengthExcess": 12782
 	},
 	"ledger": [
 		{
@@ -692,6 +692,15 @@
 			"complexityExcess": 6824,
 			"lengthExcess": 12786,
 			"reason": "RDF-51 split one function of parser_text.ts so the measured complexity excess fell by one point"
+		},
+		{
+			"generated": "2026-12-25",
+			"functionsOverCap": 1221,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6819,
+			"lengthExcess": 12782,
+			"reason": "Owner rulings of wave w11: text_format lost its positional pairing and the resolver one long branch, so the measured complexity fell"
 		}
 	],
 	"files": {
@@ -993,7 +1002,7 @@
 		"src/diffusion/parsers/parser_helper.ts": 16,
 		"src/diffusion/parsers/parser_locator.ts": 26,
 		"src/diffusion/parsers/parser_misc.ts": 21,
-		"src/diffusion/parsers/parser_text.ts": 19,
+		"src/diffusion/parsers/parser_text.ts": 17,
 		"src/diffusion/plan/compile.ts": 41,
 		"src/diffusion/plan/global_tables.ts": 14,
 		"src/diffusion/plan/rdf_compile.ts": 44,
@@ -1182,7 +1191,7 @@
 		"src/diffusion/plan/rdf_compile.ts": 137,
 		"src/diffusion/plan/virtual_tree.ts": 195,
 		"src/diffusion/resolve/default_value.ts": 230,
-		"src/diffusion/resolve/resolver.ts": 325,
+		"src/diffusion/resolve/resolver.ts": 321,
 		"src/diffusion/runner.ts": 389,
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": 128,
 		"src/external/cache.ts": 128,
@@ -1206,8 +1215,8 @@
 	},
 	"debt": {
 		"complexity": {
-			"1": 274,
-			"2": 212,
+			"1": 275,
+			"2": 210,
 			"3": 146,
 			"4": 110,
 			"5": 92,
@@ -1216,9 +1225,9 @@
 			"8": 40,
 			"9": 29,
 			"10": 34,
-			"11": 28,
+			"11": 29,
 			"12": 11,
-			"13": 16,
+			"13": 15,
 			"14": 14,
 			"15": 9,
 			"16": 11,
@@ -1340,7 +1349,7 @@
 			"183": 1,
 			"185": 1,
 			"189": 1,
-			"225": 1,
+			"221": 1,
 			"233": 1,
 			"257": 1,
 			"289": 1,

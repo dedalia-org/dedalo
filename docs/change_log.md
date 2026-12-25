@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - In published texts, each linked person keeps their own name when another has none.
     - Backups and the installer connect to PostgreSQL with the configured TLS mode.
     - A timeout longer than about 24 days stops the server at start.
     - Published texts composed from several fields keep every field in every language.
@@ -351,6 +352,15 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-11-28-update-parent-authz`.
 
 #### Changed
+
+- **A repeated value is also announced when it is in a record you cannot open.**
+
+    A text field that must be unique warns while you type a value that another record already has. Until now a
+    value used only in a record of a project you do not belong to gave no warning. Now the field says "Already
+    used in a record you cannot open", without telling which record or project it is. It is still only a
+    warning: you can save. See [unique](./core/components/component_input_text.md#unique).
+
+    Wire contract: `WC-2026-12-25-unique-hidden-duplicate`.
 
 - **The information blocks of a record show everything they count, to every user who may see the block.**
 
@@ -3873,6 +3883,15 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **The server says when a media folder is on a volume without hard links.**
+
+    On a volume without hard links (exFAT, FAT, some network shares) every upload and new version of a media
+    file failed with a system error, and nothing was said when the server started. Hard links are now a stated
+    requirement of the media folder and of the folder of the media job files. The server checks both at every
+    start and still starts without them: its log and the *System info* panel in Maintenance name the folder, the
+    reason and what to do, and a refused upload gives the same reason. The installer checks the media folder too.
+    See [the media root parameter](./administration/configuration/config.md#defining-media-base-path).
+
 - **A section archive says which release wrote it.**
 
     The archive's `manifest.json` recorded only the data version (`7.0.0`), the same for every beta. It now also records the release, such as `7.0.0-beta.10`, in `engine_release`, and `bun scripts/archive.ts verify` prints it. Archives made before this version are read as before, and an older Dédalo reads the new ones.
@@ -3954,6 +3973,23 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **In published texts, each linked person keeps their own name when another has none.** *(action needed)*
+
+    A published column that writes several linked records with one pattern paired their values by position. In a coin whose
+    publication has three authors, the second without a first name, *surname, name* came out as
+    *"Ruiz, Ana | Gomez, Luis | Gil"*: each name after the missing one stood beside the wrong person, and when only one
+    name was left it was repeated beside everybody.
+
+    Each value now stands beside the values of its own record: *"Ruiz, Ana | Gomez | Gil, Luis"*. A value of the record
+    above, such as the title of the publication, is repeated beside each of its authors and only there. The rule is the
+    same for the records a column links directly.
+
+    **Publish again** the sections whose columns use `text_format` or `parser_map::custom` over linked records: the
+    published tables keep the old texts until then. See
+    [which values share a row](./diffusion/parsers.md#which-values-share-a-row).
+
+    Wire contract: `WC-2026-12-24-diffusion-composed-cells`.
 
 - **A publication host with a long instance name installs.**
 
@@ -7256,7 +7292,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 231 entries"
+??? note "Wire contract — 232 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7489,6 +7525,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-24-search-different-asks-for-a-value`
     - `WC-2026-12-24-site-builder-session-streams-per-user`
     - `WC-2026-12-24-upload-offers-checkable-formats`
+    - `WC-2026-12-25-unique-hidden-duplicate`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

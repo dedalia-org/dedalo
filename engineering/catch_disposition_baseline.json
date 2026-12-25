@@ -157,7 +157,7 @@
 		"src/core/mailer/mailer.ts": 1,
 		"src/core/media/alternate_preflight.ts": 1,
 		"src/core/media/component_emit.ts": 3,
-		"src/core/media/component_lock.ts": 25,
+		"src/core/media/component_lock.ts": 23,
 		"src/core/media/engine/ffmpeg.ts": 3,
 		"src/core/media/engine/imagemagick.ts": 5,
 		"src/core/media/engine/ocr_langs.ts": 1,
@@ -326,7 +326,7 @@
 	},
 	"summary": {
 		"files": 321,
-		"total": 887,
+		"total": 885,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -691,13 +691,11 @@
 			"9a87a2fc0903",
 			"aac7c344bf5c",
 			"b3fb889a9ec2",
-			"b70ff8fce8c3",
 			"bcea5344ab75",
 			"bd5f50f60665",
 			"c19bf54fab04",
 			"cbd6fac6d548",
 			"dfd63f76dfe0",
-			"e1ba467bd8cf",
 			"eaf6c7bf6deb",
 			"f40bd18b205d",
 			"f46b4655a360"
