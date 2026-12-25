@@ -211,7 +211,7 @@
 		"src/core/test_data/test_corpus/ensure.ts": 1,
 		"src/core/test_data/test_tld_materialize.ts": 1,
 		"src/core/tm_record/frame_as_of.ts": 6,
-		"src/core/tools/import_code_lookup.ts": 16,
+		"src/core/tools/import_code_lookup.ts": 14,
 		"src/core/tools/import_conform.ts": 5,
 		"src/core/tools/import_execute.ts": 1,
 		"src/core/tools/import_field_refusal.ts": 2,
@@ -257,7 +257,7 @@
 	},
 	"summary": {
 		"files": 252,
-		"total": 1304
+		"total": 1302
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -1561,12 +1561,10 @@
 			"366f813efdc1",
 			"3bae186b7760",
 			"414a31ee9fe0",
-			"6ff299edd1c0",
 			"80bf8cf32126",
 			"88d75d069a9a",
 			"8c95467222ef",
 			"96f07450e3ce",
-			"9a4148956b94",
 			"b39427b9a6e7",
 			"c20802f5cd3c",
 			"cdb3110adaa7",

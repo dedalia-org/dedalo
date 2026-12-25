@@ -409,6 +409,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **An imported text stays tied to its translations.**
+
+    When an import (CSV, MARC21, Zotero, RDF) or an assistant replaced one language of a translatable text, the
+    new text was stored as a separate entry: it was no longer the translation of the text that the other
+    languages hold at that position, and a label or qualifier attached to the entry did not reach it. It now
+    takes its place beside its translations. A value that was already there keeps its entry, also when it moves
+    in the list. Texts imported before are not changed.
+
 - **Users with read access can view 3D models.**
 
     A 3D field opened with read access only showed the English text *Working in this view default* over a still image. It now shows the interactive viewer, without the editing buttons. A printed record shows the still image alone.
@@ -459,6 +467,9 @@ Merged since the last release; these ship with the next one.
     - The description of a lot goes complete to **Public remark**, also when its obverse and reverse were
       copied to their own fields. Ruler, mint, denomination, references and grade were lost before. A
       legend with the letters AR or AE no longer cuts the reverse short.
+    - What a description prints in angle brackets (`<title page>`) is kept, and its lines are shown one
+      under another. Before, the text could be cut there and the lines ran together. A Zotero text of
+      several lines keeps them too.
     - `3,110.35 g`, `3.110,35 g` and `1.25 kg` are stored as 3110.35 and 1250 grams (they became 3.11 and
       1.25). A weight that can be read two ways (`1,234 g`) is left empty and shown on the lot's line.
     - `RIC 207b` is looked up as `207b`; it was linked to the Type `207`.
@@ -745,7 +756,7 @@ Merged since the last release; these ship with the next one.
 
 - **A long task whose connection is lost is no longer shown as finished.**
 
-    While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The list of running tasks no longer shows such a task as failed. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one and its *Import* button stays disabled, so that the same files are not imported twice: open the tool again to follow the import or to see how it ended. An acquisition keeps its button disabled until *Check again* finds how the task ended.
+    While an import, a media build or another long task ran, a lost connection or an expired session ended its progress panel as if the task had stopped, with no way back to it. The list of running tasks no longer shows such a task as failed. The panel now says that the task may still be running, keeps its *Stop* button, and asks you to log in again when that is the reason. A file import then keeps its list of files with the options chosen for each one and its *Import* button stays disabled, so that the same files are not imported twice: open the tool again to follow the import or to see how it ended. An export, and a file prepared from it, are no longer said to have failed: the export is asked for again, and the file's button is free again. An acquisition keeps its button disabled until *Check again* finds how the task ended.
 
 - **The media versions panel says what an action did, and Cancel does nothing.**
 
@@ -758,7 +769,7 @@ Merged since the last release; these ship with the next one.
 - **The search boxes of numbers and record ids keep what you type.**
 
     - Number: `-10...-5` became `-10...5` and `...-5` became `...5`, so the list held records nobody asked for; `!=5` searched for 5. Negative limits and operators are kept, and "different from" (`!=`) is listed in the field's help.
-    - Record id: a list, a range or a comparison pasted from a spreadsheet, which ends in a line break, searched for its first number only. The whole text is read.
+    - Record id: a list, a range or a comparison pasted from a spreadsheet, which ends in a line break, searched for its first number only. The whole text is read. A single cell pasted after an id is one more id (`1,2` and a cell with `5` give `1,2,5`); it was joined to the last one (`1,25`). Pasted after an operator or a range it is its limit (`>=` gives `>=5`).
 
     Wire contract: `WC-2026-12-23-search-leaf-applied-or-refused`.
 
@@ -828,7 +839,7 @@ Merged since the last release; these ship with the next one.
 
 - **A related field placed on a printed page shows the related record, not the record that has the same number.**
 
-    In the Print tool, a field reached by opening a relation and dropped into a cell or onto the page printed the value of whichever related record had the same id as the printed one. It now prints the relation with that field as its column. A saved template with such a cell is corrected when you open it; save it to keep the correction, and check sheets printed with it before. Dropping a field on a table no longer replaces its default columns either. See [Print](./using/tools/using_print.md).
+    In the Print tool, a field reached by opening a relation and dropped into a cell or onto the page printed the value of whichever related record had the same id as the printed one. It now prints the relation with that field as its column. A saved template with such a cell is corrected when you open it; save it to keep the correction, and check sheets printed with it before. Dropping a field on a table no longer replaces its default columns either. A field reached through two relations also prints for the rows of every kind of record the first one points to (the places of every country, not only of the one you picked it in), and a field reached through *Projects* or a dataframe slot prints as a column instead of the project's name. See [Print](./using/tools/using_print.md).
 
 - **Free text on a printed page keeps words in angle brackets.**
 
@@ -1053,7 +1064,7 @@ Merged since the last release; these ship with the next one.
 
 - **What is typed while the same field is being saved is no longer lost.**
 
-    On a slow connection an editor could save a text and go on typing. When the first save was answered, the later text was treated as saved too: the Save button did nothing, no warning appeared on leaving, and the text was gone. The field now keeps what the save did not carry, saves it next and warns until it is stored. A first text whose save was refused is also no longer stored twice when it is saved again. A link that the server refuses for good is also no longer kept: it stayed in the page, counted against the field's limit and was sent again before every later change of the field, which was then refused with it.
+    On a slow connection an editor could save a text and go on typing. When the first save was answered, the later text was treated as saved too: the Save button did nothing, no warning appeared on leaving, and the text was gone. The field now keeps what the save did not carry, saves it next and warns until it is stored. When a save fails and a later one stores everything, the warning goes away: before, it could stay for good if you had typed in the field in between. A first text whose save was refused is also no longer stored twice when it is saved again. A link that the server refuses for good is also no longer kept: it stayed in the page, counted against the field's limit and was sent again before every later change of the field, which was then refused with it.
 
 - **Update cache names the record when it skips a PDF transcription because the record is locked.**
 
@@ -3697,9 +3708,9 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`.
 
-- **Each Dédalo process may now hold one more database connection while a database update runs after start-up; the connection budget is now 4 more than the pool sizes.**
+- **Each Dédalo process may now hold one more database connection while a database update runs after start-up; the connection budget is higher.**
 
-    Some database updates run after the server has started (they build indexes or widen columns without stopping the site). Such an update now runs on a connection of its own instead of borrowing one from the request pool. When the update reconnects the pools, the old connections now close at once; before, they stayed open until the update finished. The connection budget for each process is now `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` (18 with the defaults). The database settings page also now counts the connection every process keeps open so that other processes can tell it is alive, which it left out before, and its pool-size figure for a server with two publication runners is corrected from 36 to 54 connections. Check that the server, each publication runner and any other Dédalo process together still stay below PostgreSQL's `max_connections`.
+    Some database updates run after the server has started (they build indexes or widen columns without stopping the site). Such an update now runs on a connection of its own instead of borrowing one from the request pool. When the update reconnects the pools, the old connections now close at once; before, they stayed open until the update finished. With the other changes of this version, the connection budget for each process is `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5` (19 with the defaults). The database settings page also now counts the connection every process keeps open so that other processes can tell it is alive, which it left out before, and its pool-size figure for a server with two publication runners is corrected from 36 to 57 connections. Check that the server, each publication runner and any other Dédalo process together still stay below PostgreSQL's `max_connections`.
 
 - **A read that would build an oversized response is refused while it is built.**
 
@@ -3940,6 +3951,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Decommissioning a site builder instance works while the web server is stopped.**
+
+    `provision remove` failed at the reload when the web server was stopped, on every run: the virtual hosts were already deleted, and the sites' folders were never archived nor the accounts locked. It now tests the configuration, leaves a stopped web server stopped and completes the removal. A running one is reloaded as before, and a configuration that does not pass the test still stops the run. See [the site builder guide](./administration/site_builder.md).
+
 - **User activity no longer loses hours when the database is in another time zone.**
 
     The nightly activity statistics closed a day by the clock of `DEDALO_TIMEZONE`, while the activity log is stamped by the clock of the database server. With a database in UTC and an installation some hours to the east, the last hours of each day were never counted. The day is now closed by the clock that stamps the log, and the activity chart of a user reads up to that same day. To recover the hours already lost, rebuild the user statistics in *Maintenance → Database info*.
@@ -4010,11 +4025,14 @@ Merged since the last release; these ship with the next one.
       language showed the code alone;
     - the titles of a relations column (`parser_map::custom`) joined every translation: *"Ánfora, Amphora"*;
     - a list of people composed as *name surname* and then merged came out as one entry, *"Ana Ruiz | Luis Gil, "*;
+    - when only one of several linked people had a translated name, the names of the others could be missing or stand
+      beside the wrong surname;
+    - several links of which one had a version in a language showed only that one in its row;
     - a value that its parser left empty (an empty paragraph, the ancestors of a root term) was published unparsed.
 
     Each language now shows every field: its own text, else the one without language, else the main language's. **Publish
-    again** the sections whose columns use `text_format`, `parser_map::custom` or `merge`: the published tables keep the
-    old texts until then. See [diffusion parsers](./diffusion/parsers.md).
+    again** the sections whose columns use `text_format`, `parser_map::custom`, `merge` or `parser_iri::flat`: the
+    published tables keep the old texts until then. See [diffusion parsers](./diffusion/parsers.md).
 
     Wire contract: `WC-2026-12-24-diffusion-composed-cells`.
 
@@ -4287,7 +4305,7 @@ Merged since the last release; these ship with the next one.
 
 - **The nightly backup of the private folder no longer skips folders named `backups` inside it.** *(action needed)*
 
-    The backup left out every folder named `backups`, at any depth: the record of the ontology's changes, and the secrets of a publication host with that name. Only the database dumps (`backups/db`, `backups/rag`) and the temporary export files are left out now. **Action needed** on a production installation: the change is in the backup unit, so [re-render the units](./install/multi_instance.md#re-rendering-the-units) once after the update.
+    The backup left out every folder named `backups`, at any depth: the record of the ontology's changes, and the secrets of a publication host with that name. Only the database dumps (`backups/db`, `backups/rag`) and the temporary export files are left out now, and the backups themselves when the backup folder lies inside the private folder. **Action needed** on a production installation: the change is in the backup unit, so [re-render the units](./install/multi_instance.md#re-rendering-the-units) once after the update.
 
 - **Saving a user profile keeps the permissions the form cannot show.**
 
@@ -4433,7 +4451,7 @@ Merged since the last release; these ship with the next one.
 
 - **In the *Records filter*, a mistyped list of numbers no longer opens the whole section.**
 
-    In a user's record, a text such as `#12, #15` or `oh12` in the *Records filter* was saved as an empty list, which means *no restriction*: the user could then see every record of that section, and nothing said so. Such a text is now refused: the row is marked in red and the saved list stays. An import or an API call that sends a list with no valid number is refused too: a restriction is lifted only by emptying the field. **Check the users whose rows you find empty and did not empty yourself.**
+    In a user's record, a text such as `#12, #15` or `oh12` in the *Records filter* was saved as an empty list, which means *no restriction*: the user could then see every record of that section, and nothing said so. Such a text is now refused: the row is marked in red and the saved list stays. An import or an API call that sends a list with no valid number is refused too: a restriction is lifted only by emptying the field. Deleting a refused text, or one whose save failed, before anything was saved leaves the row empty, with no error message; if the connection was lost and it is not known whether the list was saved, the row shows it again, marked as not saved. **Check the users whose rows you find empty and did not empty yourself.**
 
     Wire contract: `WC-2026-08-12-filter-records-enforced`.
 
@@ -4592,7 +4610,7 @@ Merged since the last release; these ship with the next one.
 
 - **The migration of a v6 configuration no longer copies a wrong value.**
 
-    The reader of the v6 configuration files got some values wrong without saying so: a text in double quotes with escapes or with a variable inside, an octal number such as `0750`, and a constant defined under a condition without braces. Escapes and octal numbers are now read exactly. A value that the file alone does not give is reported for you to fill in, never guessed. See [Migrating from v6](./install/migrating_from_v6.md).
+    The reader of the v6 configuration files got some values wrong without saying so: a text in double quotes with escapes or with a variable inside, an octal number such as `0750`, a constant defined under a condition without braces, and a list built step by step in a variable (`$langs[] = 'lg-cat';`), which lost every added element. Escapes and octal numbers are now read exactly. A value that the file alone does not give is reported for you to fill in, never guessed. See [Migrating from v6](./install/migrating_from_v6.md).
 
 - **"Migrating from v6: the manual gives a remedy that works for rows that did not convert"**
 
@@ -5584,8 +5602,8 @@ Merged since the last release; these ship with the next one.
 
     Now every night at 03:00 in the installation's time zone (`DEDALO_TIMEZONE`), and once shortly
     after the server starts, a background job saves each user's activity days up to yesterday. A day
-    is saved only once it is over in that time zone, the one activity is recorded in, even on a server
-    whose own clock runs in another zone. The rebuild of one user's statistics (Maintenance) uses the
+    is saved only once it is over on the database's clock, the one that dates the activity, whatever the
+    time zone of the installation or of the server. The rebuild of one user's statistics (Maintenance) uses the
     same clock. The job runs on the maintenance
     lane, one at a time, and can be stopped like any other job; the next one continues where it
     stopped. Set `DEDALO_USER_STATS_SCHEDULER_ENABLED=false` on a copy of an installation that shares
