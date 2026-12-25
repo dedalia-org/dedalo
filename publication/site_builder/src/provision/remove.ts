@@ -347,6 +347,17 @@ function takesAVhostAway(step: RemovalStep): boolean {
 
 const ENABLING_LINK = 'the link enabling site';
 
+/** Reloads a running unit; a stopped one is left stopped, and that is a success. */
+const RELOAD_IF_RUNNING = 'try-reload-or-restart';
+
+/**
+ * Does this systemctl verb make a unit read its configuration again? Judged by the word, so the old
+ * names (`force-reload`, `condrestart`) count too; `daemon-reload` reads systemd's own files.
+ */
+function makesAUnitReread(verb: string): boolean {
+  return verb !== 'daemon-reload' && /reload|restart/.test(verb);
+}
+
 /* 3 — the web server, gated by its own configtest. ALSO WHEN THIS RUN REMOVED NO VHOST and the
  *     host has a web server (RDA-386, RDA-425): a previous removal that unlinked them and then
  *     failed its configtest or its reload left the web server serving the museum from memory,
@@ -361,12 +372,17 @@ function webServerSteps(layout: InstanceLayout, host: RemovalHost, removedAVhost
   // produced does not parse; reloading anyway takes down every site on the host, and
   // continuing past it would go on to archive a museum's trees and lock its account while
   // reporting the run a success.
+  //
+  // A STOPPED WEB SERVER STAYS STOPPED (RDF-32). `systemctl reload` refuses a unit that is not
+  // running, so every run of this verb halted there, the vhosts gone and nothing archived. The
+  // `try-` verb reloads a running server and does nothing to a stopped one, which reads the tested
+  // files when it is next started; systemd judges it at that moment, not an earlier observation.
   return [
     fatalExec(
       `check the ${layout.webServer} configuration before reloading it`,
       layout.webServer === 'apache' ? ['apachectl', '-t'] : ['nginx', '-t'],
     ),
-    fatalExec(`reload ${unit}`, ['systemctl', 'reload', unit]),
+    fatalExec(`reload ${unit} if it is running (a stopped one is not started)`, ['systemctl', RELOAD_IF_RUNNING, unit]),
   ];
 }
 
@@ -598,7 +614,8 @@ function assertArchiveIsBesideItself(step: RemovalStep & { kind: 'archive' }, la
 
 /**
  * The two commands a removal may never contain: a `userdel` in any form, and a web-server
- * reload with no configuration test immediately in front of it.
+ * reload (or restart, in any of systemd's spellings) with no configuration test immediately in
+ * front of it.
  */
 function assertExecIsAllowed(
   step: RemovalStep & { kind: 'exec' },
@@ -613,7 +630,7 @@ function assertExecIsAllowed(
     );
   }
 
-  if (!(step.argv[0] === 'systemctl' && step.argv[1] === 'reload')) return;
+  if (!(step.argv[0] === 'systemctl' && makesAUnitReread(step.argv[1] ?? ''))) return;
 
   const last = seen.filter(entry => entry.kind === 'exec').pop();
   const isConfigtest = last?.kind === 'exec' && (last.argv[0] === 'nginx' || last.argv[0] === 'apachectl');

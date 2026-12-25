@@ -1218,7 +1218,10 @@ name after it.
    every vhost gone, planned no reload at all). And that configtest
    is fatal rather than "skipped" — every failing command used to be downgraded, which is
    right for `systemctl stop` on an already-stopped unit and catastrophic here: the reload
-   was issued anyway and the run reported "decommissioned" and exited 0.
+   was issued anyway and the run reported "decommissioned" and exited 0. The reload is
+   `systemctl try-reload-or-restart` (RDF-32): a stopped web server is tested and left stopped, where a
+   plain `reload` failed and halted every run before the archives. The coherence check refuses every
+   verb that makes a unit read its configuration again, not only `reload`, without a configtest before it.
 4. **It names every credential it leaves behind.** `secrets/` lives inside the declaration's
    directory, which this verb does not remove, so the museum's bearer and provider keys are
    still on the host afterwards. That is the right default — they are not this command's to

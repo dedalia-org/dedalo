@@ -1263,7 +1263,7 @@ describe('remove (P6)', () => {
    * private `apache2` default (on RHEL it is `httpd`: the guessed reload failed, the run halted
    * half way, and its re-run reported "decommissioned" with no reload at all).
    */
-  test('RCZ-204: an apache host whose observed unit is httpd plans `systemctl reload httpd` — the unit apply observes, not a guess', () => {
+  test('RCZ-204: an apache host whose observed unit is httpd plans the reload of httpd — the unit apply observes, not a guess', () => {
     const raw: Record<string, unknown> = structuredClone(EXAMPLE_RAW);
     raw.web = { ...(raw.web as Record<string, unknown>), server: 'apache' };
     const manifest = parseManifest(raw);
@@ -1281,11 +1281,11 @@ describe('remove (P6)', () => {
       });
       deps.removalPlan = removalPlan;
       expect(invoke(['remove', '--instance', layout.instance], { deps }).code).toBe(EXIT.OK);
-      return (calls.removal[0] ?? []).flatMap(step => (step.kind === 'exec' && step.argv[1] === 'reload' ? [step.argv.join(' ')] : []));
+      return (calls.removal[0] ?? []).flatMap(step => (step.kind === 'exec' && step.argv[1] === 'try-reload-or-restart' ? [step.argv.join(' ')] : []));
     };
-    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl reload httpd']);
+    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl try-reload-or-restart httpd']);
     // CONTROL: nothing answered — the ONE default (`webServerUnitFor`), the same as apply's.
-    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl reload apache2']);
+    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl try-reload-or-restart apache2']);
   });
 
   /**

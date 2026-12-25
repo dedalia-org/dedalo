@@ -746,7 +746,10 @@ What it then does:
   stopped before its reload — and **a failed test stops the run**. It is not downgraded to "skipped"
   the way an already-stopped `systemctl stop` is: reloading a configuration that does not
   parse takes down every other museum on this host too, so the run halts and exits `4`
-  rather than carrying on to archive trees and lock accounts;
+  rather than carrying on to archive trees and lock accounts. When the web server
+  is stopped, its configuration is still tested, it is neither reloaded nor started, and the removal
+  goes on; the server reads the changed files when you next start it. A web server that you started
+  by hand and not with `systemctl` counts as stopped here: reload it yourself after the removal;
 - **names every credential it is leaving behind.** `secrets/` sits inside the declaration's
   own directory, which this command does not remove, so this museum's `SERVICE_TOKEN` and
   every provider key are still on the host afterwards. That is the right default — they are
