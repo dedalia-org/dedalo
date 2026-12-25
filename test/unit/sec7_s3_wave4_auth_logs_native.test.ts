@@ -6,8 +6,10 @@ import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { getCounters } from '../../src/core/api/counter_store.ts';
+import { utilsApiActions } from '../../src/core/api/handlers/dd_utils_api.ts';
 import { serializedSizeExceeds } from '../../src/core/concepts/scalar_bounds.ts';
-import { toFailureRecord } from '../../src/core/errors/convert.ts';
+import { toFailureRecord, toStreamFrame } from '../../src/core/errors/convert.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
 import { parseArgon2Params } from '../../src/core/security/argon2_params.ts';
@@ -238,21 +240,48 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(serializedSizeExceeds({ a: 1, b: 'ok' }, 100)).toBe(false);
 	});
 
-	test('SEC7-074 / SEC7-075 / SEC7-076 / SEC7-077 / SEC7-078 / SEC7-079 invariants', () => {
-		const utils = read('src/core/api/handlers/dd_utils_api.ts');
-		expect(utils).toContain("reportDegraded('upload', 'staging_scan_failed', error)");
-		expect(utils).not.toContain("console.error('[list_uploaded_files]");
-
-		for (const f of [
-			'src/diffusion/writers/rdf.ts',
-			'src/diffusion/writers/xml.ts',
-			'src/diffusion/writers/markdown.ts',
-		]) {
-			expect(read(f)).toContain("const name = path.split('/').pop() ?? path;");
+	test('SEC7-074: a staging folder that cannot be listed answers no files, and is counted', async () => {
+		const failures = () => getCounters().degraded_upload_staging_scan_failed ?? 0;
+		const list = (key_dir: string) =>
+			utilsApiActions.list_uploaded_files?.(
+				{ options: { key_dir } } as never,
+				{
+					principal: { userId: 1, isGlobalAdmin: false, isDeveloper: false },
+					requestId: 'zz-sec7-074',
+				} as never,
+			);
+		for (const keyDir of ['../zz', 'zz/../../zz', 'zz\0zz']) {
+			const before = failures();
+			const answer = await list(keyDir);
+			expect(answer, keyDir).toMatchObject({ status: 200, body: { ok: true, data: [] } });
+			expect(failures() - before, keyDir).toBe(1);
 		}
+		// the control: a folder that is not there yet is no failure
+		const before = failures();
+		expect((await list('zz_never_made'))?.status).toBe(200);
+		expect(failures()).toBe(before);
+	});
 
-		const rec = toFailureRecord(new Error('boom'));
-		expect('debug' in rec.error).toBe(false);
+	test('SEC7-076: a failure kept in a row never carries the debug block the live answer has', () => {
+		const flag = process.env.DEDALO_DEBUG_API_ERRORS;
+		process.env.DEDALO_DEBUG_API_ERRORS = 'true';
+		try {
+			const thrown = new Error('zz secret /path');
+			// the control: with the flag on, the converter does add it
+			expect(toStreamFrame(thrown).error.debug?.exception).toContain('zz secret /path');
+			const kept = toFailureRecord(thrown);
+			expect(kept.error.code).toBe('internal.unexpected');
+			expect('debug' in kept.error).toBe(false);
+			expect(JSON.stringify(kept)).not.toContain('zz secret');
+		} finally {
+			if (flag === undefined) delete process.env.DEDALO_DEBUG_API_ERRORS;
+			else process.env.DEDALO_DEBUG_API_ERRORS = flag;
+		}
+	});
+
+	test('SEC7-075 / SEC7-077 / SEC7-078 / SEC7-079 invariants', () => {
+		// SEC7-075 (a summary line names a file, never its path) is measured on the emitted
+		// lines: diffusion_rdfxml_writers, diffusion_file_writers, diffusion_consolidated_withdrawn_native.
 
 		const srv = read('src/server.ts');
 		expect(srv).not.toContain('reason: poison.reason');

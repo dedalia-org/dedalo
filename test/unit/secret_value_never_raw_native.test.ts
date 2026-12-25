@@ -25,7 +25,11 @@
  * census found one more stored door: the SQO dev console
  * (convert_search_object_to_sql_query) served dd133 to every global admin.
  *
- * Situation: the ACL identity fixture's non-admin account on the suite DB.
+ * A DOOR IS NOT ONE EMISSION (RDA-1618): `read` resolves its columns and also puts a breadcrumb
+ * and a fixed filter's clause on the wire straight from the row. So a second census counts the
+ * LINES that redact, and each names the leg that read its mask.
+ *
+ * Situation: the ACL identity fixture's non-admin account on the suite DB, and zzsvr.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -38,10 +42,16 @@ import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { SECRET_MASK } from '../../src/core/resolve/component_data.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { EXPORT_DATA_FORMATS } from '../../src/diffusion/export/grid.ts';
@@ -67,7 +77,9 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { engineServerFiles } from '../helpers/door_census.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 registerSessionCleanup();
 
@@ -115,7 +127,7 @@ const NO_VALUE = 'emits no component value of a record';
  * stored slice. Derived totality: a new door is red until it is classified.
  */
 const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
-	'dd_core_api:read': RESOLVED,
+	'dd_core_api:read': 'stored',
 	'dd_core_api:read_raw': 'stored',
 	'http:GET /dedalo/core/api/v1/raw': 'stored',
 	'dd_utils_api:convert_search_object_to_sql_query': 'stored',
@@ -123,7 +135,7 @@ const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
 	'dd_core_api:get_element_context': `${NO_VALUE}: one element's structure context`,
 	'dd_core_api:get_section_elements_context': `${NO_VALUE}: the search panel's element list`,
 	'dd_core_api:get_section_terms': `section_map display terms — ${RESOLVED}`,
-	'dd_core_api:get_indexation_grid': `quoted text_area rows — ${RESOLVED}; componentItems redacted via redactStoredSlice (SEC7-090)`,
+	'dd_core_api:get_indexation_grid': 'stored',
 	'dd_tools_api:tool_request':
 		'delegates to tool handlers; the stored-slice tool (tool_export) is probed per EXPORT_DATA_FORMATS below',
 	'dd_area_maintenance_api:widget_request':
@@ -133,8 +145,8 @@ const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
 	'dd_component_av_api:get_media_streams': `${NO_VALUE}: ffprobe metadata of a media file`,
 	'dd_component_av_api:download_fragment': `${NO_VALUE}: a media file fragment`,
 	'dd_component_info:get_widget_data': `a computed widget over ${RESOLVED}`,
-	'dd_ts_api:get_node_data': `thesaurus terms through the resolver — ${RESOLVED}; getComponentDataLang redacted via redactStoredSlice (SEC7-093)`,
-	'dd_ts_api:get_children_data': `thesaurus terms through the resolver — ${RESOLVED}; getComponentDataLang redacted via redactStoredSlice (SEC7-093)`,
+	'dd_ts_api:get_node_data': 'stored',
+	'dd_ts_api:get_children_data': 'stored',
 	'dd_utils_api:get_record_info': `${NO_VALUE} beyond the audit stamps dd199/dd200/dd201/dd197`,
 	'dd_rag_api:semantic_search': `RAG chunks embed section_map rag groups — ${RESOLVED}`,
 	'dd_rag_api:retrieve': `RAG passages — ${RESOLVED}`,
@@ -161,6 +173,21 @@ const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
 };
 /** The stored-slice doors whose leg ran to completion (registered at the END of each leg). */
 const probed = new Set<string>();
+/**
+ * EVERY LINE THAT REDACTS A STORED SLICE (redactStoredSlice / redactStoredColumns), by file: how
+ * many, and in which leg above the mask they put there is read. One door may hold several.
+ */
+const REDACTION_SITES: Readonly<Record<string, number>> = {
+	'src/core/api/handlers/read_raw.ts': 1,
+	'src/core/relations/component_data_walk.ts': 1,
+	'src/core/resolve/dd_info.ts': 1,
+	'src/core/section/indexation_grid.ts': 1,
+	'src/core/security/read_door.ts': 2, // the row columns, with a reader and without one
+	'src/core/ts_object/ts_object.ts': 1,
+	'src/diffusion/export/grid.ts': 1,
+};
+/** The files whose lines a leg above read the mask of (registered at the END of each leg). */
+const masked = new Set<string>();
 
 function rootContext(): ApiRequestContext {
 	const token = createSession(-1, 'root', true);
@@ -213,6 +240,7 @@ describe('read_raw', () => {
 		expect(answer.result[0]).toEqual([{ id: 1, lang: 'lg-nolan', value: SECRET_MASK }]);
 		expectNoLeak(answer);
 		probed.add('dd_core_api:read_raw');
+		masked.add('src/core/api/handlers/read_raw.ts');
 	});
 
 	test('a caller-supplied model cannot dodge it (keyed on the ontology model)', async () => {
@@ -245,6 +273,8 @@ describe('read_raw', () => {
 			await readRaw({ sectionTipo: USERS, tipo: PASSWORD, type: 'component', sqo: sqo() }),
 		);
 		expectNoLeak(await readRaw({ sectionTipo: USERS, tipo: USERS, type: 'section', sqo: sqo() }));
+		// with the legs above, both exits of the row reader: a reader, and none
+		masked.add('src/core/security/read_door.ts');
 	});
 });
 
@@ -277,6 +307,7 @@ describe('tool_export — EVERY data_format (derived: EXPORT_DATA_FORMATS)', () 
 			expect(reached).toContain('component_password');
 			if (dataFormat === 'dedalo_raw') {
 				expectNoLeak(data); // the stored slice, redacted: the mask in its place
+				masked.add('src/diffusion/export/grid.ts');
 			} else {
 				// a resolved format: the mask or no cell at all — never the bytes
 				const text = JSON.stringify(data);
@@ -338,6 +369,247 @@ describe('GET /dedalo/core/api/v1/raw (the raw view)', () => {
 		expect(text).toContain(PLAYGROUND_PASSWORD); // the slice IS in the row — not vacuous
 		expectNoLeak(text);
 		probed.add('http:GET /dedalo/core/api/v1/raw');
+	});
+});
+
+/**
+ * STORED SLICES INSIDE RESOLVED ANSWERS (RDA-1515, RDA-1618). A door may resolve its columns
+ * and still read one value straight from the row: the breadcrumb of a term, the clause of a
+ * fixed filter, a grid cell, a tree element. Each masks by its own line, so each has its leg.
+ *
+ * Situation (zzsvr): a section S with a password, a portal → the thesaurus H that shows its
+ * parents, and a portal whose fixed filter reads S's own password; H names its password as its
+ * term; one record of S quotes H/2, and S's grid row shows the password.
+ */
+describe('a stored slice inside a resolved answer', () => {
+	const TLD = 'zzsvr';
+	const S = `${TLD}1`;
+	const SW = `${TLD}2`;
+	const SH = `${TLD}3`;
+	const SF = `${TLD}4`;
+	const ST = `${TLD}5`; // the transcription that quotes H/2
+	const SX = `${TLD}6`; // its index
+	const SI = `${TLD}7`;
+	const H = `${TLD}8`;
+	const HW = `${TLD}9`;
+	const HP = `${TLD}10`;
+	const HC = `${TLD}11`;
+	const HM = `${TLD}12`;
+	const HL = `${TLD}13`;
+	const SECTION_NODE = { model: 'section', parent: 'test1', relations: [{ tipo: 'test24' }] };
+	const text = (value: string, lang = 'lg-nolan') => [{ id: 1, lang, value }];
+	const link = (tipo: string, id: number, type = 'dd151') => ({
+		id: 1,
+		type,
+		section_tipo: H,
+		section_id: id,
+		from_component_tipo: tipo,
+	});
+	const toThesaurus = (shown: Record<string, unknown>, sqo: Record<string, unknown> = {}) => ({
+		source: {
+			request_config: [
+				{
+					sqo: { section_tipo: [{ value: [H], source: 'section' }], ...sqo },
+					show: { ddo_map: [{ parent: 'self', section_tipo: H, tipo: HW, ...shown }] },
+				},
+			],
+		},
+	});
+	/** Built in beforeAll: its records hold the sentinel. */
+	let built: ReturnType<typeof situation> | undefined;
+
+	beforeAll(async () => {
+		built = situation({
+			name: 'a stored slice inside a resolved answer',
+			tld: TLD,
+			nodes: [
+				{ tipo: S, ...SECTION_NODE },
+				{ tipo: SW, parent: S, model: 'component_password' },
+				{
+					tipo: SH,
+					parent: S,
+					model: 'component_autocomplete_hi',
+					properties: toThesaurus({ value_with_parents: true }),
+				},
+				{
+					tipo: SF,
+					parent: S,
+					model: 'component_portal',
+					properties: toThesaurus(
+						{},
+						{
+							fixed_filter: [
+								{
+									source: 'component_data',
+									value: [{ q: SW, path: [{ section_tipo: H, component_tipo: HW }] }],
+								},
+							],
+						},
+					),
+				},
+				{ tipo: ST, parent: S, model: 'component_text_area' },
+				{
+					tipo: SX,
+					parent: S,
+					model: 'component_relation_index',
+					relations: [{ tipo: ST }],
+				},
+				{
+					tipo: SI,
+					parent: S,
+					model: 'indexation_list',
+					properties: {
+						row: { show: { ddo_map: [{ tipo: SW, section_tipo: S, parent: S }] } },
+					},
+				},
+				{ tipo: H, ...SECTION_NODE },
+				{ tipo: HW, parent: H, model: 'component_password' },
+				{
+					tipo: HP,
+					parent: H,
+					model: 'component_relation_parent',
+					relations: [{ tipo: HC }],
+					properties: toThesaurus({}),
+				},
+				{
+					tipo: HC,
+					parent: H,
+					model: 'component_relation_children',
+					relations: [{ tipo: HP }],
+					properties: toThesaurus({}),
+				},
+				{
+					tipo: HM,
+					parent: H,
+					model: 'section_map',
+					properties: { thesaurus: { term: HW, parent: HP, children: HC } },
+				},
+				{
+					tipo: HL,
+					parent: H,
+					model: 'section_list_thesaurus',
+					properties: { show: { ddo_map: [{ tipo: HW, type: 'text' }] } },
+				},
+			],
+			records: [
+				{
+					section_tipo: S,
+					section_id: 1,
+					columns: {
+						string: {
+							[SW]: text(sentinel),
+							[ST]: text(
+								'[index-n-1-zz-data::data]quoted here[/index-n-1-zz-data::data]',
+								'lg-spa',
+							),
+						},
+						relation: {
+							[SH]: [link(SH, 2)],
+							[SX]: [
+								{
+									...link(SX, 2, 'dd96'),
+									tag_id: '1',
+									section_top_id: 1,
+									section_top_tipo: S,
+									tag_component_tipo: ST,
+								},
+							],
+						},
+					},
+				},
+				{ section_tipo: H, section_id: 1, columns: { string: { [HW]: text(sentinel) } } },
+				{
+					section_tipo: H,
+					section_id: 2,
+					columns: {
+						string: { [HW]: text(sentinel) },
+						relation: { [HP]: [link(HP, 1, 'dd47')] },
+					},
+				},
+			],
+		});
+		await ensureSituation(built);
+	}, 60_000);
+
+	afterAll(async () => {
+		if (built !== undefined) expect(await dropSituation(built)).toBe(0);
+	}, 60_000);
+
+	/** One request as root, through the dispatch every client uses. */
+	async function served(rqo: Record<string, unknown>): Promise<Record<string, unknown>[]> {
+		const outcome = await runWithRequestLangs(
+			{ applicationLang: 'lg-spa', dataLang: 'lg-spa' },
+			() => dispatchRqo({ prevent_lock: true, ...rqo } as unknown as Rqo, rootContext()),
+		);
+		expect(outcome.status).toBe(200);
+		return outcome.body.data as Record<string, unknown>[];
+	}
+	const read = async (tipo: string, mode: 'edit' | 'list') =>
+		(await served({
+			dd_api: 'dd_core_api',
+			action: 'read',
+			source: { action: 'search', model: 'section', tipo: S, section_tipo: S, mode },
+			sqo: { section_tipo: [S], limit: 1 },
+			show: { ddo_map: [{ tipo, parent: 'self', section_tipo: S }] },
+		})) as unknown as { context: Record<string, unknown>[]; data: Record<string, unknown>[] };
+
+	test('dd_core_api:read — the breadcrumb of a picked term (dd_info)', async () => {
+		const { data } = await read(SH, 'list');
+		const crumbs = data.filter((item) => item.tipo === 'ddinfo');
+		expect(crumbs).toHaveLength(1);
+		expect(crumbs[0]?.value).toContain(SECRET_MASK);
+		expectNoLeak(data);
+		masked.add('src/core/resolve/dd_info.ts');
+	});
+
+	test('dd_core_api:read — the clause of a fixed filter (component_data_walk)', async () => {
+		const answer = await read(SF, 'edit');
+		const own = answer.context.find((entry) => entry.tipo === SF);
+		expect(JSON.stringify((own as { request_config?: unknown }).request_config)).toContain(
+			SECRET_MASK,
+		);
+		expectNoLeak(answer);
+		masked.add('src/core/relations/component_data_walk.ts');
+		probed.add('dd_core_api:read');
+	});
+
+	test('dd_core_api:get_indexation_grid — a password column', async () => {
+		const source = { section_tipo: H, section_id: '2', tipo: 'hierarchy40' };
+		const grid = await served({
+			dd_api: 'dd_core_api',
+			action: 'get_indexation_grid',
+			source: { ...source, value: null },
+			sqo: {
+				mode: 'related',
+				section_tipo: ['all'],
+				total: null,
+				limit: 10,
+				offset: 0,
+				filter_by_locators: [source],
+			},
+		});
+		expect(JSON.stringify(grid)).toContain(`${S}_${SW}`); // the column IS there
+		expectNoLeak(grid);
+		masked.add('src/core/section/indexation_grid.ts');
+		probed.add('dd_core_api:get_indexation_grid');
+	});
+
+	test('dd_ts_api — a tree element, of the node and of its children', async () => {
+		const node = await served({
+			dd_api: 'dd_ts_api',
+			action: 'get_node_data',
+			source: { section_tipo: H, section_id: 1 },
+		});
+		expectNoLeak(node);
+		probed.add('dd_ts_api:get_node_data');
+		const children = await served({
+			dd_api: 'dd_ts_api',
+			action: 'get_children_data',
+			source: { section_tipo: H, section_id: 1, children_tipo: HC, model: 'ts_object' },
+		});
+		expectNoLeak(children);
+		probed.add('dd_ts_api:get_children_data');
+		masked.add('src/core/ts_object/ts_object.ts');
 	});
 });
 
@@ -470,6 +742,41 @@ describe('the Time Machine Value filter + sort never compare a secret (RCY-025)'
 		expect(await tmCount('*$argon2id$*')).toBe(0);
 		// The same filter on a non-secret row of the same section finds it.
 		expect(await tmCount(`*${control}*`)).toBe(1);
+	});
+
+	test('RDA-1672: a backslash or a quote typed in Value is that character; a final backslash is no error', async () => {
+		const tag = crypto.randomUUID();
+		await insertTm('dd132', [{ id: 1, lang: 'lg-nolan', value: `${tag} C:\\fotos\\ "alta"` }]);
+		for (const typed of [`${tag} C:\\fotos\\`, `*${tag} C:\\*`, `*C:\\fotos\\ "alta"*`]) {
+			expect(await tmCount(typed), typed).toBe(1);
+		}
+		expect(await tmCount(`${tag} C:fotos`)).toBe(0);
+		expect(await tmCount(`*${tag}\\`)).toBe(0); // was Postgres' 22025
+	});
+
+	test('RDA-1608: a typed clock time bounds the minute it names on the When column', async () => {
+		const id = await insertTm('dd132', [{ id: 1, lang: 'lg-nolan', value: 'zz clock' }]);
+		await sql.unsafe(
+			"UPDATE matrix_time_machine SET timestamp = '2026-05-03 14:31:10' WHERE id = $1",
+			[id],
+		);
+		const counted = async (clock: Record<string, number>, operator: string) => {
+			const when = {
+				...leaf('dd559', '', operator),
+				q: [{ start: { year: 2026, month: 5, day: 3, ...clock } }],
+			};
+			const { body } = await dispatchRqo(
+				tmRqo('count', [when, leaf('dd1573', String(id), '=')]),
+				rootContext(),
+			);
+			return Number((body as { data: { total?: unknown } }).data.total);
+		};
+		expect(await counted({ hour: 14, minute: 30 }, '>')).toBe(1); // was the next day
+		expect(await counted({ hour: 14, minute: 30 }, '=')).toBe(0); // was the whole day
+		expect(await counted({ hour: 14, minute: 31 }, '=')).toBe(1);
+		expect(await counted({ hour: 14 }, '=')).toBe(1);
+		expect(await counted({ hour: 15 }, '<')).toBe(1); // was before midnight of the 3rd
+		expect(await counted({}, '=')).toBe(1); // control: no clock, the day
 	});
 
 	test('a whole-record row that only NAMES the secret tipo is still an operand (no over-redaction)', async () => {
@@ -703,6 +1010,20 @@ describe('the door census (derived from READ_DOOR_POSTURE)', () => {
 		expect(valueDoors.length).toBeGreaterThan(30); // FLOOR: the map was read
 		expect(valueDoors.filter((key) => SECRET_DOOR_CLASS[key] === undefined)).toEqual([]);
 		expect(Object.keys(SECRET_DOOR_CLASS).filter((key) => !valueDoors.includes(key))).toEqual([]);
+	});
+
+	test('every line that redacts a stored slice has a leg that read its mask', () => {
+		const found: Record<string, number> = {};
+		const files = engineServerFiles();
+		expect(files.length).toBeGreaterThan(500); // FLOOR: the walk found the engine
+		for (const { file, source } of files) {
+			const calls = stripComments(source).match(/(?<!function )\bredactStored(?:Slice|Columns)\(/g);
+			if (calls !== null && file !== 'src/core/security/secret_value.ts') {
+				found[file] = calls.length;
+			}
+		}
+		expect(found, 'a new redaction needs a leg above that reads its mask').toEqual(REDACTION_SITES);
+		expect([...masked].sort()).toEqual(Object.keys(REDACTION_SITES).sort());
 	});
 
 	test('every STORED door was probed above, to completion (runs last)', () => {

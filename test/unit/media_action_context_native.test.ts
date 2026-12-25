@@ -291,6 +291,21 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			contextFor(principal),
 		);
 
+	/** What a read action answers past its door on the scratch record, which has no file. */
+	const SERVED_WITHOUT_A_FILE = new Map<string, unknown>([
+		['get_media_streams', { status: 200, ok: true, data: null }],
+		['download_fragment', { code: 'media.file_not_found' }],
+	]);
+	const servedOf = async (answer: ReturnType<typeof call>): Promise<unknown> => {
+		try {
+			const { status, body } = await answer;
+			return { status, ok: body.ok, data: body.data };
+		} catch (error) {
+			if (error instanceof DedaloError) return { code: error.code };
+			throw error;
+		}
+	};
+
 	for (const door of MEDIA_DOORS) {
 		describe(door.key, () => {
 			test('SECTION_ONLY (section granted, the component at 0) → perm.denied', async () => {
@@ -334,36 +349,19 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 					}).toEqual({ code: PERM_CODE, required: 2, half: true });
 				});
 			} else {
-				test('READ_SECTION (section 1, the component WRITABLE) on a READ door passes the gate', async () => {
-					const result = await resolveMediaActionContext(
-						rqoOf(sourceOf(door)),
-						contextFor(ids.readSection),
-						1,
-						door.model,
-						door.key,
-					);
-					expect(result.grant).toMatchObject({ componentTipo: door.tipo, sectionId: recordId });
-				});
-				test('READ_COMPONENT (section 2, the component READ-only) on a READ door passes the gate', async () => {
-					const result = await resolveMediaActionContext(
-						rqoOf(sourceOf(door)),
-						contextFor(ids.readComponent),
-						1,
-						door.model,
-						door.key,
-					);
-					expect(result.grant).toMatchObject({ componentTipo: door.tipo, sectionId: recordId });
-				});
-				test('LEVEL_1 on a READ door passes the gate', async () => {
-					const result = await resolveMediaActionContext(
-						rqoOf(sourceOf(door)),
-						contextFor(ids.level1),
-						1,
-						door.model,
-						door.key,
-					);
-					expect(result.ctx.identity.sectionId).toBe(recordId);
-				});
+				// Through the ACTION, whose own level is the fact under test (RDA-1646): the shared
+				// resolver asked with a level written here passes whatever the action passes it.
+				for (const [who, principal] of [
+					['READ_SECTION (section 1, the component WRITABLE)', () => ids.readSection],
+					['READ_COMPONENT (section 2, the component READ-only)', () => ids.readComponent],
+					['LEVEL_1 (both at 1)', () => ids.level1],
+				] as const) {
+					test(`${who} on a READ door is served by the action`, async () => {
+						expect(await servedOf(call(door, principal()))).toEqual(
+							mustGet(SERVED_WITHOUT_A_FILE.get(door.action), door.action),
+						);
+					});
+				}
 			}
 
 			test('a global admin with a non-positive id → request.invalid_source', async () => {

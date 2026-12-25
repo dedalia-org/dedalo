@@ -71,6 +71,7 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { sweepAccountActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 
 const REPO_ROOT = dirname(dirname(import.meta.dir));
 
@@ -161,11 +162,6 @@ async function sweepScratchFixtures(): Promise<void> {
 		'dd234',
 		SCRATCH_PROFILE,
 	]);
-	await sql.unsafe(
-		`DELETE FROM matrix_activity
-		 WHERE section_tipo = 'dd542' AND relation @> $1::text::jsonb`,
-		[JSON.stringify({ dd543: [{ section_id: String(SCRATCH_USER) }] })],
-	);
 }
 
 beforeAll(async () => {
@@ -176,6 +172,7 @@ beforeAll(async () => {
 	}
 	TABLE = 'matrix_test';
 	await sweepScratchFixtures();
+	await sweepAccountActivityRows([SCRATCH_USER, SCRATCH_USER_NO_PROJECTS]);
 	// A profile granting level 2 on the portal host section (PHP dd774 matrix).
 	await sql.unsafe(
 		`INSERT INTO matrix_profiles (section_tipo, section_id, misc)
@@ -241,7 +238,14 @@ beforeAll(async () => {
 }, 60000);
 
 afterAll(async () => {
+	// Every record made here logged its birth, whoever made it: the sweep floors its own
+	// predicate, and nothing the two scratch users did is left (RDA-1701).
+	expect(created.length).toBeGreaterThan(0);
 	for (const { sectionTipo, sectionId } of created) {
+		expect(
+			await sweepRecordActivityRows(sectionTipo, [sectionId]),
+			`activity rows of ${sectionTipo}/${sectionId}`,
+		).toBeGreaterThan(0);
 		await sql.unsafe(`DELETE FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`, [
 			sectionTipo,
 			sectionId,
@@ -252,6 +256,12 @@ afterAll(async () => {
 		);
 	}
 	await sweepScratchFixtures();
+	await sweepAccountActivityRows([SCRATCH_USER, SCRATCH_USER_NO_PROJECTS]);
+	for (const userId of [SCRATCH_USER, SCRATCH_USER_NO_PROJECTS]) {
+		for (const sectionTipo of [SECTION, HOST_SECTION, TARGET_SECTION]) {
+			expect(await activityCountFor(userId, sectionTipo)).toBe(0);
+		}
+	}
 	clearUserProjectsCache();
 	clearPrincipalCache();
 	clearPermissionsCache();

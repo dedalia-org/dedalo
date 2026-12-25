@@ -13,10 +13,13 @@
  * The registry is `LOG_SECTION_POLICY` in `concepts/section.ts`. This gate holds
  * three things:
  *
- *   1. NO NEW COPIES — a log-section tipo may not appear in a CONDITIONAL in the
- *      resolver layer, which is how a per-section rule gets re-derived by hand.
- *      Sites that legitimately name one for another reason are declared below
- *      WITH their reason, and each declaration is checked for staleness.
+ *   1. NO NEW COPIES — the resolver layer, search, security and tools may not DECIDE on
+ *      a log-section tipo, which is how a per-section rule gets re-derived by hand. The
+ *      gate reads the code, not its text: the literal, the engine's constant and a local
+ *      name for either are one spelling, a comment is none (RDA-1507). Files that
+ *      legitimately decide on one for another reason are declared below WITH it and the
+ *      exact number of their sites. HONEST LIMIT: a `Set` or a table keyed by tipo is
+ *      data here.
  *   2. THE POLICY STILL BINDS — the registry is not merely present but consumed:
  *      the sortability and section-info answers must come FROM it, asserted
  *      through the public helpers rather than by reading the map back.
@@ -25,6 +28,9 @@
  *      nothing writes `data`. 30 gates swept their rows by `data->>…`: a
  *      predicate that matches nothing, errors on nothing and left ~900 rows on
  *      the suite database per run. The doors are test/helpers/activity_rows.ts.
+ *      The same nothing comes from the right column with the wrong JSON type:
+ *      `relation @>` an actor's id as a STRING, where the log stores an int
+ *      (RDA-1701).
  *   4. A TEST REMOVES A BULK RUN WHOLE — every batch door mints a dd800 record,
  *      and minting logs an activity row. 60 gates deleted the record and its
  *      history by hand and left the row (9 to 27 per file and run): one door,
@@ -55,83 +61,155 @@ import {
 	TIME_MACHINE_SECTION_TIPO,
 	TIME_MACHINE_SORTABLE_TIPOS,
 } from '../../src/core/concepts/section.ts';
+import { type AstNode, literalSpecifier, nameOf, walkAst } from '../helpers/ast_walk.ts';
+import { parseProgram } from '../helpers/door_census.ts';
 import { engineSourceFilesRelative } from '../helpers/engine_source_corpus.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 /** Where a hand-rolled per-section rule would most plausibly reappear. */
-const SCANNED = ['src/core/resolve', 'src/core/section'];
+const SCANNED = [
+	'src/core/relations',
+	'src/core/resolve',
+	'src/core/search',
+	'src/core/section',
+	'src/core/security',
+	'src/core/tools',
+];
 const LOG_TIPOS = [TIME_MACHINE_SECTION_TIPO, ACTIVITY_SECTION_TIPO];
+/** The names the engine itself writes a log tipo with. */
+const LOG_TIPO_NAMES = ['TIME_MACHINE_SECTION_TIPO', 'ACTIVITY_SECTION_TIPO'];
 
 /**
- * Sites that legitimately test a log-section tipo for a reason that is NOT the
- * policy — each with its reason, each staleness-checked below.
+ * Files that legitimately decide on a log-section tipo for a reason that is NOT the policy:
+ * how many decisions each takes, and why. The number is exact both ways: a new decision in a
+ * declared file is an offender, and one that goes away leaves its row stale.
  */
-const DECLARED: readonly { file: string; reason: string }[] = [
-	{
-		file: 'src/core/resolve/read_tm.ts',
+const DECLARED: Readonly<Record<string, { sites: number; reason: string }>> = {
+	'src/core/section/read.ts': {
+		sites: 3,
 		reason:
-			'the dd15 READ SOURCE itself — it owns row acquisition for matrix_time_machine and must name the section it serves',
+			'the dd15 READ PATH: which column source, which context builder and which floor a history read takes — dd542 reads like any section',
 	},
-	{
-		file: 'src/core/section/list_definitions/time_machine_list.ts',
-		reason:
-			'the dd15 ACL gate + column authority: it resolves the §7.4 grant and derives each surface’s columns',
-	},
-	{
-		file: 'src/core/section/read_facade.ts',
+	'src/core/section/read_facade.ts': {
+		sites: 1,
 		reason:
 			'the Time Machine ACL gate: an UNSCOPED browse is gated against dd15 itself, which is what makes it global-admin only',
 	},
-];
+	'src/core/section/list_definitions/time_machine_list.ts': {
+		sites: 2,
+		reason:
+			'the dd15 ACL gate + column authority: it resolves the §7.4 grant and derives each surface’s columns',
+	},
+	'src/core/relations/models/relation_related.ts': {
+		sites: 1,
+		reason:
+			'a history row is no node of the graph (RDA-581): its cell shows what was stored then, never live back-references',
+	},
+	'src/core/search/order_path.ts': {
+		sites: 1,
+		reason:
+			'the dd542 When order is served by section_id (WC-044): HOW a sortable column is ordered; WHICH ones are is the policy',
+	},
+	'src/core/security/permissions.ts': {
+		sites: 2,
+		reason: 'the dd15 read floor (WC-2026-08-14): history has no profile grant of its own',
+	},
+	'src/core/security/search_element_grant.ts': {
+		sites: 1,
+		reason: 'the dd15 floor again, for a search leaf: only dd15’s own elements take the rule grant',
+	},
+	'src/core/tools/registry.ts': {
+		sites: 1,
+		reason: 'a history list is offered tool_export only: no other tool can work on a history row',
+	},
+};
+
+const COMPARISONS = new Set(['===', '!==', '==', '!=']);
+
+/** The nodes `node` chooses by: the operands of a comparison or a default, a case, a membership list. */
+function decidingOperands(node: AstNode): unknown[] {
+	if (node.type === 'BinaryExpression') {
+		return COMPARISONS.has(node.operator as string) ? [node.left, node.right] : [];
+	}
+	if (node.type === 'LogicalExpression') return [node.left, node.right];
+	if (node.type === 'SwitchCase') return [node.test];
+	if (node.type !== 'CallExpression') return [];
+	const callee = node.callee as AstNode;
+	if (callee.type !== 'MemberExpression' || nameOf(callee.property) !== 'includes') return [];
+	const list = callee.object as AstNode;
+	return list.type === 'ArrayExpression' ? (list.elements as unknown[]) : [];
+}
+
+/** Every decision `source` takes on a log-section tipo: spelled out, by the engine's constant, or by a local name for either. */
+function logTipoDecisions(source: string): number[] {
+	const program = parseProgram('source.ts', source);
+	const names = new Set(LOG_TIPO_NAMES);
+	const isLogTipo = (node: unknown): boolean =>
+		LOG_TIPOS.includes(literalSpecifier(node) ?? '') ||
+		((node as AstNode | null)?.type === 'Identifier' && names.has(nameOf(node)));
+	walkAst(program, [], (node) => {
+		if (node.type === 'ImportSpecifier' && names.has(nameOf(node.imported))) {
+			names.add(nameOf(node.local));
+		}
+		if (node.type === 'VariableDeclarator' && isLogTipo(node.init)) names.add(nameOf(node.id));
+	});
+	const lines: number[] = [];
+	walkAst(program, [], (node) => {
+		if (!decidingOperands(node).some(isLogTipo)) return;
+		lines.push((node.loc as { start: { line: number } }).start.line);
+	});
+	return lines;
+}
 
 describe('log-section policy has ONE home', () => {
-	test('no resolver re-derives a per-log-section rule by hand', () => {
-		const offenders: string[] = [];
-		const declaredFiles = new Set(DECLARED.map((entry) => entry.file));
+	test('every decision on a log-section tipo is the policy’s, or declared with its reason', () => {
 		const scanned = engineSourceFilesRelative().filter((file) =>
 			SCANNED.some((root) => file.startsWith(`${root}/`)),
 		);
-		expect(scanned.length).toBeGreaterThan(60);
+		expect(scanned.length).toBeGreaterThan(250);
+		const found: Record<string, number[]> = {};
 		for (const file of scanned) {
-			if (declaredFiles.has(file)) continue;
-			const body = stripComments(readFileSync(join(REPO, file), 'utf8'));
-			for (const [index, line] of body.split('\n').entries()) {
-				// A tipo inside a CONDITIONAL is the shape that re-derives policy;
-				// naming one as data (a map key, an import) is not.
-				if (!LOG_TIPOS.some((tipo) => line.includes(`'${tipo}'`))) continue;
-				if (!/\b(if|\?|&&|\|\||===|!==)\b|[?&|=!]==/.test(line)) continue;
-				offenders.push(`${file}:${index + 1}: ${line.trim()}`);
-			}
+			const lines = logTipoDecisions(readFileSync(join(REPO, file), 'utf8'));
+			if (lines.length > 0) found[file] = lines;
 		}
 		expect(
-			offenders,
+			Object.fromEntries(Object.entries(found).map(([file, lines]) => [file, lines.length])),
 			'A per-log-section rule belongs in LOG_SECTION_POLICY (concepts/section.ts), not in a\n' +
 				'conditional here — that is how SUPPRESS_SECTION_INFO came to list dd542 and silently\n' +
 				'omit dd15 for months. If a site legitimately names one for another reason, add it to\n' +
-				'DECLARED in this file WITH its reason.',
-		).toEqual([]);
+				'DECLARED in this file WITH its reason; a row no site answers is deleted.\n' +
+				JSON.stringify(found),
+		).toEqual(
+			Object.fromEntries(Object.entries(DECLARED).map(([file, { sites }]) => [file, sites])),
+		);
+		for (const [file, { reason }] of Object.entries(DECLARED)) {
+			expect(reason.length, `${file} needs a real reason`).toBeGreaterThan(40);
+		}
 	});
 
-	test('every declared exemption is real and reasoned (no stale free passes)', () => {
-		const stale: string[] = [];
-		for (const entry of DECLARED) {
-			expect(entry.reason.length, `${entry.file} needs a real reason`).toBeGreaterThan(40);
-			let body: string;
-			try {
-				body = readFileSync(join(REPO, entry.file), 'utf8');
-			} catch {
-				stale.push(`${entry.file}: file does not exist`);
-				continue;
-			}
-			if (!LOG_TIPOS.some((tipo) => body.includes(`'${tipo}'`))) {
-				stale.push(`${entry.file}: no longer names a log-section tipo`);
-			}
+	test('the reader sees each spelling, and not a name used as data (controls)', () => {
+		for (const decision of [
+			"if (tipo === 'dd15') run();",
+			'const info = tipo !== ACTIVITY_SECTION_TIPO ? 1 : 0;',
+			"import { TIME_MACHINE_SECTION_TIPO as TM } from './x.ts';\nif (\n\ttipo ===\n\tTM\n) run();",
+			"const TM_TIPO = 'dd15';\nconst own = (tipo) => tipo === TM_TIPO;",
+			"switch (tipo) {\n\tcase 'dd542':\n\t\trun();\n}",
+			"if (['dd15', 'dd1521'].includes(tipo)) run();",
+			"const gate = scope ?? 'dd15';",
+		]) {
+			expect(logTipoDecisions(decision), decision).toHaveLength(1);
 		}
-		expect(stale, 'A stale exemption silently widens this gate — delete it or repoint it.').toEqual(
-			[],
-		);
+		for (const data of [
+			"// if (tipo === 'dd15') run();",
+			"const row = { section_tipo: 'dd542' };",
+			'await read(TIME_MACHINE_SECTION_TIPO);',
+			"if (tipo === 'dd150') run();",
+			'if (tipo === USER_ACTIVITY_SECTION_TIPO) run();',
+		]) {
+			expect(logTipoDecisions(data), data).toEqual([]);
+		}
 	});
 });
 
@@ -196,6 +274,45 @@ describe('a test addresses an activity row by the columns it has (RCZ-269)', () 
 			sources.filter(({ source }) => DEAD_PREDICATE.test(source)).map(({ file }) => file),
 			'no activity row carries a `data` key: sweep with test/helpers/activity_rows.ts',
 		).toEqual([]);
+	});
+
+	/** A containment probe for the actor by a STRING id. Containment is type-strict and the log stores an int. */
+	const STRING_ACTOR_PROBE =
+		/\bdd543\b['"]?\s*:\s*\[\s*\{(?![^}]*from_component_tipo)[^}]*?\bsection_id\b['"]?\s*:\s*(?:String\(|['"`])/;
+	/** A whole actor locator with a string id: the rows such a file inserts itself. */
+	const STRING_ACTOR_ROW =
+		/\bdd543\b['"]?\s*:\s*\[\s*\{(?=[^}]*from_component_tipo)[^}]*?\bsection_id\b['"]?\s*:\s*(?:String\(|['"`])/;
+	/** Does the source probe the log for an actor nothing it holds could match? */
+	const probesDeadActor = (source: string): boolean =>
+		/\bmatrix_activity\b/.test(source) &&
+		STRING_ACTOR_PROBE.test(source) &&
+		!STRING_ACTOR_ROW.test(source);
+
+	test('no test looks for an actor by a string id it did not write itself (RDA-1701)', () => {
+		const sources = testTreeSourceFiles()
+			.filter((file) => !import.meta.path.endsWith(file))
+			.map((file) => ({
+				file,
+				source: stripComments(readFileSync(join(REPO, file), 'utf8')),
+			}));
+		// anti-vacuity: some gates do insert string rows and probe for them
+		expect(sources.filter(({ source }) => STRING_ACTOR_PROBE.test(source)).length).toBeGreaterThan(
+			2,
+		);
+		expect(
+			sources.filter(({ source }) => probesDeadActor(source)).map(({ file }) => file),
+			'the log stores the actor as an int and `@>` is type-strict: a string id matches nothing.\n' +
+				'Sweep with sweepAccountActivityRows / sweepRecordActivityRows (test/helpers/activity_rows.ts)',
+		).toEqual([]);
+
+		const sweep = (id: string) =>
+			`sql.unsafe('DELETE FROM matrix_activity WHERE relation @> $1::text::jsonb', [JSON.stringify({ dd543: [{ section_id: ${id} }] })]);`;
+		const row =
+			"const row = { dd543: [{ section_tipo: 'dd128', section_id: String(UID), from_component_tipo: 'dd543' }] };";
+		expect(probesDeadActor(sweep('String(UID)'))).toBe(true);
+		expect(probesDeadActor(sweep("'958001'"))).toBe(true);
+		expect(probesDeadActor(sweep('UID'))).toBe(false);
+		expect(probesDeadActor(`${row}\n${sweep('String(UID)')}`)).toBe(false);
 	});
 
 	test('the pattern sees each spelling, and not the real columns (controls)', () => {

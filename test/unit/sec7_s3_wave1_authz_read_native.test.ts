@@ -3,16 +3,20 @@
  *
  * Covers the 15 reconciled S3 AuthZ read-scoping findings:
  * - SEC7-081: searchPickAdmission uses sourceComponentLevel + section read grant
- * - SEC7-082: get_ontology_update_info gates 'localhost' pseudo-code on local/global-admin
+ * - SEC7-082: get_ontology_update_info gates 'localhost' pseudo-code on local/global-admin;
+ *   behaviour: utils_update_manifest_native *what each door accepts*
  * - SEC7-083: dashboard activity scoping;
  *   behaviour: scope_records_native *a row about a record out of the reader’s scope*
- * - SEC7-084: expandFixedFilter + readStoredComponentData ACL/scope/secretValue redaction
+ * - SEC7-084: expandFixedFilter + readStoredComponentData ACL/scope/secretValue redaction;
+ *   the redaction: secret_value_never_raw_native *a stored slice inside a resolved answer*
  * - SEC7-085: resolveLocatorLabels enforces section grant + record scope + label ACL
  * - SEC7-086: preset_judge normalizes scalar sources + judges aliases/field_value/hierarchy_terms/dynamic
  * - SEC7-087: preset_judge componentPairs/ddoMapPairs check ALL sections in multi-section arrays
- * - SEC7-088: buildDdInfoChain enforces section/component grants, record scope, and secretValue redaction
+ * - SEC7-088: buildDdInfoChain enforces section/component grants, record scope, and secretValue redaction;
+ *   the redaction: secret_value_never_raw_native, as SEC7-084's
  * - SEC7-089: configChildrenArePerTarget covers relation_children; relation_list enforces interactive scope
- * - SEC7-090: indexation_grid redacts secretValue models before extracting atoms
+ * - SEC7-090: indexation_grid redacts secretValue models before extracting atoms;
+ *   behaviour: secret_value_never_raw_native, as SEC7-084's
  * - SEC7-091: external_source IRI reads check ddoIsAuthorized
  * - SEC7-092: reversed — the tree badge counts every pointer (WC-2026-11-11 D2/D6, owner rule);
  *   behaviour: tool_export_value_relation_native *the tree badge*
@@ -106,16 +110,6 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 		},
 	);
 
-	test('SEC7-082: get_ontology_update_info gates localhost pseudo-code on local OR live global-admin', () => {
-		const src = read('src/core/api/handlers/dd_utils_api.ts');
-		const door = src.slice(
-			src.indexOf('get_ontology_update_info: async'),
-			src.indexOf('get_code_update_info: async'),
-		);
-		expect(door).toContain('allowLocalhost: isLocalCaller || isGlobalAdminCaller');
-		expect(door).not.toContain('allowLocalhost: true');
-	});
-
 	test.if(DB_READY)(
 		'SEC7-082: resolvePrincipal returns live admin flags (superuser true, unknown user false)',
 		async () => {
@@ -127,10 +121,8 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 		},
 	);
 
-	test('SEC7-084 / SEC7-087: fixed_filter withholds what the reader may not read; unconditional secret redaction', () => {
+	test('SEC7-084 / SEC7-087: fixed_filter withholds what the reader may not read', () => {
 		const walk = read('src/core/relations/component_data_walk.ts');
-		expect(walk).toContain('redactStoredSlice(tipo, raw)');
-
 		const filters = read('src/core/relations/request_config/filters.ts');
 		// The ACL is the EMITTING consumer's (a calculation totals every record, owner
 		// C7). Outcome gate: fixed_filter_expansion_native 'a withheld value'.
@@ -222,11 +214,6 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 		expect(cfg).toContain("resolver === 'relation_index' || resolver === 'relation_children'");
 		// Sanity call on unknown tipo returns false
 		expect(await configChildrenArePerTarget('__nonexistent_tipo_999__')).toBe(false);
-	});
-
-	test('SEC7-090 / SEC7-091: indexation_grid & component_emit redact secretValue and gate external_source', () => {
-		const grid = read('src/core/section/indexation_grid.ts');
-		expect(grid).toContain('redactStoredSlice(ddo.tipo, rawItems)');
 	});
 });
 

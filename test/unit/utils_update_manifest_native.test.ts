@@ -30,6 +30,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { readEnv } from '../../src/config/env.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
 import {
 	authorizeUpdateManifest,
@@ -40,6 +41,9 @@ import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getOntologyIoPath } from '../../src/core/ontology/data_io_import.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+
+/** No such account: whatever its session says, the live principal is no administrator. */
+const NO_LONGER_ADMIN = 999_999_942;
 
 const HANDLER_SOURCE_PATH = join(import.meta.dir, '../../src/core/api/handlers/dd_utils_api.ts');
 
@@ -347,31 +351,6 @@ describe('the rewire is real (source assertions — a revert must go red)', () =
 		expect(source.includes(marker as string)).toBe(false);
 	});
 
-	test('each door passes ITS OWN asymmetry (this env cannot execute past gate 1)', () => {
-		// Both doors short-circuit at 'not a master' here, so the arguments they
-		// pass are only observable in the source. Without this, swapping
-		// requiredParts between the doors would be invisible to the whole suite.
-		const ontologyDoor = source.slice(
-			source.indexOf('get_ontology_update_info: async'),
-			source.indexOf('get_code_update_info: async'),
-		);
-		const codeDoor = source.slice(source.indexOf('get_code_update_info: async'));
-		expect(ontologyDoor.length).toBeGreaterThan(200);
-		expect(codeDoor.length).toBeGreaterThan(200);
-		for (const marker of [
-			'allowLocalhost: isLocalCaller || isGlobalAdminCaller',
-			'requiredParts: 2',
-			"serverKind: 'ontology'",
-		]) {
-			expect(ontologyDoor.includes(marker)).toBe(true);
-			expect(codeDoor.includes(marker)).toBe(false);
-		}
-		for (const marker of ['allowLocalhost: false', 'requiredParts: 3', "serverKind: 'code'"]) {
-			expect(codeDoor.includes(marker)).toBe(true);
-			expect(ontologyDoor.includes(marker)).toBe(false);
-		}
-	});
-
 	test('the refusal bytes live in exactly one place now', () => {
 		expect(source.split("'Error. Invalid code'").length - 1).toBe(1);
 		expect(source.split("'Error. Invalid version number'").length - 1).toBe(1);
@@ -405,7 +384,7 @@ describe('localOriginRefusal — a local public origin is never advertised to an
  * Each case boots a CHILD process configured as a master of BOTH kinds (config
  * is frozen at load, and a child avoids a mock.module leak), calls the
  * registered door with a caller IP, and reports what it answered. Neither door
- * touches the database; DB_NAME is never set. Replaces a source-ORDER pin
+ * touches the database unless the caller has a session. Replaces a source-ORDER pin
  * (indexOf of two call spellings), which a rename defeated and an unreached
  * `throw` satisfied.
  */
@@ -437,11 +416,20 @@ describe('both doors refuse a remote peer when this master would advertise a loc
 		error?: string;
 	}
 
-	function drive(door: Door, host: string, clientIp: string, code: string): Answer {
+	function drive(
+		door: Door,
+		host: string,
+		clientIp: string,
+		code: string,
+		{
+			version = VERSION[door],
+			session = null,
+		}: { version?: string; session?: { userId: number; isGlobalAdmin: boolean } | null } = {},
+	): Answer {
 		const script = `
 			const { utilsApiActions } = await import(${JSON.stringify(HANDLER)});
-			const context = { requestId: 'probe', clientIp: ${JSON.stringify(clientIp)}, session: null, sessionToken: null, csrfCandidate: null };
-			const rqo = { dd_api: 'dd_utils_api', action: ${JSON.stringify(door)}, options: { version: ${JSON.stringify(VERSION[door])}, code: ${JSON.stringify(code)} } };
+			const context = { requestId: 'probe', clientIp: ${JSON.stringify(clientIp)}, session: ${JSON.stringify(session)}, sessionToken: null, csrfCandidate: null };
+			const rqo = { dd_api: 'dd_utils_api', action: ${JSON.stringify(door)}, options: { version: ${JSON.stringify(version)}, code: ${JSON.stringify(code)} } };
 			try {
 				await utilsApiActions[${JSON.stringify(door)}](rqo, context);
 				console.log(JSON.stringify({ ok: true }));
@@ -457,6 +445,8 @@ describe('both doors refuse a remote peer when this master would advertise a loc
 			CODE_SERVERS: JSON.stringify([{ name: 'p', url: 'https://p.test', code: CODE_CODE }]),
 			DEDALO_HOST: host,
 			ONTOLOGY_DATA_IO_DIR: IO,
+			// a caller with a session is resolved from the SUITE database
+			DB_NAME: readEnv('DB_NAME') ?? '',
 		};
 		const run = Bun.spawnSync(['bun', '-e', script], { env, cwd: join(import.meta.dir, '../..') });
 		const out = run.stdout.toString().trim().split('\n').at(-1) ?? '';
@@ -499,6 +489,41 @@ describe('both doors refuse a remote peer when this master would advertise a loc
 			expect(answer, 'the manifest is served').toEqual({ ok: true });
 		}, 30_000);
 	}
+
+	// Each door's own rule, on a PUBLIC host, where nothing after it can refuse (RDA-1515,
+	// SEC7-082): who may use the pseudo-code 'localhost', and how many parts a version has.
+	describe('what each door accepts', () => {
+		const PUBLIC = 'dedalo.test';
+		const ONTOLOGY = 'get_ontology_update_info';
+		const REFUSED = { code: 'update_server.refused', publicMessage: 'Error. Invalid code' };
+		const localhost = (door: Door, clientIp: string, session?: Parameters<typeof drive>[4]) =>
+			drive(door, PUBLIC, clientIp, 'localhost', session);
+
+		test("'localhost' is refused to a remote caller of the ontology door, one with a private or no usable address included", () => {
+			for (const clientIp of [REMOTE, '192.168.1.20', 'proxy-malformed']) {
+				expect(localhost(ONTOLOGY, clientIp), clientIp).toMatchObject(REFUSED);
+			}
+			expect(localhost(ONTOLOGY, '127.0.0.1')).toEqual({ ok: true });
+		}, 30_000);
+
+		test('…and to a session that was an administrator when it logged in and is not one now', () => {
+			const session = (userId: number) => ({ session: { userId, isGlobalAdmin: true } });
+			expect(localhost(ONTOLOGY, REMOTE, session(NO_LONGER_ADMIN))).toMatchObject(REFUSED);
+			expect(localhost(ONTOLOGY, REMOTE, session(-1))).toEqual({ ok: true });
+		}, 30_000);
+
+		test("the code door knows no 'localhost', not even on the same machine", () => {
+			expect(localhost('get_code_update_info', '127.0.0.1')).toMatchObject(REFUSED);
+		}, 30_000);
+
+		test('the ontology door reads two version parts, the code door demands three', () => {
+			const version = '7.0';
+			expect(drive(ONTOLOGY, PUBLIC, REMOTE, ONTOLOGY_CODE, { version })).toEqual({ ok: true });
+			expect(
+				drive('get_code_update_info', PUBLIC, REMOTE, CODE_CODE, { version }).publicMessage,
+			).toBe('Error. Invalid version number');
+		}, 30_000);
+	});
 });
 
 describe('the ontology manifest door accepts exactly the codes listed in ONTOLOGY_SERVERS', () => {

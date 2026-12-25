@@ -653,12 +653,11 @@ function mediaProbe(
 							}
 						: {},
 			} as unknown as Rqo;
-			// A SERVED cell probes the gate itself (no media effect: CONTROL, and
-			// READ_COMPONENT / READ_SECTION on a read action); every other identity
-			// goes through the real handler, which must refuse before any effect.
+			// CONTROL on a WRITE action probes the gate itself (no media effect); every
+			// other cell goes through the real handler: refused before any effect, or — a
+			// read action — served past ITS OWN level on a record without a file (RDA-1646).
 			return outcomeOf(() =>
-				identity === 'CONTROL' ||
-				((identity === 'READ_COMPONENT' || identity === 'READ_SECTION') && minLevel === 1)
+				identity === 'CONTROL' && minLevel === 2
 					? resolveMediaActionContext(
 							rqo,
 							handlerContext(principal),
@@ -2530,7 +2529,8 @@ const NOT_YET_PROBED: Readonly<Record<string, string>> = {
 	'dd_area_maintenance_api:lock_components_actions':
 		'maintenance-area lock state — the dd88 admin gate, no record addressed',
 	'dd_utils_api:update_lock_components_state': 'session UI lock state — no record write',
-	'dd_utils_api:stop_process': 'process control — the job owner check, not a record door',
+	'dd_utils_api:stop_process':
+		'process control — the job owner check, not a record door: stop_process.test.ts *whose job it is*',
 	'dd_utils_api:change_lang': 'session language — no record',
 	'dd_utils_api:delete_uploaded_file': "the caller's own upload staging — no record",
 	'dd_utils_api:login': 'session lifecycle — pre-authentication',
