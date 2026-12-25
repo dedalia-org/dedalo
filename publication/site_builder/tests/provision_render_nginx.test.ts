@@ -38,7 +38,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hasDrifted, parseStamp } from '../src/provision/hash';
@@ -941,6 +941,10 @@ describe.if(NGINX !== null && OPENSSL !== null)('real nginx accepts the rendered
             }
           }
         }
+        // Both only SIGNAL it. nginx removes its pid file as it exits; deleting the directory
+        // before that let the dying master write error.log again and leave the folder behind.
+        const gone = Date.now() + 5000;
+        while (existsSync(join(dir, 'nginx.pid')) && Date.now() < gone) execFileSync('sleep', ['0.05']);
       }
       rmSync(dir, { recursive: true, force: true });
     }

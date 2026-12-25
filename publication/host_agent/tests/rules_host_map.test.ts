@@ -488,7 +488,8 @@ describe('refusals', () => {
     // It touches a MARKER just before it opens (second review of C7b, S3 #15): a blocking open can only
     // return after the writer opened, so the marker would exist. The outcome is judged, not a stopwatch,
     // and a correct run has 3 s of headroom on a loaded runner, not the 1 s it had.
-    const marker = join(mkdtempSync(join(tmpdir(), 'fifo_marker_')), 'writer_opened'); // outside the map tree
+    const markerDir = mkdtempSync(join(tmpdir(), 'fifo_marker_')); // outside the map tree
+    const marker = join(markerDir, 'writer_opened');
     const writer = Bun.spawn(['sh', '-c', 'sleep 3; : > "$1"; exec 3>"$0"; sleep 5', fifo, marker]);
     try {
       const result = await runHostMap(deps());
@@ -498,6 +499,7 @@ describe('refusals', () => {
       expect(log).toEqual([...lockedRun, 'configtest', 'reload', 'active', 'unlock']);
     } finally {
       writer.kill();
+      rmSync(markerDir, { recursive: true, force: true });
     }
   }, 15_000);
 

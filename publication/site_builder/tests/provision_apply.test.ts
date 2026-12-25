@@ -1014,7 +1014,9 @@ describe('observeHost', () => {
     const linkedIo = makeIo(linked);
     placeCredentials(linked, linkedIo);
     provision(linked, linkedIo);
-    const secret = join(mkdtempSync(join(tmpdir(), 'observe-secret-')), 'root-only');
+    const secretDir = mkdtempSync(join(tmpdir(), 'observe-secret-'));
+    temporaryPrefixes.push(secretDir);
+    const secret = join(secretDir, 'root-only');
     writeFileSync(secret, 'ROOT_ONLY_BYTES_5e1');
     const unit = linked.layout.unitPath;
     rmSync(unit);
