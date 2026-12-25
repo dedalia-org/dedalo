@@ -42,6 +42,7 @@
 	import * as touch_pick from '../../../core/common/js/touch_pick.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {prepend_bubble, render_node_info} from '../../../core/common/js/utils/notifications.js'
+	import {ticked_coins} from './coin_ticks.js'
 	import {row_of} from '../../../core/section_record/js/record_window.js'
 
 
@@ -190,8 +191,8 @@ const get_content_data_edit = async function(self) {
 *   • "Order by:"  — static label (span, not interactive).
 *   • "Weight"     — toggleable sort by numisdata133 (weight component).
 *   • "Diameter"   — toggleable sort by numisdata135 (diameter component).
-*   • "Set Original / Copy" — reads checked radio inputs from the left panel and
-*     delegates to self.set_original_copy().
+*   • "Set Original / Copy" — reads the coins ticked in the left panel (coin_ticks.js)
+*     and delegates to self.set_original_copy().
 *
 * Sort mechanics (inner `order_by` function):
 *   When a sort button is toggled ON, the function:
@@ -339,16 +340,18 @@ const render_header_options = async function(self, content_data) {
 	const set_original_button_handler = (e) => {
 		e.stopPropagation()
 
-		const left_container = self.node.content_data.left_container
+		// the coins ticked on this page, whether their tile is built now or not: the
+		// row window releases the far ones, and their radios with them (RDA-1065)
+		const ar_original	= ticked_coins(self.coins, 'original')
+		const ar_copies		= ticked_coins(self.coins, 'copy')
 
-		// Collect all checked radio inputs for "original" and "copy" designations.
-		// The radio buttons are rendered per coin by view_coins_mosaic_portal →
-		// render_column_original_copy; input.section_id holds the coin's section_id.
-		const input_original_nodes	= left_container.querySelectorAll('input.input_original')
-		const input_copy_nodes		= left_container.querySelectorAll('input.input_copy')
-
-		const ar_original = Array.from(input_original_nodes).filter(input => input.checked);
-		const ar_copies   = Array.from(input_copy_nodes).filter(input => input.checked);
+		// copies alone get their status and no link: said before, not found out later
+		if (ar_copies.length>0 && ar_original.length===0 && !confirm(
+			self.get_tool_label('copies_without_original')
+			|| 'No coin is ticked as Original: the copies will be marked, but not linked to an original. Continue?'
+		)) {
+			return
+		}
 
 		// awaited and reported (RCX-172): a refused or thrown write was an
 		// unhandled rejection the operator never saw

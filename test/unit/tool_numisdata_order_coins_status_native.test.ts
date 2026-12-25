@@ -13,6 +13,10 @@
  *  3. the ticked copies are ADDED to an original's equivalents, one insert each
  *     (RDA-875: a set_data erased the links the screen does not show);
  *  4. an Original ticked alone writes nothing to its equivalents.
+ *  5. a stored status is in the portal's data, where a tile built again (a sort,
+ *     the row window) reads it; a refused one is not (RDA-1184);
+ *  6. a tick is the portal's: a tile the row window released is ticked still, for
+ *     the header button and for the tile built again; stored, it is gone (RDA-1065).
  * The tile's real two-label DOM: test_tool_numisdata_order_coins.js.
  *
  * HERMETIC + ISOLATED GATE (ui.js / css.js substituted, instances.js spread
@@ -151,8 +155,11 @@ else {
 
 	// biome-ignore lint/suspicious/noExplicitAny: the module under test is untyped client JS
 	let module: any;
+	// biome-ignore lint/suspicious/noExplicitAny: the module under test is untyped client JS
+	let ticks: any;
 	beforeAll(async () => {
 		module = await import(TOOL_PATH);
+		ticks = await import(join(dirname(TOOL_PATH), 'coin_ticks.js'));
 	});
 	afterAll(() => {
 		for (const [key, value] of Object.entries(saved)) {
@@ -167,6 +174,7 @@ else {
 		const self = Object.create(module.tool_numisdata_order_coins.prototype);
 		self.coins = {
 			datum: {
+				data: [] as Record<string, unknown>[],
 				context: [
 					{
 						tipo: module.ORDER_COINS_TIPOS.discard,
@@ -264,6 +272,65 @@ else {
 			});
 			expect(result.ok).toBe(true);
 			expect(writes.map((w) => w.tipo)).toEqual([module.ORDER_COINS_TIPOS.discard]);
+		});
+	});
+
+	describe('RDA-1184 / RDA-1065: the portal, not the tile, holds the status and the ticks', () => {
+		const item = (section_id: string, status: string) => ({
+			tipo: module.ORDER_COINS_TIPOS.discard,
+			section_tipo: 'test3',
+			section_id,
+			entries: [{ section_id: status, section_tipo: module.ORDER_COINS_TIPOS.discard_list }],
+		});
+		beforeEach(() => {
+			refused.clear();
+			writes.length = 0;
+		});
+
+		test('5. a stored status replaces the one in the data (or is added to it), a refused one does not', async () => {
+			const self = tool();
+			self.coins.datum.data = [item('101', '1'), item('103', '1')];
+			refused.add('103');
+			await self.set_original_copy({
+				ar_original: [],
+				ar_copies: [{ section_id: '101' }, { section_id: 102 }, { section_id: '103' }],
+			});
+			const status = ['101', '102', '103'].map((id) =>
+				ticks
+					.coin_status_item(self.coins, id, module.ORDER_COINS_TIPOS.discard)
+					?.entries.map((entry: { section_id: string }) => entry.section_id),
+			);
+			expect(status).toEqual([['2'], ['2'], ['1']]);
+		});
+
+		test('6. ticks outlive their tile, are those of the page on screen, and end when applied', async () => {
+			const self = tool();
+			self.coins.data = { entries: ['101', '102', '103'].map((section_id) => ({ section_id })) };
+			ticks.set_coin_tick(self.coins, '101', 'original');
+			ticks.set_coin_tick(self.coins, 102, 'copy');
+			ticks.set_coin_tick(self.coins, '103', 'copy');
+			ticks.set_coin_tick(self.coins, '103', null);
+			ticks.set_coin_tick(self.coins, '900', 'copy'); // of another page
+			const ar_original = ticks.ticked_coins(self.coins, 'original');
+			const ar_copies = ticks.ticked_coins(self.coins, 'copy');
+			expect([ar_original, ar_copies]).toEqual([[{ section_id: '101' }], [{ section_id: '102' }]]);
+			// the tile 102 has NOW (built again) is the one that shows the result
+			const rebuilt = coin('102', 'original');
+			rebuilt.copy.checked = true;
+			ticks.keep_coin_inputs(self.coins, '102', rebuilt);
+			expect(await self.set_original_copy({ ar_original, ar_copies })).toEqual({
+				ok: true,
+				failed: [],
+			});
+			expect(shown(rebuilt)).toEqual(['label_copy']);
+			expect(rebuilt.copy.checked).toBe(false);
+			expect(ticks.coin_tick(self.coins, '101')).toBeNull();
+			expect(ticks.coin_tick(self.coins, '102')).toBeNull();
+			expect(writes.map((write) => [write.tipo, write.section_id])).toEqual([
+				[module.ORDER_COINS_TIPOS.discard, '101'],
+				[module.ORDER_COINS_TIPOS.equivalents, '101'],
+				[module.ORDER_COINS_TIPOS.discard, '102'],
+			]);
 		});
 	});
 }
