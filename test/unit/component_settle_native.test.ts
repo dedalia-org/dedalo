@@ -2039,6 +2039,66 @@ else {
 		expect(self.data.changed_data ?? []).toEqual([]);
 	});
 
+	test('L2. RDA-1335: a stored restriction outside the reviewer’s own profile is shown, read only', async () => {
+		const { view_default_edit_filter_records } = await import(
+			join(
+				CLIENT_ROOT,
+				...['core', 'component_filter_records', 'js', 'view_default_edit_filter_records.js'],
+			)
+		);
+		const rows: Any[] = [];
+		const make_node = (options: Any = {}) => {
+			const node: Any = {
+				...fake_node(),
+				class_name: options.class_name ?? '',
+				textContent: String(options.inner_html ?? options.text_content ?? ''),
+				value: options.value ?? '',
+				dataset: {},
+				children: [],
+				setAttribute: () => {},
+				getAttribute: () => null,
+				hasAttribute: () => false,
+				addEventListener: () => {},
+				append: () => {},
+				appendChild: (child: Any) => node.children.push(child),
+				querySelector: (query: string) =>
+					node.children.find((child: Any) => child.class_name.includes(query.slice(1))) ?? null,
+				querySelectorAll: () => [],
+			};
+			options.parent?.children.push(node);
+			return node;
+		};
+		ui_overrides.create_dom_element = make_node;
+		ui_overrides.build_content_data = () =>
+			Object.assign(make_node(), {
+				appendChild: (row: Any) => rows.push(row),
+				querySelectorAll: () => rows,
+			});
+		const drawn = async (permissions: number) => {
+			rows.length = 0;
+			const self = make_instance({ model: 'component_filter_records', permissions, context: {} });
+			self.data.datalist = [{ tipo: 'zzflt1', label: 'Mine', permissions: 2 }];
+			self.data.entries = [
+				{ id: 1, tipo: 'zzflt1', value: [4] },
+				{ id: 2, tipo: 'zzflt2', value: [1, 2, 3] },
+			];
+			await view_default_edit_filter_records.render(self, { render_level: 'content' });
+			return rows.map((row) => [
+				...row.children.slice(0, 2).map((cell: Any) => cell.textContent),
+				row.children[2].value || row.children[2].textContent,
+				row.class_name.includes('read_only'),
+			]);
+		};
+		const hidden = ['zzflt2', 'Your profile cannot edit this section: read only', '1,2,3', true];
+		try {
+			expect(await drawn(2)).toEqual([['zzflt1', 'Mine', '4', false], hidden]);
+			expect(await drawn(1)).toEqual([['zzflt1', 'Mine', '4', true], hidden]);
+		} finally {
+			Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+			Reflect.deleteProperty(ui_overrides, 'build_content_data');
+		}
+	});
+
 	// ──────────────────────────────────────────────────────────────────────────
 	// B. the picker's filter boxes: what the user unticked, nothing else (RDA-904)
 	// ──────────────────────────────────────────────────────────────────────────
@@ -2188,6 +2248,96 @@ else {
 			} finally {
 				self.cancel_pending_changes();
 				instances.delete_instance(self.id);
+			}
+		});
+
+		test('J6. a key in the JSON editor is unsaved work at once, before its debounce and while the text does not parse', async () => {
+			const { view_default_edit_json } = await import(join(JSON_JS, 'view_default_edit_json.js'));
+			type Change = (now: Any, before: Any, status: Any) => void;
+			let on_change: Change = () => {
+				throw new Error('no editor was created');
+			};
+			// the library is served, not on disk (src/core/client_libs): a stand-in for its URL
+			Bun.plugin({
+				name: 'stand-in-json-editor',
+				setup(build) {
+					build.onResolve({ filter: /jsoneditor\/standalone\.js$/ }, () => ({
+						path: 'jsoneditor',
+						namespace: 'served-lib',
+					}));
+					build.onLoad({ filter: /^jsoneditor$/, namespace: 'served-lib' }, () => ({
+						loader: 'object',
+						exports: {
+							createJSONEditor: ({ props }: Any) => {
+								if (props.onChange) on_change = props.onChange;
+								return { destroy() {}, validate: () => undefined };
+							},
+						},
+					}));
+				},
+			});
+			const replaced = {
+				HTMLElement: class {},
+				DocumentFragment: class {},
+				IntersectionObserver: class {
+					constructor(private seen: (entries: Any[], observer: Any) => void) {}
+					observe() {
+						this.seen([{ isIntersecting: true }], this);
+					}
+					disconnect() {}
+				},
+				requestAnimationFrame: (step: () => void) => setTimeout(step, 0),
+				requestIdleCallback: () => 0,
+				document: { createElement: () => ({}) },
+			};
+			const saved_globals = Object.fromEntries(
+				Object.keys(replaced).map((name) => [name, globals[name]]),
+			);
+			Object.assign(globals, replaced);
+			let content: Any;
+			ui_overrides.create_dom_element = () => {
+				content = Object.assign(new replaced.HTMLElement(), {
+					...fake_node(),
+					dataset: {},
+					isConnected: true,
+					style: {},
+					addEventListener: () => {},
+				});
+				return content;
+			};
+			const self = await make_json([{ id: 1, value: { a: 1 } }]);
+			self.show_interface = {};
+			const type = (text: string, contentErrors?: unknown) =>
+				on_change({ text }, {}, { contentErrors });
+			const unsaved = () => globals.unsaved_data;
+			try {
+				await view_default_edit_json.render(self, { render_level: 'content' });
+				for (let turn = 0; turn < 50 && !content.dataset.editor_loaded; turn++) await tick();
+				expect(content.dataset.editor_loaded, JSON.stringify(errors)).toBe('true');
+				expect(unsaved()).toBe(false);
+				type('{"a":2}');
+				expect(unsaved()).toBe(true);
+				expect(self.data.changed_data).toEqual([]);
+				await self.commit_typing();
+				expect(self.data.changed_data.at(-1).value).toEqual({ id: 1, value: { a: 2 } });
+				// typed back to what is stored: nothing left to lose
+				type('{"a":1}');
+				await self.commit_typing();
+				expect(unsaved()).toBe(false);
+				// a half-typed value lives only in the editor: unsaved, and never handed over
+				type('{"a":', { parseError: 'x' });
+				expect(unsaved()).toBe(true);
+				await self.commit_typing();
+				expect(self.data.changed_data).toEqual([]);
+				expect(unsaved()).toBe(true);
+				// an emptied editor is a parse error that means "no value"
+				type(' ', { parseError: 'x' });
+				await self.commit_typing();
+				expect(self.data.changed_data.at(-1).value).toEqual({ id: 1, value: null });
+			} finally {
+				self.cancel_pending_changes();
+				Reflect.deleteProperty(ui_overrides, 'create_dom_element');
+				Object.assign(globals, saved_globals);
 			}
 		});
 
@@ -2676,6 +2826,29 @@ else {
 					for (let n = 0; n < 5; n++) await tray.flush();
 					expect(tray.shown()).toEqual([['import', status]]);
 					expect(tray.control('import').disabled).toBe(false);
+					tray.fade();
+					expect(tray.shown().length).toBe(stays ? 1 : 0);
+				});
+			}
+		});
+
+		test('Y5. a last frame that states the outcome is shown as it is, and get_activity is not asked', async () => {
+			for (const [status, errors, stays] of [
+				['cancelled', [], false],
+				['cancelled', ['deadline: exceeded 5 ms'], true],
+				['interrupted', ['interrupted: shutdown'], true],
+				['done', [], false],
+			] as const) {
+				await with_tray(async (tray) => {
+					tray.answer = [job('import', 'running')];
+					await tray.controller.refresh();
+					await tray.flush();
+					tray.reads = 0;
+					const frame = { is_running: false, data: null, errors, status };
+					tray.streams[0].enqueue(new TextEncoder().encode(`data:\n${JSON.stringify(frame)}\n\n`));
+					for (let n = 0; n < 5; n++) await tray.flush();
+					expect(tray.shown()).toEqual([['import', status]]);
+					expect(tray.reads).toBe(0);
 					tray.fade();
 					expect(tray.shown().length).toBe(stays ? 1 : 0);
 				});

@@ -134,13 +134,14 @@ view_default_edit_filter_records.render = async function(self, options) {
 *      permissions === 1).
 *
 * Permissions routing:
-*   permissions === 1 — Iterates self.data.entries.  For each entry whose tipo
-*     is present in the datalist, a static read-only row is appended.  If no
+*   permissions === 1 — Iterates self.data.entries: one static read-only row for
+*     each, also when its section is not in the datalist (stored_row).  If no
 *     entries exist at all a single empty read row is produced so the component
 *     is never visually blank.
 *   permissions > 1  — Iterates self.data.datalist.  Every authorised section
 *     gets an interactive row with a text input whose current value (if any) is
-*     pre-populated from self.data.entries.
+*     pre-populated from self.data.entries.  Stored entries whose section is not
+*     in the datalist follow as read-only rows.
 *
 * Each produced row node is stored as a numeric index property on content_data
 * (content_data[i]) in addition to being appended as a DOM child, giving callers
@@ -265,24 +266,12 @@ const get_content_data = function(self) {
 	// permissions switch
 		if (permissions===1) {
 
-			// filtered_datalist. Datalist values that exists into component value
+			// every stored entry
 				for (let i = 0; i < entries.length; i++) {
-					const data_value = entries[i]
-					const current_datalist_item	= datalist.find(el =>
-						el.tipo===data_value.tipo
-					)
-					if(current_datalist_item){
-						const current_value = {
-							label	: current_datalist_item.label,
-							tipo	: data_value.tipo,
-							value	: data_value.value
-						}
-						// build options
-						const content_value_node = get_content_value_read(0, current_value, self)
-						content_data.appendChild(content_value_node)
-						// set pointers
-						content_data[i] = content_value_node
-					}
+					const content_value_node = get_content_value_read(i, stored_row(entries[i], datalist), self)
+					content_data.appendChild(content_value_node)
+					// set pointers
+					content_data[i] = content_value_node
 				}
 
 			// fill empty value cases with one empty content_value node
@@ -302,6 +291,16 @@ const get_content_data = function(self) {
 					content_data.appendChild(input_element_node)
 					// set pointers
 					content_data[i] = input_element_node
+				}
+
+			// restrictions on sections the logged user's own profile cannot edit: this person
+			// cannot change them, but they apply, so they are shown (RDA-1335)
+				for (const entry of entries) {
+					if (!datalist.some(el => el.tipo===entry.tipo)) {
+						content_data.appendChild(
+							get_content_value_read(null, stored_row(entry, datalist), self)
+						)
+					}
 				}
 		}
 
@@ -328,6 +327,29 @@ const get_content_data = function(self) {
 
 	return content_data
 }//end get_content_data
+
+
+
+/**
+* STORED_ROW
+* What a read-only row shows of a stored entry. The datalist holds only the sections the
+* LOGGED user's profile can edit: an entry outside it has no name here, and the row says why.
+* @param {Object} entry - {tipo, value}
+* @param {Array} datalist - [{tipo, label}]
+* @returns {Object} {tipo, label, value}
+*/
+const stored_row = (entry, datalist) => {
+
+	const datalist_item = datalist.find(el => el.tipo===entry.tipo)
+
+	return {
+		tipo	: entry.tipo,
+		label	: datalist_item
+			? datalist_item.label
+			: (get_label.section_not_in_your_profile || 'Your profile cannot edit this section: read only'),
+		value	: entry.value
+	}
+}//end stored_row
 
 
 
