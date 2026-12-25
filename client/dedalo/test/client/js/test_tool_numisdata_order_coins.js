@@ -246,6 +246,17 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 				copy.click()
 				copy.label.click()
 				assert.deepEqual(ticked_coins(coins, 'copy'), [])
+
+				// the word beside an empty radio ticks it, and on the ticked one empties it (RDF-38)
+				for (const status of ['original', 'copy']) {
+					const input = page.querySelector('input.input_' + status)
+					input.label.click()
+					assert.isTrue(input.checked, status)
+					assert.deepEqual(ticked_coins(coins, status), [{section_id: '104'}], status)
+				}
+				copy.label.click()
+				assert.isFalse(copy.checked)
+				assert.deepEqual(ticked_coins(coins, 'copy'), [])
 			} finally {
 				page.remove()
 			}

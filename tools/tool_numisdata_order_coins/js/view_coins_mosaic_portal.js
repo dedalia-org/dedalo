@@ -413,7 +413,8 @@ const bind_radio_deselect = (radio, on_change) => {
 
 /**
 * BIND_LABEL_DESELECT
-* A click on the label of a CHECKED radio empties it; on another one the browser selects.
+* A click on the label of a CHECKED radio empties it; on another one the browser selects,
+* through the label's `for` (ui.create_dom_element has no such option: set the attribute).
 * @param {HTMLLabelElement} label
 * @param {HTMLInputElement} radio
 * @param {Function} on_change - called after emptying it
@@ -533,11 +534,11 @@ export const render_column_original_copy = function(options){
 				: ''
 				const original_label = ui.create_dom_element({
 					element_type	: 'label',
-					for 			: 'original_' + locator.section_id,
 					class_name		: original_class_name,
 					text_content	: tool_caller.get_tool_label('original') || 'Original',
 					parent			: radio_button_contaniner
 				})
+				original_label.setAttribute('for', input_original.id)
 				bind_label_deselect(original_label, input_original, keep_tick)
 				input_original.label = original_label
 			// copy button
@@ -557,11 +558,11 @@ export const render_column_original_copy = function(options){
 					: ''
 				const copy_label = ui.create_dom_element({
 					element_type	: 'label',
-					for 			: 'copy_'+ locator.section_id,
 					class_name		: copy_class_name,
 					text_content	: tool_caller.get_tool_label('copy') || 'Copy',
 					parent			: radio_button_contaniner
 				})
+				copy_label.setAttribute('for', input_copy.id)
 				bind_label_deselect(copy_label, input_copy, keep_tick)
 				input_copy.label = copy_label
 			// the coin's radios know each other: a stored status is shown on one only

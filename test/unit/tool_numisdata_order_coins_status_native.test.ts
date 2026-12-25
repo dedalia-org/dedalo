@@ -17,6 +17,8 @@
  *     the row window) reads it; a refused one is not (RDA-1184);
  *  6. a tick is the portal's: a tile the row window released is ticked still, for
  *     the header button and for the tile built again; stored, it is gone (RDA-1065).
+ *  7. the word beside a radio ticks it, as the radio does, and empties a ticked one
+ *     (RDF-38: the label named no radio, so its click could only empty).
  * The tile's real two-label DOM: test_tool_numisdata_order_coins.js.
  *
  * HERMETIC + ISOLATED GATE (ui.js / css.js substituted, instances.js spread
@@ -43,12 +45,17 @@ else {
 	);
 
 	// The serving alias (/dedalo/tools/* imports back into /dedalo/core/*), for
-	// importers under tools/ only, and only when plain resolution has no file.
+	// importers under tools/, and only when plain resolution has no file.
 	plugin({
 		name: 'tool-numisdata-order-coins-status-serve-alias',
 		setup(build) {
 			build.onResolve({ filter: /^\.\.?\// }, (args) => {
 				const importer = args.importer ?? '';
+				// … and the client's own imports of a tool, by its served place
+				const tool = args.path.match(/^(?:\.\.\/){3}tools\/(.+)$/)?.[1];
+				if (tool !== undefined && !importer.startsWith(TOOLS_ROOT)) {
+					return { path: join(TOOLS_ROOT, tool) };
+				}
 				if (!importer.startsWith(TOOLS_ROOT)) return undefined;
 				const direct = resolve(dirname(importer), args.path);
 				if (existsSync(direct)) return { path: direct };
@@ -85,13 +92,29 @@ else {
 		children: FakeEl[] = [];
 		classList = new FakeClassList();
 		dataset: Record<string, string> = {};
+		id = '';
+		checked = false;
+		attributes: Record<string, string> = {};
+		listeners: [string, (event: object) => void][] = [];
 		appendChild(child: FakeEl) {
 			this.children.push(child);
 			return child;
 		}
-		addEventListener() {}
-		setAttribute() {}
+		addEventListener(type: string, listener: (event: object) => void) {
+			this.listeners.push([type, listener]);
+		}
+		setAttribute(name: string, value: string) {
+			this.attributes[name] = value;
+		}
+		fire(type: string): boolean {
+			let kept = true;
+			const event = { altKey: false, preventDefault: () => (kept = false) };
+			for (const [name, listener] of this.listeners) if (name === type) listener(event);
+			return kept;
+		}
 	}
+	/** Every node the real page would hold by its id. */
+	const by_id = new Map<string, FakeEl>();
 
 	const g = globalThis as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
@@ -116,8 +139,12 @@ else {
 
 	mock.module(join(CLIENT_CORE, 'common', 'js', 'ui.js'), () => ({
 		ui: {
-			create_dom_element: (options: { parent?: FakeEl }) => {
+			create_dom_element: (options: { parent?: FakeEl; id?: string }) => {
 				const el = new FakeEl();
+				if (options?.id) {
+					el.id = options.id;
+					by_id.set(options.id, el);
+				}
 				options?.parent?.appendChild(el);
 				return el;
 			},
@@ -331,6 +358,40 @@ else {
 				[module.ORDER_COINS_TIPOS.equivalents, '101'],
 				[module.ORDER_COINS_TIPOS.discard, '102'],
 			]);
+		});
+
+		test('7. a click on the word ticks an empty radio and empties a ticked one', async () => {
+			const { render_column_original_copy } = await import(
+				join(dirname(TOOL_PATH), 'view_coins_mosaic_portal.js')
+			);
+			const before = g.DocumentFragment;
+			g.DocumentFragment = FakeEl;
+			const coins = {
+				...tool().coins,
+				data: { entries: [{ section_id: '104' }] },
+				caller: { get_tool_label: () => null, ordered_coins: { datum: { data: [] } } },
+			};
+			try {
+				const locator = { section_tipo: 'test3', section_id: '104' };
+				render_column_original_copy({ locator, caller: coins });
+			} finally {
+				if (before === undefined) Reflect.deleteProperty(g, 'DocumentFragment');
+				else g.DocumentFragment = before;
+			}
+			/** What the browser does with a click on a label its listeners let through. */
+			const click_word = (status: string) => {
+				const { label } = by_id.get(`${status}_104`) as FakeEl & { label: FakeEl };
+				const radio = label.fire('click') ? by_id.get(label.attributes.for ?? '') : undefined;
+				if (radio !== undefined && !radio.checked) {
+					radio.checked = true;
+					radio.fire('change');
+				}
+				return ticks.coin_tick(coins, '104');
+			};
+			expect(click_word('original')).toBe('original');
+			expect(click_word('original')).toBeNull();
+			expect(click_word('copy')).toBe('copy');
+			expect(click_word('copy')).toBeNull();
 		});
 	});
 }
