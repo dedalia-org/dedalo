@@ -307,10 +307,9 @@ const write_fresh = async function(self, target, write) {
 */
 const write_literal = async function(self, target, literal) {
 
+	// (!) "the earlier write was stored" says nothing of THIS value, nor that the earlier one is
+	// still there: the record is read and decides, whatever the ledger said
 	const settled = await settle_last_write(self, target, false)
-	if (settled===true) {
-		return client_success(null)
-	}
 
 	return write_fresh(self, target, async (component) => {
 

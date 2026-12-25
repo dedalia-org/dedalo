@@ -381,6 +381,26 @@ describe('a second try, a second run, the record opened by itself', () => {
 		}
 	});
 
+	test('a stored lost write settles nothing but itself: another value, or a cleared one, is written (RDF-50)', async () => {
+		const quinarius = { ...denarius, value: { kind: 'text', values: ['Quinarius'] } };
+		for (const [then, clears, stored] of [
+			[quinarius, false, ['Denarius', 'Quinarius']],
+			[denarius, true, ['Denarius']],
+		] as const) {
+			store.clear();
+			saves.length = 0;
+			ledger = 'stored';
+			fate = ['lost_but_stored'];
+			const self = opened();
+			expect(await self.accept_proposal(denarius)).toBeNull();
+			if (clears) store.clear();
+			expect(await self.accept_proposal(then)).toBeTruthy();
+			expect(texts()).toEqual([...stored]);
+			expect(saves).toHaveLength(2);
+			expect(self.accepted).toBe(1);
+		}
+	});
+
 	test('a member whose link failed is LINKED by the retry, not reported as already so (RDA-886)', async () => {
 		const self = opened();
 		const run = async () => {
