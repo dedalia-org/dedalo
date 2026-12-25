@@ -10,7 +10,7 @@ import { uninstallExec } from '../src/exec';
 import { apply } from '../src/provision/apply';
 import type { ProvisionDeps } from '../src/provision/cli';
 import { EXIT } from '../src/provision/cli';
-import { parseStamp } from '../src/provision/hash';
+import { HOST_STAMP_INSTANCE, parseStamp, stamp } from '../src/provision/hash';
 import { Interrupted } from '../src/provision/init/tty';
 import { insertApacheReference, removeReference } from '../src/provision/init/web_edit';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
@@ -32,10 +32,13 @@ class Host extends FakeInitHost {
 	}
 }
 
-function declaration(): HostDeclaration {
+type WebServer = HostDeclaration['web']['server'];
+
+function declaration(server: WebServer = 'apache'): HostDeclaration {
 	const { os_family: _family, ...site } = v2OnlySiteDeclaration().site ?? { domain: 'example.org' };
 	return {
 		...v2OnlySiteDeclaration(),
+		...(server === 'nginx' ? { web: { server, unit: 'nginx', nginx_map: 'conf_d' } } : {}),
 		site: { ...site, fpm: { flavor: 'debian', version: '8.4' } },
 		v1: { user: 'dedalo-api-v1' },
 		php_bin: '/usr/bin/php8.4',
@@ -57,10 +60,27 @@ interface Bench {
 	uninstall(argv?: readonly string[]): Promise<Run>;
 }
 
-function bench(): Bench {
-	const decl = declaration();
+/** The site's virtual host, loaded by Apache, with the two lines init writes. */
+function seedVhost(host: Host, layout: AgentLayout): void {
+	const include = join(layout.instanceDir, 'web.apache.conf');
+	host.seedFile(VHOST, insertApacheReference(VHOST_TEXT, layout.instance, include));
+	host.webDump = `Included configuration files:\n  (*) /etc/apache2/apache2.conf\n    (10) ${VHOST}\n    (12) ${include}\n`;
+	host.seedFile('/etc/apache2/apache2.conf', `IncludeOptional sites-enabled/*.conf\n`);
+}
+
+interface BenchOptions {
+	/** On nginx the virtual host is left without our lines: these runs judge files and accounts. */
+	readonly server?: WebServer;
+	/** The host before `apply`. */
+	readonly before?: (host: Host) => void;
+}
+
+function bench({ server = 'apache', before }: BenchOptions = {}): Bench {
+	const decl = declaration(server);
 	const layout = derive(decl);
 	const host = new Host(layout, { os: 'debian', selinux: 'absent' });
+	if (server === 'nginx') host.seedDir(dirname(layout.host.nginxMapInclude));
+	before?.(host);
 	const fpm = layout.site?.v1?.fpm;
 	if (fpm === undefined) throw new Error('the fixture has a v1 pool');
 	for (const bin of [fpm.bin, '/usr/bin/php8.4', layout.web.configtestBin])
@@ -72,10 +92,7 @@ function bench(): Bench {
 	host.seedDir(`${INIT}/${layout.instance}`);
 	const report = apply(plan(layout, host.state()), host);
 	if (!report.ok) throw new Error(`fixture apply failed: ${report.failure?.detail}`);
-	const include = join(layout.instanceDir, 'web.apache.conf');
-	host.seedFile(VHOST, insertApacheReference(VHOST_TEXT, layout.instance, include));
-	host.webDump = `Included configuration files:\n  (*) /etc/apache2/apache2.conf\n    (10) ${VHOST}\n    (12) ${include}\n`;
-	host.seedFile('/etc/apache2/apache2.conf', `IncludeOptional sites-enabled/*.conf\n`);
+	if (server === 'apache') seedVhost(host, layout);
 	const self: Bench = {
 		host,
 		layout,
@@ -135,13 +152,14 @@ function worldOf(self: Bench): UninstallWorld {
 	};
 }
 
-/** The files on the host that carry our stamp for the instance (or for the host). */
-function stamped({ host }: Bench): string[] {
+/** The files on the host that carry our stamp: any, or the one of `owner`. */
+function stamped({ host }: Bench, owner?: string): string[] {
 	return [...host.entries]
 		.filter(
 			([path, entry]) =>
 				entry.type === 'file' && !path.includes('/backup/') && parseStamp(entry.body) !== null,
 		)
+		.filter(([, entry]) => owner === undefined || parseStamp(entry.body)?.instance === owner)
 		.map(([path]) => path)
 		.sort();
 }
@@ -324,6 +342,80 @@ describe('provision uninstall', () => {
 		expect(run.code).toBe(EXIT.OK);
 		expect(b.host.users.has(b.layout.identity.agentUser)).toBe(true);
 		expect(run.out).toContain(`${b.layout.identity.agentUser}: it can log in (/bin/bash)`);
+
+		// A person's number is enough, whatever the shell; the last system number is still ours to remove.
+		for (const [uid, kept] of [
+			[1000, true],
+			[999, false],
+		] as const) {
+			const numbered = bench();
+			const { agentUser } = numbered.layout.identity;
+			numbered.host.users.set(agentUser, uid);
+			const { code, out } = await numbered.uninstall();
+			expect([uid, code, numbered.host.users.has(agentUser)]).toEqual([uid, EXIT.OK, kept]);
+			expect(out.includes(`${agentUser}: its number is ${uid}, not a system account's`)).toBe(kept);
+		}
+	});
+
+	test('a file stamped for another instance, or as another kind, is kept byte for byte and named', async () => {
+		for (const [owner, kindOf] of [
+			['other', (kind: string) => kind],
+			['test', () => 'sudoers'],
+		] as const) {
+			const b = bench();
+			const path = b.layout.logrotatePath;
+			const own = parseStamp(b.host.body(path) as string);
+			const kind = kindOf(own?.kind as string);
+			const theirs = stamp(kind, owner, '# whole, and not the file of this instance\n');
+			b.host.seedFile(path, theirs);
+			const run = await b.uninstall();
+			expect(run).toMatchObject({ code: EXIT.OK, err: '' });
+			expect(b.host.body(path)).toBe(theirs);
+			expect(run.out).toContain(`${path}: it is stamped for ${owner} (${kind})`);
+		}
+	});
+
+	test('with another instance declared, the files of the whole host and the names it uses stay and are named', async () => {
+		const ENGINE = 'dedalo';
+		// The engine's group as a system group of its own: nothing but the other instance keeps it.
+		const nginx = () => bench({ server: 'nginx', before: (host) => host.groups.set(ENGINE, 970) });
+		const v2User = nginx().layout.identity.v2User;
+
+		const alone = nginx();
+		const hostWide = stamped(alone, HOST_STAMP_INSTANCE);
+		expect(hostWide.length).toBeGreaterThan(1);
+		expect((await alone.uninstall()).code).toBe(EXIT.OK);
+		expect(stamped(alone)).toEqual([]);
+		expect([alone.host.groups.has(ENGINE), alone.host.users.has(v2User)]).toEqual([false, false]);
+
+		const b = nginx();
+		const { site: _site, ...rest } = declaration('nginx');
+		b.host.addSibling({
+			...rest,
+			instance: 'other',
+			agent_user: 'other-agent',
+			v1: { user: 'other-v1' },
+			state_root: '/srv/other',
+			v2: { ...declaration().v2, unit: 'other-v2' },
+		});
+		const before = hostWide.map((path) => b.host.body(path));
+		const run = await b.uninstall();
+		expect(run).toMatchObject({ code: EXIT.OK, err: '' });
+		expect(stamped(b)).toEqual(hostWide);
+		expect(hostWide.map((path) => b.host.body(path))).toEqual(before);
+		for (const path of hostWide)
+			expect(run.out).toContain(`${path}: every publication host of this server uses it`);
+		for (const [what, name, there] of [
+			['group', ENGINE, b.host.groups],
+			['account', v2User, b.host.users],
+		] as const) {
+			expect([name, there.has(name)]).toEqual([name, true]);
+			expect(run.out).toContain(
+				`the ${what} ${name}: another publication host of this server uses it`,
+			);
+		}
+		// What only this instance uses is gone all the same.
+		expect(b.host.users.has(b.layout.identity.agentUser)).toBe(false);
 	});
 
 	test('arguments: an instance and nothing else', async () => {
