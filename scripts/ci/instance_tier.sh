@@ -109,9 +109,9 @@ took() { echo "== instance_tier: TOOK $((SECONDS - t0))s"; }
 
 # The EXIT trap, set before ANY stage can start a server (tier_wiring_tripwire leg J;
 # the stop stays the LAST command — chained, never a second trap): a lane still running
-# is killed, the lane clones are swept and the template unsealed, then the suite
+# is killed and waited for (it writes in the run's directory), the lane clones are swept and the template unsealed, then the suite
 # MariaDB of the lane that started it is stopped.
-trap 'kill $(jobs -p) 2>/dev/null || :; drop_ci_run_tmp || :; [ "$instance_lanes" -eq 1 ] || bun run scripts/ci/instance_lanes.ts sweep || :; [ -z "$mdb_db" ] || export DEDALO_TEST_DATABASE="$mdb_db"; bun run scripts/ci/suite_mariadb.ts stop >/dev/null 2>&1 || :' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || :; wait || :; drop_ci_run_tmp || :; [ "$instance_lanes" -eq 1 ] || bun run scripts/ci/instance_lanes.ts sweep || :; [ -z "$mdb_db" ] || export DEDALO_TEST_DATABASE="$mdb_db"; bun run scripts/ci/suite_mariadb.ts stop >/dev/null 2>&1 || :' EXIT
 
 # Point the rest of this (sub)shell at one lane database: everything a stage derives
 # (media root, vector twin, MariaDB lane, run lock) follows DEDALO_TEST_DATABASE; the
@@ -336,7 +336,8 @@ else
 		mkdir -p "$DEDALO_CI_LOG_DIR"
 		lane_logs="$(mktemp -d "$DEDALO_CI_LOG_DIR/instance_lanes.XXXXXX")"
 	else
-		lane_logs="$(mktemp -d)"
+		# in the run's own directory: a terminated run leaves nothing either (the EXIT trap)
+		lane_logs="$(mktemp -d "$_dedalo_ci_run_tmp/lane_logs_XXXXXX")"
 	fi
 	# Created here, filled by `provision` only after it checked every name (it exits 0
 	# only then); never its stdout, which the shard helpers log on.

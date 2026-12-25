@@ -60,6 +60,7 @@ import {
 	validateDefinition,
 } from '../../src/core/reconcile/registry.ts';
 import { type Principal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 const ADMIN = { isGlobalAdmin: true, userId: 7 } as unknown as Principal;
 const ROOT = { isGlobalAdmin: true, userId: SUPERUSER_ID } as unknown as Principal;
@@ -88,8 +89,10 @@ function definition(facets: Partial<ReconcileDefinition>): ReconcileDefinition {
 }
 
 beforeAll(async () => {
+	// P7 runs every definition: the publication ones open MariaDB pools (PUB-05).
+	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
 	await registerAllReconciles();
-});
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 describe('reconcile apply policy', () => {
 	test('P1 applyRefused needs a reason and excludes applyRootOnly / autoApply', () => {

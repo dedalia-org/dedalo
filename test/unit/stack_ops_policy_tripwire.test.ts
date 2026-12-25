@@ -578,7 +578,10 @@ describe('the shipped stacks keep the rules the engine states', () => {
 		// `:?`: compose interpolates the services of inactive profiles too).
 		for (const name of ['mariadb', 'pgvector']) {
 			const service = services as Record<string, { entrypoint: string[] }>;
-			const script = (service[name]?.entrypoint.at(-1) ?? '').replaceAll('$$', '$');
+			// a first start: no data directory (the CI image has a MariaDB of its own there)
+			const script = (service[name]?.entrypoint.at(-1) ?? '')
+				.replaceAll('$$', '$')
+				.replaceAll('/var/lib/mysql/', '/nonexistent/');
 			const start = Bun.spawnSync(['/bin/sh', '-c', script], {
 				env: { PATH: '/usr/bin:/bin', PGDATA: '/nonexistent' },
 			});

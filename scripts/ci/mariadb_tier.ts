@@ -320,6 +320,13 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 			none: 'RCZ-150 walks every widget eager value and get_value; check_config’s panel AUDIT counts langs in each declared target database — read only, measured 0/0/0',
 		},
 	],
+	// Acquirer since 2026-12-25 (measured in ci:local: 4 contacts).
+	[
+		'test/unit/reconcile_apply_policy_native.test.ts',
+		{
+			none: 'P7 runs every scoped reconcile dry with a scope that names nothing: the publication ones open the declared target databases, read only',
+		},
+	],
 	// Acquirer since 2026-12-23 (measured in ci:local: 8 contacts).
 	[
 		'test/unit/maintenance_door_doc_table_native.test.ts',

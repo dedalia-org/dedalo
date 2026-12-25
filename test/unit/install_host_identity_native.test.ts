@@ -1227,8 +1227,9 @@ describe('RDA-1605: an account kept in a directory service (getent knows it, /et
 	test('its files are read and written under its NAME: the local files first, then the name service', () => {
 		const root = join(scratchBase, 'directory_fs');
 		mkdirSync(join(root, 'etc'), { recursive: true });
-		writeFileSync(join(root, 'etc/passwd'), 'root:x:0:0:root:/root:/bin/sh\n');
-		writeFileSync(join(root, 'etc/group'), 'root:x:0:\n');
+		// A local account that is not this process: a CI image gives its account group 0.
+		writeFileSync(join(root, 'etc/passwd'), 'local:x:7:7:local:/:/bin/sh\n');
+		writeFileSync(join(root, 'etc/group'), 'local:x:7:\n');
 		// Ids this process may give a file (a scratch directory's group is not always its own on macOS).
 		const { uid, gid } = userInfo();
 		const lines = {

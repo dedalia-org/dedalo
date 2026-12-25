@@ -120,10 +120,15 @@ describe('SEC7-146: fileVersionTokenAsync & versionedMediaUrlAsync', () => {
 });
 
 describe('SEC7-134: stopping a converter stops the processes it started', () => {
+	/** Killed, but its parent has not read its end: a container whose PID 1 reaps nothing keeps these. */
+	const isZombie = (pid: number): boolean => {
+		const { stdout } = Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(pid)]);
+		return stdout.toString().trim().startsWith('Z');
+	};
 	const alive = (pid: number): boolean => {
 		try {
 			process.kill(pid, 0);
-			return true;
+			return !isZombie(pid);
 		} catch {
 			// swallow:probe no such process: it is gone
 			return false;

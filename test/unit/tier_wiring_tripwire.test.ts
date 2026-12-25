@@ -924,9 +924,11 @@ function drillScript(
 					DEDALO_CI_UNIT_RECORD_NEW: '',
 					DEDALO_CI_PARITY_RECORD_OUT: '',
 					DEDALO_CI_PARITY_RECORD_ALLOW: '0',
-					// …and as GitHub's db.yml runs it (bins unset = serial): inside ci:local's
-					// image the key is exported (4), which must not move this gate's expectation.
+					// …and as GitHub's db.yml runs it (bins and lanes unset = serial): inside
+					// ci:local's image the keys are exported (4, 3), which must not move this gate's
+					// expectation. Leg J asks for the lanes itself.
 					DEDALO_CI_UNIT_BINS: undefined,
+					DEDALO_CI_INSTANCE_LANES: undefined,
 					// …and never into the run's log mount: under ci:local --docker the tiers run AT
 					// ONCE and share /ci-out/logs, so a drilled root writing there (instance lanes,
 					// hermetic's daemon logs) truncated the REAL tier's live logs — measured
