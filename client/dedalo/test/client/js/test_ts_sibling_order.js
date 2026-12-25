@@ -749,6 +749,31 @@ describe('TS_OBJECT sibling order', function () {
 		}
 	});
 
+	it('RDF-53: a lost move of a term held past the loaded page leaves no row under the old parent', async () => {
+		page_size = 3;
+		stored = make_level(5);
+		const parent = await open_parent();
+		stored.push(row(90, { order: 6 }));
+		await parent.reload_children_after_add(90);
+		assert.deepEqual(held_ids(parent), [1, 2, 3, 90], 'precondition: held after the page');
+		const target = await make_term(7100);
+		lose_answer_of('update_parent_data', () => {
+			stored = stored.filter((el) => Number(el.section_id) !== 90);
+		});
+		const { told, stop } = listen();
+		try {
+			await target.swap_parent({
+				moving_instance: await child_of(parent, 90),
+				old_parent_instance: parent,
+			});
+			assert.deepEqual(held_ids(parent), [1, 2, 3]);
+			assert.deepEqual(rows_of(parent), [1, 2, 3]);
+			assert.deepEqual(told.map((el) => el.type), ['warning']);
+		} finally {
+			stop();
+		}
+	});
+
 	it('RDA-1322: a lost move into a SIBLING is told as read: the level above drew the new parent anew', async () => {
 		stored = make_level(3);
 		const parent = await open_parent();

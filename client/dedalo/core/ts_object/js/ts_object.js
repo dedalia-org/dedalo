@@ -1742,9 +1742,12 @@ ts_object.prototype.add_child = async function() {
 * @param {number|string|null} [new_section_id=null] - the child just created
 *   (add_child, a duplicate): shown wherever it stands
 * @param {string} [new_section_tipo] - its section, when not this node's
+* @param {boolean} [keep_waiting=true] - keep the rows held past the loaded positions (a
+*   search hit, a child added before). false when the read must SETTLE what is stored: no
+*   answer said they are still here, so they wait behind "Show more" like the rest
 * @returns {Promise<boolean>} whether the children state was updated
 */
-ts_object.prototype.reload_children_after_add = async function(new_section_id=null, new_section_tipo=this.section_tipo) {
+ts_object.prototype.reload_children_after_add = async function(new_section_id=null, new_section_tipo=this.section_tipo, keep_waiting=true) {
 
 	const self = this
 
@@ -1763,7 +1766,7 @@ ts_object.prototype.reload_children_after_add = async function(new_section_id=nu
 	}
 
 	// what was held past the loaded positions (a search hit) stays held
-	const waiting		= new Set(held?.out_of_place || [])
+	const waiting		= new Set((keep_waiting && held?.out_of_place) || [])
 	const children_data	= merge_children_page(
 		{
 			ar_children_data	: (held?.ar_children_data || []).filter(el => waiting.has(sibling_key(el))),
@@ -1834,7 +1837,8 @@ const show_stored_levels = async function(parents) {
 
 /**
 * READ_STORED_LEVEL
-* One level of show_stored_levels.
+* One level of show_stored_levels: only what this read answers is drawn. A row held past the
+* loaded positions may be the very term that moved away.
 * @param {Object} parent
 * @returns {Promise<boolean>} false when it could not be read
 */
@@ -1842,7 +1846,7 @@ const read_stored_level = async function(parent) {
 
 	try {
 		return typeof parent.reload_children_after_add==='function'
-			? await parent.reload_children_after_add()
+			? await parent.reload_children_after_add(null, parent.section_tipo, false)
 			: (await parent.refresh?.())===true
 	} catch (error) {
 		console.error('[ts_object.read_stored_level] the level could not be read:', error)
