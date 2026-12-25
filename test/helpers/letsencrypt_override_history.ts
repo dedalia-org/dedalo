@@ -4,9 +4,17 @@
  * at each release). The image update rewrites such a file when nobody edited it
  * (deploy/dedalo-image-lib.sh DEDALO_INSTALL_OVERRIDE_FORMER holds their sha256).
  *
- * WHEN THE INSTALLER'S TEXT CHANGES: add the text it had here and its sha256 there — the
- * gate (operator_image_pin_tripwire 7) reddens until the two lists agree.
+ * WHEN THE INSTALLER'S TEXT CHANGES: add the text it had here and its sha256 there, then pin
+ * the new text below — the gate (operator_image_pin_tripwire 7) is red until all three agree.
  */
+
+/**
+ * sha256 of the text THIS release's installer writes. It moves only together with the lists: the
+ * hash it had must be one of a FORMER text (RDA-1510 — with nothing recorded, a file of that
+ * release reads as edited and is never brought up to date).
+ */
+export const RECORDED_LE_OVERRIDE_SHA256 =
+	'8ee9396bc1ce53368d1d6739091f37de478e03ea5092e52a5c0ba2fcfc303f5e';
 
 const HEADER = [
 	'# WRITTEN BY THE INSTALLER (scripts/install.ts, docker route). deploy/dedalo-image-lib.sh',

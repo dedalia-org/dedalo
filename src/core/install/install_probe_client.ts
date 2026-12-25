@@ -22,8 +22,8 @@
  * A PROBE WRITES NO SERVER STATE (campaign 3 C3-20): the child's state file
  * and session store (DEDALO_TS_STATE_PATH / DEDALO_SESSION_DB_PATH) point into
  * a throwaway directory made for the one probe and removed after it — the
- * engine modules a probe imports create both at import, and a System check
- * under sudo left a root-owned ../private behind on a host that then installed
+ * engine modules a probe imports can create them (the catalog probe's graph
+ * opens the session store at import), and a System check under sudo once left a root-owned ../private behind on a host that then installed
  * nothing (the update smoke boot's precedent: src/core/update/smoke_boot.ts).
  */
 

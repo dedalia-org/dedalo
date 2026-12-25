@@ -93,6 +93,13 @@ const SCRATCH = realpathSync(mkdtempSync(join(tmpdir(), 'dedalo-image-update-'))
 let scratchCount = 0;
 
 /**
+ * THE engine recreation, in every spelling the script gives it (forward and roll back). One
+ * matcher for "it happened" and "it did not": a negative with its own spelling goes dead the day
+ * the argv gains an option (RDA-1550), this one takes the success cases down with it.
+ */
+const ENGINE_UP = / up -d (?:\S+ )*dedalo(?: backup)?$/;
+
+/**
  * The engine that PREDATES the identity walk, as its check-target contract
  * (the header): written once, run by the pinned bun like the real CLI.
  */
@@ -909,9 +916,7 @@ describe('pull mode', () => {
 		expect(result.calls).toContain(
 			`cosign verify --certificate-identity-regexp ${list.signing.identity_regexp} --certificate-oidc-issuer ${list.signing.issuer} ghcr.io/dedalia-org/dedalo@${REPO_DIGEST}`,
 		);
-		expect(at(result.calls, /^cosign verify/)).toBeLessThan(
-			at(result.calls, / up -d --pull never dedalo backup$/),
-		);
+		expect(at(result.calls, /^cosign verify/)).toBeLessThan(at(result.calls, ENGINE_UP));
 		expectStackHygiene(stack, result);
 	});
 
@@ -1962,8 +1967,9 @@ describe("the stack file's third-party service pins (C25)", () => {
 			expect(result.outcome).toMatchObject({ status: 'refused', detail: 'service_major_mismatch' });
 			expect(result.env).toBe(stack.envBefore);
 			expect(
-				result.calls.some((line) =>
-					/dedalo-db-backup|docker tag|docker pull|--no-deps| up -d dedalo/.test(line),
+				result.calls.some(
+					(line) =>
+						/dedalo-db-backup|docker tag|docker pull|--no-deps/.test(line) || ENGINE_UP.test(line),
 				),
 			).toBe(false);
 			expect(result.stderr).toContain(svc);
@@ -2005,7 +2011,7 @@ describe("the stack file's third-party service pins (C25)", () => {
 			expect(result.code).toBe(1);
 			expect(result.outcome).toMatchObject({ status: 'failed', detail: 'service_pin_failed' });
 			expect(result.env).toBe(stack.envBefore);
-			expect(result.calls.some((line) => / up -d dedalo backup$/.test(line))).toBe(false);
+			expect(result.calls.some((line) => ENGINE_UP.test(line))).toBe(false);
 			expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
 			expectStackHygiene(stack, result, flag === 'service_up_fail' ? ['postgres'] : []);
 		}
@@ -2055,8 +2061,10 @@ describe("build mode: the RELEASE's stack file pins are the ones judged (RCD-12)
 	};
 	const nothingRan = (result: Result): void => {
 		expect(
-			result.calls.filter((line) =>
-				/^docker (build|pull)|--no-deps| up -d dedalo|^git checkout -q --detach/.test(line),
+			result.calls.filter(
+				(line) =>
+					/^docker (build|pull)|--no-deps|^git checkout -q --detach/.test(line) ||
+					ENGINE_UP.test(line),
 			),
 			result.calls.join('\n'),
 		).toEqual([]);
@@ -2298,7 +2306,7 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 			const result = runUpdate(stack, ['--version', '7.0.1']);
 			expect({ flag, code: result.code }).toEqual({ flag, code: 1 });
 			expect(result.outcome).toMatchObject({ status: 'failed', detail: 'pull_failed' });
-			expect(result.calls.some((line) => / up -d dedalo backup$/.test(line))).toBe(false);
+			expect(result.calls.some((line) => ENGINE_UP.test(line))).toBe(false);
 			expectPutBack(stack, result, before);
 		}
 	});
@@ -3311,7 +3319,7 @@ describe("an earlier installer's Let's Encrypt override", () => {
 			expect(result.stderr).toContain(`rewrote ${OVERRIDE}`);
 			const order = [
 				at(result.calls, CERTBOT_UP),
-				at(result.calls, / up -d --pull never dedalo backup$/),
+				at(result.calls, ENGINE_UP),
 				at(result.calls, NGINX_UP),
 			];
 			expect(order[0], result.calls.join('\n')).toBeGreaterThan(-1);
@@ -3543,7 +3551,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(result.stderr).toContain('no measured host facts');
 		expect(result.env).toBe(stack.envBefore);
 		expect(siteAfter(stack)).toBe(OLD_SITE);
-		expect(at(result.calls, /\] up -d dedalo backup$/)).toBe(-1);
+		expect(at(result.calls, ENGINE_UP)).toBe(-1);
 	});
 
 	test('a stamped site whose install record is gone: failed loudly before anything moves', () => {
@@ -3564,7 +3572,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(at(result.calls, NGINX_TEST_CALL)).toBeGreaterThan(-1);
 		expect(result.env).toBe(stack.envBefore);
 		expect(siteAfter(stack)).toBe(OLD_SITE);
-		expect(at(result.calls, /\] up -d dedalo backup$/)).toBe(-1);
+		expect(at(result.calls, ENGINE_UP)).toBe(-1);
 	});
 
 	test('the engine red after the site was replaced: the rollback puts the previous site back and serves it', () => {
@@ -3630,9 +3638,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 				expect(result.outcome, result.stderr).toMatchObject({ status: 'green', detail: 'healthy' });
 				expect(held(stack)).toBe(onDisk(stack));
 				expect(recreations(result)).toBe(1);
-				expect(at(result.calls, NGINX_RECREATE)).toBeGreaterThan(
-					at(result.calls, / up -d --pull never dedalo backup$/),
-				);
+				expect(at(result.calls, NGINX_RECREATE)).toBeGreaterThan(at(result.calls, ENGINE_UP));
 			});
 		}
 
@@ -3825,7 +3831,7 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		validSiteOutcome(result);
 		expect(result.env).toBe(stack.envBefore);
 		expect(at(result.calls, RENDER_CALL)).toBe(-1);
-		expect(at(result.calls, /\] up -d dedalo backup$/)).toBe(-1);
+		expect(at(result.calls, ENGINE_UP)).toBe(-1);
 		// the bytes are back; the copy stays — the retry handle until nginx serves them
 		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(OLD_SITE);
 		expect(readFileSync(join(stack.dir, `${SITE}.pre-update`), 'utf8')).toBe(OLD_SITE);
@@ -4250,7 +4256,7 @@ describe('the ancillary phase after an image update (RDA-261)', () => {
 		expect(phases(result.calls)).toBe(1);
 		const phase = at(result.calls, PHASE);
 		expect(result.calls[phase]).toContain('[DEDALO_VERSION=7.0.1]');
-		expect(phase).toBeGreaterThan(at(result.calls, / up -d --pull never dedalo backup$/));
+		expect(phase).toBeGreaterThan(at(result.calls, ENGINE_UP));
 		expect(phase).toBeGreaterThan(at(result.calls, /Health/));
 		expect(at(result.calls, RESTART)).toBeGreaterThan(phase);
 		expect(result.calls.slice(at(result.calls, RESTART)).some((line) => /Health/.test(line))).toBe(
@@ -4281,7 +4287,7 @@ describe('the ancillary phase after an image update (RDA-261)', () => {
 			expect(result.stderr).toContain(AGAIN);
 			expect(result.stderr).toContain(says);
 			expect(result.stderr).not.toContain('ROLLING BACK');
-			expect(result.calls.filter((line) => / up -d .*dedalo/.test(line))).toHaveLength(1);
+			expect(result.calls.filter((line) => ENGINE_UP.test(line))).toHaveLength(1);
 			// settled: the next update is not refused as interrupted
 			expect(existsSync(join(stack.dir, MARKER))).toBe(false);
 			expectStackHygiene(stack, result);

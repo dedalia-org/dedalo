@@ -40,6 +40,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	copyFileSync,
 	mkdirSync,
@@ -70,7 +71,10 @@ import {
 } from '../helpers/deploy_artifact_corpus.ts';
 import { REPO_ROOT, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
-import { FORMER_LE_OVERRIDES } from '../helpers/letsencrypt_override_history.ts';
+import {
+	FORMER_LE_OVERRIDES,
+	RECORDED_LE_OVERRIDE_SHA256,
+} from '../helpers/letsencrypt_override_history.ts';
 import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
 
 // A released installer (a dev identity plans no Docker image).
@@ -537,6 +541,18 @@ describe("7. an earlier installer's Let's Encrypt override, brought up to date (
 	const stateOf = (override: string | null) =>
 		lib(`dedalo_install_override_state ${FILE}`, override).stdout.trim();
 
+	test('the text is the one recorded for this release: a new one moves the old into both FORMER lists', () => {
+		const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+		expect(
+			sha(CURRENT),
+			'renderOverride changed. Add the text it had to FORMER_LE_OVERRIDES (test/helpers/letsencrypt_override_history.ts) and its sha256 to DEDALO_INSTALL_OVERRIDE_FORMER (deploy/dedalo-image-lib.sh), THEN pin the new one in RECORDED_LE_OVERRIDE_SHA256 — or every museum installed with it keeps a file no update brings up to date.',
+		).toBe(RECORDED_LE_OVERRIDE_SHA256);
+		// The two lists are one: the library knows exactly the texts kept here, and not today's.
+		const listed = lib('printf %s "$DEDALO_INSTALL_OVERRIDE_FORMER"', null).stdout.split('\n');
+		expect(listed.sort()).toEqual(Object.values(FORMER_LE_OVERRIDES).map(sha).sort());
+		expect(listed).not.toContain(RECORDED_LE_OVERRIDE_SHA256);
+	});
+
 	test("the library's text is the installer's, byte for byte", () => {
 		expect(CURRENT).toContain('profiles: !reset []');
 		expect(lib('dedalo_install_override_text', null).stdout).toBe(CURRENT);
@@ -544,7 +560,7 @@ describe("7. an earlier installer's Let's Encrypt override, brought up to date (
 	});
 
 	test("every text an earlier installer wrote, unedited, becomes this release's under its own stamp and mode", () => {
-		expect(Object.keys(FORMER_LE_OVERRIDES)).toHaveLength(3);
+		expect(Object.keys(FORMER_LE_OVERRIDES).length).toBeGreaterThan(0);
 		for (const [release, text] of Object.entries(FORMER_LE_OVERRIDES)) {
 			expect(stateOf(`${STAMP}\n${text}`), release).toBe('outdated');
 			const run = lib('dedalo_install_override_refresh', `${STAMP}\n${text}`);
