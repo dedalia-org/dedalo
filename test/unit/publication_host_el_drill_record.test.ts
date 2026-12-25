@@ -183,8 +183,9 @@ describe('the EL drill record holds the tree', () => {
 			expect(measured.home_traverse_type, `${host.os} home traverse type`).toBe('home_root_t');
 			// One v2 type on every layout (owner decision 2026-10-09): the home layout's v2 tree, measured.
 			expect(measured.home_v2_type, `${host.os} home v2 type`).toBe('dedalo_publication_v2_t');
-			// The system layout's default type under /srv is not readable to systemd: why the policy module exists.
-			expect(measured.system_default_readable, `${host.os} system default readable`).toBe(false);
+			// Since the tree moved under /var/lib (2026-12-23) systemd reads the default type there too; the
+			// policy module stays for httpd, which must read nothing (the leg's sesearch and its control).
+			expect(measured.system_default_readable, `${host.os} system default readable`).toBe(true);
 			expect(measured.v1_php_floor, `${host.os} v1 PHP floor`).toMatch(/^\d+\.\d+$/);
 			expect(Object.keys(measured.supported_directives).length).toBeGreaterThan(0);
 		}
