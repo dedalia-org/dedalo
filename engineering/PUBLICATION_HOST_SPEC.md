@@ -2720,7 +2720,8 @@ without a terminal it lists and exits 3.
 - **Accounts.** Only a system uid (below 1000) with a nologin shell that no sibling uses; a group only when nothing
   else is in it, the engine's own group (`…_pubagent`) and the socket group apart.
 - **Data.** No database and no media is ever dropped: they are named with the command that would. The declaration, the
-  state trees, the credentials, init's own directory, the host-wide one and the code stay, named.
+  state trees, the credentials, init's own directory, the host-wide one and the code stay, named. So does a fapolicyd rule
+  file under our name that this run does not remove (fapolicyd uninstalled since, or not our file).
 - **Again.** The plan is made from what is there, so a run after a partial one plans what is left. A failed
   `provision init` prints it first in its undo list once the declaration is on the host.
 

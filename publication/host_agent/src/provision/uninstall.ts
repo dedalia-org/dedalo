@@ -49,7 +49,14 @@ import { operatorFileText, removeReference } from './init/web_edit';
 import type { WebTxnPorts } from './init/web_txn';
 import { editOperatorFile, sha256 } from './init/web_txn';
 import type { AgentLayout } from './layout';
-import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, MODES, PUBHOST_GROUP } from './layout';
+import {
+	DEFAULT_PATHS,
+	FAPOLICYD_CLI,
+	INSTANCE_PATTERN,
+	instanceFapolicydRulesPath,
+	MODES,
+	PUBHOST_GROUP,
+} from './layout';
 import type { LockHandle, LockIo } from './lock';
 import { acquireHostLockSync, describeHolder, LockBusy, LockRefused } from './lock';
 import { mediaRulesPaths, type PathFacts, PlanRefused, v2EnvPath } from './plan';
@@ -282,7 +289,12 @@ function mediaLines(layout: AgentLayout, world: UninstallWorld): string[] {
 }
 
 /** What this command leaves on the host on purpose: every place, and what to do about it. */
-function leftBehind(layout: AgentLayout, world: UninstallWorld, vhosts: VhostFacts): string[] {
+function leftBehind(
+	layout: AgentLayout,
+	world: UninstallWorld,
+	vhosts: VhostFacts,
+	removedRules: string | null,
+): string[] {
 	const there = (path: string): boolean => world.fs.lstat(path) !== null;
 	const initDir = join(world.initBase, layout.instance);
 	const trees = [
@@ -327,6 +339,10 @@ function leftBehind(layout: AgentLayout, world: UninstallWorld, vhosts: VhostFac
 		...(world.exec.groupId(PUBHOST_GROUP) === null
 			? []
 			: [`the group ${PUBHOST_GROUP}, shared by every publication host of this server`]),
+		// Not in the plan: fapolicyd was uninstalled since, or the file under our name is not ours.
+		...[instanceFapolicydRulesPath(layout.instance)]
+			.filter((path) => path !== removedRules && there(path))
+			.map((path) => `${path}: a fapolicyd rule file. Remove it if nothing else uses it`),
 		...(world.exec.selinuxMode().code === 0
 			? [
 					'the SELinux labels registered for its directories: list them with semanage fcontext -l -C',
@@ -658,8 +674,9 @@ async function uninstall(
 	const lock = hostLock(layout, world);
 	try {
 		const vhosts = vhostFacts(layout, world);
-		const plan = uninstallPlan(layout, observe(layout, siblings, vhosts.ours, world));
-		return await askAndRun(plan, leftBehind(layout, world, vhosts), layout, world, say);
+		const facts = observe(layout, siblings, vhosts.ours, world);
+		const stays = leftBehind(layout, world, vhosts, facts.fapolicydRules);
+		return await askAndRun(uninstallPlan(layout, facts), stays, layout, world, say);
 	} finally {
 		lock?.release();
 	}

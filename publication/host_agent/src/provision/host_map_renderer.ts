@@ -89,6 +89,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 21, digest: 'a546b5de3e23138132dfd4979e33f35fa98d90f6462264de9e65f2bdbd887c9b' }, // RDA-1769: roots.ts, a boot refuses a root-owned entry the agent owns; no rule of the map changes
   { revision: 22, digest: 'a90f0d8e403436d0c1929f2f463bc7ce42c73e0b04f8b31185f0e77c7ffa7c9e' }, // RDA-1790: directives.ts, no `${NAME}` in an Apache directive line; no rule of the map changes
   { revision: 23, digest: '4279a65ff435232952133ce9b10daa54c3881f38d0b64de99c4fd350e3706d2e' }, // I-undo-late: exec.ts, exec_contract.ts, the commands of `provision uninstall`; no rule of the map changes
+  { revision: 24, digest: '9c698dc2af6a0425220540098a494159c01e406e1b1db290f34b138542e92eed' }, // RDF-61: exec.ts, the unit names of a long instance; no rule of the map changes
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

@@ -752,10 +752,15 @@ export const hostProbe: ExecProbe = Object.freeze({
  * ending `.timer` is that timer itself (the audit rotation's `<agent unit>-audit-rotate.timer`,
  * becc9cc4c6). Suffixing the timer too made systemd look for `<…>.timer.service` and refuse the
  * enable on every real host (EL drill 2026-12-07) — the unit gates fake this door.
+ *
+ * Longer than UNIT_NAME_PATTERN, which is the grammar of a DECLARED unit: the names this package
+ * composes put a prefix and a suffix around the instance, and an instance name of 22 characters
+ * already passes 64 in the audit timer's. systemd itself takes 255.
  */
+const PLANNED_UNIT = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$/;
 function provisionUnit(unit: string): string {
-  if (!UNIT_NAME_PATTERN.test(unit) || unit.endsWith('.service')) {
-    throw new Error(`exec: '${unit}' is not a bare unit name (${UNIT_NAME_PATTERN.source})`);
+  if (!PLANNED_UNIT.test(unit) || unit.endsWith('.service')) {
+    throw new Error(`exec: '${unit}' is not a bare unit name (${PLANNED_UNIT.source})`);
   }
   return unit.endsWith('.timer') ? unit : `${unit}.service`;
 }
