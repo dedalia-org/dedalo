@@ -9,6 +9,7 @@
  *  2. LADDER. In each language a slot gives the values of the first rung it holds — exact language,
  *     then language-neutral, then the main language, then the first language the field holds: the
  *     ladder of the row projection (project/lang_ladder.ts). Slots fall back one by one (RDA-889).
+ *     An EMPTY neutral value beside a translation is no value: it holds no rung (RDF-51).
  *  3. EVERY LANGUAGE. The views are the languages the values hold PLUS the neutral view, what a
  *     language nobody holds shows. The projection gives such a row the neutral result; without one it
  *     took another language's: a name with only a Greek version was Greek in every row (RDF-18). It
@@ -19,7 +20,9 @@
  *
  * Callers: merge (both modes), text_format, parser_map::custom, parser_iri::flat, and in
  * resolve/transform.ts the default completion and the fan-out. get_first / get_tail SELECT, they do
- * not compose: they pick by language group, and get_first's results keep rule 4.
+ * not compose: they pick by language group. What get_first picks from ONE source has that source's one
+ * record; picks of several sources stay several for a later composing step (`asPicks`, RDF-51), and
+ * are one value per language for a cell that ends with them (`asCellValues`).
  */
 
 import { recordSlotKey } from './record_slot.ts';
@@ -50,15 +53,20 @@ export function slotKeyOf(item: ParserItem): string {
 	return [recordSlotKey(item), leafRecord ?? '', id ?? '', tipo ?? ''].join('\u0000');
 }
 
+const isEmptyNeutral = (item: ParserItem): boolean =>
+	langKeyOf(item) === NEUTRAL && (item.value ?? '') === '';
+
 function keyedItemsOf(items: readonly ParserItem[]): KeyedItem[] {
 	const heldBySlot = new Map<string, Set<string>>();
-	return items.map((item) => {
-		const lang = langKeyOf(item);
+	const keyed = items.map((item) => {
 		const slot = slotKeyOf(item);
 		const held = heldBySlot.get(slot) ?? new Set<string>();
-		heldBySlot.set(slot, held.add(lang));
-		return { item, lang, held };
+		heldBySlot.set(slot, isEmptyNeutral(item) ? held : held.add(langKeyOf(item)));
+		return { item, lang: langKeyOf(item), held };
 	});
+	// a slot of empty neutral values only shows them: it keeps its place
+	for (const held of heldBySlot.values()) if (held.size === 0) held.add(NEUTRAL);
+	return keyed;
 }
 
 /** What one language shows: `ladder` is its rungs in order, and each slot stops at the first it holds. */
@@ -90,7 +98,7 @@ export function langViewsOf(items: readonly ParserItem[], mainLang: string | nul
 
 /** `item` with the identity of `first`, the first value the step received (rule 4). */
 export function asOneSource(first: ParserItem, item: ParserItem): ParserItem {
-	const { leafRecord: _read, ...rest } = item;
+	const { leafRecord: _read, picked: _picked, ...rest } = item;
 	const { id, tipo, section_id, section_tipo, leafRecord } = first;
 	return {
 		...rest,
@@ -100,4 +108,30 @@ export function asOneSource(first: ParserItem, item: ParserItem): ParserItem {
 		section_tipo,
 		...(leafRecord === undefined ? {} : { leafRecord }),
 	};
+}
+
+/**
+ * What get_first picked, one value per language group. Values of ONE handle are one source (rule 4).
+ * Of several, each handle and component is a source with one record for all its languages: named after
+ * the first of all, a translated name stood in the place of the neutral code beside it (RDF-51).
+ */
+export function asPicks(picks: readonly ParserItem[]): ParserItem[] {
+	const [first] = picks;
+	if (first === undefined) return [];
+	const oneHandle = first.id !== null && picks.every(({ id }) => id === first.id);
+	if (oneHandle) return picks.map((item) => asOneSource(first, item));
+	const firstOf = new Map<string, ParserItem>();
+	return picks.map((item) => {
+		const source = `${item.id ?? ''}\u0000${item.tipo ?? ''}`;
+		const opened = firstOf.get(source) ?? item;
+		firstOf.set(source, opened);
+		return { ...asOneSource(opened, item), picked: true as const };
+	});
+}
+
+/** The items of a finished cell: picked values are ONE source there, each language's own shown alone. */
+export function asCellValues(items: readonly ParserItem[]): readonly ParserItem[] {
+	const [first] = items;
+	if (first === undefined || !items.every(({ picked }) => picked === true)) return items;
+	return items.map((item) => asOneSource(first, item));
 }

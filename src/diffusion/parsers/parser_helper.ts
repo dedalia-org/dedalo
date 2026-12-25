@@ -9,7 +9,7 @@
 
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
-import { asOneSource, langViewsOf } from './lang_views.ts';
+import { asOneSource, asPicks, langViewsOf } from './lang_views.ts';
 import { phpTrim } from './php_string.ts';
 import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
@@ -48,11 +48,10 @@ export const getFirst: ItemParserFn = (items) => {
 			finalVal = (finalVal as { value: unknown }).value;
 		}
 
-		// one record for every language: "the first" is one source (lang_views.ts, rule 4)
-		result.push({ ...asOneSource(items[0] as ParserItem, item), value: finalVal });
+		result.push({ ...item, value: finalVal });
 	}
 
-	return result.length > 0 ? result : null;
+	return result.length > 0 ? asPicks(result) : null;
 };
 
 // ---------------------------------------------------------------------------
@@ -153,9 +152,8 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
 
 	const records = [...new Set(items.map((item) => recordSlotKey(item)))];
-	const result: ParserItem[] = [];
 	// One output item per language view: each source of each record has answered with its own rung.
-	for (const { lang, items: shown } of langViewsOf(items, mainLang)) {
+	const views = langViewsOf(items, mainLang).map(({ lang, items: shown }) => {
 		const texts = columnTextsOf(shown, recordsSep);
 		// Ordered col values per record, '' for missing/empty slots
 		const rows = records.map((record) =>
@@ -163,11 +161,27 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 				.map((column) => columnText(column, texts.get(columnSlotKey(record, column.tipo))))
 				.filter((text) => emptyColumns || text !== ''),
 		);
+		return { lang, shown, rows };
+	});
+	const result: ParserItem[] = [];
+	for (const { lang, shown, rows } of withoutEmptyNeutral(views)) {
 		const value = styledRows(rows, options, fieldsSep, recordsSep);
 		result.push({ ...mergedFrom(items, shown), lang, value });
 	}
 	return result;
 };
+
+/**
+ * A neutral result whose columns came out EMPTY (a stored value of tags only) beside others is no
+ * value: published, it would stand in the place of the main language's in every row that has none of
+ * its own. A value stored empty never gets here (lang_views.ts, rule 2).
+ */
+function withoutEmptyNeutral<View extends { lang: string | null; rows: string[][] }>(
+	views: View[],
+): View[] {
+	if (views.length === 1) return views;
+	return views.filter(({ lang, rows }) => lang !== null || rows.flat().some((text) => text !== ''));
+}
 
 /** NUL separates: it cannot occur in a tipo. */
 const columnSlotKey = (record: string, tipo: string): string => `${record}\u0000\u0000${tipo}`;

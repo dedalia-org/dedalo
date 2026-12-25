@@ -26,6 +26,9 @@ function metaOf(value: ValueIR): ValueMeta | undefined {
 	return (value as MetaValueIR).meta;
 }
 
+const pickedStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'picked'> =>
+	meta?.picked === true ? { picked: true } : {};
+
 /** ValueIR[] → oracle-shaped items the ported parser bodies consume. */
 export function toItems(values: ValueIR[]): ParserItem[] {
 	return values.map((atom) => {
@@ -40,6 +43,7 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
 			...(meta?.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
 			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
+			...pickedStamp(meta),
 		};
 		if (atom.kind === 'chain') {
 			// Chains arrive fully resolved; project each link down to the oracle
@@ -69,6 +73,7 @@ function metaFromItem(item: ParserItem): ValueMeta | undefined {
 		chainGroup: item.chainGroup,
 		entryIndex: item.entryIndex,
 		markupSafe: item.markupSafe === true ? true : undefined,
+		picked: item.picked,
 	};
 	// a stamp the item lacks is no key at all, never an undefined one
 	const meta = Object.fromEntries(

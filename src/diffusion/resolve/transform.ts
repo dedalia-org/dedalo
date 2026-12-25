@@ -27,7 +27,7 @@
  */
 
 import { fromItems, toItems } from '../parsers/item_bridge.ts';
-import { asOneSource, langViewsOf } from '../parsers/lang_views.ts';
+import { asCellValues, asOneSource, langViewsOf } from '../parsers/lang_views.ts';
 import { merge } from '../parsers/parser_helper.ts';
 import { recordSlotKey } from '../parsers/record_slot.ts';
 import { RUNTIME_PARSERS } from '../parsers/registry.ts';
@@ -377,7 +377,7 @@ function collapsePerLang(
 	// values, join with the last parser's records_separator (json keeps the array).
 	const separator = (lastOptions.records_separator as string | undefined) ?? ' | ';
 	const collapsed: ParserItem[] = [];
-	for (const { lang, items: group } of langViewsOf(items, ctx.mainLang ?? null)) {
+	for (const { lang, items: group } of langViewsOf(asCellValues(items), ctx.mainLang ?? null)) {
 		// Array entries stay RAW (oracle :1050-1053 spreads item.value verbatim):
 		// json output must JSON.stringify locator OBJECTS, not their String()
 		// form — coercing here turned dd_relations into '["[object Object]"]'.
@@ -420,7 +420,8 @@ function oneValuePerLang(
 	if (spec.singleValued === true || spec.outputFormat === 'int') return values;
 	const lastOptions = spec.transform.at(-1)?.options ?? {};
 	// each view on its own and in its place: the row projection takes the FIRST one as its last resort
-	return langViewsOf(toItems(values), ctx.mainLang ?? null).flatMap(({ lang, items }) => {
+	const cellValues = asCellValues(toItems(values));
+	return langViewsOf(cellValues, ctx.mainLang ?? null).flatMap(({ lang, items }) => {
 		const filled = items.filter(({ value }) => !isEmptyValue(value));
 		const kept = fromItems((filled.length > 0 ? filled : items).map((item) => ({ ...item, lang })));
 		return filled.length > 1 ? collapsePerLang(kept, spec, ctx, lastOptions) : kept;

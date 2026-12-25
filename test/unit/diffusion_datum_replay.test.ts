@@ -726,6 +726,160 @@ describe('composing several handles into one cell', () => {
 		);
 	});
 
+	describe('RDF-51: what get_first picks from several sources stays several', () => {
+		const FIRST = { fn: 'parser_helper::get_first', options: {} };
+		/** A neutral code beside a translated name; the second record is the one get_first drops. */
+		const coded = [
+			of('a', 1, 'MNAC'),
+			of('b', 1, 'Museo', 'lg-spa'),
+			of('b', 1, 'Museum', 'lg-eng'),
+			of('a', 2, 'BM'),
+			of('b', 2, 'Británico', 'lg-spa'),
+		];
+		const shownAfter = (step: { fn: string; options: Record<string, unknown> }, atoms = coded) =>
+			cells(atoms, { transform: [FIRST, step], mergeColumns: COLUMNS });
+		const inEachRow = (text: (name: string) => string) =>
+			['Museo', 'Museum', 'Museo'].map((name) => text(name));
+		const merge = (options: Record<string, unknown>) => ({ fn: 'parser_helper::merge', options });
+
+		test('a later text_format, merge or map finds each value under its own handle', () => {
+			for (const group_by_section_id of [false, true]) {
+				expect(shownAfter(textFormat('${a}: ${b}', { group_by_section_id }))).toEqual(
+					inEachRow((name) => `MNAC: ${name}`),
+				);
+			}
+			expect(shownAfter(merge({ merge: 'string' }))).toEqual(inEachRow((name) => `MNAC, ${name}`));
+			expect(shownAfter(merge({ merge: 'unique', implode: true }))).toEqual(
+				inEachRow((name) => `MNAC | ${name}`),
+			);
+			const custom = { fn: 'parser_map::custom', options: { map: [{ c: '${a}', n: '${b}' }] } };
+			const mapped = cells(coded, {
+				transform: [FIRST, custom],
+				outputFormat: 'json',
+				mergeColumns: COLUMNS,
+			}).map((cell) => JSON.parse(cell as string));
+			expect(mapped).toEqual(
+				['Museo', 'Museum', 'Museo'].map((n) => [
+					{ section_tipo: 'test3', section_id: '1', c: 'MNAC', n },
+				]),
+			);
+			// one component read under two handles is two sources
+			const twice = coded.map(
+				(atom) => ({ ...atom, meta: { ...atom.meta, tipo: 'test_a' } }) as MetaValueIR,
+			);
+			expect(shownAfter(textFormat('${a}: ${b}'), twice)).toEqual(
+				inEachRow((name) => `MNAC: ${name}`),
+			);
+			// a source without a handle is told apart by its component
+			const unnamed = coded.map((atom) => {
+				const { sourceId: _handle, ...meta } = atom.meta ?? {};
+				return { ...atom, meta } as MetaValueIR;
+			});
+			expect(shownAfter(merge({ merge: 'string' }), unnamed)).toEqual(
+				inEachRow((name) => `MNAC, ${name}`),
+			);
+		});
+
+		test('each source has ONE record, also when its languages open with different ones', () => {
+			const atoms = [
+				of('a', 1, 'MNAC'),
+				of('b', 1, 'Museum', 'lg-eng'),
+				of('b', 2, 'Británico', 'lg-spa'),
+			];
+			const shown = ['Británico', 'Museum', 'Británico'];
+			expect(shownAfter(textFormat('${a}: ${b}', { group_by_section_id: true }), atoms)).toEqual(
+				shown.map((name) => `MNAC: ${name}`),
+			);
+			expect(shownAfter(merge({ merge: 'string' }), atoms)).toEqual(
+				shown.map((name) => `MNAC, ${name}`),
+			);
+		});
+
+		test('one handle over two components is one source: a row shows its first value only', () => {
+			const entity = of('a', 2, 'British Museum', 'lg-eng');
+			const atoms = [
+				of('a', 1, 'Pérez', 'lg-spa'),
+				{ ...entity, meta: { ...entity.meta, tipo: 'test_c' } } as MetaValueIR,
+				of('b', 1, 'X'),
+			];
+			const transform = [{ ...FIRST, id: 'a' }, textFormat('${a} ${b}')];
+			expect(cells(atoms, { transform })).toEqual(['Pérez X', 'British Museum X', 'Pérez X']);
+		});
+
+		test('a cell that ends with get_first holds one value, not a list', () => {
+			const map = { fn: 'parser_text::map_value', options: { map: [{ a: { x: 'y' } }] } };
+			const html = { fn: 'parser_text::v5_html', options: {} };
+			for (const transform of [[FIRST], [FIRST, map], [FIRST, html]]) {
+				for (const outputFormat of [undefined, 'json']) {
+					const column = fieldValuesToColumn(
+						coded,
+						{ transform, outputFormat, mergeColumns: COLUMNS },
+						CTX,
+					);
+					expect(Object.fromEntries(column)).toEqual({
+						[NOLAN_KEY]: 'MNAC',
+						'lg-spa': 'Museo',
+						'lg-eng': 'Museum',
+					});
+				}
+			}
+			// a step that turns each picked value into a list completes the same way
+			const listed = (atoms: MetaValueIR[]) =>
+				atoms.map((atom) =>
+					atom.kind === 'chain'
+						? atom
+						: ({ ...atom, kind: 'json', value: [atom.value] } as MetaValueIR),
+				);
+			const extraFns = new Map([['test::listed', listed]]);
+			const transform = [FIRST, { fn: 'test::listed', options: {} }];
+			expect(cells(coded, { transform, extraFns })).toEqual(['Museo', 'Museum', 'MNAC']);
+		});
+	});
+
+	test('merge: an empty neutral value does not stand in the place of the main language’s', () => {
+		const atoms = [of('a', 1, ''), of('a', 1, 'Museo', 'lg-spa'), of('a', 1, 'Museum', 'lg-eng')];
+		const columns = COLUMNS.slice(0, 1);
+		// a stored value of tags only is empty too, once its column strips it
+		const tagsOnly = [of('a', 1, '<b></b>'), ...atoms.slice(1)];
+		for (const input of [atoms, tagsOnly]) {
+			for (const transform of [
+				[],
+				[{ fn: 'parser_helper::merge', options: { merge: 'string' } }],
+			]) {
+				expect(cells(input, { transform, mergeColumns: columns })).toEqual([
+					'Museo',
+					'Museum',
+					'Museo',
+				]);
+			}
+		}
+	});
+
+	test('an empty neutral value of ONE source hides nothing beside another source', () => {
+		const atoms = [of('a', 1, ''), of('a', 1, 'Museo', 'lg-spa'), of('b', 1, 'MNAC')];
+		const shown = (over: Partial<FieldTransformSpec>) =>
+			cells(atoms, { transform: [], mergeColumns: COLUMNS, ...over });
+		const merge = (options: Record<string, unknown>) => ({ fn: 'parser_helper::merge', options });
+		const custom = { fn: 'parser_map::custom', options: { map: [{ c: '${a}', n: '${b}' }] } };
+		expect(shown({})).toEqual(Array(3).fill('Museo, MNAC'));
+		expect(shown({ transform: [merge({ merge: 'string' })] })).toEqual(
+			Array(3).fill('Museo, MNAC'),
+		);
+		expect(shown({ transform: [merge({ merge: 'unique', implode: true })] })).toEqual(
+			Array(3).fill('Museo | MNAC'),
+		);
+		expect(shown({ transform: [textFormat('${a}: ${b}')] })).toEqual(Array(3).fill('Museo: MNAC'));
+		expect(shown({ transform: [custom], outputFormat: 'json' })).toEqual(
+			Array(3).fill('[{"section_tipo":"test3","section_id":"1","c":"Museo","n":"MNAC"}]'),
+		);
+		expect(shown({ outputFormat: 'json' })).toEqual(Array(3).fill('["Museo","MNAC"]'));
+		// CONTROL: a source that holds nothing else keeps its empty place
+		const alone = [of('a', 1, ''), of('b', 1, 'MNAC')];
+		expect(cells(alone, { transform: [], mergeColumns: COLUMNS })).toEqual(Array(3).fill(', MNAC'));
+		const transform = [merge({ merge: 'unique', implode: true })];
+		expect(cells([of('a', 1, '')], { transform })).toEqual(Array(3).fill(''));
+	});
+
 	test('RDF-29: a source with no text in a language shows the MAIN one, not the first stored', () => {
 		const atoms = [
 			of('a', 1, 'Museum', 'lg-eng'),

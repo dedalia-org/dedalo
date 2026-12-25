@@ -2,7 +2,8 @@
 
 - **Date:** 2026-12-24 (RC deep audit, Phase C2: RDA-888, RDA-889, RDA-893, RDA-1242, RDA-1680).
 - **Amended:** 2026-12-25 (final review: RDF-18, RDF-19): the law below, whole; the neutral view and the leaf record.
-- **Code:** `src/diffusion/parsers/lang_views.ts` (`langViewsOf`, `asOneSource`), `parsers/parser_text.ts`
+- **Amended:** 2026-12-25 (RDF-51): what `get_first` picks from several sources stays several; an empty neutral value holds no rung.
+- **Code:** `src/diffusion/parsers/lang_views.ts` (`langViewsOf`, `asOneSource`, `asPicks`, `asCellValues`), `parsers/parser_text.ts`
   (`textFormat`), `parsers/parser_misc.ts` (`mapCustom`, `iriFlat`), `parsers/parser_helper.ts` (`merge`, `getFirst`),
   `resolve/composed_rows.ts`, `resolve/transform.ts` (`runFieldTransform`, `completionSpecOf`, `collapsePerLang`,
   `oneValuePerLang`), `resolve/resolver.ts` (`withLeafRecord`, `sectionLabelAtoms`).
@@ -13,15 +14,18 @@
    the value was READ from (`ValueMeta.leafRecord`), not the first-hop record the cell's rows group by: the authors of
    one linked publication are several sources, and none fills another's gap.
 2. **Ladder.** In each language, each source on its own gives its value in that language, else its language-neutral
-   one, else the main language's, else the first language the field holds.
+   one, else the main language's, else the first language the field holds. A neutral value stored empty beside a
+   translation is no value: the source falls to the next rung.
 3. **Every language.** A cell is composed for each language a value holds AND for the language nobody holds: its
    neutral view, which the row projection gives to every other language. It is left out when the projection would
-   reach the same values without it.
+   reach the same values without it, and `merge` over the leaf columns leaves it out when its columns hold no text (a value of tags only).
 4. **Result.** What a composing step emits is ONE source: all its languages carry the same identity.
 
 It binds every step that composes: `merge` (both modes; `default_join`), `text_format`, `parser_map::custom`,
 `parser_iri::flat`, the default completion, and the fan-out of a list. `get_first` and `get_tail` select by language
-group, as before; `get_first`'s result follows rule 4. `merge_columns` composes finished columns, with the same ladder.
+group, as before. The values `get_first` picks from one handle are one source (rule 4). Picked from several handles (without
+a handle: several components), each of these keeps its own name and has one record for all its languages, so a later composing step shows
+them all; a cell that ends with them shows one value per language, not a list. `merge_columns` composes finished columns, with the same ladder.
 
 | Case | Before | After |
 |---|---|---|
@@ -39,7 +43,10 @@ group, as before; `get_first`'s result follows rule 4. `merge_columns` composes 
 | `text_format`, then `merge` | the finished rows read as source columns: `["Ana Ruiz | Luis Gil, "]` | one entry per row: `["Ana Ruiz","Luis Gil"]`; `string` joins the rows, `nested` gives one list per row |
 | `text_format` over several columns, several rows, no `merge` | joined by the last step's `records_separator` | unchanged |
 | a step with an `id` that yields nothing (a root term without itself, an empty paragraph) | the UNPARSED value again: a locator's JSON, `<p></p>` | the handle is empty |
-| `merge` / `get_first` results | each language stamped with the record it was first seen in | one record for all its languages |
+| `merge` / `get_first` results | each language stamped with the record it was first seen in | one record for all its languages (`get_first`: of each source) |
+| `get_first`, then `text_format` `${a}: ${b}`, `a` neutral, `b` translated | the neutral one apart: `MNAC: , : Museo` | `MNAC: Museo`, `MNAC: Museum` |
+| `get_first`, then standalone `merge` of the same two | the neutral one missing from the translated rows | both in every row |
+| a neutral value stored empty beside a translation (`''`, `Museo`), a language without its own | empty after `text_format` with another field, `parser_text::map_value` or `get_first`; the main language's through `merge` over the leaf columns | the main language's |
 
 **The output ceiling** (WC-2026-12-18-diffusion-map-custom-weight): `parser_map::custom` charges per language, as
 `text_format` does. Grouped `text_format` charges the separators its text holds; it charged one more

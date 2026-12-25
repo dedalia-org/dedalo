@@ -108,6 +108,12 @@ export interface ValueMeta {
 	 * did, so 'Tom &amp; Jerry' publishes as 'Tom & Jerry'.
 	 */
 	markupSafe?: true;
+	/**
+	 * RDF-51: get_first picked this value, the only one of its language, out of SEVERAL sources. It
+	 * keeps its own source for a step that composes; a cell that ends here shows it alone
+	 * (parsers/lang_views.ts, asCellValues).
+	 */
+	picked?: true;
 }
 
 /** A ValueIR atom possibly carrying parser provenance. */
@@ -139,6 +145,8 @@ export interface ParserItem {
 	entryIndex?: number;
 	/** See ValueMeta.markupSafe — carried through the bridge for plain-text parser sinks. */
 	markupSafe?: true;
+	/** See ValueMeta.picked — one of the values get_first picked, out of several sources. */
+	picked?: true;
 }
 
 /** An oracle-shaped parser body; null = "no data" (wrapped to [] by the bridge). */

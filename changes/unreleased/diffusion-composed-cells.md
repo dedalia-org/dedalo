@@ -15,6 +15,7 @@ A published column that joins several fields could lose or mix some of them:
 - when only one of several linked people had a translated name, the names of the others could be missing or stand
   beside the wrong surname;
 - several links of which one had a version in a language showed only that one in its row;
+- a text stored empty without a language could leave a row empty although the main language had one;
 - a value that its parser left empty (an empty paragraph, the ancestors of a root term) was published unparsed.
 
 Each language now shows every field: its own text, else the one without language, else the main language's. **Publish

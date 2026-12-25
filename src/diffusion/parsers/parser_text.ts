@@ -270,12 +270,20 @@ export const v5Html: ItemParserFn = (items) => {
 			lang: item.lang,
 			section_id: item.section_id,
 			section_tipo: item.section_tipo,
-			...(item.leafRecord === undefined ? {} : { leafRecord: item.leafRecord }),
+			...sourceStampsOf(item),
 		});
 	}
 
 	return out.length > 0 ? out : null;
 };
+
+/** What a value rewritten in place still says of its source (lang_views.ts). */
+function sourceStampsOf({ leafRecord, picked }: ParserItem): Partial<ParserItem> {
+	return {
+		...(leafRecord === undefined ? {} : { leafRecord }),
+		...(picked === undefined ? {} : { picked }),
+	};
+}
 
 /** The 8-step v5 HTML normalization (oracle parser_text.ts:460-494). */
 function cleanV5Html(input: string): string {
