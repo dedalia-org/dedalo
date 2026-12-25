@@ -115,7 +115,7 @@ describe(`INSPECTOR RELATION LIST ACCESS`, function () {
 	it(`the inspector content mounts the block only with a grant and a record`, async () => {
 		const mounted = async (relation_list_tipo, section_id) => {
 			const self = make_self(relation_list_tipo, section_id);
-			Object.assign(self.caller, { tools: [], get_all_target_sections: () => [] });
+			Object.assign(self.caller, { tools: [] });
 			Object.assign(self.caller.context, { buttons: [], tools: [] });
 			const content = await render_inspector.prototype.edit.call(self, {
 				render_level: 'content',

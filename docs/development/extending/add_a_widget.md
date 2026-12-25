@@ -82,7 +82,7 @@ client/dedalo/core/widgets/<tld>/my_widget/
 │   ├── my_widget.js           # client class; named export `my_widget`
 │   └── render_my_widget.js    # the DOM builder (edit / list views)
 └── css/
-    └── my_widget.less         # bundled into page.css (step 4)
+    └── my_widget.less         # imported by core/page/css/main.less (step 4)
 ```
 
 !!! note "Naming is the contract"

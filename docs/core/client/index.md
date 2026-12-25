@@ -169,8 +169,9 @@ in `event_manager.js`. It keeps `eventMap` (event_name → `Set<callback>`) and
 - `subscribe(name, cb)` returns an opaque `event_N` token;
 - `subscribe_once` self-unsubscribes before firing;
 - `publish(name, data)` invokes callbacks synchronously in insertion order and
-  returns the array of return values, or `false` when there are no subscribers
-  (callbacks are **not** wrapped in try/catch — a throwing callback aborts the rest);
+  returns the array of return values, or `false` when there are no subscribers.
+  Each callback is isolated: one that throws is logged to the console, adds nothing
+  to the returned array, and the remaining subscribers still run;
 - `unsubscribe(token)`, `clear_event`, `clear_all`, `event_exists`,
   `event_name_exists` and counters round it out.
 
@@ -185,7 +186,7 @@ events include `activate_component` / `deactivate_component`, `change_value` /
 ### 4. data_manager — RQO transport and caching
 
 `data_manager.request(options)` (in `data_manager.js`) serializes `options.body`
-to JSON, attaches the CSRF header, and dispatches via `fetch_api`
+to JSON, attaches the CSRF header (same origin only), and dispatches via `fetch_api`
 (`api_transport.js`; default 5 retries, 500 ms base, 5 s timeout). That driver does
 exponential backoff with a per-attempt `AbortController`, schedules a mid-attempt
 `check_server_health` probe that only extends the deadline when the server is
@@ -258,8 +259,7 @@ import { get_instance, delete_instance } from '../../common/js/instances.js'
 import { event_manager }                from '../../common/js/event_manager.js'
 
 // 1. get_instance: resolves the model, imports core/component_input_text/js/…,
-//    builds the canonical key, runs init → build (the build issues the RQO via
-//    data_manager.request and receives the ddo {context, data}).
+//    builds the canonical key and runs init. It does NOT build: nothing is asked yet.
 const input = await get_instance({
     model        : 'component_input_text',
     tipo         : 'oh15',
@@ -270,17 +270,21 @@ const input = await get_instance({
 })
 // input.id === 'component_input_text_oh15_oh1_42_edit_lg-eng'
 
-// 2. render: dispatches to input.edit(), builds the standard wrapper DOM,
+// 2. build: with autoload true, issues the RQO via data_manager.request and receives
+//    the ddo {context, data}. Without it render() has no context and shows an error.
+await input.build(true)
+
+// 3. render: dispatches to input.edit(), builds the standard wrapper DOM,
 //    and publishes 'render_<id>' with the result node.
 const node = await input.render()
 document.querySelector('#main').appendChild(node)
 
-// 3. listen on the bus — no direct reference to the publisher.
+// 4. listen on the bus — no direct reference to the publisher.
 const token = event_manager.subscribe('change_value', (data) => {
     console.log('a value changed', data)
 })
 
-// 4. teardown — unsubscribes tokens, removes from instances_map, publishes destroy_<id>.
+// 5. teardown — unsubscribes tokens, removes from instances_map, publishes destroy_<id>.
 event_manager.unsubscribe(token)
 await input.destroy(true) // delete_dependencies = true
 // delete_instance(input.id) is called internally by do_delete_self

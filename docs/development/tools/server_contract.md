@@ -161,7 +161,7 @@ The claim is your attestation. The framework checks the doors it can name — no
 
 What the declaration changes:
 
-- **No idempotency ledger.** The browser transport stamps every request it may resend with an idempotency key, and the server executes a stamped request once and replays its answer. For a mutating action that is the protection against a duplicate record. For an action that cannot have written anything it only does harm: a handler that throws (an upstream `external.http_status`) leaves an *ambiguous* reservation, the transport retries the retryable error under the same key, and the retry is answered `idempotency.outcome_unknown` — hiding the real error. A read-only action is never ledgered, so every attempt re-executes and answers its own outcome. The server decides this from the **loaded module's** declaration, never from the client, and any doubt (unknown tool or action, a background request, a caller the tool is not granted to) keeps the request ledgered.
+- **No idempotency ledger.** The browser transport stamps every request it may resend with an idempotency key, and the server executes a stamped request once and replays its answer. For a mutating action that is the protection against a duplicate record. For an action that cannot have written anything it only does harm: a handler that throws (an upstream `external.http_status`) spends the key. The answer says so with `idempotency_spent: true`, the transport stops there, and a resend under the same key is answered `idempotency.outcome_unknown` instead of being run. A read-only action is never ledgered, so every attempt re-executes and answers its own outcome. The server decides this from the **loaded module's** declaration, never from the client, and any doubt (unknown tool or action, a background request, a caller the tool is not granted to) keeps the request ledgered.
 - **A read-only request scope.** The handler runs inside `runReadOnly` (`src/core/security/read_only_scope.ts`). Every door that writes a record, an item-id counter, a history row, an activity row or a job (`matrix_write.ts`, `time_machine.ts`, the job manager's `submit`) refuses there with `internal.invariant` — a wrong declaration fails loudly instead of skipping the ledger for a writer. One refusal is quiet: the activity log's writer (`logActivity`) never throws, by design (an audit write must not fail the user's action), so inside the scope the row is dropped and the refusal is a line in the server log. A read-only action that logs activity is therefore not failed at runtime; the static check below is what names it.
 
 What the loader enforces (`validateToolModule`; a violation keeps the tool out of the registry, like any contract breach): only the literal `true` is accepted; the action may not be in `backgroundRunnable` (a job is a write, and a request that asks for background execution is never classified read-only); and a level-gated action must declare `minLevel: 1` explicitly — exactly 1: `0`, a negative number or `NaN` would pass the level comparison for every caller and leave the action with no level gate at all.
@@ -278,21 +278,21 @@ Recognising a bot-challenge page served with status 200 (the `cf-mitigated` head
 
 The site named on the wire is the origin you asked for, never a path, a query or credentials, never a resolved address. The exception is every `robots.txt` verdict — `harvest.robots_disallowed`, `harvest.robots_unavailable` and `harvest.refused` with reason `robots_too_complex` or `robots_redirect_refused`: after a redirect they name the site whose `robots.txt` decided, which has already answered from a public address. A URL that does not parse has no site, so `harvest.refused` with reason `unparseable` names the fixed text `(not a web address)`, never what was typed. The addresses the guard refused, and the host a refused redirect pointed at, go to the server log only.
 
-When a tool reports failures per item (one line per lot or per image), put the error system's wire body in the result, never `error.message`. The message is a log field: it can name the address the guard refused.
+When a tool reports failures per item (one line per lot or per image), put a report issue in the result, never `error.message`. The message is a log field: it can name the address the guard refused. `reportIssue` logs the thrown value and answers the wire body plus the `request_id` of that log line; nothing else logs an error you catch.
 
 ```ts
-import { toDedaloError, toErrorBody } from '../../../src/core/errors/index.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 
 try {
   const page = await harvestFetch({ url, hosts: 'public' });
   results.push({ url, status: page.status });
 } catch (error) {
-  // { code, category, message, label_key, retryable, details? } — the same text the user would see
-  results.push({ url, error: toErrorBody(toDedaloError(error)) });
+  // { code, category, message, label_key, retryable, details?, request_id } — the text the user would see
+  results.push({ url, error: reportIssue(error, { subsystem: 'tool_example', coordinates: { url } }) });
 }
 ```
 
-A tool that declares [`reasonKeys`](#the-module) builds that body with `toolErrorBody(tool, 'action', error)` instead, so a `reason_key` in it passes the same check as a thrown one.
+A tool that declares [`reasonKeys`](#the-module) builds that body with `toolErrorBody(tool, 'action', error)` instead: the same report issue, and a `reason_key` in it passes the same check as a thrown one. The converter's own body builders (`toErrorBody` and its siblings) log nothing, so no tool names them (`tool_reason_keys_tripwire`).
 
 ## Configuration (`src/core/tools/config.ts`)
 

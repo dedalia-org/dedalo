@@ -71,8 +71,7 @@ model, **not** declared in the ontology:
   `service_upload` calls the `get_system_info`, `upload` and
   `join_chunked_files_uploaded` actions on `dd_utils_api` (backed by
   `src/core/api/handlers/system_info.ts` and `src/core/media/ingest/upload.ts`);
-  `service_autocomplete` / `service_time_machine` build an RQO or SQO and call the
-  read API through the caller.
+  `service_autocomplete` builds an RQO and calls the read API through the caller.
 - **Stay out of the ontology.** No node, no `tipo`, no permission row. The
   *caller's* permissions and the server action's own checks govern access — the
   `upload` handler, for instance, asserts write permission on the target section
@@ -110,7 +109,7 @@ modules by a single caller:
 
 | how it is obtained | services |
 | --- | --- |
-| `get_instance({model:'service_*'})` (factory, by model prefix) | `service_autocomplete`, `service_time_machine`, `service_tmp_section`, `service_subtitles` |
+| `get_instance({model:'service_*'})` (factory, by model prefix) | `service_autocomplete`, `service_tmp_section`, `service_subtitles` |
 | direct ES6 `import` by one component | `service_upload` (the `upload()` fn, used by `component_3d`), `service_ckeditor` (used by `component_text_area`) |
 
 !!! note "`service_upload` is consumed two ways"
@@ -137,12 +136,6 @@ core/services/
 │   └── plug-ins/reference/    # custom CKEditor "reference" plug-in (src + theme)
 ├── service_subtitles/         # subtitle text generation (transcription tools)
 │   └── js/service_subtitles.js      # client shell only (server path not yet ported)
-├── service_time_machine/      # dd15 history list (time machine)
-│   ├── css/service_time_machine.less
-│   └── js/
-│       ├── service_time_machine.js
-│       ├── render_service_time_machine_list.js
-│       └── view_*_time_machine_list.js
 ├── service_tmp_section/       # ephemeral in-memory section (import preview)
 │   ├── css/service_tmp_section.less
 │   ├── img/icon.svg
@@ -272,15 +265,10 @@ page (`preload_ckeditor`, memoized) and warmed during browser idle as soon as an
 editable text area renders (`schedule_ckeditor_preload`). Only the per-field
 editor instance is created on activation.
 
-### service_time_machine
-
-The data/render logic of the [Time Machine](../../development/tools/reference/tool_time_machine.md)
-history list (section `dd15`). It hard-codes `tipo`/`section_tipo` to `dd15`,
-takes the caller's `section_tipo`/`section_id` as the record whose history to
-show, borrows `common.prototype.build_rqo_show` and a paginator, and renders the
-versions list. **Consumed by** `tool_time_machine`, the `inspector`,
-`section_record` list view, `component_text_area` note view and the shared
-`component_common` event subscriptions.
+!!! note "The Time Machine list is not a service"
+    Every history list ([Time Machine](../../development/tools/reference/tool_time_machine.md)
+    tool, inspector, component history) is an ordinary `section` instance of `dd15` in `list`
+    mode, drawn by `core/section/js/view_tm_list_section.js`.
 
 ### service_tmp_section
 
@@ -326,7 +314,7 @@ service. *(All are instance methods on the JS prototype unless noted.)*
 | `build(options={})` | Resolve the main `dedalo` request_config, build `rqo_search` via the caller, map columns. |
 | `render(options={})` | Delegate to `view_default_autocomplete.render`. |
 | `autocomplete_search()` | Dispatch to the configured `<engine>_engine`. |
-| `dedalo_engine()` | Internal read-API search (list mode, `skip_projects_filter`). |
+| `dedalo_engine()` | Internal read-API search (list mode; the records the user can read). |
 | `external_engine(options)` | External-service search THROUGH the engine (`dd_external_api::search`). `zenon_engine` is a stable alias of it. |
 | `rebuild_search_query_object(options)` | Merge user input + fixed/list filters into the SQO. |
 | `service_autocomplete_keys(e)` | Keyboard navigation (Up/Down/Enter) over the datalist. |
@@ -355,17 +343,6 @@ service. *(All are instance methods on the JS prototype unless noted.)*
 | `set_dirty(value)` / `init_status_changes()` | Track and propagate the dirty state to the caller. |
 | `focus()` / `scroll_to_selection()` / `destroy()` | Focus, scroll, teardown. |
 
-### service_time_machine (`core/services/service_time_machine/js/service_time_machine.js`)
-
-| method | purpose |
-| --- | --- |
-| `init(options)` | Pin `tipo`/`section_tipo` to `dd15`; store caller record + columns map. |
-| `build(autoload=false)` | Prepare the request and paginator for the history list. |
-| `build_request_config()` | Compose the `request_config` for the `dd15` list. |
-| `list()` / `tm()` | (from `render_service_time_machine_list`) render the versions list. |
-| `build_rqo_show()` | (from `common`) build the show RQO. |
-| `get_total()` | Total versions, for the paginator. |
-
 ### service_tmp_section (`core/services/service_tmp_section/js/service_tmp_section.js`)
 
 | method | purpose |
@@ -392,7 +369,7 @@ file from a transcription — is the `build_subtitles_file` action of
   [component_portal](../components/component_portal.md),
   [component_3d](../components/component_3d.md).
 - **Tools** — upload/import tools consume **upload** (single-file or the
-  multi-file queue) and **tmp_section**; `tool_time_machine` consumes **time_machine**;
+  multi-file queue) and **tmp_section**;
   `tool_subtitles` / `tool_transcription` consume **subtitles**. See
   [Creating tools](../../development/tools/creating_tools.md).
 - **The shared client prototype** — every client service borrows `render` /
@@ -475,7 +452,7 @@ const service_node = await self.autocomplete.render()
   [component_portal](../components/component_portal.md) (autocomplete),
   [media components](../components/index.md#media-components) (upload).
 - [Creating tools](../../development/tools/creating_tools.md) — the task
-  abstraction that consumes upload/tmp_section/time_machine/subtitles.
+  abstraction that consumes upload/tmp_section/subtitles.
 - [common](common.md) — the shared object machinery services borrow on the
   client.
 - [RQO](../../api/rqo.md) · [SQO](../../api/sqo.md) — the request/query objects

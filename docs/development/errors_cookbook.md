@@ -316,21 +316,19 @@ available, so put fixed limits in the text. Choose the code from the five that c
   message or a URL can never ride the one field the browser prints as it arrives. Put the
   variable part in the label's `${site}`. Because the declaration owns the sentence, you
   may build the error in a helper of your own.
-- `tool.source_unavailable` is retryable. The browser transport resends a retryable error,
-  and a mutating action's first attempt leaves an ambiguous reservation under its
-  idempotency key, so the resend is answered `idempotency.outcome_unknown` and the user
-  never sees your reason. Refuse an unreachable source from a [read-only
-  action](tools/server_contract.md#read-only-actions-readonly-true) called with the literal
-  `retries: 1` (the `source_down` key above is that case), or pass `retries: 1` on the
-  `tool_request(` call; from an action that cannot be read-only, choose a code that is not
-  retryable.
+- `tool.source_unavailable` is retryable. Thrown by a mutating action, the answer carries
+  `idempotency_spent: true`: the browser transport does not resend it and the user reads
+  your reason. A [read-only
+  action](tools/server_contract.md#read-only-actions-readonly-true) has no idempotency key,
+  so call it with the literal `retries: 1` (the `source_down` key above is that case);
+  otherwise the transport runs it again, up to five times, before the reason is shown.
 - A label may use only the `${param}` the code declares (`${site}`), never `%s`; the
   tripwire refuses the rest, and the browser would show the declared sentence instead of a
   label it cannot fill.
 - A refusal you put inside an answer rather than throw (a batch's per-item `error`) is built
   with `toolErrorBody(tool, 'action', error)` from `src/core/tools/reason_keys.ts`; the same
-  check then applies and a refusal it replaces is logged. A tool that declares `reasonKeys`
-  names none of the converter's body builders (`toErrorBody`, `toErrorEnvelope`,
+  check then applies, and the error is logged under the `request_id` the body carries. No tool
+  names the converter's body builders (`toErrorBody`, `toErrorEnvelope`,
   `toStructuredErr`, `toFailureRecord`, `toStreamFrame`) anywhere in its server tree — not
   as a call, not in an import, aliased or not.
 - A refusal that reaches the browser through a job frame is not stamped with the tool by the

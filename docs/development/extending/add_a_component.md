@@ -180,7 +180,7 @@ Render only the views/modes the component supports (`edit`, `list`, `search`, `t
 
 ## 7. Add the CSS (LESS)
 
-Create `client/dedalo/core/component_phone/css/component_phone.less` (plus per-view LESS if needed). LESS is **not** compiled standalone: add an `@import` of the file to `client/dedalo/core/page/css/main.less`, next to the other components, then run `bun run css:build` and commit the compiled CSS with it. Follow the *dedalo-css-styling* design-system conventions; style hangs off the `.wrapper_component` stamped from the node's `css` property.
+Create `client/dedalo/core/component_phone/css/component_phone.less` (plus per-view LESS if needed). LESS is **not** compiled standalone: add an `@import` of the file to `client/dedalo/core/page/css/main.less`, next to the other components, then run `bun run css:build` and commit the compiled CSS with it. See [CSS architecture](../../core/ui/css_architecture.md); style hangs off the `.wrapper_component` stamped from the node's `css` property.
 
 ---
 
@@ -199,7 +199,7 @@ The model now exists; instantiate it. Create an ontology node with `model: "comp
 }
 ```
 
-`section_tipo` is **mandatory** at instantiation. Wiring the node as a child (directly or via a grouper) of the section is what makes the field appear in that section's edit form. See [`component_email` ontology instantiation](../../core/components/component_email.md#ontology-instantiation) for the full node/`properties` shape, and the *dedalo-ontology-instances* skill for creating nodes in the UI. Node-shape references live in `core/ontology/templates/`. Regenerate the TLD to compile the edit into the runtime `dd_ontology` — no per-worker cache to clear (the single Bun process resolves it fresh).
+`section_tipo` is **mandatory** at instantiation. Wiring the node as a child (directly or via a grouper) of the section is what makes the field appear in that section's edit form. See [`component_email` ontology instantiation](../../core/components/component_email.md#ontology-instantiation) for the full node/`properties` shape. Node-shape references live in `core/ontology/templates/`. Regenerate the TLD to compile the edit into the runtime `dd_ontology` — no per-worker cache to clear (the single Bun process resolves it fresh).
 
 ---
 
@@ -240,6 +240,8 @@ client/dedalo/core/component_phone/
     ├── view_mini_phone.js                 # step 6
     ├── view_default_list_phone.js         # step 6
     └── view_text_list_phone.js            # step 6
+client/dedalo/core/page/css/main.less      # step 7  (the @import line)
+client/dedalo/core/page/css/main.css       # step 7  (generated: bun run css:build; commit it and its .map)
 
 # + ontology node(s) with model:"component_phone"     # step 8
 ```
@@ -268,4 +270,4 @@ client/dedalo/core/component_phone/
 - [Locators](../../core/locator.md) — the locator object, if your model stores in the `relation` column.
 - [Creating new tools](../tools/creating_tools.md) — the companion guide for the tools extension surface (and where `apiActions` lives).
 - Source of truth: `src/core/components/registry.ts`, `src/core/components/types.ts`, `src/core/components/README.md`, `src/core/section/read.ts` (`emitDdoData`), `src/core/relations/` (relation resolvers).
-- Skills: *dedalo-relations-ts* (the relation family), *dedalo-section-family-ts* (the read engine + client context contract), *dedalo-context-data-layers*, *dedalo-ontology-instances* (creating nodes), *dedalo-css-styling*, *dedalo-search*.
+- Skills: *dedalo-relations-ts* (the relation family), *dedalo-section-family-ts* (the read engine + client context contract), *dedalo-ts-extension* (the descriptor checklist).

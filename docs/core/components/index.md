@@ -12,7 +12,8 @@ The server part has no per-component class and no `_json` controller: each
 model is described by a small declarative **descriptor** and resolved by
 shared, horizontal engines.
 
-The CSS is written in LESS. It is not compiled on its own; the final CSS is included as part of `page.css`.
+The CSS is written in LESS. It is not compiled on its own; each file is imported by `core/page/css/main.less`, which
+`bun run css:build` compiles to `main.css`.
 
 1. **Server files** — `src/core/components/component_xxx/`
 

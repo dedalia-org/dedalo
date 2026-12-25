@@ -167,7 +167,8 @@ walks the `ddo_map` (`get_ar_inverted_paths`) into a `filter_free`. See
 `data_manager.request(options)`:
 
 - serializes `options.body` to JSON and attaches `X-Dedalo-Csrf-Token` from
-  `page_globals.csrf_token` (without overwriting a caller-set header);
+  `page_globals.csrf_token` on a same-origin URL (without overwriting a caller-set
+  header);
 - dispatches through `fetch_api` (`api_transport.js`; default **5 retries,
   500 ms base delay, 5 s timeout**) with exponential backoff and a per-attempt
   `AbortController`; a mid-attempt `check_server_health` probe only extends the
@@ -289,8 +290,8 @@ iframes) keeps `eventMap` (event_name → `Set<callback>`) and `tokenMap`
 - `subscribe(name, cb)` returns an opaque `event_N` token; `subscribe_once`
   self-unsubscribes before firing.
 - `publish(name, data)` invokes callbacks **synchronously in insertion order**,
-  returns the array of return values or `false` when there are no subscribers
-  (callbacks are **not** try/caught).
+  returns the array of return values or `false` when there are no subscribers.
+  A callback that throws is logged and skipped; the others still run.
 - `unsubscribe(token)`, `clear_event`, `clear_all`, `event_exists`,
   `event_name_exists`, and counters round it out.
 

@@ -210,7 +210,7 @@ dispatches on `self.view`:
 | `default` | `view_default_dd_grid` | fallback |
 
 Client callers that instantiate the model include `ts_object.js` (the thesaurus
-tree indexation toggle), `service_time_machine.js`, the OH descriptors widget,
+tree indexation toggle), the OH descriptors widget,
 `inspector` and `section_record`. Because the client is unmodified, these views
 consume exactly the `dd_grid_cell_object` wire shape `ddGridCell()` emits.
 

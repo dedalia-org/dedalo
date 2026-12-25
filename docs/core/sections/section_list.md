@@ -379,8 +379,9 @@ src/core/section/
 
 ### How the view is chosen
 
-`section.prototype.list` (assigned from `render_list_section.list`) switches on
-`self.context.view`:
+`section.prototype.list` (assigned from `render_list_section.list`) looks at the section
+first: a list of `dd15` (Time Machine) is always drawn by `view_tm_list_section`, whatever
+its view. Any other list switches on `self.context.view`:
 
 | `context.view` | renders | used for |
 | --- | --- | --- |
@@ -388,6 +389,7 @@ src/core/section/
 | `base` | `view_base_list_section.render` | a leaner grid; the caller may inject `rebuild_columns_map` / `columns_map` |
 | `thesaurus_list` | `view_thesaurus_list_section.render` | thesaurus term lists |
 | `graph` | `view_graph_list_section.render` | graph visualisation |
+| `tm_list` | `view_tm_list_section.render` | the Time Machine list: its Id cell is the restore / preview action |
 | `search_user_presets` | `view_search_user_presets.render` | saved-search presets list |
 | `export_user_presets` | `view_export_user_presets.render` | export-preset list |
 
@@ -395,11 +397,10 @@ A `default`-view request first consults `self.render_views` (a dynamic registry
 of `{view, mode, render, path}` that tools can extend) and dynamically imports a
 matching module before falling back to `view_default_list_section`.
 
-!!! note "list, tm and activity share the list renderer"
-    `section.prototype.list`, `.list_portal`, `.tm` and `.activity` are all
-    assigned from `render_list_section.list`. The differences are data-driven:
-    `tm` mode suppresses the buttons/search/paginator-edit affordances and reads
-    Time-Machine entries; `dd542` (Activity) and `dd15` (Time Machine) get a
+!!! note "list, list_portal and activity share the list renderer"
+    `section.prototype.list`, `.list_portal` and `.activity` are all assigned from
+    `render_list_section.list`. There is no `tm` render mode: a Time Machine list is a
+    `list` of `dd15`. `dd542` (Activity) and `dd15` (Time Machine) get a
     non-button id cell in `render_column_id`.
 
 ## Public API / key methods
@@ -424,7 +425,6 @@ client `section` instance and as functions in the server read engine.
 | `navigate_to_new_section(section_id)` | After create/duplicate, publish `user_navigation` to open the new record in `edit`. |
 | `goto_list()` | From `edit` back to `list`; publishes `user_navigation` with the restored list pagination. |
 | `change_mode(options)` | Swap this instance for a fresh one in another mode/view (e.g. list → edit) and replace the DOM node. |
-| `get_all_target_sections()` | Collect the unique target `section_tipo`s of the section's portal columns (from each portal's `rqo.sqo.section_tipo`). |
 | `focus_first_input()` | Activate the first component of the first row. |
 | `delete_cache()` | Drop the `section_cache_*` local-DB entries (on `quit` / `change_lang`). |
 

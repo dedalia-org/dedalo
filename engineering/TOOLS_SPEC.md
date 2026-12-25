@@ -167,8 +167,8 @@ streamed body. Three consequences, one predicate (`runsReadOnly` in
   granted to, so the ledger's behaviour on a resend is no existence oracle). The static
   `ACTION_IDEMPOTENCY` row of `tool_request` stays `mutating`. A stamped resend then
   re-executes and surfaces the action's real outcome; ledgered, a handler that threw
-  an upstream `external.http_status` would leave an ambiguous reservation and the
-  transport's own retry would be answered `idempotency.outcome_unknown`. The two
+  an upstream `external.http_status` would spend its key (`idempotency_spent`): the
+  transport stops there, and a resend is answered `idempotency.outcome_unknown`. The two
   reserved framework job actions (status / list) classify read-only. A background
   request never does.
 - **The handler runs inside the read-only request scope**

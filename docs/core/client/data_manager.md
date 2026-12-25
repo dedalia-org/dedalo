@@ -53,7 +53,7 @@ flowchart TD
     A["caller instance<br/>(section / component / tool)"] -- "build_rqo_show() / build_rqo_search()" --> B["data_manager.request({body: rqo})"]
     B --> C{cache_handler<br/>localdb?}
     C -->|hit| H["return cached response<br/>(no network)"]
-    C -->|miss / none| D["attach X-Dedalo-Csrf-Token<br/>JSON.stringify(body)"]
+    C -->|miss / none| D["attach X-Dedalo-Csrf-Token (same origin)<br/>stamp idempotency_key<br/>JSON.stringify(body)"]
     D --> E["fetch_api (api_transport.js)<br/>POST api/v1/json/<br/>read body once → JSON → normalize_api_error"]
     E -->|"api_error.retryable or Retry-After"| E
     E --> F["refresh page_globals.csrf_token<br/>publish session_activity"]
@@ -66,9 +66,11 @@ flowchart TD
 A `request` call runs this sequence:
 
 1. **Merge options** over the safe defaults (5 retries, 500 ms base delay,
-   5 000 ms timeout) — every default is overridable per call.
-2. **CSRF header** — if `page_globals.csrf_token` is set and the caller did not
-   already provide the header, attach `X-Dedalo-Csrf-Token`.
+   5 000 ms timeout) — every default is overridable per call. A call that may be
+   resent gets an [idempotency key](#resending-and-the-idempotency-key).
+2. **CSRF header** — if the URL is on the page's own origin,
+   `page_globals.csrf_token` is set and the caller did not already provide the
+   header, attach `X-Dedalo-Csrf-Token`.
 3. **Cache short-circuit** — when `options.cache_handler.handler === 'localdb'`,
    read the response from the IndexedDB `data` store and return it without a
    network call on a hit.
@@ -78,12 +80,15 @@ A `request` call runs this sequence:
    never throws on status; the body is read **once**, parsed when it is JSON,
    and passed to `normalize_api_error`. A failure is retried **only** when
    `api_error.retryable` is true or the server sent `Retry-After` (honoured
-   over the backoff) — there is no status list and no 401/403 carve-out: an
+   over the backoff), and never when the server marks the key as spent — there is
+   no status list and no 401/403 carve-out: an
    auth or permission answer is an envelope like any other, dispatched on its
    code.
-6. **Refresh** — copy any `csrf_token` (present on a success and on an
+6. **Refresh** — copy a same-origin `csrf_token` (present on a success and on an
    `auth.csrf_failed` refusal) back into `page_globals.csrf_token` and publish
-   `session_activity`.
+   `session_activity`, but only when the session that answered belongs to the
+   page's own user. Otherwise the page is latched and reloads, and the call
+   answers `client.aborted` (see [Life-cycle](./lifecycle.md)).
 7. **CSRF retry** — if `error.code === 'auth.csrf_failed'` and the call has not
    already retried, resend it once with the fresh token (the `_csrf_retried`
    flag guards against an infinite loop).
@@ -115,14 +120,33 @@ on HTTP status or message text.
 
 ## Key concepts
 
+### Resending and the idempotency key
+
+A timed-out attempt is given up only in the browser: the server may still finish
+and store it. So a call that may be sent more than once (`retries` above 1)
+carries one `idempotency_key`, the same on every attempt, and the server
+recognises a resend as the same operation. Two consequences for the caller:
+
+- **A body the client cannot stamp is sent once.** Pass `body` as a plain object.
+  A string you serialised yourself, or an array, gets no key and therefore one
+  attempt, whatever `retries` says.
+- **A spent key is not resent.** When the answer carries `idempotency_spent: true`
+  the envelope is returned at once, even if its error is `retryable`: a resend
+  would not run, and its answer (`idempotency.outcome_unknown`) would hide the
+  reason given in this one.
+
+`retries: 1` sends once and stamps no key.
+
 ### The CSRF token loop (SEC-008)
 
 The token lives in `page_globals.csrf_token`, minted by the server on the
 bootstrap `start` action. `data_manager`:
 
 - **reads** it and sends it as the `X-Dedalo-Csrf-Token` header on every
-  request (and on both streaming variants);
-- **refreshes** it from every response that carries one (`json_response.csrf_token`);
+  request to the page's own origin (and on both streaming variants). A request
+  whose `options.url` points at another origin never carries it;
+- **refreshes** it from every same-origin response that carries one
+  (`json_response.csrf_token`), when that session is the page user's;
 - **retries once** transparently on an `auth.csrf_failed` rejection — this absorbs the
   bootstrap race where a non-exempt action fires before `start` has returned a
   token (parallel menu/read calls during page build, or the post-login reload
@@ -353,9 +377,13 @@ For payloads delivered incrementally:
   `ReadableStream`.
 - **`request_fetch_stream`** is the generic NDJSON variant (used by
   `tool_export`); it does **not** set `is_stream`. Both variants **reject with
-  an `ApiError`** on a non-2xx answer (the server's `error.code` when the body
+  an `ApiError`** (one exception for `request_stream`, below) on a non-2xx answer (the server's `error.code` when the body
   is an envelope — a mid-job `auth.not_logged` triggers relogin — else
   `client.http_status`) and on a network failure (`client.*`).
+- **One refusal does not reject.** When the user already follows as many jobs as
+  the server allows (`request.too_many_streams`), `request_stream` resolves with a
+  stream that asks for the job's state every 3 seconds and delivers the same
+  frames. The caller reads it as any other stream.
 - **`read_stream`** consumes an SSE stream chunk-by-chunk, reassembling messages
   that the HTTP server may split (`data:\n…\n\n` across chunks) or merge (two
   messages in one chunk), parsing each with `JSON_parse_safely` (an unparseable
@@ -369,7 +397,7 @@ For payloads delivered incrementally:
   out of that registry. It is the teardown for any consumer that stops following
   a stream **before** the page unloads.
 
-Both streaming methods also attach the CSRF header.
+Both streaming methods also attach the CSRF header, on the page's own origin only.
 
 #### The connection is the resource
 

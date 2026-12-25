@@ -136,7 +136,7 @@ To undo the whole run, find the matching bulk process in the Time Machine and re
 
 - [tool_export](tool_export.md) — the read-side bulk operation over a section selection; see [Exporting data](../../../using/exporting_data.md). `tool_propagate_component_data` is the write-side bulk counterpart over the same SQO model.
 - `tool_update_cache` — another background, SQO-driven bulk operation over a component's records (cache regeneration; `update_cache` is in `backgroundRunnable` too), sharing the same background-execution shape.
-- [tool_time_machine](tool_time_machine.md) — where a bulk run is reverted as a unit (every write in the batch shares one `bulk_process_id`); source `core/services/service_time_machine/`, `core/tm_record/`.
+- [tool_time_machine](tool_time_machine.md) — where a bulk run is reverted as a unit (every write in the batch shares one `bulk_process_id`); source `client/dedalo/core/section/js/view_tm_list_section.js`, `src/core/tm_record/`.
 - Search subsystem (SQO): the selection contract this tool consumes — `src/core/search/` (`dedalo-search` skill).
 - [Creating new tools](../creating_tools.md) · [Server contract](../server_contract.md) — the tool model, `apiActions`, gates, background execution and lifecycle this page builds on.
 - Source: `tools/tool_propagate_component_data/server/{index,propagate}.ts`, `tools/tool_propagate_component_data/js/{tool_propagate_component_data,render_tool_propagate_component_data}.js`, `tools/tool_propagate_component_data/register.json`.

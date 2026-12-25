@@ -99,7 +99,7 @@ client/dedalo/core/<model>/              # or core/services/<model>/, core/widge
 │   ├── <model>.js                       # client class; named export === <model>
 │   ├── render_edit_<model>.js           # per-mode render dispatchers
 │   └── view_*.js                        # the actual DOM builders
-├── css/<model>.less                     # bundled into page.css
+├── css/<model>.less                     # imported by core/page/css/main.less
 └── img/icon.svg                         # where an icon is needed
 ```
 

@@ -911,9 +911,11 @@ the browser now says only who is asking and what was typed.
 with HTTP 200, `ok:true`, an empty `data`, the `external.*` code in `notices[]`,
 and the record path's own `source_status`
 (`stateForKind` + `externalSourceStatus`: one taxonomy, one state→label_key
-map), which the widget renders through the shared `source_status_label`. A 4xx
-would be worse than useless here — `data_manager` discards a non-ok body (only
-401 survives, WC-051) — so 4xx is reserved for CALLER FAULTS. Two new keys:
+map), which the widget renders through the shared `source_status_label`
+(`WC-2026-08-15-external-degradation-is-a-notice`; there is no `result` key). A busy
+door (the service's line is full) has the same shape with a `rate.limited` notice.
+Anything else — a caller fault, a defect — is `ok:false` with the status of its
+code's category (`WC-2026-08-15-error-status-is-a-channel`). Two new keys:
 `external_search_empty_query` (the one neutral state) and
 `external_search_failed` (a failure with no envelope at all).
 
@@ -930,7 +932,7 @@ autocomplete path), and `client/dedalo/test/client/js/test_service_autocomplete.
 | Gate | Guards |
 |---|---|
 | `external_registry_totality_tripwire` | every declared engine/entity resolves to a registered adapter; unknown THROWS; every `api_config` parses; every `fields_map` well-formed; every adapter declares egress + capabilities + a round-tripping id codec |
-| `external_outbound_tripwire` | ONE outbound door under `src/external/`, and it still performs every step of §5 in order (the engine's other two doors: `engineering/OUTBOUND_SPEC.md`) |
+| `external_outbound_tripwire` | ONE outbound door under `src/external/`, and it still performs every step of §5 in order (the engine's other doors: `engineering/OUTBOUND_SPEC.md`) |
 | `external_secret_confinement_tripwire` | §7, on BOTH publication paths + a no-third-path scan |
 | `external_isolation_tripwire` | the closed set of module-level state; no captured request identity; concurrent langs/field sets never serve each other's row |
 | `external_egress_tripwire` | §6, sentinel-driven; per-PATH classes (`egress` / `searchEgress`) |
@@ -948,6 +950,6 @@ Census source: the FROZEN `test/fixtures/external/ontology_census.json`,
 harvested from the application DB, because the gates must be credless and the
 test DB holds a smaller ontology that would quietly assert less.
 
-Operator knobs: `src/config/catalog/external.ts` (twelve `DEDALO_EXTERNAL_*`
+Operator knobs: `src/config/catalog/external.ts` (the `DEDALO_EXTERNAL_*`
 keys; the rendered operator prose is `docs/administration/configuration/config.md`). Cataloguer's
 guide: `docs/core/system/external_services.md`.
