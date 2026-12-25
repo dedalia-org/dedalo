@@ -1370,8 +1370,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
     },
     groupRemove: name => {
       const result = this.command(`groupdel ${name}`);
-      if (result.code === 0) this.groups.delete(name);
-      return result;
+      if (result.code !== 0) return result;
+      // As groupdel: a group that is not there (userdel took it) is an error.
+      return this.groups.delete(name) ? result : { code: 6, stdout: '', stderr: `groupdel: group '${name}' does not exist` };
     },
   };
 
