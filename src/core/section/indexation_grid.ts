@@ -68,6 +68,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
 import { emit } from '../log/emit.ts';
+import { envelopeLang, viewLanguageFirst } from '../media/component_emit.ts';
 import { externalSourceIri, externalSourceTipo } from '../media/external_source.ts';
 import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
 import { versionedMediaUrlAsync } from '../media/url_version.ts';
@@ -117,6 +118,7 @@ import {
 import { sanitizeRichText } from '../security/html_sanitize.ts';
 import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
+import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { isSecretComponent, redactStoredSlice } from '../security/secret_value.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
 import { RECORD_CACHE_LIMIT } from './record_loader.ts';
@@ -635,7 +637,14 @@ async function resolveAtoms(
 		const url =
 			stored === undefined || stored === null
 				? ''
-				: await mediaCellUrl(ctx, { ...ddo, tipo: dataTipo }, model, sectionTipo, sectionId);
+				: await mediaCellUrl(
+						ctx,
+						{ ...ddo, tipo: dataTipo },
+						model,
+						sectionTipo,
+						sectionId,
+						stored,
+					);
 		return { value: [url], fallbackValue: [], cellType: 'img', segFields: null, segRecords: null };
 	}
 
@@ -762,6 +771,24 @@ function maxItemsFolderOf(raw: unknown): number | null {
 }
 
 /**
+ * The file name of a record's stored media, without its extension: the STORED item's
+ * language, as every writer names the file and every other read asks for it (RDA-1395).
+ * The session's language named a file that was never written.
+ */
+async function storedFileId(
+	tipo: string,
+	sectionTipo: string,
+	sectionId: string | number,
+	stored: unknown,
+	dataLang: string,
+): Promise<string> {
+	const items = viewLanguageFirst(Array.isArray(stored) ? stored : null, dataLang);
+	const lang = await envelopeLang(tipo, items);
+	const id = `${tipo}_${sectionTipo}_${sectionId}`;
+	return lang === null ? id : `${id}_${lang}`;
+}
+
+/**
  * The media grid-cell URL (PHP <media>::get_export_value with the grid's
  * fixed posture: mode 'indexation_list' ≠ 'edit' → thumb/posterframe quality;
  * caller ≠ 'tool_export' → relative URL; test_file=false → no disk stat):
@@ -772,8 +799,8 @@ function maxItemsFolderOf(raw: unknown): number | null {
  *   DEDALO_MEDIA_URL + folder + '/posterframe' + additional_path + '/' + id +
  *   '.' + DEDALO_AV_POSTERFRAME_EXTENSION (no initial_media_path — PHP omits it).
  * - external_source wins over everything (get_url :2950).
- * - id (get_id :649): `{tipo}_{section_tipo}_{section_id}` (+ '_{data_lang}'
- *   when translatable); component_image (:158) first tries the external-source
+ * - id (get_id :649): `{tipo}_{section_tipo}_{section_id}` (+ '_{lang}' of the
+ *   stored item, the data language's first, when translatable); component_image (:158) first tries the external-source
  *   filename stem, then the properties.image_id sibling value.
  * - additional_path (:753): {@link gridMediaBucket} — the writer's folder rule;
  *   a refused folder → '' (no URL), like a refused image_id stem.
@@ -784,6 +811,7 @@ async function mediaCellUrl(
 	model: string,
 	sectionTipo: string,
 	sectionId: string | number,
+	stored: unknown,
 ): Promise<string> {
 	const spec = mediaTypeOf(model);
 	if (spec === null) {
@@ -829,10 +857,7 @@ async function mediaCellUrl(
 			return '';
 		}
 	}
-	if (id === null) {
-		id = `${ddo.tipo}_${sectionTipo}_${sectionId}`;
-		if (await getTranslatableByTipo(ddo.tipo)) id += `_${ctx.dataLang}`;
-	}
+	id ??= await storedFileId(ddo.tipo, sectionTipo, sectionId, stored, ctx.dataLang);
 
 	// The folder: the WRITER's own rule (RCD-17 sibling) — a refused folder is
 	// this CELL's fault, the same degrade as a refused stem above.
@@ -998,18 +1023,22 @@ async function atomsCell(
  * shrinks that window (same line), so the open's first success decides.
  * Exported for its outcome gate (server_codeql_hardening_native: the fragment
  * text is decoded ONCE — `&amp;lt;` stays `&lt;`, CodeQL #7936).
+ *
+ * ONE question on a text: O(text). A grid asks once per row and goes through
+ * {@link quotedFragment}, which cannot be called without the prepared text.
  */
-export function fragmentFromTag(
-	tagId: string,
-	rawText: string,
-	prepared?: GridText,
-): TaggedFragment | null {
+export function fragmentFromTag(tagId: string, rawText: string): TaggedFragment | null {
 	if (tagId === '' || rawText === '') return null;
-	if (prepared === undefined) return buildFragment(tagId, rawText, undefined);
+	return buildFragment(tagId, rawText, undefined);
+}
+
+/** {@link fragmentFromTag} on a text prepared for many rows: a lookup, never a scan (RCZ-022). */
+function quotedFragment(tagId: string, prepared: GridText): TaggedFragment | null {
+	if (tagId === '') return null;
 	// N rows quoting one tag strip + decode its span ONCE (RDA-028)
 	const held = prepared.fragments.get(tagId);
 	if (held !== undefined) return held;
-	const built = buildFragment(tagId, rawText, prepared);
+	const built = buildFragment(tagId, prepared.index.text, prepared);
 	prepared.fragments.set(tagId, built);
 	return built;
 }
@@ -1093,7 +1122,7 @@ function firstTaggedSpan(
  * first position of every mark text, and the OptimizeTC text built on them.
  * A row is then a lookup plus binary searches.
  */
-export interface GridText {
+interface GridText {
 	readonly index: MarkIndex;
 	readonly opens: ReadonlyMap<string, readonly MarkMatch[]>;
 	readonly closes: ReadonlyMap<string, readonly MarkMatch[]>;
@@ -1102,7 +1131,7 @@ export interface GridText {
 	readonly firstAt: ReadonlyMap<string, number>;
 	/** The OptimizeTC text, built on first use (only the av layout asks). */
 	tc(): TcText;
-	/** Each quoted tag id's fragment, built once ({@link fragmentFromTag}); null = no such span. */
+	/** Each quoted tag id's fragment, built once ({@link quotedFragment}); null = no such span. */
 	readonly fragments: Map<string, TaggedFragment | null>;
 }
 
@@ -1206,9 +1235,9 @@ function quoteTextOf(
 	return gridTextOf(texts, `${componentKey}/${slice[0]?.lang ?? ''}`, text);
 }
 
-/** What OptimizeTC reads for a quote: the prepared TC text, else the raw text. */
-function quoteTcText(prepared: GridText | undefined, text: string): TcText | string {
-	return prepared === undefined ? text : prepared.tc();
+/** What OptimizeTC reads for a quote: the prepared TC text ('' when there is no text at all). */
+function quoteTcText(prepared: GridText | undefined): TcText | string {
+	return prepared === undefined ? '' : prepared.tc();
 }
 
 /** A grid build's prepared quote texts, keyed record + component + lang. */
@@ -1242,7 +1271,7 @@ const UNTAGGED_FRAGMENT_MAX_CHARS = 220;
  * same-origin relative (WC-042), so its media `src` must be rebased onto
  * webBase like every other served rich text — on a split-origin install the
  * app origin serves no media.
- *  - tagged (`fragmentFromTag` found the index tag): the slice, rebased;
+ *  - tagged (`quotedFragment` found the index tag): the slice, rebased;
  *  - untagged: THE served-text preview (component_text_area/emit.ts
  *    servedTextPreview — rebase → tags → HTML truncate) of the text with its
  *    marks deleted FIRST, so the 220 chars count readable text and a cut can
@@ -1387,7 +1416,7 @@ async function textAreaIndexationCell(
 			slice,
 			fullRawText,
 		);
-		const tagged = tagId !== '' ? fragmentFromTag(tagId, fullRawText, prepared) : null;
+		const tagged = prepared === undefined ? null : quotedFragment(tagId, prepared);
 		if (tagged === null && indexLocator.tag_id === undefined) tagId = '';
 		const fragmentInfo = tagged ?? {
 			text: '',
@@ -1409,7 +1438,7 @@ async function textAreaIndexationCell(
 			class_list: 'record_link',
 			value: [{ section_id: locSectionId, section_tipo: locSectionTipo }],
 		});
-		// The fragment is a slice of the RICH text (fragmentFromTag decodes the
+		// The fragment is a slice of the RICH text (quotedFragment decodes the
 		// stored entities back to markup, as PHP component_text_area.php:474-476
 		// did before injecting it raw): it is MARKUP, so it is stamped 'html' for
 		// the client escaper AND run through the ONE sanitizer here — the decode
@@ -1437,7 +1466,7 @@ async function textAreaIndexationCell(
 				// '') yields a null cell, never a computed time code.
 				const tagIn = fragmentInfo.tag_in;
 				const tagOut = fragmentInfo.tag_out;
-				const tcText = quoteTcText(prepared, fullRawText);
+				const tcText = quoteTcText(prepared);
 				const tcIn = tagIn !== null && tagIn !== '' ? optimizeTcIn(tcText, tagIn, null, 0) : null;
 				const tcOut =
 					tagOut !== null && tagOut !== '' ? optimizeTcOut(tcText, tagOut, null, 100) : null;
@@ -2347,7 +2376,7 @@ const rowRecordKey = (locator: Pick<IndexLocator, 'section_tipo' | 'section_id'>
 /**
  * The indexing records (row owners) of `groups` inside the caller's record
  * scope — ONE batched probe per (section, chunk), the list's own predicate
- * (scopeInverseReferenceHits; global admins unscoped). Every section with an
+ * (scopeInverseReferenceHits; a global admin is held to their own dd478 list). Every section with an
  * out-of-scope row records ONE refusal (log line + the request's
  * perm.out_of_scope notice). Only rows the quote key already admitted reach
  * here, so a refusal is never logged twice for one row.
@@ -2574,6 +2603,7 @@ async function buildGridRows(
 	const prefetchTargets: { section_tipo: string; section_id: string }[] = [];
 	for (const [topTipo, byId] of scopedGroups) {
 		for (const topId of byId.keys()) {
+			assertEmissionScoped('indexation_grid.group', topTipo, Number(topId));
 			prefetchTargets.push({ section_tipo: topTipo, section_id: topId });
 		}
 	}
@@ -2687,3 +2717,6 @@ async function buildGridRows(
 	if (report !== undefined) report.withheldRows = withheldRows;
 	return grid;
 }
+
+/** For indexation_grid_text_prepared_native: what a cell quotes. */
+export const __test = { quotedFragment };
