@@ -33,7 +33,11 @@
 import { appendFileSync, existsSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Subprocess } from 'bun';
-import { bootstrapMention, routeInstallerCommand } from '../../../config/units_refresh_command.ts';
+import {
+	bootstrapMention,
+	routeInstallerCommand,
+	STAGED_RELEASE_NOTE,
+} from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
 import { removeFileDurably } from '../../files/durable.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
@@ -229,6 +233,7 @@ function hostHint(ctx: HostRunContext): string[] {
 		`  Progress saved: ${join(ctx.runDir, STATE_FILE)} (plan: ${PLAN_FILE}, log: ${LOG_FILE})`,
 		`  Fix the cause, then resume:  ${hostCommand(plan.answers, `${recordFlags(plan.answers)} --resume`)}`,
 		undoHint(ctx, plan.answers),
+		...(STAGED_RELEASE_NOTE === null ? [] : [`  ${STAGED_RELEASE_NOTE}`]),
 	];
 }
 

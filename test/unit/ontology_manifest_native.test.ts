@@ -29,11 +29,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { masterFailureReason } from '../../src/core/ontology/master_failure.ts';
 import {
 	assertConfiguredMasterUrl,
 	fetchOntologyManifest,
 	type ManifestResult,
-	masterFailureReason,
 	parseOntologyManifest,
 	readLocalOntologyManifest,
 } from '../../src/core/ontology/ontology_manifest.ts';
@@ -281,12 +281,21 @@ describe('fetchOntologyManifest — a configured master, through the bounded tra
 					() => null,
 					(thrown: unknown) => thrown,
 				);
-				expect(error).not.toBeNull();
-				for (const kind of ['ontology', 'code'] as const) {
-					const reason = masterFailureReason('zz lan master', error, kind);
-					expect(reason).toStartWith('unreachable (certificate)');
-					expect(reason).toContain(`the ${kind} server 'zz lan master'`);
-					expect(reason).toContain('Dédalo local certificate authority');
+				// the servers' probe calls fetch itself: the code is on the error, not on a cause
+				const bare = await fetch(`https://localhost:${master.port}/`, {
+					tls: { ca: pem('dedalo-local-ca.pem') },
+				}).then(
+					() => null,
+					(thrown: unknown) => thrown,
+				);
+				for (const thrown of [error, bare]) {
+					expect(thrown).not.toBeNull();
+					for (const kind of ['ontology', 'code'] as const) {
+						const reason = masterFailureReason('zz lan master', thrown, kind);
+						expect(reason).toStartWith('unreachable (certificate)');
+						expect(reason).toContain(`the ${kind} server 'zz lan master'`);
+						expect(reason).toContain('Dédalo local certificate authority');
+					}
 				}
 			} finally {
 				master.stop(true);

@@ -20,7 +20,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | Docker, Compose, disk or image refusals | [Docker and trial refusals](#docker-and-trial-refusals) |
 | Let's Encrypt fails | [Let's Encrypt fails](#lets-encrypt-fails) |
 | `… which this machine does not trust`, or the last check fails with `the certificate chain is not trusted by this host` | [A certificate from your own CA](#a-certificate-from-your-own-certificate-authority) |
-| An update panel says `unreachable (certificate)`, or a log says `UNSUPPORTED_CONSTRAINT_TYPE` | [Another Dédalo server cannot reach this one](#local-ca-server-to-server) |
+| An update panel says `unreachable (certificate)`, or a log says `UNSUPPORTED_CONSTRAINT_TYPE` | [A Dédalo server cannot read this one, or itself](#local-ca-server-to-server) |
 | The install completed, but the site cannot be reached from other machines | [The firewall](#the-firewall-closes-the-sites-ports) |
 | `database '…' is not empty` | [Installing](#installing) |
 | The install stopped part-way | [Resuming and undoing an install](#resuming-and-undoing-an-install) |
@@ -124,9 +124,9 @@ sudo cp /path/to/<your CA>.crt /etc/pki/ca-trust/source/anchors/ && sudo update-
 
 Every computer that opens the site needs the same CA, or its browser warns.
 
-### Another Dédalo server cannot reach this one: `unsupported name constraint type` {#local-ca-server-to-server}
+### A Dédalo server cannot read this one, or itself: `unsupported name constraint type` {#local-ca-server-to-server}
 
-**Cause.** This site uses the installer's **local certificate authority**, and the *other* Dédalo server calls it: to ask for a release (`CODE_SERVERS`) or an ontology (`ONTOLOGY_SERVERS`), for example. Browsers and `curl` accept the certificate once they trust the authority. A Dédalo server does not, even with the authority in `NODE_EXTRA_CA_CERTS`: its log says `UNSUPPORTED_CONSTRAINT_TYPE`, and its panel says that the certificate comes from a Dédalo local authority.
+**Cause.** This site uses the installer's **local certificate authority**, and the *other* Dédalo server calls it: to ask for a release (`CODE_SERVERS`) or an ontology (`ONTOLOGY_SERVERS`), for example. An ontology server that updates from its own *Local files* calls itself at its own address, so it fails in the same way. Browsers and `curl` accept the certificate once they trust the authority. A Dédalo server does not, even with the authority in `NODE_EXTRA_CA_CERTS`: its log says `UNSUPPORTED_CONSTRAINT_TYPE`, and its panel shows the server as unreachable, with the reason when you hold the pointer over it.
 
 The authority is restricted to the addresses it was made for, IP addresses included, so that a stolen key is of no use elsewhere. The runtime Dédalo runs on (Bun) cannot check a restriction on IP addresses, and refuses every certificate that names one. All the certificates of the local authority do: they name the server itself, `127.0.0.1`.
 
@@ -307,7 +307,7 @@ Any failure after the install recorded its plan prints how to continue:
   Or undo this install:        sudo sh install.sh --route production --instance <i> --abort --confirm-database dedalo_<i>  (deletes the database this install created)
 ```
 
-(`sh install.sh --route docker …` on the stack routes; `bun run scripts/install.ts --resume` on the Developer route.) Once the instance has **served** — production once its unit has run (`host_first_boot` started it), docker and trial once `stack_up` started the `dedalo` container (or `--abort` measures that it ever started) — the last line reads `Or partly undo it: … --abort  (the instance has served: …)` instead: an abort then keeps the instance. A resume runs in plain line mode and asks again only for the secrets a remaining step still needs. The rules are in the [installer reference](installer_reference.md#resuming-an-install-resume). On the docker, trial and production routes the engine steps run in a child, and its refusal is quoted in the host's line (`✖ install failed at step [stack_engine]: the engine steps failed: <the engine's reason> — …`, or `the engine child refused its --abort: <the engine's reason> — nothing before it was undone`); the refusals you can meet:
+(`sh install.sh --route docker …` on the stack routes; `bun run scripts/install.ts --resume` on the Developer route.) After an install made with `--release`, the lines also carry `--release "$URL" --release-sha256 <sha256>`: set `URL` to the archive you started with (its address, or the path of the file), because the downloaded `install.sh` has no release beside it. Once the instance has **served** — production once its unit has run (`host_first_boot` started it), docker and trial once `stack_up` started the `dedalo` container (or `--abort` measures that it ever started) — the last line reads `Or partly undo it: … --abort  (the instance has served: …)` instead: an abort then keeps the instance. A resume runs in plain line mode and asks again only for the secrets a remaining step still needs. The rules are in the [installer reference](installer_reference.md#resuming-an-install-resume). On the docker, trial and production routes the engine steps run in a child, and its refusal is quoted in the host's line (`✖ install failed at step [stack_engine]: the engine steps failed: <the engine's reason> — …`, or `the engine child refused its --abort: <the engine's reason> — nothing before it was undone`); the refusals you can meet:
 
 | Refusal | Cause | Fix |
 | --- | --- | --- |

@@ -53,9 +53,31 @@ export const BOOTSTRAP_RULE =
  */
 const INSTALLER = 'sh install.sh';
 
-/** The installer and its arguments. */
+/**
+ * The sha256 of the release this module runs from, when `install.sh --release` staged it
+ * (`<cache>/release/<sha256>/tree/…`); null in a checkout and in an installed instance.
+ */
+function stagedReleaseSha(dir: string): string | null {
+	return /\/release\/([0-9a-f]{64})\/tree\//.exec(dir)?.[1] ?? null;
+}
+const STAGED_SHA = stagedReleaseSha(import.meta.dir);
+
+/**
+ * What `$URL` stands for in a line printed from a staged release, or null. The downloaded
+ * install.sh has no release beside it, so a line without `--release` stops there (VM F15).
+ */
+export const STAGED_RELEASE_NOTE =
+	STAGED_SHA === null
+		? null
+		: 'URL is the release archive this run was started with: its address, or the path of the file.';
+
+/** The installer and its arguments: with the release it was started from, unless they name one. */
 function withArgs(args: string): string {
-	return args === '' ? INSTALLER : `${INSTALLER} ${args}`;
+	const release =
+		STAGED_SHA === null || args.startsWith('--release ')
+			? ''
+			: `--release "$URL" --release-sha256 ${STAGED_SHA}`;
+	return [INSTALLER, release, args].filter((part) => part !== '').join(' ');
 }
 
 /** The rule as a production line's trailing shell comment (the line stays pasteable). */

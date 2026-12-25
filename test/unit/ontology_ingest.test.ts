@@ -527,6 +527,23 @@ describe('checkRemoteServer posts a JSON body (TS API wire)', () => {
 		expect((probe?.data as { result?: unknown })?.result).toBe(true);
 	});
 
+	test('VM F7: a server that cannot be picked says why, in the sentence of its own role', async () => {
+		const real = globalThis.fetch;
+		const refused = Object.assign(new Error('certificate'), {
+			code: 'UNSUPPORTED_CONSTRAINT_TYPE',
+		});
+		globalThis.fetch = (() => Promise.reject(refused)) as unknown as typeof fetch;
+		try {
+			const server = { name: 'm', url: 'https://m.test/', code: 'demo' };
+			expect((await checkRemoteServer(server)).msg).toContain(
+				"unreachable (certificate) — the ontology server 'm'",
+			);
+			expect((await checkRemoteServer(server, 'code_server')).msg).toContain("the code server 'm'");
+		} finally {
+			globalThis.fetch = real;
+		}
+	});
+
 	test('RDA-1561: a master that never stops answering is cut at the ceiling, not held whole', async () => {
 		const answer = endlessBody();
 		const server = Bun.serve({ port: 0, fetch: () => new Response(answer.body) });

@@ -3992,13 +3992,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-24-diffusion-composed-cells`.
 
-- **A Docker image built from a checkout cloned under `umask 077` now starts.**
+- **A Docker image built from a checkout with closed access rights now starts.**
 
-    Such a checkout holds files only their owner can read, and the image kept those access rights: the installation stopped at `stack_engine` with `EACCES`, because the engine runs in the container as another user. The image is now readable by that user whatever the rights of the checkout. Images built from an ordinary checkout do not grow.
+    Such a checkout holds files only their owner can read, and the image kept those access rights: the installation stopped at `stack_engine` with `EACCES`, because the engine runs in the container as another user. The image is now readable by that user whatever the rights of the checkout. Images built from an ordinary checkout do not grow. The three backup scripts in `deploy/` still have to be open to others, because their service runs them from the checkout: the installer names the `chmod` command.
 
 - **A production install stops at once when the server fails to start.**
 
     When systemd had given up on the new server, the installer went on printing *waiting* for up to 45 minutes. It now ends the step at once, with systemd's result and the `journalctl` command that shows the cause. The same holds while it waits for the migrations, and for the public address when the engine or the web server has failed. See [Production](./install/production.md#host_first_boot-the-first-start).
+
+- **The resume command the installer prints now works after an install from a downloaded release.**
+
+    After `install.sh --release …`, the lines to resume or undo an install did not name the release, and the downloaded `install.sh` stopped: it had no Dédalo beside it. They now carry `--release "$URL"` and the release's sha256: set `URL` to the archive you started with. See [Resuming and undoing an install](./install/troubleshooting.md#resuming-and-undoing-an-install).
 
 - **When a code or ontology server cannot be reached because it uses Dédalo's local certificate authority, the panel now says so.**
 
@@ -4010,7 +4014,7 @@ Merged since the last release; these ship with the next one.
 
 - **The server now warns when a connection pooler drops the time limit of database statements.**
 
-    Behind PgBouncer, Dédalo connects only when `ignore_startup_parameters` lists `statement_timeout` and `lock_timeout`, and then `DB_STATEMENT_TIMEOUT_MS` is not applied: a runaway statement is not stopped. Nothing said so. The server now compares the limit in force with the configured one when it starts, and logs `statement_ceiling_not_applied` when they differ. The setting PgBouncer needs, and what is lost with it, are in the [configuration reference](./administration/configuration/config_db.md).
+    Behind PgBouncer, Dédalo connects only when `ignore_startup_parameters` lists `statement_timeout`, `lock_timeout` and `options`, and then `DB_STATEMENT_TIMEOUT_MS` is not applied: a runaway statement is not stopped. Nothing said so. The server now compares the limit in force with the configured one when it starts, and logs `statement_ceiling_not_applied` when they differ. The setting PgBouncer needs, and what is lost with it, are in the [configuration reference](./administration/configuration/config_db.md).
 
 - **A production installation starts under systemd again**
 

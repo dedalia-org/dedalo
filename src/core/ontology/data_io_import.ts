@@ -64,6 +64,7 @@ import { hostilePathByte } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { fileSha256, isSafeSectionTipo, safeTld } from './data_io.ts';
 import { importedMachineNameMessages } from './machine_name_reconcile.ts';
+import { masterFailureReason } from './master_failure.ts';
 import { DATA_NOLAN, ONTOLOGY_MODEL, ONTOLOGY_TLD } from './ontology_tipos.ts';
 import { requiredOntologyTld } from './tld.ts';
 
@@ -196,10 +197,10 @@ export async function checkRemoteServer(
 			code: response.status,
 		};
 	} catch (error) {
-		// The fetch failure's text to the log; the row gets the registered body (P2-23).
+		// The fetch failure's text to the log; the row gets the sentence and the registered body (P2-23).
 		return {
 			data: false,
-			msg: 'Error. Request failed [check_remote_server]',
+			msg: masterFailureReason(server.name, error, check === 'code_server' ? 'code' : 'ontology'),
 			errors: [
 				reportIssue(error, {
 					subsystem: 'ontology_data_io',

@@ -186,7 +186,7 @@ async function getCodeUpdateInfo(options: Record<string, unknown>): Promise<Widg
 /** Why the release list could not be read: the transport's reason, or an answer without one. */
 async function releaseListFailure(serverName: string, error: unknown): Promise<string> {
 	// lazy:cold a release list that could not be read
-	const { masterFailureReason } = await import('../../ontology/ontology_manifest.ts');
+	const { masterFailureReason } = await import('../../ontology/master_failure.ts');
 	return isDedaloError(error) && error.code !== 'internal.invariant'
 		? masterFailureReason(serverName, error, 'code')
 		: `the code server '${serverName}' answered no release list`;
