@@ -869,6 +869,38 @@ describe('pre-push gate: the audit base is the remote sha, and the green cache k
 		);
 	});
 
+	// RDF-57: the case above has another LEDGER base too, which alone refuses the reuse.
+	test('the audit half alone: a green that may have skipped the audit never answers a push that FORCES it', () => {
+		const repo = freshRepo(['origin', 'mirror']);
+		const base = remoteTip(repo, 'origin', 'v7');
+		write(repo, 'presentation/notes.md', 'same tips\n');
+		const sha = commitAll(repo, 'docs');
+		expect(run(['git', 'push', 'origin', 'v7'], repo).code).toBe(0);
+		// a NEW branch on a remote at the same tip: same ledger base, audit forced
+		const second = run(['git', 'push', 'mirror', 'v7:refs/heads/feature'], repo);
+		expect(second.code, second.err).toBe(0);
+		expect(second.err).not.toContain('already gated green');
+		const call = (audit: string) =>
+			expect.stringMatching(
+				new RegExp(`--ref ${sha} --audit-base ${audit} --ledger-base ${base} --summary `),
+			);
+		expect(ciCalls()).toEqual([call(base), call('0{40}')]);
+	});
+
+	test('a green answers for its OWN sha only: another commit against the same bases is gated', () => {
+		const repo = freshRepo(['origin', 'mirror']);
+		for (const [remote, text] of [
+			['origin', 'one\n'],
+			['mirror', 'two\n'],
+		] as const) {
+			write(repo, 'presentation/notes.md', text);
+			commitAll(repo, text.trim());
+			const r = run(['git', 'push', remote, 'v7'], repo);
+			expect(r.code, r.err).toBe(0);
+		}
+		expect(ciCalls().length).toBe(2);
+	});
+
 	test('gated refs whose remote tips differ FORCE the audit and are ALL ledger bases; a forced green answers a push whose bases it judged', () => {
 		const repo = freshRepo(['origin', 'mirror']);
 		const initial = remoteTip(repo, 'origin', 'master');
@@ -938,6 +970,37 @@ describe('pre-push gate: the audit base is the remote sha, and the green cache k
 		expect(run(['git', 'push', 'origin', 'v7', 'feature'], repo).code).toBe(0);
 		expect(run(['git', 'push', 'mirror', 'v7'], repo).code).toBe(0);
 		expect(ciCalls().map((call) => call.match(/--ledger-base (\S+)/)?.[1])).toEqual([a, initial]);
+	});
+
+	test('EVERY needed ledger base must have been judged, in whatever order the refs come', () => {
+		const repo = freshRepo(['origin', 'v7_ahead', 'master_ahead']);
+		const initial = remoteTip(repo, 'origin', 'master');
+		write(repo, 'presentation/notes.md', 'A\n');
+		const a = commitAll(repo, 'A');
+		git(repo, 'branch', '-f', 'master', 'v7');
+		git(repo, 'push', '-q', '--no-verify', 'origin', 'v7', 'master');
+		git(repo, 'push', '-q', '--no-verify', 'v7_ahead', 'v7');
+		git(repo, 'push', '-q', '--no-verify', 'master_ahead', 'master');
+		write(repo, 'presentation/notes.md', 'B\n');
+		commitAll(repo, 'B');
+		git(repo, 'branch', '-f', 'master', 'v7');
+		git(repo, 'branch', 'feature');
+		// audit forced, ledger judged against A only
+		expect(run(['git', 'push', 'origin', 'v7', 'feature'], repo).code).toBe(0);
+		const greenFile = join(repo, '.git', 'dedalo-prepush-green');
+		const judgedA = readFileSync(greenFile, 'utf8');
+		expect(judgedA).toEndWith(` audit:forced ledger:${a}\n`);
+		for (const remote of ['v7_ahead', 'master_ahead']) {
+			writeFileSync(greenFile, judgedA);
+			resetLog();
+			const r = run(['git', 'push', remote, 'v7', 'master'], repo);
+			expect(r.code, r.err).toBe(0);
+			const bases = ciCalls().map((call) => call.match(/--ledger-base (\S+)/)?.[1] ?? '');
+			expect(
+				bases.map((list) => list.split(',').sort()),
+				remote,
+			).toEqual([[a, initial].sort()]);
+		}
 	});
 
 	test('a remote tip this clone never FETCHED: the audit is forced, the ledger base is where the push left the remote’s master', () => {
@@ -1061,6 +1124,18 @@ describe('pre-push gate: remotes are classified by URL — internal hermetic-onl
 		expect(ciCalls()[1]).toMatch(/^ci --docker --hermetic --db --instance --ref /);
 	});
 
+	test('a FULL green answers the internal push of the same sha and bases: nothing is gated again', () => {
+		const repo = freshRepo(['mirror', 'gitdedalo'], ['gitdedalo']);
+		write(repo, 'src/a.ts', 'export const a = 2;\n');
+		const sha = commitAll(repo, 'src change');
+		expect(run(['git', 'push', 'mirror', 'v7'], repo).code).toBe(0);
+		expect(ciCalls()).toEqual([expect.stringMatching(/^ci --docker --hermetic --db --instance /)]);
+		const second = run(['git', 'push', 'gitdedalo', 'v7'], repo);
+		expect(second.code, second.err).toBe(0);
+		expect(ciCalls().length).toBe(1);
+		expect(remoteTip(repo, 'gitdedalo', 'v7')).toBe(sha);
+	});
+
 	test('the URL decides, not the name: a RENAMED internal remote stays hermetic; a remote NAMED gitdedalo elsewhere is full', () => {
 		const repo = freshRepo(['gitdedalo', 'other'], ['gitdedalo']);
 		git(repo, 'remote', 'rename', 'gitdedalo', 'github');
@@ -1099,6 +1174,7 @@ describe('pre-push gate: remotes are classified by URL — internal hermetic-onl
 describe('pre-push gate: a release tag needs a FULL green for its commit, on any remote', () => {
 	test('a release tag at HEAD whose commit is already on the internal remote is gated FULL (audit forced)', () => {
 		const repo = freshRepo(['gitdedalo'], ['gitdedalo']);
+		const landing = remoteTip(repo, 'gitdedalo', 'master');
 		write(repo, 'src/a.ts', 'export const a = 7;\n');
 		const sha = commitAll(repo, 'release');
 		expect(run(['git', 'push', 'gitdedalo', 'v7'], repo).code).toBe(0);
@@ -1109,7 +1185,10 @@ describe('pre-push gate: a release tag needs a FULL green for its commit, on any
 		expect(r.err).toContain('release tag v7.0.1 names HEAD');
 		expect(ciCalls()).toEqual([
 			expect.stringMatching(
-				new RegExp(`^ci --docker --hermetic --db --instance --ref ${sha} --audit-base 0{40} `),
+				new RegExp(
+					// no new commit, so no range: the ledger base is where the tag left the remote's master
+					`^ci --docker --hermetic --db --instance --ref ${sha} --audit-base 0{40} --ledger-base ${landing} --summary `,
+				),
 			),
 		]);
 		expect(git(repo, 'ls-remote', 'gitdedalo', 'refs/tags/v7.0.1^{}').split('\t')[0]).toBe(sha);
