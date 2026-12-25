@@ -139,6 +139,7 @@ them directly. Each gauge is a key at the top level of the payload:
 | --- | --- | --- |
 | `diffusion` | the diffusion boot chain in `startServer()` | queue depths |
 | `reconcile` | `src/core/reconcile/registry.ts` (`reconcileGauge()`) | for each reconcile: `schedule`, `auto_apply` and its last run (`last_run_at`, `last_apply`, `last_drift`, `last_applied`, `last_deferred`, `last_refused`, `last_error`; `null` before the first run) |
+| `retention` | `src/core/retention/scheduler.ts` | the scheduled clean-up of old rows, on a server where it is armed: `in_flight`, `failures` since the start, and `last_failure` (`{store, at}`, or `null`; the cause is in the server log) |
 | `observers_registry` | the observer boot probe (`src/core/boot/phases/media_and_probes.ts`) | the health of the observer declarations: `contract_violations`, `dead_wildcards`, `host_unresolved`, `cycles` — see [Observers](../core/system/observers.md) |
 | `relation_closure` | `src/core/relations/related.ts` (`relatedClosureStats()`) | `max_closure_nodes`, the largest group of equivalent records walked since the start, and `refusals`, the walks stopped because the group was too large |
 | `media_jobs` | `src/core/media/jobs.ts` (`mediaJobs.hasHeadroom()`, `mediaJobs.laneDepths()`) | whether the media lane can take more work, plus `lanes[class] = {active, queued, max}` for every job lane (`media`, `transcription`, `rag`, `maintenance`, `export`, `export_file`); the maintenance lane adds `reserved: 1` — root's own slot, so its `active` may read `max + 1` |

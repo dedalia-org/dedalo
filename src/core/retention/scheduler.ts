@@ -22,6 +22,8 @@
  * Fire-and-forget and NON-FATAL, like every boot chore.
  */
 
+import { registerOpsGauge } from '../api/counter_store.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { emit } from '../log/emit.ts';
 import { listRetentions, runRetention } from './registry.ts';
 import './prune.ts';
@@ -67,6 +69,12 @@ function reportHeld(store: string, heldFrom: unknown): void {
 	});
 }
 
+/** What the `retention` gauge says of a store that failed. */
+function noteFailure(store: string): void {
+	retentionFailureCount += 1;
+	lastRetentionFailure = { store, at: new Date().toISOString() };
+}
+
 /** One store of a pass: logged when it found anything, never fatal. */
 async function runOneStore(name: string, options: RetentionPassOptions): Promise<void> {
 	try {
@@ -82,18 +90,9 @@ async function runOneStore(name: string, options: RetentionPassOptions): Promise
 			);
 		}
 	} catch (error) {
-		// SEC7-233: record failure via structured counter/log rather than bare warn.
-		retentionFailureCount += 1;
-		lastRetentionFailure = `${name}: ${error instanceof Error ? error.message : String(error)}`;
-		emit({
-			severity: 'error',
-			subsystem: 'retention',
-			event: 'store_pass_failed',
-			fields: {
-				store: name,
-				error: error instanceof Error ? error.message : String(error),
-			},
-		});
+		// SEC7-233: counted and logged; the gauge names the store.
+		noteFailure(name);
+		reportDegraded('retention', 'store_pass_failed', error, { store: name });
 	}
 }
 
@@ -104,19 +103,17 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let started = false;
 let inFlight = false;
 let retentionFailureCount = 0;
-let lastRetentionFailure: string | null = null;
+let lastRetentionFailure: { store: string; at: string } | null = null;
 let drain: AbortController | null = null;
 
-/** Current retention scheduler status for operator counters/diagnostics. */
-function retentionSchedulerStats(): {
-	inFlight: boolean;
-	failures: number;
-	lastFailure: string | null;
-} {
-	return { inFlight, failures: retentionFailureCount, lastFailure: lastRetentionFailure };
+/** The `retention` gauge of /api/v1/counters. The cause of a failure is only in the log (P2-23). */
+function retentionGauge(): Record<string, unknown> {
+	return {
+		in_flight: inFlight,
+		failures: retentionFailureCount,
+		last_failure: lastRetentionFailure,
+	};
 }
-
-export const __test = { retentionSchedulerStats };
 
 const DAILY_MS = 24 * 60 * 60 * 1000;
 /** Let the server finish booting before the first pass touches the database. */
@@ -125,6 +122,7 @@ const FIRST_PASS_DELAY_MS = 60_000;
 export function startRetentionScheduler(options: RetentionSchedulerOptions = {}): void {
 	if (started) return;
 	started = true;
+	registerOpsGauge('retention', retentionGauge);
 	const controller = new AbortController();
 	drain = controller;
 	const pass = (): void => {
