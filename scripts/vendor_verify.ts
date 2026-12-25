@@ -150,12 +150,26 @@ export interface VendorManifestEntry {
 	reviewed: string;
 	/** Anything a reader needs to know: what was trimmed, why it is vendored at all. */
 	note: string;
+	/**
+	 * What OUR copy changes over the upstream bytes, one entry per change (what, why, its gate).
+	 * Absent: the bytes are upstream's. tree_sha256 covers a patch but never names it, and a
+	 * refresh from upstream drops it — `declaredPatches` is what vendor_fetch prints first.
+	 */
+	patches?: string[];
 	/** Advisory coordinate + ledger — see `checkVendorAdvisories`. */
 	advisory: VendorAdvisoryBlock;
 	/** Machine evidence that `version` is what these BYTES say — see `checkVendorVersionEvidence`. */
 	version_evidence: VendorVersionEvidence;
 	/** The terms these bytes are redistributed under — see `checkVendorLicencesIn`. */
 	licence: VendorLicence;
+}
+
+/** The changes a refresh of this row must carry over, as the operator reads them ('' = none). */
+export function declaredPatches(id: string, entry: VendorManifestEntry | undefined): string {
+	const patches = entry?.patches ?? [];
+	if (patches.length === 0) return '';
+	const list = patches.map((patch) => `      - ${patch}\n`).join('');
+	return `   vendor/vendor_manifest.json declares ${patches.length} LOCAL PATCH(ES) over upstream ${id}.\n   The fetched tree does NOT have them: apply each one again, or remove its entry with a reason.\n${list}`;
 }
 
 /**

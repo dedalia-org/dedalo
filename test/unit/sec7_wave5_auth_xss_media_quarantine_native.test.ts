@@ -201,18 +201,34 @@ describe('SEC7 Wave 5 — Auth, Edge, Logging, XSS & Media Quarantine', () => {
 		expect(truncateHtml(130, 'a > b <i>c</i>')).toBe('a > b <i>c</i>');
 	});
 
-	test('SEC7-041: tool_transcription assign_speakers avoids raw insertAdjacentHTML', () => {
-		const js = read('tools/tool_transcription/js/tool_transcription.js');
-		expect(js).not.toContain(
-			"badge.insertAdjacentHTML( 'afterbegin', self.transcription_component.tags_to_html(",
-		);
-		expect(js).toContain("document.createElement('template')");
-	});
+	// SEC7-041 (the speaker badge) needs a DOM: client/dedalo/test/client/js/test_client_xss_escapes.js.
 
-	test('SEC7-060: vendor/json-view escapes HTML in keys and values', () => {
-		const js = read('vendor/json-view/jsonview.bundle.js');
-		expect(js).toContain('function escapeHtml(raw)');
-		expect(js).toContain('escapeHtml(params.key)');
-		expect(js).toContain('escapeHtml(params.value)');
+	test('SEC7-060: vendor/json-view shows a hostile key and value as text, folder and leaf alike', () => {
+		// The bundle itself, over the few DOM calls it makes; every innerHTML it writes is recorded.
+		const written: string[] = [];
+		const element = (): object => ({
+			className: '',
+			get children() {
+				return [element()];
+			},
+			classList: { add() {}, remove() {}, replace() {} },
+			set innerHTML(html: string) {
+				written.push(html);
+			},
+			addEventListener() {},
+			appendChild() {},
+			querySelector: () => element(),
+		});
+		const load = new Function(
+			'document',
+			`${read('vendor/json-view/jsonview.bundle.js')}\nreturn JsonView;`,
+		);
+		const hostile = `<img src=x onerror="a('b')">&`;
+		load({ createElement: element }).renderJSON({ [hostile]: { [hostile]: hostile } }, element());
+
+		// the root and the folder row, then the leaf: its key and its value
+		const shown = '&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;&amp;';
+		expect(written.map((html) => html.split(shown).length - 1)).toEqual([0, 1, 2]);
+		for (const html of written) expect(html).not.toContain('<img');
 	});
 });

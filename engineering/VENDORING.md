@@ -14,7 +14,7 @@ genuinely cannot carry the bytes, and the manifest row must say which case it is
 
 | Case | Example |
 |---|---|
-| The artefact is not on any registry | `json-view` (GitHub/jsDelivr only) |
+| The artefact is not on any registry | `json-view` (GitHub/jsDelivr only). Committed with ONE declared patch (HTML escaping of keys and values, SEC7-060): a row lists what its copy changes in `patches`, and `scripts/vendor_fetch.ts` prints the list before it replaces the tree |
 | The registry package is not the artefact we need | `pdfjs` — npm's `pdfjs-dist` ships the component library, not the standalone viewer app the client iframes; that lives only in a release `.zip`, which bun cannot install |
 | The publisher left the registry | none today — `xlsx` (SheetJS) was the case until 2026-09-24 (a bare CDN tarball URL, the one dependency shape bun records with NO integrity); removed once `tool_export` built spreadsheets server-side |
 | No upstream artefact exists | `ckeditor` — a bespoke Dédalo webpack build |

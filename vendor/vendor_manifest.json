@@ -117,7 +117,10 @@
 			"tree_sha256": "ff281e08da68bd403dddc522f368b187ecb22dc9ff528bae687bdf60d0bbccc4",
 			"files": 4,
 			"reviewed": "2026-08-28",
-			"note": "Distributed via GitHub/jsDelivr only, never published to npm. The bundle carries no version string, so the tree digest IS the identity of this copy. Reviewed 2026-08-28: no npm advisories can be keyed to it (never published there), no upstream release since the bundle was taken, last upstream commit 2025-12-03. LICENCE (OPS-08, 2026-09-04): the bundle shipped no licence text; LICENSE is the upstream repository's MIT text (pgrabovets/json-view, master). Adding it moved tree_sha256 (3 → 4 files); the bundle bytes are unchanged.",
+			"note": "Distributed via GitHub/jsDelivr only, never published to npm. The bundle carries no version string, so the tree digest IS the identity of this copy. Reviewed 2026-08-28: no npm advisories can be keyed to it (never published there), no upstream release since the bundle was taken, last upstream commit 2025-12-03. LICENCE (OPS-08, 2026-09-04): the bundle shipped no licence text; LICENSE is the upstream repository's MIT text (pgrabovets/json-view, master). Adding it moved tree_sha256 (3 → 4 files). ONE DECLARED PATCH over the upstream bundle, listed in `patches`: a security fix a refresh must carry over.",
+			"patches": [
+				"SEC7-060: jsonview.bundle.js gains escapeHtml(), applied to key, size, value and type in expandedTemplate and notExpandedTemplate. Upstream writes them raw into innerHTML, so a stored value ran as markup in the superuser's debug and maintenance trees. Gate: test/unit/sec7_wave5_auth_xss_media_quarantine_native.test.ts renders a hostile key and value."
+			],
 			"advisory": {
 				"ecosystem": null,
 				"package": null,
@@ -127,7 +130,7 @@
 				"advisories": []
 			},
 			"version_evidence": {
-				"unprovable_reason": "The bundle carries no version string of any kind: jsonview.bundle.js is 6316 bytes and the word \"version\" does not occur in it, so there is no literal in these bytes that could evidence a declared version. That is also why the advisory coordinate is null. tree_sha256 IS the identity of this copy — it is the whole identity, not a corroboration of one — and the review window is the only staleness signal the row can carry.",
+				"unprovable_reason": "The bundle carries no version string of any kind: jsonview.bundle.js is 6583 bytes, our patch included, and the word \"version\" does not occur in it, so there is no literal in these bytes that could evidence a declared version. That is also why the advisory coordinate is null. tree_sha256 IS the identity of this copy — it is the whole identity, not a corroboration of one — and the review window is the only staleness signal the row can carry.",
 				"clauses": []
 			},
 			"licence": {
@@ -192,6 +195,9 @@
 			"files": 3,
 			"reviewed": "2026-09-04",
 			"note": "URL-state compression for tool_common / component_text_area (compressToEncodedURIComponent). WHY VENDORED: lz-string ships UMD only — libs/lz-string.js declares a top-level `var LZString` and exports through define/module/angular; there is no ESM entry and no `module` field in any release up to 1.5.0. A classic <script> would make it a global; an ES module import cannot reach a module-scoped var, and this client is all modules — so the registry copy is unusable AS SERVED, which is VENDORING.md §1's fifth case. ONE DECLARED PATCH over the npm 1.5.0 dist: `var LZString = (function() {` → `export const LZString = (function() {` and the 11-line UMD tail removed; nothing else differs (diffed 2026-09-04 against the extracted archive, whose sha256 is archive_sha256). The patch is covered by tree_sha256 — the 'never patched in place' rule means never patched SILENTLY. Tree: lz-string.js (patched), LICENSE and package.json verbatim (the latter carries the only 1.5.0 literal — the bundle banner still says 'version 1.4.5', which upstream never bumped). Until P2-5-residue (CLI-12) a 1.4.5 copy with the same patch and a WTFPL banner lived at client/dedalo/core/common/js/utils/lzstring.js with no digest and no advisory watch; 1.5.0 is the npm dist-tag latest and is MIT. Reviewed 2026-09-04 against the GitHub advisory feed (lz-string@1.5.0): none.",
+			"patches": [
+				"lz-string.js: the first line `var LZString = (function() {` becomes `export const LZString = (function() {`, and the 11-line UMD tail is removed, so an ES module can import it."
+			],
 			"advisory": {
 				"ecosystem": "npm",
 				"package": "lz-string",

@@ -300,6 +300,36 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 		assert.equal(await opened, null, 'closing the dialog binds nothing')
 	})
 
+	it('tool_transcription: the speaker badge keeps the tag image and nothing else its tag carries (SEC7-041)', async function() {
+
+		// What a person tag stored inside an attribute becomes once parsed: live markup around the image.
+		const parsed = '<style>body{display:none}</style><form action="/x"><img src="/dedalo/x.svg" class="person" alt="P1" '
+			+ 'onerror="window.__xss_fired=true" style="position:fixed"><input name="p"></form>' + XSS
+		const self = Object.create(tool_transcription.prototype)
+		self.get_tool_label				= () => null
+		self.transcription_component	= { data : {}, tags_to_html : () => parsed }
+
+		const opened = self.assign_speakers({
+			value	: '[TC_00:00:01.000_TC][person-a-1-P1-data::data] hello',
+			persons	: [{ full_name : 'Ana', role : 'informant', tag : '[person-a-2-X-data::data]', data : {} }]
+		})
+		const body = document.querySelector('.transcription_speakers_map')
+		try {
+			assert.ok(body, 'the speaker dialog expected in the document')
+			const badges = [...body.querySelectorAll('.speaker_label')]
+			assert.equal(badges.length, 1, 'one badge per speaker tag')
+			assert.deepEqual([...badges[0].children].map(el => el.tagName), ['IMG'], 'the image alone expected')
+			assert.deepEqual(badges[0].firstChild.getAttributeNames().sort(), ['alt','class','src'], 'its harmless attributes alone')
+			assert.equal(body.querySelector('style, form, input'), null, 'no other element of the tag may reach the page')
+			assert.equal(window.__xss_fired, undefined, 'no payload may run')
+		} finally {
+			const modal = (body && body.closest('dd-modal')) || window.modal || null
+			if (modal && typeof modal.close==='function') await modal.close()
+			if (modal && modal.isConnected) modal.remove()
+		}
+		assert.equal(await opened, null, 'closing the dialog binds nothing')
+	})
+
 	it('tool_transcription: a referencing record value with markup is TEXT in the Record selector (RCY-305)', function() {
 
 		const self = {

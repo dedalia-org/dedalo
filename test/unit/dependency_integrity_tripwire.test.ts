@@ -80,6 +80,7 @@ import {
 import {
 	checkVendorLicencesIn,
 	checkVendorRootsIn,
+	declaredPatches,
 	LICENCE_SPDX_IDS,
 	libRootRelative,
 	listVendorDirs,
@@ -405,6 +406,21 @@ describe('dependency integrity — committed under vendor/', () => {
 			if (entry.files < 1) problems.push(`${id}: file count ${entry.files}`);
 		}
 		expect(problems).toEqual([]);
+	});
+
+	test('a refresh is told every patch our copy carries, and only then (RDA-1141)', () => {
+		const patched = Object.entries(readManifest().libs)
+			.filter(([, entry]) => entry.patches !== undefined)
+			.map(([id]) => id);
+		expect(patched).toEqual(['json-view', 'lz-string']);
+		for (const id of patched) {
+			const told = declaredPatches(id, readManifest().libs[id]);
+			for (const patch of readManifest().libs[id]?.patches ?? []) {
+				expect(patch.length, `${id}: a patch says what and why`).toBeGreaterThan(60);
+				expect(told).toContain(patch);
+			}
+		}
+		expect(declaredPatches('pdfjs', readManifest().libs.pdfjs)).toBe('');
 	});
 
 	test('every vendored tree still hashes to its manifest digest', () => {
