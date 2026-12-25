@@ -358,6 +358,7 @@ function webPorts(layout: AgentLayout, world: UninstallWorld): WebTxnPorts {
 		selinux: mode.code === 0 && !/disabled/i.test(mode.stdout),
 		debian: false, // no module is enabled or disabled here
 		sleepSync: world.sleepSync,
+		leaveStopped: true, // a host being retired: a server the operator stopped stays stopped
 		layout,
 	};
 }
@@ -407,29 +408,36 @@ function serverAccepts(test: RemovalTest, io: ProvisionIo): string | null {
 	return staysActive(io, test.unit) ? null : `${test.unit} stopped at the reload`;
 }
 
-/** The refused file back in its place and its server running with it; the error that says so. */
+/** What is true of the server after a refusal: one that ran before must run again, one already stopped stays so. */
+function serverAfterRefusal(unit: string, ran: boolean, io: ProvisionIo): string {
+	if (io.exec.unitState(unit).active) return 'running';
+	if (!ran) return 'stopped, as it was';
+	return io.exec.restartUnit(unit).code === 0
+		? 'running'
+		: `NOT running: read why (journalctl -u ${unit})`;
+}
+
+/** The refused file back in its place and its server as it was; the error that says so. */
 function putBack(
 	path: string,
 	aside: string,
 	test: RemovalTest,
 	refused: string,
+	ran: boolean,
 	world: UninstallWorld,
 ): Error {
 	world.io.rename(aside, path);
-	const running =
-		world.io.exec.unitState(test.unit).active || world.io.exec.restartUnit(test.unit).code === 0;
+	const server = serverAfterRefusal(test.unit, ran, world.io);
 	const alone =
 		test.kind === 'fpm'
 			? ' PHP-FPM does not start without any pool: give it another one, or stop and disable it if nothing else uses it'
 			: '';
-	return new Error(
-		`${refused}. ${path} was put back; ${test.unit} is ${running ? 'running' : `NOT running: read why (journalctl -u ${test.unit})`}.${alone}`,
-	);
+	return new Error(`${refused}. ${path} was put back; ${test.unit} is ${server}.${alone}`);
 }
 
 /**
  * A file its server loads: set aside, tested, reloaded, and only then removed. Refused: put back, and the
- * server left running with it. A run that stopped in between left it set aside: this goes on from there.
+ * server left as it was. A run that stopped in between left it set aside: this goes on from there.
  */
 function removeTested(
 	path: string,
@@ -445,8 +453,9 @@ function removeTested(
 	});
 	try {
 		if (world.fs.lstat(path) !== null) world.io.rename(path, aside);
+		const ran = world.exec.unitState(test.unit).active;
 		const refused = serverAccepts(test, world.io);
-		if (refused !== null) throw putBack(path, aside, test, refused, world);
+		if (refused !== null) throw putBack(path, aside, test, refused, ran, world);
 		for (const left of [aside, `${path}${CREATED_SUFFIX}`])
 			if (world.fs.lstat(left) !== null) removeThroughTemp(world.io, left);
 	} finally {

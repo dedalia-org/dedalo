@@ -270,6 +270,30 @@ describe('provision uninstall', () => {
 		}
 	});
 
+	test('a web server the operator stopped is neither started nor reloaded: the run ends, or a refused step says it is stopped', async () => {
+		const b = bench();
+		b.host.units.set(b.layout.web.unit, { enabled: true, active: false });
+		b.host.failOn = `reload ${b.layout.web.unit}`; // systemd refuses to reload a stopped unit
+		expect(await b.uninstall()).toMatchObject({ code: EXIT.OK, err: '' });
+		expect(b.host.body(VHOST)).toBe(VHOST_TEXT);
+		expect(stamped(b)).toEqual([]);
+		expect(b.host.units.get(b.layout.web.unit)?.active).toBe(false);
+
+		// The include's own step, refused by the configuration test: put back, still not started.
+		const refused = bench();
+		refused.host.seedFile(VHOST, VHOST_TEXT);
+		refused.host.units.set(refused.layout.web.unit, { enabled: true, active: false });
+		refused.host.failOn = `configtest ${refused.layout.web.server}`;
+		const include = join(refused.layout.instanceDir, 'web.apache.conf');
+		const run = await refused.uninstall();
+		expect(run.code).toBe(EXIT.FAILED);
+		expect(run.err).toContain(
+			`${include} was put back; ${refused.layout.web.unit} is stopped, as it was`,
+		);
+		expect(refused.host.body(include)).toBeDefined();
+		expect(refused.host.units.get(refused.layout.web.unit)?.active).toBe(false);
+	});
+
 	test('a pool PHP-FPM cannot do without is put back, byte for byte', async () => {
 		const b = bench();
 		const pool = b.layout.site?.v1?.fpm.poolFile as string;

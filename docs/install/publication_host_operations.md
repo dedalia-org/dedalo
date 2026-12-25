@@ -582,6 +582,9 @@ answer yes, nothing is changed; without a terminal it only prints the list. It r
    account but root. An account that can log in, is not a system account, or is used by another
    instance is kept.
 
+A web server that is stopped is not started: the changed files are tested, and it reads them when you
+next start it.
+
 A file without the mark `provision apply` writes in its files is never removed: it is left and named.
 A marked file that was edited by hand stops the command before anything changes; move the file
 aside and run it again.

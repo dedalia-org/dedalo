@@ -2711,7 +2711,7 @@ without a terminal it lists and exits 3.
 
 - **Order.** The marked pair of lines in the vhost (`removeReference`, through `editOperatorFile`) → the services whose
   unit file carries our stamp → the web include, then the PHP pool (each set aside, configtest, reload, then removed;
-  put back on failure) → every other stamped file (rendered, or named by `provisioned.json`) → daemon-reload → the
+  put back on failure; a web server that is stopped is tested, never reloaded nor started) → every other stamped file (rendered, or named by `provisioned.json`) → daemon-reload → the
   directories with files of the accounts closed to root 0700, so that a reused uid reaches nothing → the accounts →
   their groups → the fapolicyd rule file, last (it admits the Bun this program runs on).
 - **Whose.** A file goes only with an intact stamp of this instance and kind. No stamp, or another instance's: left and

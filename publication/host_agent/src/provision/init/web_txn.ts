@@ -121,6 +121,8 @@ export interface WebTxnPorts {
   readonly debian: boolean;
   /** The reload poll's wait (production Bun.sleepSync). */
   readonly sleepSync: (ms: number) => void;
+  /** `provision uninstall`: a web server that is stopped is neither reloaded nor started; it reads the file at its next start. */
+  readonly leaveStopped?: boolean;
   /** The instance's layout (nginx_map_seed: the host paths and the provisioned include's bytes). */
   readonly layout: AgentLayout;
 }
@@ -225,6 +227,7 @@ function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<T
       exit2: again.code,
     };
   }
+  if (ports.leaveStopped === true && !ports.exec.unitState(ports.web.unit).active) return { ...extra, outcome: 'done' };
   const reload = ports.exec.reloadUnit(ports.web.unit);
   if (reload.code === 0 && staysActive(ports)) return { ...extra, outcome: 'done' };
   restore();
