@@ -5,7 +5,7 @@
 
 
 // import
-	import {clone, dd_console, get_json_langs} from '../../../core/common/js/utils/index.js'
+	import {clone, dd_console, get_json_langs, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {request_failed, response_extension} from '../../../core/common/js/api_error.js'
 	import {ui} from '../../../core/common/js/ui.js'
@@ -322,12 +322,13 @@ tool_lang_multi.prototype.automatic_translation = async function(translator, sou
 			}
 		}
 
-	// call to the API, fetch data and get response
-		const api_response = await data_manager.request({
+	// call to the API, fetch data and get response. The server stores the translation:
+	// a page that opened this window shows it (report_record_write, as tool_lang)
+		const api_response = await report_record_write(self.main_element, () => data_manager.request({
 			body : rqo,
 			retries : 1, // one try only
 			timeout : 3600 * 1000 // 3600 secs waiting response
-		})
+		}))
 		if(SHOW_DEVELOPER===true) {
 			dd_console("-> automatic_translation API api_response:",'DEBUG', api_response);
 		}

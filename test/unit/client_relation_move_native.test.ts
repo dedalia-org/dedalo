@@ -2693,6 +2693,10 @@ else {
 			const translate = () =>
 				lang.automatic_translation_server.call(self, 'zzengine', 'lg-spa', 'lg-eng', null);
 			expect(await told(translate)).toBe(REPORTED);
+			const lang_multi = await tool('tool_lang_multi');
+			const translate_multi = () =>
+				lang_multi.automatic_translation.call(self, 'zzengine', 'lg-spa', 'lg-eng', null);
+			expect(await told(translate_multi)).toBe(REPORTED);
 			// the indexation window deletes a tag of the text and its link by their own actions
 			const { component_text_area } = await import(
 				join(CLIENT_ROOT, 'dedalo/core/component_text_area/js/component_text_area.js')
