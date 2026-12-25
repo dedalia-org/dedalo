@@ -44,6 +44,7 @@ import {
 	snapshotTableRows,
 	updateOntology,
 } from '../../src/core/ontology/ontology_update.ts';
+import { ENDLESS_BYTES, endlessBody } from '../helpers/endless_body.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -227,7 +228,32 @@ describe('downloadRemoteOntologyFile hardening', () => {
 		expect(out.errors[0]).toContain('origin mismatch');
 	});
 
-	test('basename mismatch and disallowed names are refused', async () => {
+	test('a name off the allowlist is refused, asked by both sides or not', async () => {
+		let hits = 0;
+		await withServer(
+			() => {
+				hits += 1;
+				return new Response(gzipSync(Buffer.from('data')));
+			},
+			async (origin) => {
+				// the URL and the expected name AGREE: only the allowlist can refuse these
+				for (const name of ['evil.sh', 'DD.copy.gz', 'dd.copy.gz.sh', 'dd-1.copy.gz']) {
+					const out = await downloadRemoteOntologyFile({
+						url: `${origin}/${name}`,
+						configuredOrigin: origin,
+						expectedBasename: name,
+						targetDir: join(dir, 'names'),
+					});
+					expect(out.ok, name).toBe(false);
+					expect(out.errors).toEqual([`disallowed basename: ${name}`]);
+				}
+			},
+		);
+		expect(hits).toBe(0);
+		expect(existsSync(join(dir, 'names'))).toBe(false);
+	});
+
+	test('a basename mismatch is refused', async () => {
 		const out = await downloadRemoteOntologyFile({
 			url: 'http://localhost:9/other.copy.gz',
 			configuredOrigin: 'http://localhost:9',
@@ -238,17 +264,34 @@ describe('downloadRemoteOntologyFile hardening', () => {
 		expect(out.errors[0]).toContain('basename mismatch');
 	});
 
-	test('redirects are a hard failure', async () => {
+	test('RDA-1772: a redirect to a live origin that would serve the file is never followed', async () => {
+		const targetDir = join(dir, 'redirected');
+		let hits = 0;
 		await withServer(
-			() => new Response(null, { status: 302, headers: { Location: 'http://x/' } }),
-			async (origin) => {
-				const out = await downloadRemoteOntologyFile({
-					url: `${origin}/dd.copy.gz`,
-					configuredOrigin: origin,
-					expectedBasename: 'dd.copy.gz',
-					targetDir: dir,
-				});
-				expect(out.ok).toBe(false);
+			() => {
+				hits += 1;
+				return new Response(gzipSync(Buffer.from('data')));
+			},
+			async (other) => {
+				const askFrom = (origin: string) =>
+					downloadRemoteOntologyFile({
+						url: `${origin}/dd.copy.gz`,
+						configuredOrigin: origin,
+						expectedBasename: 'dd.copy.gz',
+						targetDir,
+					});
+				// the control: asked directly, that origin's file is a good one
+				expect((await askFrom(other)).ok).toBe(true);
+				expect(hits).toBe(1);
+				rmSync(targetDir, { recursive: true });
+				await withServer(
+					() => Response.redirect(`${other}/dd.copy.gz`, 302),
+					async (origin) => {
+						expect((await askFrom(origin)).ok).toBe(false);
+					},
+				);
+				expect(hits, 'the second origin was asked').toBe(1);
+				expect(existsSync(join(targetDir, 'dd.copy.gz'))).toBe(false);
 			},
 		);
 	});
@@ -482,6 +525,25 @@ describe('checkRemoteServer posts a JSON body (TS API wire)', () => {
 		expect(contentType).toContain('application/json');
 		expect(probe?.code).toBe(200);
 		expect((probe?.data as { result?: unknown })?.result).toBe(true);
+	});
+
+	test('RDA-1561: a master that never stops answering is cut at the ceiling, not held whole', async () => {
+		const answer = endlessBody();
+		const server = Bun.serve({ port: 0, fetch: () => new Response(answer.body) });
+		try {
+			const probe = await checkRemoteServer({
+				name: 'm',
+				url: `http://localhost:${server.port}/`,
+				code: 'demo',
+			});
+			expect(probe.data).toBe(false);
+			expect(probe.errors[0]).toMatchObject({ code: 'security.outbound_failed' });
+			// refused by SIZE, with the 5 s deadline far away: little more than the ceiling left the peer
+			expect(answer.sentBytes()).toBeGreaterThan(1024 * 1024);
+			expect(answer.sentBytes()).toBeLessThan(ENDLESS_BYTES);
+		} finally {
+			server.stop(true);
+		}
 	});
 });
 

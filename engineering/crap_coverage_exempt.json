@@ -360,12 +360,6 @@
 			"symbol": "localAsrProvider",
 			"class": "network",
 			"reason": "Posts audio to a local ASR sidecar over HTTP; the sidecar is not part of the suite. Its safety decision, isSafeLocalAsrUrl, is a pure function and is gated separately."
-		},
-		{
-			"file": "src/core/update/code_download.ts",
-			"symbol": "downloadReleaseArchive",
-			"class": "network",
-			"reason": "An outbound fetch of a release archive. A gate here would be non-hermetic and depend on a third party's availability; inject at the boundary if the surrounding logic is ever needed."
 		}
 	]
 }

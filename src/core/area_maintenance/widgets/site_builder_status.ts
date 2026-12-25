@@ -28,6 +28,7 @@
  */
 
 import type { SiteBuilderConfig } from '../../../config/config.ts';
+import { readBytesCapped } from '../../security/ssrf_guard.ts';
 import {
 	fingerprintMatches,
 	instanceFingerprint,
@@ -36,6 +37,8 @@ import {
 import type { WidgetModule } from './support.ts';
 
 const PROBE_TIMEOUT_MS = 3000;
+/** The daemon's status and ten audit rows are small: a longer body is refused (RDA-1561). */
+const PROBE_MAX_BYTES = 1024 * 1024;
 
 /**
  * The probe's one I/O seam. `unixSocket` is threaded through rather than folded into the
@@ -208,7 +211,9 @@ async function fetchJson(
 		...(unixSocket === undefined ? {} : { unix: unixSocket }),
 	});
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
-	return res.json();
+	const { bytes } = await readBytesCapped(res, PROBE_MAX_BYTES);
+	const answer: unknown = JSON.parse(new TextDecoder().decode(bytes));
+	return answer;
 }
 
 export const widget: WidgetModule = {

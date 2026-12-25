@@ -71,6 +71,7 @@ import {
 } from '../../src/core/update/status.ts';
 import { isSupervised } from '../../src/core/update/supervision.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
+import { endlessBody } from '../helpers/endless_body.ts';
 import { releaseTrees } from '../helpers/release_identity_trees.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -886,6 +887,18 @@ describe('the advertised release URL is probed, and the failure NAMES the layer'
 		await advertisedUrlReachableCheck(RELEASES, impl);
 		expect(calls[0]).toContain('7.0.1');
 		expect(calls[0]).not.toContain('-dev');
+	});
+
+	test('RDA-1561: an endless refusal body is cut at the snippet, never read whole', async () => {
+		const answer = endlessBody();
+		// not fakeFetch: its clone() tees the body, and a cancelled half waits for the other
+		const impl = (async () =>
+			new Response(answer.body, { status: 404 })) as unknown as typeof fetch;
+		const check = await advertisedUrlReachableCheck(RELEASES, impl);
+		expect(check.state).toBe('blocked');
+		expect(check.detail).toContain('proxy');
+		expect(answer.sentBytes()).toBeGreaterThan(0);
+		expect(answer.sentBytes()).toBeLessThan(1024 * 1024);
 	});
 
 	test('a NON-ENGINE 404 blames the reverse proxy, and says which rule is missing', async () => {

@@ -45,7 +45,7 @@ import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { isLineTerminator, spacedRestStart } from '../install/text_scan.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
-import { isLoopbackHost } from '../security/ssrf_guard.ts';
+import { isLoopbackHost, readBytesCapped } from '../security/ssrf_guard.ts';
 import { type CodeUpdateSentinel, codeUpdateSentinelPath } from './boot_confirm.ts';
 import {
 	DEDALO_BUILD,
@@ -1564,7 +1564,8 @@ function probeRequest(target: PublishedRelease): { url: string; headers: Record<
  */
 async function bodySnippet(response: Response): Promise<string> {
 	try {
-		return (await response.text()).slice(0, 2048);
+		const { bytes } = await readBytesCapped(response, 2048, { overflow: 'truncate' });
+		return new TextDecoder().decode(bytes);
 	} catch {
 		return '';
 	}

@@ -59,6 +59,7 @@ import {
 	runPsql,
 	runPsqlScript,
 } from '../install/pg_exec.ts';
+import { readBytesCapped } from '../security/ssrf_guard.ts';
 import { hostilePathByte } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { fileSha256, isSafeSectionTipo, safeTld } from './data_io.ts';
@@ -71,6 +72,8 @@ import { requiredOntologyTld } from './tld.ts';
 // ---------------------------------------------------------------------------
 
 export const CHECK_TIMEOUT_MS = 5_000; // preflight probe (PHP parity: 5 s)
+/** The probe's answer is one small envelope: a longer body is refused, never held whole (RDA-1561). */
+const CHECK_MAX_BYTES = 1024 * 1024;
 export const DOWNLOAD_TIMEOUT_MS = 600_000; // per-file total deadline (PHP parity: 600 s)
 export const DOWNLOAD_STALL_TIMEOUT_MS = 60_000; // per-read idle guard (PHP has none)
 export const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024; // per .copy.gz
@@ -176,7 +179,8 @@ export async function checkRemoteServer(
 			redirect: 'error',
 			signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
 		});
-		const text = await response.text();
+		const { bytes } = await readBytesCapped(response, CHECK_MAX_BYTES);
+		const text = new TextDecoder().decode(bytes);
 		let decoded: unknown = false;
 		try {
 			decoded = JSON.parse(text);
