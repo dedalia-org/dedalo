@@ -11,7 +11,7 @@ import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_t
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { asOneSource, langViewsOf } from './lang_views.ts';
 import { phpTrim } from './php_string.ts';
-import { isLaterDateOf, recordSlotKey } from './record_slot.ts';
+import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -59,26 +59,20 @@ export const getFirst: ItemParserFn = (items) => {
 // get_tail — everything but the first item, per language
 // ---------------------------------------------------------------------------
 
-/**
- * Complement of get_first: drops the first item of each language group. The dates left of the
- * component that lost its first move up one position, so a later `keys: [0]` is the first LEFT.
- */
+/** Complement of get_first: drops the first item of each language group. */
 export const getTail: ItemParserFn = (items) => {
 	if (!items || items.length === 0) return null;
 
 	const langSeen = new Set<string>();
 	const result: ParserItem[] = [];
-	let dropped: ParserItem | null = null;
 
 	for (const item of items) {
 		const lang = item.lang ?? '__nolan__';
 		if (!langSeen.has(lang)) {
 			langSeen.add(lang);
-			dropped = item;
 			continue;
 		}
-		if (dropped !== null && !isLaterDateOf(dropped, item)) dropped = null;
-		result.push(dropped === null ? item : { ...item, entryIndex: (item.entryIndex as number) - 1 });
+		result.push(item);
 	}
 
 	return result.length > 0 ? result : null;

@@ -96,7 +96,7 @@ export interface ValueMeta {
 	phpNumberType?: 'integer' | 'double';
 	/**
 	 * component_date only: this date's position in its component's stored list, from 0. The resolver
-	 * emits one atom per stored date, so parser_date's `keys` reads the position here (RDA-880).
+	 * emits one atom per stored date; parser_date's `keys` counts the dates left in this order (RDA-880).
 	 */
 	entryIndex?: number;
 	/**

@@ -104,7 +104,7 @@ function rawToAtom(raw: unknown, lang: string | null, meta: ValueMeta): MetaValu
 	return atom;
 }
 
-/** A stored date; `entryIndex` is the stored position parser_date's `keys` picks by (RDA-880). */
+/** A stored date; `entryIndex` is the stored position, the order parser_date's `keys` counts in (RDA-880). */
 function dateAtom(item: { value?: unknown }, entryIndex: number, meta: ValueMeta): MetaValueIR {
 	return {
 		kind: 'date',

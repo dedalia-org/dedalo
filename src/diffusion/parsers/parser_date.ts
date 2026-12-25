@@ -9,7 +9,7 @@
  */
 
 import { ddDateToUnixSeconds } from '../../core/concepts/dd_date_time.ts';
-import { isLaterDateOf } from './record_slot.ts';
+import { slotKeyOf } from './lang_views.ts';
 import type { ItemParserFn, ParserContext, ParserItem, PeriodWords } from './types.ts';
 
 /** One date component bag as stored inside a dd_date value. */
@@ -23,48 +23,60 @@ interface DdDatePart {
 }
 
 // ---------------------------------------------------------------------------
-// stored positions — what `keys` counts
+// positions — what `keys` counts
 // ---------------------------------------------------------------------------
 
-/** The stored dates of ONE component of ONE record: their values by position. */
-interface StoredDates {
+/** One component's dates in one record: `positions[n]` holds the values of its n-th date. */
+interface DateList {
 	item: ParserItem;
-	byPosition: Map<number, unknown[]>;
+	positions: unknown[][];
+	/** `entryIndex` of the last date taken. */
+	last: number;
 }
 
 const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
 
+/** The list a stamped date continues: one of the same source whose last date was stored before it. */
+function continuedBy(open: DateList | undefined, entryIndex: number): DateList | null {
+	return open !== undefined && open.last < entryIndex ? open : null;
+}
+
 /**
- * The items as stored date lists. The resolver emits ONE item per stored date, stamped with its
- * position (`entryIndex`), consecutive and rising inside one component: a position that does not
- * rise opens another component's list. An item without a stamp is a list itself, its elements the
- * positions. Read inside one item alone, every date had position 0: `keys:[0]` published them all
- * and `keys:[1]` none (RDA-880).
+ * The items as date lists. The resolver emits ONE item per stored date, stamped with its stored
+ * position (`entryIndex`): the stamps of one source (component, record, language) rise, and one that
+ * does not rise opens another list. An item without a stamp is a list itself, its elements the dates.
+ *
+ * The stamp only ORDERS the dates. A date's position is its place among the dates that are LEFT, so
+ * no step that drops one (select_properties, get_first, get_tail) has to renumber the others: read
+ * as the position itself, a record whose first date had no start published nothing (RDF-36). Read
+ * inside one item alone, every date had position 0 (RDA-880).
  */
-function storedDatesOf(items: readonly ParserItem[]): StoredDates[] {
-	const lists: StoredDates[] = [];
-	let last: ParserItem | null = null;
+function dateListsOf(items: readonly ParserItem[]): DateList[] {
+	const lists: DateList[] = [];
+	const openBySource = new Map<string, DateList>();
 	for (const item of items) {
-		if (item.entryIndex === undefined) {
-			const entries = asList(item.value).map((value, index): [number, unknown[]] => [
-				index,
-				[value],
-			]);
-			lists.push({ item, byPosition: new Map(entries) });
-			last = null;
+		const { entryIndex } = item;
+		if (entryIndex === undefined) {
+			lists.push({ item, positions: asList(item.value).map((value) => [value]), last: 0 });
 			continue;
 		}
-		if (last === null || !isLaterDateOf(last, item)) lists.push({ item, byPosition: new Map() });
-		last = item;
-		lists.at(-1)?.byPosition.set(item.entryIndex, asList(item.value));
+		const source = `${slotKeyOf(item)}\u0000${item.lang ?? ''}`;
+		let list = continuedBy(openBySource.get(source), entryIndex);
+		if (list === null) {
+			list = { item, positions: [], last: entryIndex };
+			lists.push(list);
+			openBySource.set(source, list);
+		}
+		list.positions.push(asList(item.value));
+		list.last = entryIndex;
 	}
 	return lists;
 }
 
-/** One item per component of one record, holding the values at the wanted stored positions. */
-function pickStoredPositions(items: readonly ParserItem[], keys: readonly number[]): ParserItem[] {
-	return storedDatesOf(items).flatMap(({ item, byPosition }) => {
-		const value = keys.flatMap((key) => byPosition.get(key) ?? []).filter((v) => v !== undefined);
+/** One item per list, holding the values at the wanted positions. */
+function pickPositions(items: readonly ParserItem[], keys: readonly number[]): ParserItem[] {
+	return dateListsOf(items).flatMap(({ item, positions }) => {
+		const value = keys.flatMap((key) => positions[key] ?? []).filter((v) => v !== undefined);
 		const { entryIndex: _picked, ...rest } = item;
 		return value.length > 0 ? [{ ...rest, value }] : [];
 	});
@@ -86,7 +98,7 @@ function selectStoredParts(
 	options: Record<string, unknown>,
 	ctx: ParserContext,
 ): ParserItem[] {
-	const picked = pickStoredPositions(items, (options.keys as number[]) ?? [0]);
+	const picked = pickPositions(items, (options.keys as number[]) ?? [0]);
 	return padAll(selectProperties(picked, options, ctx) ?? []);
 }
 
@@ -129,14 +141,14 @@ export const selectProperties: ItemParserFn = (items, options) => {
 // ---------------------------------------------------------------------------
 
 /**
- * Picks a component's stored dates by position (default [0]) and pads missing
- * month/day with 0 for SQL date compatibility. Copies each part before padding
- * — unlike the oracle, the input IR is never mutated.
+ * Picks a component's dates by position (default [0]), counted among the dates the
+ * steps before left, and pads missing month/day with 0 for SQL date compatibility.
+ * Copies each part before padding — unlike the oracle, the input IR is never mutated.
  */
 export const selectKeys: ItemParserFn = (items, options) => {
 	if (!items || items.length === 0) return null;
 
-	const result = padAll(pickStoredPositions(items, (options.keys as number[]) ?? [0]));
+	const result = padAll(pickPositions(items, (options.keys as number[]) ?? [0]));
 	return result.length > 0 ? result : null;
 };
 

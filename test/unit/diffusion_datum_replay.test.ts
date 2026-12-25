@@ -39,7 +39,7 @@ import {
 } from '../../src/diffusion/project/lang_ladder.ts';
 import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
 import type { FieldTransformSpec } from '../../src/diffusion/resolve/transform.ts';
-import { fieldValuesToColumn } from '../../src/diffusion/resolve/transform.ts';
+import { fieldValuesToColumn, runFieldTransform } from '../../src/diffusion/resolve/transform.ts';
 import legacyGolden from '../parity/fixtures/diffusion/legacy_datum/php_response.golden.json';
 import legacyColumnOrder from '../parity/fixtures/diffusion/legacy_datum/php_response_column_order.json';
 import legacyMinimal from '../parity/fixtures/diffusion/legacy_datum/php_response_minimal.json';
@@ -892,5 +892,95 @@ describe('RDA-880: parser_date `keys` picks stored dates by position', () => {
 		const tail = { fn: 'parser_helper::get_tail', options: {} };
 		expect(datesAfter(tail, [0])).toBe('2021-01-02');
 		expect(datesAfter(tail, [1])).toBeUndefined();
+	});
+
+	describe('RDF-36: `keys` counts the dates the steps before left', () => {
+		type Stored = Record<string, unknown>;
+		const endOnly = { end: day(1990) };
+		const from = (year: number) => ({ start: day(year) });
+		const datesOf = (stored: Stored[], meta: Partial<MetaValueIR['meta']> = {}): MetaValueIR[] =>
+			stored.map((value, entryIndex) => ({
+				kind: 'date',
+				value,
+				lang: null,
+				meta: { tipo: DATE_TIPO, sectionId: 1, sectionTipo: 'test3', ...meta, entryIndex },
+			}));
+		const step = (fn: string, options: Record<string, unknown> = {}) => ({ fn, options });
+		const START = step('parser_date::select_properties', { select: ['start'] });
+		const FIRST = step('parser_helper::get_first');
+		const TAIL = step('parser_helper::get_tail');
+		const cellOf = (atoms: MetaValueIR[], steps: ReturnType<typeof step>[], keys: number[]) =>
+			fieldValuesToColumn(
+				atoms,
+				{
+					transform: [
+						...steps,
+						step('parser_date::select_keys', { keys }),
+						step('parser_date::format_string_date'),
+					],
+				},
+				{ langs: ['lg-eng', 'lg-spa'], mainLang: null },
+			).get(NOLAN_KEY);
+		const three = datesOf([endOnly, from(2001), from(2010)]);
+
+		test('a first date without the selected part leaves no hole', () => {
+			expect(cellOf(three, [START], [0])).toBe('2001-01-02');
+			expect(cellOf(three, [START], [1])).toBe('2010-01-02');
+			expect(cellOf(three, [START], [2])).toBeUndefined();
+			expect(cellOf(three, [START, FIRST], [0])).toBe('2001-01-02');
+			expect(cellOf(three, [START, TAIL], [0])).toBe('2010-01-02');
+			expect(cellOf(three, [START, TAIL], [1])).toBeUndefined();
+		});
+
+		test('nor does a date dropped in the middle', () => {
+			const hole = datesOf([from(2001), endOnly, from(2010), from(2020)]);
+			expect(cellOf(hole, [START], [1])).toBe('2010-01-02');
+			expect(cellOf(hole, [START, TAIL], [0, 1])).toBe('2010-01-02, 2020-01-02');
+		});
+
+		test('each source keeps its own positions when its first date is dropped', () => {
+			const second = datesOf([endOnly, from(2030)], { sectionId: 2 });
+			expect(cellOf([...datesOf([from(2001)]), ...second], [START], [0])).toBe(
+				'2001-01-02 | 2030-01-02',
+			);
+			// two people of ONE linked record: only the record each date was read from tells them apart
+			const people = [
+				...datesOf([from(2001)], { leafRecord: 'test3_7' }),
+				...datesOf([endOnly, from(2030)], { leafRecord: 'test3_8' }),
+			];
+			expect(cellOf(people, [START], [0])).toBe('2001-01-02 | 2030-01-02');
+			// one record cited twice is two lists
+			expect(cellOf([...three, ...three], [START], [0])).toBe('2001-01-02 | 2001-01-02');
+		});
+
+		test('string_date still picks by the STORED position, whatever `select` names', () => {
+			const read = (keys: number[]) =>
+				fieldValuesToColumn(
+					three,
+					{ transform: [step(text, { keys })] },
+					{ langs: [], mainLang: null },
+				).get(NOLAN_KEY);
+			expect(read([0])).toBeUndefined();
+			expect(read([1])).toBe('2001-01-02');
+		});
+
+		test('the languages of a period are separate lists', () => {
+			const periods = datesOf([{ period: { year: 1 } }, { period: { year: 2 } }]);
+			const atoms = runFieldTransform(
+				periods,
+				{
+					transform: [
+						step('parser_date::default', { date_mode: 'period' }),
+						step('parser_date::select_keys', { keys: [1] }),
+					],
+				},
+				{ langs: ['lg-eng', 'lg-spa'], mainLang: null },
+			);
+			const words = { value: '2 years' };
+			expect(atoms).toMatchObject([
+				{ lang: 'lg-eng', ...words },
+				{ lang: 'lg-spa', ...words },
+			]);
+		});
 	});
 });

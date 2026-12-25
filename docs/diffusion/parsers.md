@@ -384,7 +384,7 @@ output: '["99927"] | ["128187","133934"]'      — grouped ids are serialized as
 | fn | Purpose | Options (defaults) |
 | --- | --- | --- |
 | `parser_date::select_properties` | Pick `start`/`end`/`period` parts out of dd date objects. | `select: ['start']` |
-| `parser_date::select_keys` | Pick the stored dates of each record by position (from `0`); pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
+| `parser_date::select_keys` | Pick the dates of each record by position (from `0`), counted among the dates the steps before it left: after `select_properties`, a date without the selected part does not count; pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
 | `parser_date::format_string_date` | Format date parts with a pattern (`Y y m d H i s`); multiple dates collapse into one joined value. | `pattern: 'Y-m-d'`, `fields_separator: ', '`, `records_separator: ' | '` |
 | `parser_date::string_date` | Pick the stored dates (`keys`), take their parts (`select`) and format them — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
 | `parser_date::unix_timestamp` | Selected part → epoch seconds (UTC). | `select: ['start']`, `keys: [0]` |

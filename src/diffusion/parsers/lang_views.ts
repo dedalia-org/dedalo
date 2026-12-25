@@ -44,8 +44,8 @@ function langKeyOf(item: ParserItem): string {
 	return !item.lang || item.lang === 'lg-nolan' ? NEUTRAL : item.lang;
 }
 
-/** NUL separates: it cannot occur in a tipo, a handle or an id. */
-function slotKeyOf(item: ParserItem): string {
+/** The whole slot of rule 1. NUL separates: it cannot occur in a tipo, a handle or an id. */
+export function slotKeyOf(item: ParserItem): string {
 	const { leafRecord, id, tipo } = item;
 	return [recordSlotKey(item), leafRecord ?? '', id ?? '', tipo ?? ''].join('\u0000');
 }
