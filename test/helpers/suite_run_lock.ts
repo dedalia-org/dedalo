@@ -24,10 +24,10 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { verifiedPrivateDir } from './private_tmp_dir.ts';
 import { atRunEnd } from './run_end.ts';
+import { osTmpDir } from './scratch_dir.ts';
 
 const TOKEN_ENV = 'DEDALO_SUITE_RUN_LOCK';
 
@@ -39,7 +39,8 @@ interface LockBody {
 
 export function suiteRunLockPath(
 	suiteDb: string,
-	dir = join(tmpdir(), 'dedalo_suite_run_locks'),
+	// the machine's, not this run's own: the lock is what another run must find
+	dir = join(osTmpDir(), 'dedalo_suite_run_locks'),
 ): string {
 	return join(dir, `${suiteDb.replace(/[^A-Za-z0-9_.-]/g, '_')}.lock`);
 }

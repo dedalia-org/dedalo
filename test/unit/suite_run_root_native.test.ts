@@ -24,7 +24,12 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { bunTestSummary } from '../../scripts/lib/bun_test_verdict.ts';
-import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
+import {
+	RUN_SCRATCH_MARKER,
+	removeScratchDir,
+	runScratchOwner,
+	scratchDir,
+} from '../helpers/scratch_dir.ts';
 import {
 	declareSuiteRunRoot,
 	makeRunRoot,
@@ -231,4 +236,21 @@ describe('declareSuiteRunRoot — the helper both preloads call', () => {
 			removeScratchDir(packageDir);
 		}
 	});
+});
+
+test('the directory of a KILLED run is removed by the next one of its kind; a live run keeps its own', () => {
+	const gone = Bun.spawnSync(['true']).pid;
+	const killed = makeRunRoot('suite_killed_gate');
+	const live = makeRunRoot('suite_killed_gate');
+	const other = makeRunRoot('suite_killed_other');
+	try {
+		expect(runScratchOwner(live)).toBe(process.pid);
+		for (const root of [killed, other]) {
+			writeFileSync(join(root, RUN_SCRATCH_MARKER), JSON.stringify({ pid: gone }));
+		}
+		removeScratchDir(makeRunRoot('suite_killed_gate'));
+		expect([killed, live, other].map((root) => existsSync(root))).toEqual([false, true, true]);
+	} finally {
+		for (const root of [killed, live, other]) removeScratchDir(root);
+	}
 });

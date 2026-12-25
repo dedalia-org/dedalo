@@ -70,6 +70,7 @@ The filesystem half. The suite's media land in `../private/test_media/<suite db 
 ## Scratch-write hygiene
 
 - Write only to the suite DB (the marker guarantees it) and only on surfaces the test built: a `zz*` situation, a scratch record, an explicit-id fixture. **Never assert against a mutable record you did not create**; clean up before AND after, and assert zero residue.
+- **Temp folders:** every `bun test` run has a temp directory of its own (`test/preload/run_tmp.ts` points `TMPDIR` at it) and removes it at the end, whatever a test left there. Pass `process.env` to a child so its folders land there too (`Bun.spawn` without `env` uses the environment the process STARTED with). What two runs must share asks for `osTmpDir()` (`test/helpers/scratch_dir.ts`).
 - **Session store isolation (S1-18):** `bun test` preloads `test/preload/session_db.ts`, which points `DEDALO_SESSION_DB_PATH` at a throwaway store. `src/core/security/session_store.ts` reads it ONCE at module load (`sessionDbPath`), so the override must be set before that module is imported — which the preload guarantees. A test run once WIPED the live session store; the guard is `test/unit/session_store_reset_guard.test.ts`. Never hardcode a path that bypasses the override.
 
 ## Deliberate wire divergences — ledger, don't normalize

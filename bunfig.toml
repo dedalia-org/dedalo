@@ -35,6 +35,10 @@ root = "test"
 #    the env file nor the package's own .test-tmp exists — a root test importing them
 #    killed the whole single-process run (no JUnit). Node builtins only, so it may go first.
 #    Gate: test/unit/daemon_run_roots_native.test.ts.
+# 0b. run_tmp     — points TMPDIR at a directory of this run's own, removed at its end with
+#    whatever a gate left in it. After 0 (whose roots hold sockets and stay directly below
+#    /tmp), before every preload that makes a folder. Node builtins only.
+#    Gate: test/unit/test_tooling_socket_native.test.ts §F.
 # 1. test_media   — sets DEDALO_TEST_MEDIA_ROOT, which repoints the media root AND arms
 #    the .dedalo_test_media guard. It is the FIRST preload that rewrites process.env for
 #    src/config (only src-free preloads, like 0, may precede it), for a second reason on top
@@ -83,6 +87,7 @@ root = "test"
 # runs on a bare runner, and a throw here would take down all ~2000 tests.
 preload = [
 	"./test/preload/daemon_run_roots.ts",
+	"./test/preload/run_tmp.ts",
 	"./test/preload/test_media.ts",
 	"./test/preload/test_database.ts",
 	"./test/preload/suite_mariadb.ts",

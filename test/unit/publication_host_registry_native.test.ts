@@ -579,7 +579,8 @@ describe('the lock', () => {
 				 overridePublicationHostsBaseForTests(${JSON.stringify(scratch.base)});
 				 updateRegistry((current) => { writeSync(1, 'held\\n'); Bun.sleepSync(30000); return current; });`,
 			],
-			{ stdout: 'pipe', stderr: 'pipe' },
+			// this run's own environment: the seam accepts a scratch dir under ITS temp directory only
+			{ stdout: 'pipe', stderr: 'pipe', env: process.env },
 		);
 		try {
 			const first = await child.stdout.getReader().read();

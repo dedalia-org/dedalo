@@ -35,6 +35,7 @@ import {
 	rmdirSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,13 +55,16 @@ import { unconfiguredMediaProtectionNotice } from '../../src/core/media/unconfig
 import { DB_READY } from '../helpers/db_ready.ts';
 import { writerRootFiles } from '../helpers/marker_law_census.ts';
 import {
+	osTmpDir,
 	RUN_SCRATCH_MARKER,
 	runScratchDir,
 	runScratchOwner,
+	scratchDir,
 	sweepDeadRunScratch,
 } from '../helpers/scratch_dir.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { suitePsqlConnArgs, suitePsqlEnv } from '../helpers/suite_pg.ts';
+import { suiteRunLockPath } from '../helpers/suite_run_lock.ts';
 import { ensureSuiteRagDatabase, ragConnectionOptions } from '../helpers/test_rag_database.ts';
 import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
 import { connectionTarget } from '../preload/test_database.ts';
@@ -545,6 +549,90 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 		// (ENOTEMPTY names a leftover the three probes above do not know about).
 		expect(() => rmdirSync(tmp)).not.toThrow();
 	}, 60_000);
+
+	/**
+	 * EVERY folder a test makes, whoever made it and however the test ended (run_tmp.ts): the
+	 * run has a temp directory of its own. The child's one test makes a folder through the
+	 * helper, one through a bare mkdtemp, one nobody can enter and one from a child process,
+	 * FAILS, and nothing of it may outlive the run.
+	 */
+	test.each(['TMPDIR', 'TMP'])(
+		'whatever a FAILING test leaves in the temp directory (%s) goes with its run',
+		(named) => {
+			const own = mkdtempSync(join(scratch, 'left_'));
+			// a short one: a run keeps its directory in the temp dir it was given while that fits
+			const tmp = scratchDir('left', { parent: '/tmp', realpath: true });
+			const preloads = ['run_tmp', 'session_db'].map((name) =>
+				join(ROOT, `test/preload/${name}.ts`),
+			);
+			writeFileSync(join(own, 'bunfig.toml'), `[test]\npreload = ${JSON.stringify(preloads)}\n`);
+			writeFileSync(
+				join(own, 'left.test.ts'),
+				[
+					"import { expect, test } from 'bun:test';",
+					"import { execFileSync } from 'node:child_process';",
+					"import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';",
+					"import { tmpdir } from 'node:os';",
+					"import { join } from 'node:path';",
+					`import { osTmpDir, scratchDir } from ${JSON.stringify(join(ROOT, 'test/helpers/scratch_dir.ts'))};`,
+					"test('left', () => {",
+					"	const bare = mkdtempSync(join(tmpdir(), 'zz-bare-'));",
+					"	writeFileSync(join(bare, 'spill'), 'x');",
+					"	const shut = scratchDir('zz_shut');",
+					"	writeFileSync(join(shut, 'spill'), 'x');",
+					'	chmodSync(shut, 0o000);',
+					"	const child = execFileSync('sh', ['-c', 'mktemp -d \"$TMPDIR/zz-child.XXXXXX\"']).toString().trim();",
+					"	console.log(`REPORT ${JSON.stringify({ os: osTmpDir(), own: tmpdir(), made: [bare, shut, child, scratchDir('zz_own')] })}`);",
+					'	expect(1).toBe(2);',
+					'});',
+				].join('\n'),
+			);
+			const dead = join(tmp, 'ddt_zzdead');
+			mkdirSync(dead);
+			writeFileSync(join(dead, RUN_SCRATCH_MARKER), JSON.stringify({ pid: deadPid() }));
+			// made again by a child that outlived its run: no marker. The young one may be a run starting.
+			const remade = join(tmp, 'ddt_zzremade');
+			const young = join(tmp, 'ddt_zzyoung');
+			for (const dir of [remade, young]) mkdirSync(join(dir, 'store'), { recursive: true });
+			utimesSync(remade, new Date(0), new Date(0));
+
+			const run = Bun.spawnSync([process.execPath, 'test', './left.test.ts'], {
+				cwd: own,
+				// a TMPDIR of the child's own: it is a run by itself, not part of this one
+				// (a machine may name its temp dir in TMP alone: the run lock is looked for there too)
+				env: { ...runEndProbeEnv(), TMPDIR: undefined, [named]: tmp },
+			});
+			const output = new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr);
+			const line = output.split('\n').find((entry) => entry.startsWith('REPORT '));
+			expect(line, output).toBeDefined();
+			const report = JSON.parse(line?.slice('REPORT '.length) ?? '{}') as {
+				os?: string;
+				own: string;
+				made: string[];
+			};
+			expect(run.exitCode, 'the test failed, as it must').not.toBe(0);
+			expect(report.os).toBe(tmp);
+			expect(report.made.map((dir) => dir.startsWith(`${report.own}/`))).toEqual(
+				report.made.map(() => true),
+			);
+			expect(existsSync(report.own)).toBe(false);
+			// a killed run's directory went too, and nothing else is there
+			expect(report.own.startsWith(`${tmp}/`)).toBe(true);
+			expect([dead, remade, young].map((dir) => existsSync(dir))).toEqual([false, false, true]);
+			rmSync(young, { recursive: true });
+			expect(() => rmdirSync(tmp)).not.toThrow();
+		},
+		60_000,
+	);
+
+	test('this run is inside its own temp directory, and shares only its lock', () => {
+		expect(tmpdir()).toBe(String(process.env.DEDALO_TEST_RUN_TMP));
+		expect(runScratchOwner(tmpdir())).not.toBeNull();
+		expect(osTmpDir()).not.toBe(tmpdir());
+		expect(suiteRunLockPath('run_tmp_gate').startsWith(`${osTmpDir().replace(/\/$/, '')}/`)).toBe(
+			true,
+		);
+	});
 
 	// THE CLASS, not only the three sites above: no test source hangs a cleanup on process
 	// 'exit' / 'beforeExit' (dead under `bun test`) — run_end.ts is the ONE door. Every .ts

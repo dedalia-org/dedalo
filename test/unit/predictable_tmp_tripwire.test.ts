@@ -198,6 +198,12 @@ describe('predictable tmp — the matcher, both directions (positive controls)',
 				"import { join } from 'node:path';\nconst R = join(process.env.TMPDIR ?? '/tmp', 'x');",
 			),
 		).toBe(1);
+		// the machine's temp dir by the suite's own name for it
+		expect(
+			count(
+				"import { osTmpDir } from '../helpers/scratch_dir.ts';\nconst R = join(osTmpDir(), 'x');",
+			),
+		).toBe(1);
 		expect(count("const R = join(readEnv('TMPDIR') ?? '/tmp', `x_${PID}.log`);")).toBe(1);
 		expect(count('const R = `/tmp/dd_x_${process.pid}.sock`;')).toBe(1);
 		expect(

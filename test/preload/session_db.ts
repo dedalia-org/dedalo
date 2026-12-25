@@ -12,7 +12,7 @@ import { afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atRunEnd, drainRunEnd } from '../helpers/run_end.ts';
-import { runScratchDir, sweepDeadRunScratch } from '../helpers/scratch_dir.ts';
+import { osTmpDir, runScratchDir, sweepDeadRunScratch } from '../helpers/scratch_dir.ts';
 
 /** The run scratch dir's prefix (marked with its owner pid: test/helpers/scratch_dir.ts). */
 const SESSION_SCRATCH_PREFIX = 'dedalo_ts_test_sessions-';
@@ -32,7 +32,8 @@ let scratchDirValue: string | undefined;
 function scratchDir(): string {
 	if (scratchDirValue === undefined) {
 		// the dirs of runs that were KILLED before their run end (marked, owner pid gone)
-		sweepDeadRunScratch(SESSION_SCRATCH_PREFIX);
+		// — in the machine's temp dir: today's runs keep theirs inside their own (run_tmp.ts)
+		sweepDeadRunScratch(SESSION_SCRATCH_PREFIX, osTmpDir());
 		const dir = runScratchDir(SESSION_SCRATCH_PREFIX);
 		scratchDirValue = dir;
 		atRunEnd('session scratch dir', () => rmSync(dir, { recursive: true, force: true }));

@@ -10,7 +10,8 @@ auto = "disable"
 coverage = true
 # Declares this checkout the suite's (.test-tmp/ marker) before any module resolves the
 # config: src/config.ts reads the committed .env.test only in a declared checkout.
-preload = ["./tests/preload.ts"]
+# The run's own temp directory (TMPDIR), removed at its end: after the roots, which hold sockets.
+preload = ["./tests/preload.ts", "../../test/preload/run_tmp.ts"]
 coverageThreshold = { lines = 0.8, functions = 0.8 }
 # The repo-root test helpers (scratch_dir, regex_escape) these gates import are GATE code
 # shared with the root suite, measured there — not this package's daemon code.

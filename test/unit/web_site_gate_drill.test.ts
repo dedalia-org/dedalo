@@ -102,6 +102,7 @@ import {
 	startLocalApacheBackend,
 	waitBackend,
 } from '../helpers/apache_backend_drill.ts';
+import { osTmpDir } from '../helpers/scratch_dir.ts';
 
 const LINUX = process.platform === 'linux';
 const NGINX =
@@ -1258,6 +1259,9 @@ describe('the backend drill writes only under the OS temp dir (test_db_marker_tr
 		const input = siteInput(mkdtempSync(join(DIR, 'law_')), 1, '/nonexistent.sock', true, 'absent');
 		containerBackendFiles(dir, input, backendIn(dir));
 		expect(existsSync(join(dir, 'backend_secret.conf'))).toBe(true);
-		expect(() => assertDrillScratch('probe', tmpdir())).toThrow('probe: REFUSED');
+		// the temp roots the machine shares (this run's own directory is a folder inside one)
+		for (const root of [osTmpDir(), '/tmp']) {
+			expect(() => assertDrillScratch('probe', root), root).toThrow('probe: REFUSED');
+		}
 	});
 });

@@ -23,7 +23,8 @@
  *   - A bare `bun test` (variable unset) makes its own — mkdtemp, mode 0700 —
  *     and the package preload removes it in a run-wide `afterAll`
  *     (removeSuiteRunRoot). Not `process.on('exit')`: `bun test` never emits it
- *     (measured, Bun 1.4.5). A run that is killed leaves its directory to the OS.
+ *     (measured, Bun 1.4.5). A run that is killed leaves its directory, marked with its
+ *     pid (scratch_dir.ts), to the next run, which removes it.
  * An env-file variable the caller already set is left alone: that caller chose.
  *
  * `/tmp` WHEN THE OS TEMP DIR IS LONG (macOS's `/var/folders/…/T`): both suites
@@ -32,16 +33,19 @@
  * Gate: test/unit/suite_run_root_native.test.ts.
  */
 
-import { chownSync, copyFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chownSync, copyFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { removeScratchDir, scratchDir } from './scratch_dir';
+import {
+	markRunScratch,
+	removeScratchDir,
+	SCRATCH_PREFIX,
+	scratchDir,
+	shortTmpParent,
+	sweepDeadRunScratch,
+} from './scratch_dir';
 
 /** Set by a caller that owns the run's directory (scripts/verify.ts): an absolute path. */
 export const SUITE_RUN_ROOT_VAR = 'DEDALO_SUITE_RUN_ROOT';
-
-/** The longest OS temp dir a socket path below a suite root still fits under (see header). */
-const LONG_TMPDIR = 40;
 
 export interface SuiteRunRoot {
 	/** The directory this run's roots live in (real path). */
@@ -69,10 +73,10 @@ export interface SuiteRunRootOptions {
  * `removeScratchDir`.
  */
 export function makeRunRoot(label: string): string {
-	const root = scratchDir(label, {
-		realpath: true,
-		parent: tmpdir().length > LONG_TMPDIR && existsSync('/tmp') ? '/tmp' : undefined,
-	});
+	const parent = shortTmpParent();
+	sweepDeadRunScratch(`${SCRATCH_PREFIX}${label}_`, parent);
+	const root = scratchDir(label, { realpath: true, parent });
+	markRunScratch(root);
 	// BSD gives a new directory its PARENT's group, and /tmp is root's group (wheel): a tree
 	// made there is in a group this user is not a member of, where chmod silently drops the
 	// setgid bit the daemons' modes carry (2750). The run's root takes this process's own

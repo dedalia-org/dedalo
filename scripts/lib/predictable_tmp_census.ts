@@ -78,6 +78,8 @@ const NOT_CODE_KEYS = new Set([
 
 const PATH_BUILDERS = new Set(['join', 'resolve']);
 const MKDTEMP = new Set(['mkdtemp', 'mkdtempSync']);
+/** The suite's own names for the machine's temp dir (test/helpers/scratch_dir.ts), by import. */
+const SUITE_TMP_ROOTS = new Set(['osTmpDir', 'shortTmpParent']);
 const TRANSPARENT_CALLS = new Set(['realpathSync', 'realpath', 'String', 'normalize']);
 
 /** The name a call is made BY: `f(` → f, `a.b.f(` → f. */
@@ -227,6 +229,11 @@ function collectScope(program: AstNode): FileScope {
 	walk(program, (node) => {
 		if (node.type === 'ImportDeclaration') {
 			const source = (node.source as AstNode).value as string;
+			for (const spec of node.specifiers as AstNode[]) {
+				const imported = spec.imported as AstNode | undefined;
+				if (SUITE_TMP_ROOTS.has(String(imported?.name)))
+					scope.tmpdirNames.add((spec.local as AstNode).name as string);
+			}
 			if (source !== 'node:os' && source !== 'os') return;
 			for (const spec of node.specifiers as AstNode[]) {
 				const local = (spec.local as AstNode).name as string;
