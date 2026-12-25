@@ -92,6 +92,14 @@ export function dedicatedEngineGroup(account: string): string | null {
  *  (WEB_UNIT/V2_UNIT, src/config.ts), pinned equal by tests/provision_layout.test.ts: a unit
  *  derive() accepts is always one the agent's config resolves. */
 export const UNIT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$/;
+/**
+ * A unit name THIS PACKAGE composes, without `.service` (a timer keeps its `.timer`). Longer than a
+ * declared one: a prefix and a suffix go around the instance, and an instance name of 22 characters
+ * already passes 64 in the audit timer's (75 for the longest instance). systemd itself takes 255.
+ * exec.ts runs systemctl on these, and uninstall_plan.ts takes away the same ones: one pattern, so what
+ * apply enables is what uninstall stops.
+ */
+export const PLANNED_UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$/;
 /** Absolute, conservative character set: every path lands unquoted in a unit or sudoers line. */
 export const ABSOLUTE_PATH_PATTERN = /^\/[A-Za-z0-9._/-]*$/;
 /** The IPv4 half of the listen-host grammar: a canonical, non-zero dotted quad (no DNS name, no
@@ -315,6 +323,11 @@ export function pickConfigtestBinary(server: WebServer, isRealFile?: (path: stri
  */
 export const APACHE_DUMP_CANDIDATES: readonly string[] = Object.freeze(['/usr/sbin/apache2ctl', '/usr/sbin/httpd']);
 
+/** The dump binary this host has, or null. Never web.configtestBin: on EL that is `apachectl`, which the exec door refuses for a dump. */
+export function pickApacheDumpBinary(isRealFile: (path: string) => boolean): string | null {
+  return APACHE_DUMP_CANDIDATES.find(path => isRealFile(path)) ?? null;
+}
+
 /** A PHP-FPM master: Debian `php-fpm<v>`, EL AppStream `php-fpm`, Remi SCL `php<NN>` (spec S5). */
 export const FPM_BIN_PATTERN = /^(\/usr\/sbin\/php-fpm(\d+\.\d+)?|\/opt\/remi\/php\d{2}\/root\/usr\/sbin\/php-fpm)$/;
 /** A PHP CLI, after realpath: Debian `php<v>`, EL `php`, Remi `php<NN>`'s (spec S5). */
@@ -427,9 +440,10 @@ export const V1_PHP_FLOOR = '8.1';
 /** The lowest nginx the rendered include and map parse on — provisional, measured by the drills. */
 export const NGINX_FLOOR = '1.14';
 /**
- * The oldest systemd the rendered units run on (spec S10): SocketBindAllow=/SocketBindDeny= (the v2
- * units bind no IP port — they listen on unix sockets, RCZ-049 — and a TLS agent only its own) are 249; LoadCredential= and ProtectProc=
- * 247. ONE profile — every supported OS ships more (Debian 12 and EL 9: 252, Ubuntu 24.04: 255,
+ * The oldest systemd the rendered units run on (spec S10): SocketBindAllow=/SocketBindDeny= are
+ * 249 (a second fence: v2 listens on a unix socket whatever systemd does with them, and a systemd
+ * built without its BPF framework ignores them — render/unit_v2.ts); LoadCredential= and
+ * ProtectProc= 247. ONE profile — every supported OS ships more (Debian 12 and EL 9: 252, Ubuntu 24.04: 255,
  * Debian 13 and EL 10: 257, Ubuntu 26.04: 259); below it `host.systemd` blocks init and plan
  * refuses.
  */

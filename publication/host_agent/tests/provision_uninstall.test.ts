@@ -4,7 +4,7 @@
  * host proves (userdel under a running process, systemd, a real configtest) is not claimed here.
  */
 import { describe, expect, test } from 'bun:test';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { escapeRegExp } from '../../../test/helpers/regex_escape';
 import type { SyncSpawner } from '../src/exec';
 import { uninstallExec } from '../src/exec';
@@ -17,7 +17,13 @@ import { Interrupted } from '../src/provision/init/tty';
 import type { FoundFile } from '../src/provision/init/types';
 import { insertApacheReference, removeReference } from '../src/provision/init/web_edit';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
-import { derive, FAPOLICYD_CLI, PUBHOST_GROUP, v2SocketGroup } from '../src/provision/layout';
+import {
+	derive,
+	FAPOLICYD_CLI,
+	INSTANCE_PATTERN,
+	PUBHOST_GROUP,
+	v2SocketGroup,
+} from '../src/provision/layout';
 import { acquireInstanceLockSync } from '../src/provision/lock';
 import { plan, v2EnvPath } from '../src/provision/plan';
 import {
@@ -28,11 +34,26 @@ import {
 } from '../src/provision/retire';
 import type { UninstallWorld } from '../src/provision/uninstall';
 import { runUninstall } from '../src/provision/uninstall';
+import { uninstallPlan } from '../src/provision/uninstall_plan';
 import { v2OnlySiteDeclaration } from './fixtures/provision_declaration';
 import { FakeInitHost } from './support/provision_fake_host';
 
 const INIT = '/var/lib/dedalo_publication_host_init';
-const VHOST = '/etc/apache2/sites-available/site.conf';
+type Family = 'debian' | 'el';
+/** The site's virtual host file, and the binary Apache's own dumps run on (EL: never its `apachectl`). */
+const APACHE: Readonly<Record<Family, { vhost: string; main: string; dumpBin: string }>> = {
+	debian: {
+		vhost: '/etc/apache2/sites-available/site.conf',
+		main: '/etc/apache2/apache2.conf',
+		dumpBin: '/usr/sbin/apache2ctl',
+	},
+	el: {
+		vhost: '/etc/httpd/conf.d/site.conf',
+		main: '/etc/httpd/conf/httpd.conf',
+		dumpBin: '/usr/sbin/httpd',
+	},
+};
+const VHOST = APACHE.debian.vhost;
 const VHOST_TEXT = '<VirtualHost *:443>\n    ServerName example.org\n</VirtualHost>\n';
 
 class Host extends FakeInitHost {
@@ -51,14 +72,21 @@ class Host extends FakeInitHost {
 
 type WebServer = HostDeclaration['web']['server'];
 
-function declaration(server: WebServer = 'apache'): HostDeclaration {
+function declaration(
+	server: WebServer = 'apache',
+	family: Family = 'debian',
+): HostDeclaration {
 	const { os_family: _family, ...site } = v2OnlySiteDeclaration().site ?? { domain: 'example.org' };
 	return {
 		...v2OnlySiteDeclaration(),
 		...(server === 'nginx' ? { web: { server, unit: 'nginx', nginx_map: 'conf_d' } } : {}),
-		site: { ...site, fpm: { flavor: 'debian', version: '8.4' } },
+		...(family === 'el' && server === 'apache' ? { web: { server, unit: 'httpd' } } : {}),
+		site:
+			family === 'el'
+				? { ...site, os_family: 'el', fpm: { flavor: 'el', version: '8.3' } }
+				: { ...site, fpm: { flavor: 'debian', version: '8.4' } },
 		v1: { user: 'dedalo-api-v1' },
-		php_bin: '/usr/bin/php8.4',
+		php_bin: family === 'el' ? '/usr/bin/php' : '/usr/bin/php8.4',
 	};
 }
 
@@ -82,30 +110,44 @@ interface Bench {
 }
 
 /** The site's virtual host, loaded by Apache, with the two lines init writes. */
-function seedVhost(host: Host, layout: AgentLayout): void {
+function seedVhost(host: Host, layout: AgentLayout, family: Family): void {
+	const { vhost, main } = APACHE[family];
 	const include = join(layout.instanceDir, 'web.apache.conf');
-	host.seedFile(VHOST, insertApacheReference(VHOST_TEXT, layout.instance, include));
-	host.webDump = `Included configuration files:\n  (*) /etc/apache2/apache2.conf\n    (10) ${VHOST}\n    (12) ${include}\n`;
-	host.seedFile('/etc/apache2/apache2.conf', `IncludeOptional sites-enabled/*.conf\n`);
+	host.seedFile(vhost, insertApacheReference(VHOST_TEXT, layout.instance, include));
+	host.webDump = `Included configuration files:\n  (*) ${main}\n    (10) ${vhost}\n    (12) ${include}\n`;
+	host.seedFile(main, `IncludeOptional sites-enabled/*.conf\n`);
 }
 
 interface BenchOptions {
 	/** On nginx the virtual host is left without our lines: these runs judge files and accounts. */
 	readonly server?: WebServer;
+	readonly family?: Family;
 	readonly instance?: string;
 	/** The host before `apply`. */
 	readonly before?: (host: Host) => void;
 }
 
-function bench({ server = 'apache', instance = 'test', before }: BenchOptions = {}): Bench {
-	const decl = { ...declaration(server), instance };
-	const layout = derive(decl);
-	const host = new Host(layout, { os: 'debian', selinux: 'absent' });
+function bench({
+	server = 'apache',
+	family = 'debian',
+	instance = 'test',
+	before,
+}: BenchOptions = {}): Bench {
+	const decl = { ...declaration(server, family), instance };
+	// The configuration test's binary as the host has it: EL ships apachectl, and no apache2ctl.
+	const configtestBin =
+		server === 'apache' && family === 'el' ? '/usr/sbin/apachectl' : undefined;
+	const layout = derive(
+		decl,
+		configtestBin === undefined ? {} : { isRealFile: (path) => path === configtestBin },
+	);
+	const host = new Host(layout, { os: family, selinux: 'absent' });
+	if (server === 'apache') host.seedFile(APACHE[family].dumpBin, '', 0o755);
 	if (server === 'nginx') host.seedDir(dirname(layout.host.nginxMapInclude));
 	before?.(host);
 	const fpm = layout.site?.v1?.fpm;
 	if (fpm === undefined) throw new Error('the fixture has a v1 pool');
-	for (const bin of [fpm.bin, '/usr/bin/php8.4', layout.web.configtestBin])
+	for (const bin of [fpm.bin, layout.v1?.phpBin as string, layout.web.configtestBin])
 		host.seedFile(bin, '', 0o755);
 	host.seedDir(dirname(fpm.poolFile));
 	host.units.set(fpm.unit, { enabled: true, active: true });
@@ -114,7 +156,7 @@ function bench({ server = 'apache', instance = 'test', before }: BenchOptions = 
 	host.seedDir(`${INIT}/${layout.instance}`);
 	const report = apply(plan(layout, host.state()), host);
 	if (!report.ok) throw new Error(`fixture apply failed: ${report.failure?.detail}`);
-	if (server === 'apache') seedVhost(host, layout);
+	if (server === 'apache') seedVhost(host, layout, family);
 	const self: Bench = {
 		host,
 		layout,
@@ -251,6 +293,31 @@ describe('provision uninstall', () => {
 		expect(b.host.body(b.layout.declarationPath)).toBeDefined();
 		expect(b.host.entries.get(b.layout.state.root)).toMatchObject({ type: 'dir', mode: 0o700 });
 		expect(b.host.units.get(b.layout.web.unit)?.active).toBe(true);
+	});
+
+	test('EL with Apache: the dump runs on httpd, never on the apachectl the configuration test uses', async () => {
+		const b = bench({ family: 'el' });
+		const { vhost, dumpBin } = APACHE.el;
+		expect(b.layout.web.configtestBin).toBe('/usr/sbin/apachectl');
+		expect(b.host.body(vhost)).not.toBe(VHOST_TEXT);
+		expect(await b.uninstall()).toMatchObject({ code: EXIT.OK, err: '' });
+		expect(b.host.calls).toContain(`apache-includes ${dumpBin}`);
+		expect([b.host.body(vhost), stamped(b)]).toEqual([VHOST_TEXT, []]);
+	});
+
+	test('Apache that can be tested but not asked what it loads refuses the run; no Apache at all does not', async () => {
+		const b = bench({ family: 'el' });
+		b.host.entries.delete(APACHE.el.dumpBin);
+		const before = snapshot(b);
+		const run = await b.uninstall();
+		expect([run.code, b.asked, snapshot(b) === before]).toEqual([EXIT.REFUSED, 0, true]);
+		expect(run.err).toContain(APACHE.el.dumpBin);
+
+		const gone = bench({ family: 'el' });
+		for (const bin of [APACHE.el.dumpBin, gone.layout.web.configtestBin])
+			gone.host.entries.delete(bin);
+		expect(await gone.uninstall()).toMatchObject({ code: EXIT.OK, err: '' });
+		expect(stamped(gone)).toEqual([]);
 	});
 
 	test('the list is complete before the question, and names what stays', async () => {
@@ -784,19 +851,50 @@ describe('provision uninstall', () => {
 		expect(own.host.scratchListed.has(slot)).toBe(false);
 	});
 
-	test('a unit file whose name the systemctl door does not take is removed, and does not end the run', async () => {
-		const b = bench({ instance: 'zz_a_rather_long_museum' });
+	test('the longest instance name: every unit apply installed is stopped and disabled, the audit timer too', async () => {
+		const instance = `zz_${'a'.repeat(29)}`;
+		expect([INSTANCE_PATTERN.test(instance), INSTANCE_PATTERN.test(`${instance}a`)]).toEqual([
+			true,
+			false,
+		]);
+		const b = bench({ instance });
 		const timer = `${b.layout.agentUnitName}-audit-rotate.timer`;
-		expect(stamped(b)).toContain(join(dirname(b.layout.agentUnitPath), timer));
+		expect(b.host.units.get(timer)).toMatchObject({ active: true, enabled: true });
+		// Templates have no state of their own.
+		const files = stamped(b).filter((path) => /[^@]\.(service|timer)$/.test(path));
+		const units = files.map((path) => basename(path).replace(/\.service$/, ''));
+		expect(units).toContain(timer);
 		const from = b.host.calls.length;
 		expect((await b.uninstall()).code).toBe(EXIT.OK);
-		expect(stamped(b)).toEqual([]);
-		const door = uninstallExec({ run: () => ({ code: 0, stdout: '', stderr: '' }) } as SyncSpawner);
-		const units = b.host.calls
+		const stopped = b.host.calls
 			.slice(from)
 			.flatMap((call) => /^stop\+disable (.*)$/.exec(call)?.[1] ?? []);
-		expect(units).toContain(b.layout.agentUnitName);
-		for (const unit of units) expect(door.stopAndDisable(unit).code).toBe(0);
+		expect(stopped.sort()).toEqual(units.sort());
+		expect(b.host.units.get(timer)).toMatchObject({ active: false, enabled: false });
+		expect(stamped(b)).toEqual([]);
+	});
+
+	test('a unit file of ours whose name systemctl is not given refuses the run, by name', async () => {
+		const { layout, host } = bench();
+		const path = `/etc/systemd/system/zz_${'a'.repeat(130)}.service`;
+		const found = host.lstat(layout.agentUnitPath);
+		const body = host.body(layout.agentUnitPath) as string;
+		const planned = uninstallPlan(
+			{ ...layout, agentUnitPath: path },
+			{
+				entry: (at) => (at === path && found ? { ...found, text: body } : null),
+				vhosts: [],
+				scratch: [],
+				reloadOwed: false,
+				users: [],
+				groups: [],
+				record: { v: 1, artifacts: [], trees: [] },
+				siblings: [],
+				ownDirs: [],
+				fapolicydRules: null,
+			},
+		);
+		expect(planned.refusals.join()).toContain(path);
 	});
 
 	test('a directory inside another one it closes is not closed on its own', async () => {

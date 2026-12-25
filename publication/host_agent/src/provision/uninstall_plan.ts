@@ -34,8 +34,8 @@ import type { AgentLayout, WebServer } from './layout';
 import {
 	ENGINE_GROUP_SUFFIX,
 	FORBIDDEN_V1_USERS,
+	PLANNED_UNIT_PATTERN,
 	PUBHOST_GROUP,
-	UNIT_NAME_PATTERN,
 	V2_SCRATCH_TEMPLATE_SUFFIX,
 } from './layout';
 import { renderAll } from './plan';
@@ -257,12 +257,21 @@ function judgeFiles(layout: AgentLayout, facts: UninstallFacts): JudgedFiles {
 /** The unit a stamped unit file defines (`x` for x.service, `x.timer`), or null: no unit file, or a template. */
 function unitOf(path: string): string | null {
 	const name = basename(path).replace(/\.service$/, '');
-	const isUnit = path.endsWith('.service') || path.endsWith('.timer');
-	return isUnit && !name.endsWith('@') && UNIT_NAME_PATTERN.test(name) ? name : null;
+	return isUnitFile(path) && !name.endsWith('@') ? name : null;
 }
 
 function isUnitFile(path: string): boolean {
 	return path.endsWith('.service') || path.endsWith('.timer');
+}
+
+/** The unit files whose service this command cannot stop, because systemctl is not given such a name: never passed over. */
+function unnamedUnits(files: readonly Candidate[]): string[] {
+	return files
+		.filter(({ path }) => !PLANNED_UNIT_PATTERN.test(unitOf(path) ?? 'none'))
+		.map(
+			({ path }) =>
+				`${path}: this command does not stop a unit of that name. Stop and disable it and remove its file by hand, then run this again`,
+		);
 }
 
 /** Timers first (one would start its service again), then the agent (it starts v2's scratch), v2 last. */
@@ -432,7 +441,7 @@ export function uninstallPlan(layout: AgentLayout, facts: UninstallFacts): Unins
 	const inOrder = [...tested].sort((a, b) => Number(a.hostWide) - Number(b.hostWide));
 	const reload = facts.reloadOwed || plain.some((candidate) => isUnitFile(candidate.path));
 	return {
-		refusals: files.refusals,
+		refusals: [...files.refusals, ...unnamedUnits(files.ours)],
 		kept: [...files.kept, ...accounts.kept],
 		steps: [
 			...facts.vhosts.map((path) => ({ op: 'vhost', path }) as const),

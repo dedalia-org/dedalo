@@ -52,11 +52,16 @@
  * what the agent's identity proof reads (releases/listeners.ts). ProtectSystem=strict makes a
  * RuntimeDirectory= writable by itself; v2 writes nothing else.
  *
- * NO TCP AT ALL (RCZ-049, RCY-104): `SocketBindDeny=any` (systemd 249 cgroup bind hooks) — v2 binds
- * no IP port, so no instance's v2 code can hold a port anything trusts. An IP-family rule: the unix
+ * NO TCP LISTENER (RCZ-049, RCY-104), on every host: v2 is told a socket path and nothing else
+ * (UNIX_SOCKET is env(1)'s, so v2.env cannot give it a port), the web server proxies to that socket,
+ * and the agent asks its health there: no port of v2's exists that anything trusts.
+ * `SocketBindDeny=any` (systemd 249 cgroup bind hooks) is a SECOND fence, and only WHERE systemd is
+ * built with its BPF framework: there the process may bind no IP port whatever its code does.
+ * Measured 2026-12-25: Debian 13 and Ubuntu 26.04 enforce it; RHEL 9 (252) and Ubuntu 24.04 (255) are
+ * built `-BPF_FRAMEWORK` and ignore the line (`systemctl --version` shows it): there, v2 code that
+ * tried to bind a port could. Nothing may rest on the bind being refused. An IP-family rule: the unix
  * socket and every outbound connection (MariaDB over TCP) are untouched; RestrictAddressFamilies=
- * keeps AF_UNIX (the listener) and AF_INET/AF_INET6 (the database). A systemd built without its
- * BPF framework skips the rule; nothing then listens on TCP anyway (UNIX_SOCKET is env(1)'s).
+ * keeps AF_UNIX (the listener) and AF_INET/AF_INET6 (the database).
  */
 
 import { join } from 'node:path';
@@ -134,7 +139,7 @@ function v2GroupLines(layout: AgentLayout): string[] {
   ];
 }
 
-/** The listener lines both v2 units share: its own runtime directory, and no IP bind at all. */
+/** The listener lines both v2 units share: its own runtime directory, and the fence against an IP bind (this file's header: where systemd enforces it). */
 function listenLines(runtimeDirectory: string): string[] {
   return [
     `# Its socket's directory: created at the start (User=/Group=, the mode below), removed at the stop.`,

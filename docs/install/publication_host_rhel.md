@@ -85,7 +85,10 @@ holds the v2 API's database password and has the type of everything under `/etc`
 `httpd_t` can read: keep it `root:root 0600`. The v1 configuration must be readable by `httpd_t`
 (the v1 pool reads it): it is `museum_org_v1`, `0400`. Check both after restoring a backup or editing by hand. v2 has no port: it listens on its own unix
 socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, and a v2 port label an earlier
-`provision apply` registered is removed.
+`provision apply` registered is removed. The server is only given that socket path. Its unit also says
+`SocketBindDeny=any`, which has systemd refuse it any network port, but only a systemd built with
+`+BPF_FRAMEWORK` does that (`systemctl --version` shows it): the one of RHEL 9 is not, and ignores the
+line.
 
 httpd reaches v2 through that socket. Two things let it, and `provision apply` sets up both:
 
@@ -398,8 +401,7 @@ fapolicyd, with the file to write, not as a network problem. To see what fapolic
 ## EL 8 is not supported
 
 **EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 249
-(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes,
-`SocketBindDeny=` keeps Publication API v2 off every network port), and Bun
+(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes), and Bun
 documents kernel 5.1 or newer. `install.sh` refuses EL 8 (and any kernel below 5.1) before it
 downloads Bun, and `provision apply` refuses its systemd. Upgrade the host to RHEL, Rocky or
 Alma 9 or 10.

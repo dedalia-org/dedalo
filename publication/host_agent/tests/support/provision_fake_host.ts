@@ -19,12 +19,13 @@
  */
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { accessAsArgv, adminProvisionStatements, listedScratchInstances, SELINUX_IMPORT_TEMP_NAME, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
+import type { ExecProbe, SyncSpawner } from '../../src/exec';
+import { accessAsArgv, adminProvisionStatements, initExec, listedScratchInstances, provisionExec, SELINUX_IMPORT_TEMP_NAME, uninstallExec, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
 import type { AccountGroups } from '../../src/provision/access';
 import type { ProvisionIo, V2MoveDoors } from '../../src/provision/apply';
 import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
 import type { AccessRequest, AdminProvisionRequest, ExecResult, FapolicydExec, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, UninstallExec } from '../../src/provision/exec_contract';
-import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
+import { MARIADB_CLIENT_CANDIDATES, SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
 import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
 import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
@@ -100,6 +101,8 @@ function aliasSideSpec(body: string, { local, dist }: SelinuxEquivalences): stri
   }
   return null;
 }
+
+const NOTHING_RUNS: SyncSpawner = { run: () => ({ code: 0, stdout: '', stderr: '' }) };
 
 export class FakeHost implements ProvisionIo {
   readonly entries = new Map<string, Entry>();
@@ -221,7 +224,7 @@ export class FakeHost implements ProvisionIo {
       if (!this.groups.has(web)) this.groups.set(web, id);
       this.accountGroups.set(web, { primary: id, all: [id, FAKE_SOCKET_GID] });
     }
-    this.exec = this.watchedForCwd(this.buildExec());
+    this.exec = this.watchedForCwd(this.refusingWhatTheDoorRefuses(this.buildExec(), this.realDoors()));
     this.lockIo = new FakeLockIo(path => {
       const entry = this.entries.get(path);
       return entry === undefined ? null : { type: entry.type, uid: entry.uid, mode: entry.mode };
@@ -250,6 +253,45 @@ export class FakeHost implements ProvisionIo {
     if (this.cwd === null) return '/';
     if (this.cwdGone()) throw new Error('ENOENT: process.cwd failed with error no such file or directory, the current working directory was likely removed without changing the working directory, uv_cwd');
     return this.cwd;
+  }
+
+  /** This host as the real doors' validators look at it. The MariaDB client is not there: a door that would write an option file stops before it. */
+  protected readonly doorProbe: ExecProbe = {
+    lstat: path => {
+      const entry = (MARIADB_CLIENT_CANDIDATES as readonly string[]).includes(path) ? undefined : this.entries.get(path);
+      return entry === undefined ? null : { type: entry.type, uid: entry.uid, mode: entry.mode };
+    },
+    realpath: path => {
+      const entry = this.entries.get(path);
+      return entry === undefined ? null : entry.type === 'symlink' ? (entry.target ?? null) : path;
+    },
+  };
+
+  /** The real closed sets (src/exec.ts), spawning nothing. */
+  protected realDoors(): object {
+    return provisionExec(NOTHING_RUNS, this.doorProbe);
+  }
+
+  /**
+   * THE FAKE REFUSES WHAT THE REAL DOOR REFUSES. Every call goes through the real command's own
+   * argument checks first, so a caller that passes a value the door throws on (`apachectl` to
+   * apacheIncludes, a unit name outside the grammar) fails here as it does on a host. A fake that took
+   * anything kept `provision uninstall` green while it failed on every RHEL host with Apache.
+   * A command without arguments has nothing to refuse.
+   */
+  protected refusingWhatTheDoorRefuses<T extends object>(fake: T, real: object): T {
+    const judged = Object.entries(fake).map(([name, command]) => {
+      const door: unknown = Reflect.get(real, name);
+      if (typeof door !== 'function') throw new Error(`fake host: '${name}' is no command of src/exec.ts`);
+      return [
+        name,
+        (...args: unknown[]) => {
+          if (args.length > 0) door(...args);
+          return command(...args);
+        },
+      ];
+    });
+    return Object.fromEntries(judged) as T;
   }
 
   /** Every exec door call, recorded when made from a removed working directory. */
@@ -1126,6 +1168,11 @@ export class FakeInitHost extends FakeHost implements InitIo {
     return version === undefined ? { code: 1, stdout: '', stderr: 'no bun' } : { code: 0, stdout: `${version}\n`, stderr: '' };
   }
 
+  protected override realDoors(): object {
+    // accessAs asks the real door's judgement itself, after it recorded the attempt.
+    return { ...super.realDoors(), ...initExec(NOTHING_RUNS, this.doorProbe), accessAs: () => {} };
+  }
+
   protected override buildExec(): ProvisionExec & InitExec {
     const base = super.buildExec();
     const scripted = (name: string): ExecResult => {
@@ -1354,7 +1401,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
   }
 
   /** `provision uninstall`'s doors: systemd's and shadow-utils' effects, userdel taking the account's own group with it. */
-  readonly uninstallExec: UninstallExec = {
+  readonly uninstallExec: UninstallExec = this.refusingWhatTheDoorRefuses<UninstallExec>({
     stopAndDisable: unitName => {
       const result = this.command(`stop+disable ${unitName}`);
       if (result.code === 0) this.units.set(unitName, { ...this.unit(unitName), active: false, enabled: false });
@@ -1374,7 +1421,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
       // As groupdel: a group that is not there (userdel took it) is an error.
       return this.groups.delete(name) ? result : { code: 6, stdout: '', stderr: `groupdel: group '${name}' does not exist` };
     },
-  };
+  }, uninstallExec(NOTHING_RUNS));
 
   /** What the permission bits give an accessAs identity on its directory (POSIX: the first class that matches decides). */
   private bitsAllow(request: AccessRequest): boolean {

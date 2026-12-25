@@ -1814,6 +1814,7 @@ describe('the FakeInitHost world', () => {
     expect(exec.apacheModules('/usr/sbin/httpd').stdout).toContain(' ssl_module (shared)\n');
     w.host.outputs.set('apache -M /usr/sbin/httpd', { code: 1, stdout: '', stderr: 'bad' });
     expect(exec.apacheModules('/usr/sbin/httpd').code).toBe(1);
+    for (const bin of ['/usr/sbin/php-fpm', '/usr/bin/php']) w.host.seedFile(bin, '', 0o755);
     expect(exec.fpmDump('/usr/sbin/php-fpm').code).toBe(0);
     expect(exec.phpVersion('/usr/bin/php').code).toBe(0);
     expect(exec.webVersion('/usr/sbin/httpd').code).toBe(0);
@@ -1823,6 +1824,8 @@ describe('the FakeInitHost world', () => {
     w.host.failOn = 'fpm -tt /usr/sbin/php-fpm';
     expect(exec.fpmDump('/usr/sbin/php-fpm').code).toBe(1);
     expect(() => exec.enableApacheModules(['ssl'])).toThrow('Debian family');
+    // The fake refuses what the real door refuses (EL's reduced script is no dump binary).
+    expect(() => exec.apacheVhosts('/usr/sbin/apachectl')).toThrow('not an apache dump binary');
     expect(() => exec.disableApacheModules(['ssl'])).toThrow('Debian family');
     expect(() => exec.setsebool('httpd_graceful_shutdown', false)).toThrow('read, never written');
     expect(w.host.readProcFile('/proc/sys/kernel/osrelease')).toBe('6.1.0-25-amd64\n');
@@ -1834,7 +1837,7 @@ describe('the FakeInitHost world', () => {
 
   test('pairing child: recorded, never with a token in what the fake logs', () => {
     const w = makeWorld();
-    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/f.json', dryRun: true, env: {}, token: 'tok', publicUrl: null };
+    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/f.json', dryRun: true, env: {}, token: 'A'.repeat(43), publicUrl: null };
     expect(w.host.exec.pairAsEngine(invocation)).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(w.host.calls).toContain('pair add test --dry-run');
     expect(w.host.pairCalls).toHaveLength(1);
@@ -1865,8 +1868,11 @@ describe('the FakeInitHost world', () => {
     expect(exec.restorecon([{ path: '/x', recursive: false }], true).code).toBe(1);
     w.host.selinuxMode = 'absent';
     expect(exec.selinuxMode().code).toBe(127);
-    expect(exec.getsebool('not_a_boolean').code).toBe(1);
+    w.host.booleans.delete('httpd_use_nfs');
+    expect(exec.getsebool('httpd_use_nfs').code).toBe(1);
+    expect(() => exec.getsebool('not_a_boolean')).toThrow('SELinux booleans');
     expect(exec.systemdVersion().stdout).toStartWith('systemd 252 (252)');
+    w.host.seedFile('/usr/sbin/php-fpm', '', 0o755);
     expect(exec.fpmConfigtest('/usr/sbin/php-fpm').code).toBe(0);
     w.host.webDump = 'Included configuration files:\n';
     expect(exec.apacheIncludes('/usr/sbin/httpd').stdout).toBe('Included configuration files:\n');

@@ -379,7 +379,9 @@ export function renderBackendDropin(
 		'ExecStart=',
 		`ExecStart=${httpd} -DFOREGROUND -f ${backend.files.conf}`,
 		// its capability binds ITS port and no other (review E4 #1): never the host's
-		// 80/443 while the host's Apache restarts, whatever its configuration says
+		// 80/443 while the host's Apache restarts, whatever its configuration says — where
+		// systemd has its BPF framework (not RHEL 9 nor Ubuntu 24.04, which ignore both
+		// lines: there the configuration's one Listen is what keeps it to its port)
 		'SocketBindDeny=any',
 		`SocketBindAllow=tcp:${backend.port}`,
 		'',

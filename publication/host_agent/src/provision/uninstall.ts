@@ -50,12 +50,14 @@ import type { WebTxnPorts } from './init/web_txn';
 import { editOperatorFile, sha256 } from './init/web_txn';
 import type { AgentLayout } from './layout';
 import {
+	APACHE_DUMP_CANDIDATES,
 	DEFAULT_PATHS,
 	FAPOLICYD_CLI,
 	INSTANCE_PATTERN,
 	instanceFapolicydRulesPath,
 	MODES,
 	PUBHOST_GROUP,
+	pickApacheDumpBinary,
 } from './layout';
 import type { LockHandle, LockIo } from './lock';
 import { acquireHostLockSync, describeHolder, LockBusy, LockRefused } from './lock';
@@ -136,20 +138,34 @@ function entryAt(world: UninstallWorld, path: string): FoundEntry | null {
 	}
 }
 
+/** The web server's own account of what it loads, and the binary that gave it. Null: the server is not installed. */
+function webDump(
+	layout: AgentLayout,
+	world: UninstallWorld,
+): { readonly bin: string; readonly dump: ExecResult } | null {
+	const { server, configtestBin } = layout.web;
+	const isFile = (path: string): boolean => world.fs.lstat(path)?.type === 'file';
+	if (!isFile(configtestBin)) return null;
+	if (server === 'nginx') return { bin: configtestBin, dump: world.exec.nginxDump(configtestBin) };
+	const bin = pickApacheDumpBinary(isFile);
+	if (bin === null)
+		throw new UninstallRefused(
+			`${configtestBin} is installed, but none of ${APACHE_DUMP_CANDIDATES.join(', ')}, which say what Apache loads: put that right first, or a virtual host that names this instance could be missed`,
+		);
+	return { bin, dump: world.exec.apacheIncludes(bin) };
+}
+
 /** The files the web server loads, by its own account. */
 function loadedWebFiles(layout: AgentLayout, world: UninstallWorld): string[] {
-	const { server, configtestBin } = layout.web;
-	if (world.fs.lstat(configtestBin)?.type !== 'file') return [];
-	const dump =
-		server === 'apache'
-			? world.exec.apacheIncludes(configtestBin)
-			: world.exec.nginxDump(configtestBin);
+	const asked = webDump(layout, world);
+	if (asked === null) return [];
+	const { bin, dump } = asked;
 	if (dump.code !== 0)
 		throw new UninstallRefused(
-			`${configtestBin} does not read its configuration (${said(dump)}): put that right first, or the virtual host could not be changed safely`,
+			`${bin} does not read its configuration (${said(dump)}): put that right first, or the virtual host could not be changed safely`,
 		);
 	const files =
-		server === 'apache'
+		layout.web.server === 'apache'
 			? parseDumpIncludes(dump.stdout)
 			: splitNginxT(dump.stdout).map((entry) => entry.file);
 	return [...new Set(files.map((file) => world.fs.realpath(file) ?? file))];
@@ -580,6 +596,11 @@ function performAll(
 	return EXIT.OK;
 }
 
+/** The one question (the EL drill answers it: scripts/publication_host_init_drill.ts PROMPTS). */
+export function uninstallQuestion(instance: string): string {
+	return `Remove the publication agent '${instance}' from this server as listed?`;
+}
+
 async function askAndRun(
 	plan: UninstallPlan,
 	left: readonly string[],
@@ -604,11 +625,7 @@ async function askAndRun(
 		throw new UninstallRefused(
 			'this command asks before it removes anything, and there is no terminal to ask at',
 		);
-	if (
-		!(await world.prompter.confirm(
-			`Remove the publication agent '${layout.instance}' from this server as listed?`,
-		))
-	) {
+	if (!(await world.prompter.confirm(uninstallQuestion(layout.instance)))) {
 		say.out('provision uninstall: nothing was changed');
 		return EXIT.REFUSED;
 	}

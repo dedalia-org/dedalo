@@ -25,7 +25,9 @@
  * TLS key and starts root's oneshots, so no code running as it may hold a sibling's loopback agent port.
  * A TLS agent may bind only its own listener port, a unix one no IP port at all (`SocketBindAllow=`
  * + `SocketBindDeny=any`, systemd 249 cgroup bind hooks — an IP-family rule: its unix socket and
- * every outbound connection are untouched). Every child of the unit is fenced with it (php -l,
+ * every outbound connection are untouched). ONLY WHERE systemd is built with its BPF framework: RHEL 9
+ * and Ubuntu 24.04 ignore both lines (render/unit_v2.ts). There what holds is that the engine accepts
+ * an answer on a TLS port only with the certificate of the agent it paired with. Every child of the unit is fenced with it (php -l,
  * systemctl): none binds a port. The v1 PHP-FPM pool, which runs pushed v1
  * code, is the distribution's master — NOT fenced here (an OWNER topology question, RCZ-049).
  *
@@ -138,7 +140,7 @@ export function nginxLogWritePaths(layout: AgentLayout): string[] {
  * listener (the socket's group) and absent on tls; SupplementaryGroups= is
  * agentSupplementaryGroups(). The renderer emits its lines from this, plan.ts judges with it.
  */
-/** The agent's bind fence: its TLS port, or (unix listener) no IP port at all. */
+/** The agent's bind fence, where systemd enforces it: its TLS port, or (unix listener) no IP port at all. */
 export function agentBindLines(layout: AgentLayout): string[] {
   return layout.listen.kind === 'tls' ? [`SocketBindAllow=tcp:${layout.listen.port}`, 'SocketBindDeny=any'] : ['SocketBindDeny=any'];
 }
@@ -217,7 +219,7 @@ export const agentUnitRenderer: Renderer = {
       `Environment=${AGENT_ENV_FILE_VAR}=${layout.envFile}`,
     );
     if (runtimeDirectory !== null) lines.push(`RuntimeDirectory=${runtimeDirectory}`, `RuntimeDirectoryMode=0750`);
-    lines.push(`# Binds: its own listener only, never a sibling's loopback port (RCZ-049; see the header).`, ...agentBindLines(layout));
+    lines.push(`# Where systemd is built with its BPF framework, it may bind its own listener only, never a sibling's loopback port (RCZ-049).`, ...agentBindLines(layout));
     lines.push(
       `# The bearer: a root-only file -> $CREDENTIALS_DIRECTORY/${SERVICE_TOKEN_CREDENTIAL}. Never in an env file.`,
       `LoadCredential=${SERVICE_TOKEN_CREDENTIAL}:${layout.serviceTokenPath}`,

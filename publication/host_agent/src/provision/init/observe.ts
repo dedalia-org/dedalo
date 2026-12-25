@@ -40,7 +40,6 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_MARKER, FAPOLICYD_RULES_PREFIX } f
 import { MAP_RENDERER_VERSION_FILE, parseRendererVersion } from '../host_map_renderer';
 import type { AgentLayout, WebServer } from '../layout';
 import {
-  APACHE_DUMP_CANDIDATES,
   DEFAULT_PATHS,
   FAPOLICYD_CLI,
   FAPOLICYD_CONF,
@@ -49,6 +48,7 @@ import {
   markerContent,
   NGINX_MAP_INCLUDE_NAME,
   PUBHOST_GROUP,
+  pickApacheDumpBinary,
   pickConfigtestBinary,
   SECRET_LOOKING_KEY,
   V2_ENV_FILE_NAME,
@@ -812,7 +812,7 @@ function observeWeb(
   // refuses the missing one by name: "install <server> first").
   const picked = pickConfigtestBinary(server, path => isFile(fs, path));
   const configtestBin = isFile(fs, picked) ? picked : null;
-  const dumpBin = server === 'apache' ? (APACHE_DUMP_CANDIDATES.find(path => isFile(fs, path)) ?? null) : configtestBin;
+  const dumpBin = server === 'apache' ? pickApacheDumpBinary(path => isFile(fs, path)) : configtestBin;
   const version = dumpBin === null ? null : parseWebVersion(server, both(exec.webVersion(dumpBin)));
   const base = { ...empty, unit: entry.unit, flavor, configtestBin, dumpBin, version, unitSandbox: sandboxOf(ports, entry.unit), logRotation: distributionLogRotation(ports, entry.unit) };
   if (dumpBin === null) return Object.freeze(base);

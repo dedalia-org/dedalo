@@ -478,9 +478,11 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    http://unix:<socket>:<path>/`), and the loopback ports go away.** Each v2 unit's socket lives in
    its OWN systemd `RuntimeDirectory=` (created at start, removed at stop: no stale socket, no
    free-slot bookkeeping), v2 creates it 0660 (`UNIX_SOCKET`, set by env(1) in `ExecStart=`; v2
-   refuses it in standalone mode and takes the caller only from `X-Forwarded-For`), and systemd
-   binds no IP port for any v2 unit (`SocketBindDeny=any`, §9.9), nor for the root-reaching AGENT
-   beyond its own TLS listener port (a unix agent none). A declaration that still names `v2.port`
+   refuses it in standalone mode and takes the caller only from `X-Forwarded-For`): the server is
+   only ever told a socket path, on every host. Where systemd is built with its BPF framework,
+   `SocketBindDeny=any` (§9.9) also refuses any v2 unit an IP bind, and the root-reaching AGENT any
+   beyond its own TLS listener port (a unix agent all); elsewhere (RHEL 9, Ubuntu 24.04) systemd
+   ignores the line. A declaration that still names `v2.port`
    is refused with what to do. **Owner ruling 2026-12-17 (Q5/Q6, RCZ-049): WHO connects.** Q5 —
    a per-instance group, `<instance>_v2sock` (`layout.ts` `v2SocketGroup`, derived, never
    declared; `v2.group` or `engine_group` naming it is refused), holds exactly the web server's
@@ -507,7 +509,7 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    the 2026-10-09 decision stands). The v1 PHP-FPM pool, which runs pushed v1 code in the
    distribution's master, is not fenced (OPEN, RCZ-049: an owner topology question). The release
    install proves each 200 it acts on came from the unit itself (below, §3) — the check that holds
-   even where systemd lacks its BPF framework. A group that OPENS an instance is never the
+   even where systemd lacks its BPF framework (§9.9). A group that OPENS an instance is never the
    host-wide `dedalo_pubhost` (every agent unit holds it, `derive()` refuses it), and the groups a
    unit is GRANTED at run time (`Group=`/`SupplementaryGroups=`) count as held (RCZ-171). One work
    instance's media backend serves ONE publication instance: two declarations naming the same
@@ -2011,15 +2013,22 @@ it; right once ours is installed and current, blocked by a foreign one).
 
 ### 9.9 systemd profile
 
-ONE profile: `SYSTEMD_FLOOR` = 249 (`layout.ts`; `SocketBindDeny=any` keeps every v2 unit off
-every IP port — it listens on its unix socket, RCZ-049; `LoadCredential=` delivers the token, `ProtectProc=`
-hides other processes). Every supported OS ships more (Debian 12 and EL 9 252,
+ONE profile: `SYSTEMD_FLOOR` = 249 (`layout.ts`; `SocketBindDeny=any`, a second fence, below;
+`LoadCredential=` delivers the token, `ProtectProc=` hides other processes). Every supported OS ships more (Debian 12 and EL 9 252,
 Ubuntu 24.04 255, Debian 13 and EL 10 257, Ubuntu 26.04 259). There is no declaration field: below the floor
 `host.systemd` blocks init and `plan` refuses. Every rendered directive form is dated in
 `publication/host_agent/src/provision/render/systemd_floors.ts`; `checkDirectives` throws on an
 undated form or one newer than the floor, so a renderer can never emit hardening a supported
 host's systemd would silently skip. `ProtectHome=` is a host-wide fact: `read-only` on every agent unit
 when any declaration on the host is home-bound, a fact of the declarations, not of which one was applied last.
+
+**`SocketBindDeny=` is not enforced everywhere.** It needs a systemd built with its BPF framework
+(`+BPF_FRAMEWORK` in `systemctl --version`). Measured 2026-12-25: Debian 13 and Ubuntu 26.04 refuse the
+bind; RHEL 9 (252) and Ubuntu 24.04 (255) are built without it, accept the line and do nothing with it.
+So no property rests on it. What keeps v2 off the network on every host is that the server is only told
+a socket path (`UNIX_SOCKET`, set by env(1) in `ExecStart=`), the web server proxies to that socket, and
+the agent asks its health there and proves who answered (§3). On those two hosts, code running as v2 or
+as the agent that tried to bind a port of its own could.
 
 ### 9.10 The Bun hash table and its signature
 
@@ -2107,8 +2116,15 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   release started by systemd and answering, sesearch granting `init_t` and not `httpd_t`, and the
   control — one world-readable file served as `httpd_sys_content_t`, denied to httpd once it carries
   `dedalo_publication_v2_t`; it also records `system_default_readable`, whether `init_t` may read
-  the default type under /srv), an empty AVC search (that control's one denial aside), and
-  `systemd-analyze verify` with no warning naming a rendered unit. Its `--record` writes the EL
+  the default type under /srv), an empty AVC search (that control's one denial aside, and no other:
+  v2 is proxied over a unix socket, so no network boolean is measured and no `name_connect` is
+  excused), `systemd-analyze verify` with no warning naming a rendered unit, and, LAST, `uninstall`
+  (§9.18, through the kept install.sh and its question: the first instance, and one whose audit
+  timer's name passes 64 characters; exit 0, no unit file, timer or dangling link of theirs left, no
+  AVC). The drill takes the sockets, links and units it uses from the package's own layout
+  (`declarationFacts`), and `test/unit/publication_host_init_drill_layout.test.ts` holds them, its
+  minimal v2 release and its list of booleans to what the renderers print: until 2026-12-25 it asked
+  v2 on a TCP port the server had left. Its `--record` writes the EL
   drill record (`el_drill_record.json` under `engineering/`: ONE inputs digest, one entry per EL
   major, each its own run — commit, time, legs, measured types and floors — so recording one
   major never rewrites another's measurements). A host entry also proves its bytes, not its
@@ -2716,7 +2732,13 @@ without a terminal it lists and exits 3.
   their groups → the fapolicyd rule file, last (it admits the Bun this program runs on).
 - **Whose.** A file goes only with an intact stamp of this instance and kind. No stamp, or another instance's: left and
   named. An edited one: the run is refused before anything changes. `_host` files, and `dedalo_pubhost`, stay while
-  another instance is declared (the group always stays).
+  another instance is declared (the group always stays). A unit file of ours whose name systemctl is not
+  given (`PLANNED_UNIT_PATTERN`, `layout.ts`: the one pattern exec.ts and the plan share) refuses the run,
+  by name: its service could not be stopped. Passed over in silence, the audit timer of an instance name
+  of 22 characters or more stayed enabled (VM tests 2026-12-25, F6).
+- **What the web server loads** is asked of the server itself: Apache's dump on `pickApacheDumpBinary`
+  (`layout.ts`; `provision apply` and init use the same), never on the configuration test's binary, which on
+  EL is `apachectl` and answers no dump. Apache installed without a dump binary: refused, named.
 - **Accounts.** Only a system uid (below 1000) with a nologin shell that no sibling uses; a group only when nothing
   else is in it, the engine's own group (`…_pubagent`) and the socket group apart.
 - **Data.** No database and no media is ever dropped: they are named with the command that would. The declaration, the
@@ -2725,6 +2747,8 @@ without a terminal it lists and exits 3.
 - **Again.** The plan is made from what is there, so a run after a partial one plans what is left. A failed
   `provision init` prints it first in its undo list once the declaration is on the host.
 
-Gates: `tests/provision_uninstall.test.ts` (fake host: outcome, list, refusals, a failure at every command then a second
-run), `tests/init_install_sh_questions.test.ts` (the entry). Not proven without a real host: `userdel` under a running
-process, systemd's own answers, a real configtest and reload, SELinux and fapolicyd.
+Gates: `tests/provision_uninstall.test.ts` (fake host, Debian and EL: outcome, list, refusals, a failure at every command
+then a second run; the fake passes every argument through the real exec door's own checks first),
+`tests/init_install_sh_questions.test.ts` (the entry). `userdel` under a running process, systemd's own answers, a real
+configtest and reload, SELinux and fapolicyd need a real host: the EL drill's `uninstall` leg (§9.11), owed until it is
+recorded; run by hand on RHEL 9.8, 2026-12-25, enforcing and with fapolicyd: exit 0, no AVC.

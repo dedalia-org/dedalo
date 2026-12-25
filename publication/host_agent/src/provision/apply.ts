@@ -85,7 +85,7 @@ import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
 import { equivalenceFiles, parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, readEquivalences, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { parseSystemdVersion } from './init/parse/systemd';
 import type { AgentLayout } from './layout';
-import { APACHE_DUMP_CANDIDATES, FAPOLICYD_GROUP, MODES, PUBHOST_GROUP } from './layout';
+import { FAPOLICYD_GROUP, MODES, PUBHOST_GROUP, pickApacheDumpBinary } from './layout';
 import type { LockHandle, LockIo } from './lock';
 import { acquireHostLockSync } from './lock';
 import type {
@@ -1532,8 +1532,8 @@ function observeModule(exec: ProvisionExec, listed: (result: ExecResult, what: s
 function observeWebReference(layout: AgentLayout, exec: ProvisionExec, isFile: (path: string) => boolean): boolean | null {
   const include = webIncludePath(layout);
   if (layout.web.server === 'apache') {
-    const bin = APACHE_DUMP_CANDIDATES.find(isFile);
-    if (bin === undefined) return null;
+    const bin = pickApacheDumpBinary(isFile);
+    if (bin === null) return null;
     const dump = exec.apacheIncludes(bin);
     return dump.code === 0 ? webReferencePresent('apache', `${dump.stdout}\n${dump.stderr}`, include) : null;
   }

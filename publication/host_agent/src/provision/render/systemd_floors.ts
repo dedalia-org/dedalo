@@ -6,8 +6,10 @@
  * passes its lines through `checkDirectives`, which throws on a form the table does not date: a
  * renderer cannot emit a directive nobody dated. Every row is at most SYSTEMD_FLOOR (held by
  * tests/provision_render_units.test.ts), so no unit carries a form a supported host's systemd
- * would ignore (systemd warns and skips an unknown directive — hardening lost silently); a newer
- * form needs the floor moved first. Below the floor `host.systemd` blocks init and plan refuses.
+ * is too old for (systemd warns and skips an unknown directive — hardening lost silently); a newer
+ * form needs the floor moved first. The version is not the whole answer: SocketBindAllow=/
+ * SocketBindDeny= also need a systemd built with its BPF framework, which RHEL 9 and Ubuntu 24.04
+ * do not ship (unit_v2.ts), so no property may rest on them alone. Below the floor `host.systemd` blocks init and plan refuses.
  *
  * KEYED BY (directive, value) where the value decides the version (ProtectHome= per value,
  * ProtectSystem=strict, ProtectProc= per value, RestrictNamespaces= per form, SystemCallFilter= per
