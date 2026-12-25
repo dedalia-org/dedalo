@@ -6,12 +6,12 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1567,
-		"functions": 31108,
+		"functions": 31122,
 		"functionsOverCap": 1222,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
-		"complexityExcess": 6825,
+		"complexityExcess": 6824,
 		"lengthExcess": 12786
 	},
 	"ledger": [
@@ -683,6 +683,15 @@
 			"complexityExcess": 6825,
 			"lengthExcess": 12786,
 			"reason": "final review pass three fixes of G4 and G5: date parser steps got simpler, complexity excess fell a little"
+		},
+		{
+			"generated": "2026-12-25",
+			"functionsOverCap": 1222,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6824,
+			"lengthExcess": 12786,
+			"reason": "RDF-51 split one function of parser_text.ts so the measured complexity excess fell by one point"
 		}
 	],
 	"files": {
@@ -1199,8 +1208,8 @@
 		"complexity": {
 			"1": 274,
 			"2": 212,
-			"3": 145,
-			"4": 111,
+			"3": 146,
+			"4": 110,
 			"5": 92,
 			"6": 70,
 			"7": 52,

@@ -6,7 +6,7 @@
 		"global_listener": {
 			"scoped": 0,
 			"paired": 49,
-			"page_lifetime": 11,
+			"page_lifetime": 10,
 			"unowned": 0
 		},
 		"interval": {

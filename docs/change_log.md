@@ -417,6 +417,10 @@ Merged since the last release; these ship with the next one.
     takes its place beside its translations. A value that was already there keeps its entry, also when it moves
     in the list. Texts imported before are not changed.
 
+- **The question about unsaved changes is asked for text that is not saved, and only then.**
+
+    Passing through the rows of the *Records filter* of a user with the Tab key was enough to be asked about unsaved changes on leaving the record, with nothing changed. In the same field, a text typed again in a row while its previous list was being saved was replaced by that previous list; it now stays. A value the field did not accept (an e-mail, a web address, a number or a coordinate in red) is stored nowhere: leaving the record now asks before it is lost, also after another value of the same field was corrected, and no longer once the text is gone, for example after the map wrote its own coordinate over it. The red mark of such a field no longer goes when another value of it is saved.
+
 - **Users with read access can view 3D models.**
 
     A 3D field opened with read access only showed the English text *Working in this view default* over a still image. It now shows the interactive viewer, without the editing buttons. A printed record shows the still image alone.
@@ -3951,6 +3955,11 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A publication host with a long instance name installs.**
+
+    An instance name may have 32 characters, but from 22 on the name of the timer that rotates the audit trail was refused
+    as too long, and `provision` stopped before it changed the services. Every name the declaration accepts now works.
+
 - **Decommissioning a site builder instance works while the web server is stopped.**
 
     `provision remove` failed at the reload when the web server was stopped, on every run: the virtual hosts were already deleted, and the sites' folders were never archived nor the accounts locked. It now tests the configuration, leaves a stopped web server stopped and completes the removal. A running one is reloaded as before, and a configuration that does not pass the test still stops the run. See [the site builder guide](./administration/site_builder.md).
@@ -4028,6 +4037,7 @@ Merged since the last release; these ship with the next one.
     - when only one of several linked people had a translated name, the names of the others could be missing or stand
       beside the wrong surname;
     - several links of which one had a version in a language showed only that one in its row;
+    - a text stored empty without a language could leave a row empty although the main language had one;
     - a value that its parser left empty (an empty paragraph, the ancestors of a root term) was published unparsed.
 
     Each language now shows every field: its own text, else the one without language, else the main language's. **Publish
