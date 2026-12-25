@@ -106,160 +106,56 @@
 		"total": 132
 	},
 	"fingerprints": {
-		"src/ai/agent/loop.ts": [
-			"af87924edb16"
-		],
-		"src/ai/agent/model_catalog.ts": [
-			"9f3a34bfee06"
-		],
-		"src/ai/agent/openai_compat_provider.ts": [
-			"7f2e4a568dc2"
-		],
-		"src/ai/identify/vision.ts": [
-			"420ac8f3c765"
-		],
-		"src/ai/rag/vector_store.ts": [
-			"613a7d083352"
-		],
-		"src/config/install_state.ts": [
-			"fc23ffbe7ecf"
-		],
-		"src/config/legacy_dir_default.ts": [
-			"72ba33913ee2"
-		],
-		"src/config/readers.ts": [
-			"0e560c6887d6"
-		],
-		"src/core/api/dispatch.ts": [
-			"071f56df73fa"
-		],
-		"src/core/api/handlers/dd_core_api/start.ts": [
-			"9016ba553294",
-			"da209b09d392"
-		],
-		"src/core/api/json_body.ts": [
-			"a486ce98ad8c"
-		],
-		"src/core/archive/manifest.ts": [
-			"92513b6e7413"
-		],
-		"src/core/archive/restore.ts": [
-			"866cacd5bf21"
-		],
-		"src/core/area_maintenance/backup.ts": [
-			"b2595c854350"
-		],
-		"src/core/area_maintenance/restore_sidecar_identity.ts": [
-			"5341840a2fea"
-		],
+		"src/ai/agent/loop.ts": ["af87924edb16"],
+		"src/ai/agent/model_catalog.ts": ["9f3a34bfee06"],
+		"src/ai/agent/openai_compat_provider.ts": ["7f2e4a568dc2"],
+		"src/ai/identify/vision.ts": ["420ac8f3c765"],
+		"src/ai/rag/vector_store.ts": ["613a7d083352"],
+		"src/config/install_state.ts": ["fc23ffbe7ecf"],
+		"src/config/legacy_dir_default.ts": ["72ba33913ee2"],
+		"src/config/readers.ts": ["0e560c6887d6"],
+		"src/core/api/dispatch.ts": ["071f56df73fa"],
+		"src/core/api/handlers/dd_core_api/start.ts": ["9016ba553294", "da209b09d392"],
+		"src/core/api/json_body.ts": ["a486ce98ad8c"],
+		"src/core/archive/manifest.ts": ["92513b6e7413"],
+		"src/core/archive/restore.ts": ["866cacd5bf21"],
+		"src/core/area_maintenance/backup.ts": ["b2595c854350"],
+		"src/core/area_maintenance/restore_sidecar_identity.ts": ["5341840a2fea"],
 		"src/core/components/component_text_area/tag_grammar.ts": [
 			"1670f8b40277",
 			"3f35b8e89f99",
 			"dfd5b59b1f88"
 		],
-		"src/core/components/component_text_area/tag_html.ts": [
-			"6ae92e0e80fd"
-		],
-		"src/core/components/component_text_area/tags_info.ts": [
-			"f281473e6599"
-		],
-		"src/core/db/json_codec.ts": [
-			"a25c84c278c0"
-		],
-		"src/core/diffusion_bridge/record_verdict.ts": [
-			"a58394bbc3ef"
-		],
-		"src/core/install/client_publish.ts": [
-			"ebd87189d763"
-		],
-		"src/core/install/copy_section_ids.ts": [
-			"ecbc4366ffe6"
-		],
-		"src/core/install/db_restore.ts": [
-			"12c16704a270",
-			"87a2c7c92581"
-		],
-		"src/core/install/dev_dependencies.ts": [
-			"2a7f59c5d353",
-			"b7198f633236"
-		],
-		"src/core/install/dev_trust.ts": [
-			"cabe0a191f54"
-		],
-		"src/core/install/front_end.ts": [
-			"54bcfb0cd288"
-		],
-		"src/core/install/host/fs.ts": [
-			"a06fcaa0dd9f"
-		],
-		"src/core/install/host/production/engine_delegate.ts": [
-			"c061631ec550",
-			"caf04dbdd6b4"
-		],
-		"src/core/install/host/production/first_boot.ts": [
-			"4f1b20ffb934"
-		],
-		"src/core/install/host/production/release_provenance.ts": [
-			"085da4039d36"
-		],
-		"src/core/install/host/registry.ts": [
-			"0ca84c93aab4"
-		],
-		"src/core/install/host/runner.ts": [
-			"9128f0a372b4",
-			"f35c15fbbf03"
-		],
-		"src/core/install/host/stack/engine_delegate.ts": [
-			"e5e68f4690c1"
-		],
-		"src/core/install/host/systemd/shipped_digests.ts": [
-			"e4926e87f4c1"
-		],
-		"src/core/install/install_plan.ts": [
-			"a2b7e3838574"
-		],
-		"src/core/install/install_probe_client.ts": [
-			"5cedfef0d07c",
-			"f2599d068056"
-		],
-		"src/core/install/installed_here.ts": [
-			"54bcfb0cd288"
-		],
-		"src/core/install/ontology_choice.ts": [
-			"619e8c528137"
-		],
-		"src/core/install/ontology_install.ts": [
-			"1170bbf72f2b",
-			"4c69bc1fd673"
-		],
-		"src/core/install/ontology_release_pull.ts": [
-			"69bc19f386c4"
-		],
-		"src/core/install/run_files_core.ts": [
-			"5e83253aaa15",
-			"b39e5eced22a",
-			"ef1ab90eaf50"
-		],
-		"src/core/install/seed_build.ts": [
-			"7531440e9e7b",
-			"b945820c25d0",
-			"db18f2824f31"
-		],
-		"src/core/install/seed_panel.ts": [
-			"23c5d7b3db89",
-			"5ff3981dd5ec",
-			"f170c42ef21e"
-		],
-		"src/core/install/writable_roots.ts": [
-			"46c32284b48c"
-		],
-		"src/core/media/engine/ffmpeg.ts": [
-			"5cc7505c2a1d",
-			"8b179572320f"
-		],
-		"src/core/media/files_info_reconcile.ts": [
-			"2535c29554ba"
-		],
+		"src/core/components/component_text_area/tag_html.ts": ["6ae92e0e80fd"],
+		"src/core/components/component_text_area/tags_info.ts": ["f281473e6599"],
+		"src/core/db/json_codec.ts": ["a25c84c278c0"],
+		"src/core/diffusion_bridge/record_verdict.ts": ["a58394bbc3ef"],
+		"src/core/install/client_publish.ts": ["ebd87189d763"],
+		"src/core/install/copy_section_ids.ts": ["ecbc4366ffe6"],
+		"src/core/install/db_restore.ts": ["12c16704a270", "87a2c7c92581"],
+		"src/core/install/dev_dependencies.ts": ["2a7f59c5d353", "b7198f633236"],
+		"src/core/install/dev_trust.ts": ["cabe0a191f54"],
+		"src/core/install/front_end.ts": ["54bcfb0cd288"],
+		"src/core/install/host/fs.ts": ["a06fcaa0dd9f"],
+		"src/core/install/host/production/engine_delegate.ts": ["c061631ec550", "caf04dbdd6b4"],
+		"src/core/install/host/production/first_boot.ts": ["4f1b20ffb934"],
+		"src/core/install/host/production/release_provenance.ts": ["085da4039d36"],
+		"src/core/install/host/registry.ts": ["0ca84c93aab4"],
+		"src/core/install/host/runner.ts": ["9128f0a372b4", "f35c15fbbf03"],
+		"src/core/install/host/stack/engine_delegate.ts": ["e5e68f4690c1"],
+		"src/core/install/host/systemd/shipped_digests.ts": ["e4926e87f4c1"],
+		"src/core/install/install_plan.ts": ["a2b7e3838574"],
+		"src/core/install/install_probe_client.ts": ["5cedfef0d07c", "f2599d068056"],
+		"src/core/install/installed_here.ts": ["54bcfb0cd288"],
+		"src/core/install/ontology_choice.ts": ["619e8c528137"],
+		"src/core/install/ontology_install.ts": ["1170bbf72f2b", "4c69bc1fd673"],
+		"src/core/install/ontology_release_pull.ts": ["69bc19f386c4"],
+		"src/core/install/run_files_core.ts": ["5e83253aaa15", "b39e5eced22a", "ef1ab90eaf50"],
+		"src/core/install/seed_build.ts": ["7531440e9e7b", "b945820c25d0", "db18f2824f31"],
+		"src/core/install/seed_panel.ts": ["23c5d7b3db89", "5ff3981dd5ec", "f170c42ef21e"],
+		"src/core/install/writable_roots.ts": ["46c32284b48c"],
+		"src/core/media/engine/ffmpeg.ts": ["5cc7505c2a1d", "8b179572320f"],
+		"src/core/media/files_info_reconcile.ts": ["2535c29554ba"],
 		"src/core/media/ingest/upload.ts": [
 			"365fd6de4403",
 			"5b1cb7b60226",
@@ -267,75 +163,28 @@
 			"ba33dedf4415",
 			"d386b1daec56"
 		],
-		"src/core/media/jobs.ts": [
-			"238ad3867ab0",
-			"a09d8c554233",
-			"be6098719dac"
-		],
-		"src/core/ontology/data_io_import.ts": [
-			"3cba00143d09",
-			"cc84a0e5d395"
-		],
-		"src/core/ontology/hierarchy_manifest_format.ts": [
-			"001fe2476bd3"
-		],
-		"src/core/ontology/ontology_record_inverse.ts": [
-			"6c3f58cbcf28"
-		],
-		"src/core/ontology/ontology_references.ts": [
-			"de244f77ec64"
-		],
-		"src/core/ontology/recovery_generations.ts": [
-			"815b6bcd93a9"
-		],
-		"src/core/ontology/release_definition.ts": [
-			"1e2459a431e4"
-		],
-		"src/core/ontology/schema_changes.ts": [
-			"8e885c32c348"
-		],
-		"src/core/publication_host/agent_client.ts": [
-			"7bbd9c8974cc"
-		],
-		"src/core/publication_host/api_bundles.ts": [
-			"b6debdcb07b1"
-		],
-		"src/core/publication_host/drafts.ts": [
-			"1f53239aa44b"
-		],
-		"src/core/publication_host/kit.ts": [
-			"bcbf7c3d62d0"
-		],
-		"src/core/publication_host/kit_build.ts": [
-			"9d274fe3bfdf"
-		],
-		"src/core/publication_host/registry.ts": [
-			"ae1c1591d631"
-		],
-		"src/core/publication_host/runtime.ts": [
-			"7bbd9c8974cc"
-		],
-		"src/core/resolve/server_state.ts": [
-			"386aa0f274f8"
-		],
-		"src/core/search/builders/builder_relation.ts": [
-			"ff980cc5899b"
-		],
-		"src/core/search/conform.ts": [
-			"6ac0fb0f8c50"
-		],
-		"src/core/security/session_store.ts": [
-			"40db338b0bc9"
-		],
-		"src/core/test_data/ontology_package_fixture.ts": [
-			"6a0397bd2bf2"
-		],
-		"src/core/test_data/seed.ts": [
-			"26fbf522e3ec"
-		],
-		"src/core/test_data/situations/situation.ts": [
-			"8a1f6fedaf7e"
-		],
+		"src/core/media/jobs.ts": ["238ad3867ab0", "a09d8c554233", "be6098719dac"],
+		"src/core/ontology/data_io_import.ts": ["3cba00143d09", "cc84a0e5d395"],
+		"src/core/ontology/hierarchy_manifest_format.ts": ["001fe2476bd3"],
+		"src/core/ontology/ontology_record_inverse.ts": ["6c3f58cbcf28"],
+		"src/core/ontology/ontology_references.ts": ["de244f77ec64"],
+		"src/core/ontology/recovery_generations.ts": ["815b6bcd93a9"],
+		"src/core/ontology/release_definition.ts": ["1e2459a431e4"],
+		"src/core/ontology/schema_changes.ts": ["8e885c32c348"],
+		"src/core/publication_host/agent_client.ts": ["7bbd9c8974cc"],
+		"src/core/publication_host/api_bundles.ts": ["b6debdcb07b1"],
+		"src/core/publication_host/drafts.ts": ["1f53239aa44b"],
+		"src/core/publication_host/kit.ts": ["bcbf7c3d62d0"],
+		"src/core/publication_host/kit_build.ts": ["9d274fe3bfdf"],
+		"src/core/publication_host/registry.ts": ["ae1c1591d631"],
+		"src/core/publication_host/runtime.ts": ["7bbd9c8974cc"],
+		"src/core/resolve/server_state.ts": ["386aa0f274f8"],
+		"src/core/search/builders/builder_relation.ts": ["ff980cc5899b"],
+		"src/core/search/conform.ts": ["6ac0fb0f8c50"],
+		"src/core/security/session_store.ts": ["40db338b0bc9"],
+		"src/core/test_data/ontology_package_fixture.ts": ["6a0397bd2bf2"],
+		"src/core/test_data/seed.ts": ["26fbf522e3ec"],
+		"src/core/test_data/situations/situation.ts": ["8a1f6fedaf7e"],
 		"src/core/test_data/test_corpus/ensure.ts": [
 			"3809b9c31586",
 			"46651e0914d8",
@@ -344,80 +193,30 @@
 			"a74d8f161e80",
 			"c3c58c5cdfab"
 		],
-		"src/core/tools/transcription_asr.ts": [
-			"fc612c3cb65a",
-			"fc612c3cb65a"
-		],
-		"src/core/tools/transcription_local_asr.ts": [
-			"9fc9dfa68de9"
-		],
-		"src/core/update/boot_confirm.ts": [
-			"58a27cf2eb7a"
-		],
-		"src/core/update/catalog_file.ts": [
-			"e921a12ca238"
-		],
-		"src/core/update/code_manifest.ts": [
-			"12938113b11b"
-		],
-		"src/core/update/code_manifest_pin.ts": [
-			"afc24f0ca417"
-		],
-		"src/core/update/code_update.ts": [
-			"469190625b0c",
-			"8ba631bef2ea"
-		],
-		"src/core/update/image_update_channel.ts": [
-			"97c903f46306"
-		],
-		"src/core/update/install_stamp.ts": [
-			"4960e8cba706"
-		],
-		"src/core/update/publication_manifest.ts": [
-			"1edc5d2eb5ed"
-		],
-		"src/core/update/run/journal.ts": [
-			"7d68e3c16d74"
-		],
-		"src/core/update/run/production.ts": [
-			"3d68733d4bf2"
-		],
-		"src/core/update/status.ts": [
-			"fe4ddd0a18dc"
-		],
-		"src/core/update/transform/definitions.ts": [
-			"8d0dc3bb18ca"
-		],
-		"src/core/update/transform/link_cycle_check.ts": [
-			"13b2be37b490"
-		],
-		"src/core/update/transform/portalize_plan.ts": [
-			"f680b4884cbd"
-		],
-		"src/diffusion/jobs/queue.ts": [
-			"2f49eda011e1"
-		],
-		"src/diffusion/plan/virtual_tree.ts": [
-			"d97cee7e2d81"
-		],
-		"src/diffusion/resolve/default_value.ts": [
-			"73315faa4d94"
-		],
-		"src/diffusion/targets/mariadb/sql_generator.ts": [
-			"6971be816e32"
-		],
-		"src/diffusion/targets/mediastore/media_copy.ts": [
-			"3010c7b79822"
-		],
-		"src/diffusion/targets/mediastore/media_index.ts": [
-			"43ff8a242dad"
-		],
-		"src/diffusion/writers/json.ts": [
-			"a8cfa5f5d0e7"
-		],
-		"tools/tool_export/server/artifact_store.ts": [
-			"9401e12fc32f"
-		],
+		"src/core/tools/transcription_asr.ts": ["fc612c3cb65a", "fc612c3cb65a"],
+		"src/core/tools/transcription_local_asr.ts": ["9fc9dfa68de9"],
+		"src/core/update/boot_confirm.ts": ["58a27cf2eb7a"],
+		"src/core/update/catalog_file.ts": ["e921a12ca238"],
+		"src/core/update/code_manifest.ts": ["12938113b11b"],
+		"src/core/update/code_manifest_pin.ts": ["afc24f0ca417"],
+		"src/core/update/code_update.ts": ["469190625b0c", "8ba631bef2ea"],
+		"src/core/update/image_update_channel.ts": ["97c903f46306"],
+		"src/core/update/install_stamp.ts": ["4960e8cba706"],
+		"src/core/update/publication_manifest.ts": ["1edc5d2eb5ed"],
+		"src/core/update/run/journal.ts": ["7d68e3c16d74"],
+		"src/core/update/run/production.ts": ["3d68733d4bf2"],
+		"src/core/update/status.ts": ["fe4ddd0a18dc"],
+		"src/core/update/transform/definitions.ts": ["8d0dc3bb18ca"],
+		"src/core/update/transform/link_cycle_check.ts": ["13b2be37b490"],
+		"src/core/update/transform/portalize_plan.ts": ["f680b4884cbd"],
+		"src/diffusion/jobs/queue.ts": ["2f49eda011e1"],
+		"src/diffusion/plan/virtual_tree.ts": ["d97cee7e2d81"],
+		"src/diffusion/resolve/default_value.ts": ["73315faa4d94"],
+		"src/diffusion/targets/mariadb/sql_generator.ts": ["6971be816e32"],
+		"src/diffusion/targets/mediastore/media_copy.ts": ["3010c7b79822"],
+		"src/diffusion/targets/mediastore/media_index.ts": ["43ff8a242dad"],
+		"src/diffusion/writers/json.ts": ["a8cfa5f5d0e7"],
+		"tools/tool_export/server/artifact_store.ts": ["9401e12fc32f"],
 		"tools/tool_export/server/spool_reader.ts": [
 			"2dfef20d686f",
 			"5f6a1395e725",
@@ -425,21 +224,13 @@
 			"934c9e707c8e",
 			"c4527fffa632"
 		],
-		"tools/tool_sitebuilder/server/wire.ts": [
-			"7bbd9c8974cc"
-		],
-		"tools/tool_transcription/server/poll_handle.ts": [
-			"7490c8a8f4cc"
-		],
-		"tools/tool_upload/server/staged_json.ts": [
-			"8c89ecc31ad1"
-		]
+		"tools/tool_sitebuilder/server/wire.ts": ["7bbd9c8974cc"],
+		"tools/tool_transcription/server/poll_handle.ts": ["7490c8a8f4cc"],
+		"tools/tool_upload/server/staged_json.ts": ["8c89ecc31ad1"]
 	},
 	"raises": [
 		{
-			"files": [
-				"(freeze: 103 files)"
-			],
+			"files": ["(freeze: 103 files)"],
 			"reason": "Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q1.2/Q1.5/Q3.2/Q5.7): today's sites predate the gate and are frozen, not excused"
 		}
 	]

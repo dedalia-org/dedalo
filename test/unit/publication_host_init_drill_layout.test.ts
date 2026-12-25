@@ -120,8 +120,8 @@ describe("the drill's minimal v2 release", () => {
 		expect(Object.keys(env)).toContain('UNIX_SOCKET');
 		const dir = join(scratch, 'release');
 		mkdirSync(dir);
-		writeFileSync(join(dir, 'index.ts'), miniV2Server('zz1'));
-		const v2 = { v2Socket, v2HealthUrl: layout.v2.healthUrl, v2Unit: 'zz_no_unit' };
+		writeFileSync(join(dir, 'index.ts'), miniV2Server('rel1'));
+		const v2 = { v2Socket, v2HealthUrl: layout.v2.healthUrl, v2Unit: 'dd_no_unit' };
 		const server = Bun.spawn(
 			['sh', '-c', 'umask 077; exec "$0" "$1"', process.execPath, join(dir, 'index.ts')],
 			{
@@ -132,13 +132,13 @@ describe("the drill's minimal v2 release", () => {
 			},
 		);
 		try {
-			const found = await sh(v2AnswersScript(v2, 'zz1', 20));
+			const found = await sh(v2AnswersScript(v2, 'rel1', 20));
 			expect([found.code, found.out]).toEqual([0, '']);
 			expect(statSync(v2Socket).mode & 0o777).toBe(0o660);
 			// Another release is not taken for it, and the answer is shown.
-			const other = await sh(v2AnswersScript(v2, 'zz2', 1));
+			const other = await sh(v2AnswersScript(v2, 'rel2', 1));
 			expect(other.code).toBe(1);
-			expect(other.out).toContain('"release":"zz1"');
+			expect(other.out).toContain('"release":"rel1"');
 		} finally {
 			server.kill();
 			await server.exited;
@@ -157,7 +157,7 @@ describe('the audit rotation held while the rules are aside', () => {
 	});
 
 	test('what the hold writes is a condition systemd reads, one per line', async () => {
-		const { hold } = rotationHold('zz');
+		const { hold } = rotationHold('dd');
 		const printed = await sh(/printf '[^']*'/.exec(hold)?.[0] ?? 'exit 9');
 		expect(printed).toEqual({ code: 0, out: '[Unit]\nConditionPathExists=/nonexistent/dd-hold\n' });
 	});
@@ -182,9 +182,9 @@ describe('uninstallVerdict', () => {
 	const clean: UninstallTraces = {
 		before: [`${agent}.service`, timer, scratchUnit].map((unit) => `${DIR}/${unit}`),
 		files: [],
-		dangling: [`${DIR}/multi-user.target.wants/zz_other.service`],
+		dangling: [`${DIR}/multi-user.target.wants/dd_other.service`],
 		listed:
-			'httpd.service loaded active running The Apache HTTP Server\nzz-scratch@a.service static -\n',
+			'httpd.service loaded active running The Apache HTTP Server\ndd-scratch@a.service static -\n',
 	};
 
 	test('nothing left: a dangling link or a unit of somebody else is not ours', () => {
