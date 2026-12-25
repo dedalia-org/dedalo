@@ -962,9 +962,10 @@ let unloading_hooked = false
 /**
 * BROADCAST_RECORD_SAVE
 * Child side of the open_window refresh contract: tell the window that opened
-* this one (window.opener) about a component save. Called by component_common
+* this one (window.opener) about a write. Called by component_common
 * run_save with 'saving' right before the request, 'saved' on success and
-* 'failed' on an error response. No-op without an opener. Never throws: a save
+* 'failed' on an error response; a tool that writes through its own server action
+* wraps the request in report_record_write instead. No-op without an opener. Never throws: a save
 * must not fail over a notification.
 * @param {string} type - 'saving' | 'saved' | 'failed'
 * @param {Object} instance - the saving component instance
@@ -1000,6 +1001,34 @@ export function broadcast_record_save(type, instance) {
 		console.warn('broadcast_record_save: not sent:', error);
 	}
 }//end broadcast_record_save
+
+
+
+/**
+* REPORT_RECORD_WRITE
+* A write that is not a component save (a tool action: Time Machine restore, upload,
+* server translation, import): the opener refreshes once it has landed, exactly as after
+* a component save. Only the server's own refusal is 'failed'. When the write may have landed
+* the opener reads again: no answer (timeout, lost connection), a resend the server cannot
+* vouch for (`idempotency.*`), a handler that stopped half way (`idempotency_spent`).
+* @param {Object|null} instance - whose record is written (section_tipo, section_id, tipo)
+* @param {Function} send - sends the request; resolves to the API envelope
+* @returns {Promise<Object>} what `send` resolved to
+*/
+export const report_record_write = async function(instance, send) {
+	broadcast_record_save('saving', instance)
+	let refused = false
+	try {
+		const api_response = await send()
+		const error_code = api_response?.error?.code
+		refused = Boolean(error_code)
+			&& api_response.idempotency_spent!==true
+			&& !/^(client|idempotency)\./.test(error_code)
+		return api_response
+	} finally {
+		broadcast_record_save(refused ? 'failed' : 'saved', instance)
+	}
+}//end report_record_write
 
 
 

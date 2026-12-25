@@ -8,6 +8,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_in_flight_creation, request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {create_source} from '../../../core/common/js/common.js'
+	import {broadcast_record_save, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {show_import_answer} from '../../../core/tools_common/js/import_report.js'
 
 
@@ -266,15 +267,20 @@ const get_content_data_edit = async function(self) {
 
 			// ONCE (RCZ-288): an import whose answer is lost is asked about, never run again
 				const what = [self.caller.section_tipo, ...safe_files_data.map(el => el.tmp_name || el.name)].join('|')
-				const response = await request_once('import_zotero.import_files|' + what, {
+				// (the list that opened this window shows the new records once the run ends)
+				const response = await report_record_write(self.caller, () => request_once('import_zotero.import_files|' + what, {
 					body		: rqo,
 					timeout		: 3600 * 1000, // 3600 secs waiting response
 					// the run's warnings are rendered HERE, above its report, where
 					// they stay readable (a page toast would be gone before the report is read)
 					notices		: 'caller',
 					run			: true,
-					on_settled	: show_answer
-				})
+					// the lost answer is known now: the records are there, the list reads again
+					on_settled	: (settled) => {
+						broadcast_record_save('saved', self.caller)
+						show_answer(settled)
+					}
+				}))
 				show_answer(response)
 
 				return response

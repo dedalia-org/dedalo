@@ -7,6 +7,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 import {clone, pause} from '../../../core/common/js/utils/util.js'
+import {last_page_offset} from '../../../core/component_portal/js/component_portal.js'
 import {get_buttons_by_permissions} from '../../../core/component_portal/js/render_edit_component_portal.js'
 
 
@@ -1136,6 +1137,47 @@ describe(`COMPONENT_PORTAL SPECIFIC METHODS`, async function() {
 			await instance.destroy(true, true, true)
 		})
 	})//end describe UPDATE_PAGINATION_VALUES
+
+
+
+	// ─── A PAGE THAT NO LONGER EXISTS ──────────────
+
+	describe(`PAGE PAST THE END`, function() {
+
+		it(`last_page_offset names the last page, or null when the page read exists`, function() {
+
+			assert.equal(last_page_offset({total:10, offset:10, limit:5}), 5, 'the last full page')
+			assert.equal(last_page_offset({total:11, offset:40, limit:5}), 10, 'the last short page')
+			assert.equal(last_page_offset({total:3, offset:5, limit:5}), 0, 'one page left')
+			assert.equal(last_page_offset({total:11, offset:10, limit:5}), null, 'an existing page')
+			assert.equal(last_page_offset({total:0, offset:10, limit:5}), null, 'no rows at all')
+			assert.equal(last_page_offset(undefined), null, 'no pagination')
+		})
+
+		it(`${portal_model} a refresh past the last page shows the last page`, async function() {
+
+			const instance = await get_portal_instance('edit', 'default', portal_section_id)
+			await instance.render()
+
+			const clear_resp = await instance.change_value({
+				changed_data	: [Object.freeze({action:'set_data', id:null, value:null})],
+				refresh			: false
+			})
+			await instance.refresh({
+				build_autoload		: true,
+				tmp_api_response	: clear_resp
+			})
+			assert.equal(await instance.link_record(make_locator(9040)), true, 'setup: link_record')
+
+			instance.rqo.sqo.offset = 500
+			await instance.refresh()
+
+			assert.equal(instance.rqo.sqo.offset, 0, 'the page shown is the last one')
+			assert.equal(instance.data.entries?.length, 1, 'its row is shown')
+
+			await instance.destroy(true, true, true)
+		})
+	})//end describe PAGE PAST THE END
 
 
 

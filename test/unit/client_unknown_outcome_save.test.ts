@@ -119,6 +119,13 @@ function creationSends(
 	return out;
 }
 
+/** The next CALL of request_once from `from` (awaited, or handed on by an arrow), or -1. */
+function nextRequestOnce(source: string, from: number): number {
+	const call = /(?:\bawait |=> )(?=request_once\()/g;
+	call.lastIndex = from;
+	return call.exec(source) === null ? -1 : call.lastIndex;
+}
+
 function browserJsFiles(): string[] {
 	const roots = [join(REPO_ROOT, 'client', 'dedalo', 'core'), join(REPO_ROOT, 'tools')];
 	const files: string[] = [];
@@ -556,7 +563,7 @@ describe('a creation answer rendered as state re-reads when it is the earlier re
 			const source = readFileSync(file, 'utf8');
 			let from = 0;
 			for (;;) {
-				const at = source.indexOf('await request_once(', from);
+				const at = nextRequestOnce(source, from);
 				if (at < 0) break;
 				from = at + 1;
 				// the door's own function: up to the next top-level //end marker
@@ -612,11 +619,11 @@ describe('no door writes into an earlier creation', () => {
 			const source = readFileSync(file, 'utf8');
 			let from = 0;
 			for (;;) {
-				const at = source.indexOf('await request_once(', from);
+				const at = nextRequestOnce(source, from);
 				if (at < 0) break;
 				from = at + 1;
 				doors++;
-				const key = source.slice(at).match(/^await request_once\(\s*'([a-z0-9_.]+)\|/)?.[1] ?? '?';
+				const key = source.slice(at).match(/^request_once\(\s*'([a-z0-9_.]+)\|/)?.[1] ?? '?';
 				const end = source.indexOf('//end ', at);
 				const door = source.slice(at, end < 0 ? undefined : end);
 				if (

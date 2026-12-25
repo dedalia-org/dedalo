@@ -6,7 +6,7 @@
 
 // imports
 	import {validate_tipo} from '../../../core/common/js/common.js'
-	import {append_text_lines} from '../../../core/common/js/utils/index.js'
+	import {append_text_lines, broadcast_record_save} from '../../../core/common/js/utils/index.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {a11y} from '../../../core/common/js/a11y.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
@@ -1449,6 +1449,8 @@ export const follow_import_job = (options) => {
 			}
 		},
 		on_done : (frame) => {
+			// the list that opened this window shows what the import wrote
+			broadcast_record_save('saved', self.caller)
 			if (following_lost(frame)) {
 				// (!) The button STAYS locked: the import may still be writing, and a
 				// second run of the same file creates its rows again. Opening the tool

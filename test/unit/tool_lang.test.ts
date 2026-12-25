@@ -412,6 +412,7 @@ describe('one translation at a time, and an honest account of it (RDA-1488, RDA-
 			common: class {},
 			create_source: () => ({}),
 			clone: structuredClone,
+			report_record_write: (_component: unknown, write: () => unknown) => write(),
 			error_text: (error: { code: string }) => error.code,
 			instance_scope: () => ({ add: () => () => {} }),
 			data_manager: {

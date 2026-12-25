@@ -61,7 +61,7 @@
 // import
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
-	import {clone, dd_console} from '../../../core/common/js/utils/index.js'
+	import {clone, dd_console, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {response_data} from '../../../core/common/js/api_error.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
@@ -452,8 +452,7 @@ tool_time_machine.prototype.build = async function(autoload=false) {
 					order		: [{
 						direction	: 'DESC',
 						path		: [{ component_tipo : 'id' }]
-					}],
-					skip_projects_filter : true
+					}]
 				}
 				if (is_section_caller) {
 					// Whole-record snapshots of this section: WHERE tipo = section_tipo.
@@ -720,13 +719,18 @@ tool_time_machine.prototype.apply_value = function(options) {
 	// call to the API, fetch data and get response
 		return new Promise(function(resolve){
 
-			data_manager.request({
+			const send = () => data_manager.request({
 				body : rqo,
 				retries : 1, // one try only
 				timeout : 60 * 1000, // 60 secs waiting response
 				// 'caller': the Apply button renders them itself (the window may close on success)
 				notices	: options.notices || 'page'
 			})
+			// the page that opened this window shows the restored value (a dry run writes none)
+			const sent = options.dry_run===true
+				? send()
+				: report_record_write(self.main_element, send)
+			sent
 			.then(async function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> apply_value API response:",'DEBUG',response);
@@ -833,11 +837,11 @@ tool_time_machine.prototype.bulk_revert_process = function(options) {
 	// call to the API, fetch data and get response
 		return new Promise(function(resolve){
 
-			data_manager.request({
+			report_record_write(self.main_element, () => data_manager.request({
 				body : rqo,
 				retries : 1, // one try only
 				timeout : 180 * 1000 // 180 secs waiting response
-			})
+			}))
 			.then(function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> bulk revert_process API response:",'DEBUG',response);

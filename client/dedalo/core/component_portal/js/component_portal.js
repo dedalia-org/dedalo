@@ -45,7 +45,7 @@
 
 
 // imports
-	import {clone,object_to_url_vars, open_window, get_section_id_from_tipo} from '../../common/js/utils/index.js'
+	import {clone,object_to_url_vars, open_window, get_section_id_from_tipo, report_record_write} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {get_instance} from '../../common/js/instances.js'
@@ -784,6 +784,56 @@ export const merge_fixed_filter_sqo = function(context, fresh_request_config) {
 
 
 /**
+* LAST_PAGE_OFFSET
+* The offset to read instead of one at or past the end of the rows (their number shrank
+* since: an unlink, a deleted record), or null when the page read exists.
+* @param {Object|null|undefined} pagination - {total, offset, limit} the server answered.
+* @returns {number|null}
+*/
+export const last_page_offset = function(pagination) {
+
+	const total		= Number(pagination?.total)
+	const offset	= Number(pagination?.offset)
+	const limit		= Number(pagination?.limit)
+
+	if (!(total>0) || !(limit>0) || !(offset>=total)) {
+		return null
+	}
+
+	return Math.floor((total - 1) / limit) * limit
+}//end last_page_offset
+
+
+
+/**
+* LOAD_EXISTING_PAGE
+* build_autoload, and once more on the last page when the page asked for no longer exists.
+* @param {Object} self - Portal instance.
+* @returns {Promise<Object|null|false>} What build_autoload answers.
+*/
+const load_existing_page = async function(self) {
+
+	const api_response = await build_autoload(self)
+	if (!api_response) {
+		return api_response
+	}
+
+	const own		= response_data(api_response)?.data?.find?.(el => el.tipo===self.tipo
+		&& el.section_tipo===self.section_tipo
+		&& String(el.section_id)===String(self.section_id)
+	)
+	const offset	= last_page_offset(own?.pagination)
+	if (offset===null || !self.rqo?.sqo) {
+		return api_response
+	}
+	self.rqo.sqo.offset = offset
+
+	return build_autoload(self)
+}//end load_existing_page
+
+
+
+/**
 * BUILD
 * Loads server data (context + data) when `autoload=true`, then resolves all
 * instance state that depends on context: RQO, columns_map, paginator, show_interface
@@ -945,7 +995,7 @@ component_portal.prototype.build = async function(autoload=false) {
 			// build_autoload
 			// Unified loader: sends the RQO to the API, handles login-expired and
 			// network-error cases, and returns the raw api_response or null/false.
-				const api_response = await build_autoload(self)
+				const api_response = await load_existing_page(self)
 
 				// server: wrong response
 				if (!api_response) {
@@ -2516,7 +2566,8 @@ component_portal.prototype.delete_locator = function(locator, ar_properties) {
 
 	const self = this
 
-	return data_manager.request({
+	// no component save: a page that opened this window is told here (RDA-1456)
+	return report_record_write(self, () => data_manager.request({
 		body : {
 			action	: 'delete_locator',
 			dd_api	: 'dd_component_portal_api', // component_portal
@@ -2533,7 +2584,7 @@ component_portal.prototype.delete_locator = function(locator, ar_properties) {
 		},
 		retries : 1, // one try only
 		timeout : 10 * 1000 // 10 secs waiting response
-	})
+	}))
 }//end delete_locator
 
 

@@ -6,7 +6,7 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
-	import {time_unit_auto, append_text_lines} from '../../../core/common/js/utils/index.js'
+	import {time_unit_auto, append_text_lines, broadcast_record_save} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
@@ -764,6 +764,8 @@ export const update_process_status = (options) => {
 			// is triggered at the reader's closing
 			const lost = following_lost(last_frame)
 			render_response.done({lost})
+			// the list that opened this window shows the new records
+			broadcast_record_save('saved', self.caller)
 			// unlock lock_items
 			lock_items.forEach(el =>{
 				el.classList.remove('loading')

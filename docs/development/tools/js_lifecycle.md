@@ -97,7 +97,7 @@ The helper builds the full rqo (source via `create_source`, `prevent_lock: true`
 `open_tool` routes by `open_as` (from the call or the tool `properties.open_as`, default `modal`). Three values exist — `modal`, `window`, `attach` — and register.json accepts no other ([`properties.open_as`](register_json.md#propertiesopen_as)):
 
 - **modal** — the tool renders inside a Dédalo modal; CSS is awaited before first paint; on close, `on_close_actions('modal')` is called if you define it, otherwise the caller is refreshed.
-- **window** — the caller state is LZString-compressed into the URL and the tool opens at `/core/page/?tool={name}&raw_data=...`; the caller refreshes on window focus. Size/position via `properties.windowFeatures`.
+- **window** — the caller state is LZString-compressed into the URL and the tool opens at `/core/page/?tool={name}&raw_data=...`; the caller is refreshed after every write the tool reports, and once when the user first returns to its page. A component save is reported by itself; an action that changes a record is reported with `writes_record: true` in `self.tool_request({…})`, or by wrapping the request in `report_record_write(instance, send)` (`core/common/js/utils/index.js`). Size/position via `properties.windowFeatures`.
 - **attach** — no modal and no window: the tool decorates its caller in place (a toolbar on a component's map, for instance). Only for component tools: register.json must set `show_in_component: true` and `show_in_inspector: false`.
 
 ### The attach lifecycle

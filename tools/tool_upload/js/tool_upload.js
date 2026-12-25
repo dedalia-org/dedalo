@@ -35,7 +35,7 @@
 */
 // import
 	import {get_instance} from '../../../core/common/js/instances.js'
-	import {dd_console} from '../../../core/common/js/utils/index.js'
+	import {dd_console, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
@@ -327,11 +327,12 @@ export const process_uploaded_file = async function( options ) {
 		}
 
 	// call to the API, fetch data and get response
-		const api_response = await data_manager.request({
+	// (the page that opened this window shows the new file once it is stored)
+		const api_response = await report_record_write({section_tipo, section_id, tipo}, () => data_manager.request({
 			body : rqo,
 			retries : 1, // one try only
 			timeout : 3600 * 1000 // 3600 secs waiting response
-		})
+		}))
 
 	// debug
 		if(SHOW_DEVELOPER===true) {

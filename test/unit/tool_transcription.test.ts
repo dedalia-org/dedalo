@@ -627,7 +627,10 @@ async function drivePoll(
 		ui: g.ui,
 		page_globals: g.page_globals,
 		has_pending_edit: g.has_pending_edit,
+		broadcast_record_save: g.broadcast_record_save,
 	};
+	const announced: string[] = [];
+	g.broadcast_record_save = (state: string) => announced.push(state);
 	let committed = false;
 	// what was typed a moment ago is pending only once the editor handed it over
 	g.has_pending_edit = () => world.pending === true && committed;
@@ -701,13 +704,14 @@ async function drivePoll(
 		}
 	} finally {
 		g.has_pending_edit = prior.has_pending_edit;
+		g.broadcast_record_save = prior.broadcast_record_save;
 		g.data_manager = prior.data_manager;
 		g.setTimeout = prior.setTimeout;
 		g.ui = prior.ui;
 		g.page_globals = prior.page_globals;
 	}
 
-	return { deleted, scheduled, refreshes, requests, status_panel, button, busy };
+	return { deleted, scheduled, refreshes, requests, status_panel, button, busy, announced };
 }
 
 describe('client poll honesty (render_tool_transcription.get_server_status)', () => {
@@ -787,6 +791,7 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 			const done = await drivePoll({ ok: true, data: { status } }, 4321, { status: 'done' });
 			expect(panelText(done.status_panel)).toBe('Process done');
 			expect(done.refreshes).toHaveLength(1);
+			expect(done.announced).toEqual(['saved']); // the page that opened the window is told
 			expect(done.deleted).toEqual(['transcriber_process_7_test3_1']);
 
 			const skipped = await drivePoll({ ok: true, data: { status } }, 4321, {
@@ -2775,7 +2780,9 @@ describe('tool_transcription browser run (automatic_transcription)', () => {
 		// biome-ignore lint/suspicious/noExplicitAny: browser globals the module reads free.
 		const g = globalThis as any;
 		const prior = g.has_pending_edit;
+		const priorBroadcast = g.broadcast_record_save;
 		g.has_pending_edit = () => false;
+		g.broadcast_record_save = () => {};
 		const verdict = async (value: string) => {
 			const self = Object.create(run.module.tool_transcription.prototype);
 			self.get_background_job_status = async () => refusedEnvelope('tool.job_not_found', 'gone');
@@ -2793,6 +2800,7 @@ describe('tool_transcription browser run (automatic_transcription)', () => {
 			expect(await verdict('<p>text</p>')).toMatchObject({ running: false, saved: true });
 		} finally {
 			g.has_pending_edit = prior;
+			g.broadcast_record_save = priorBroadcast;
 		}
 	});
 

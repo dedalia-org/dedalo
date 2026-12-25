@@ -2168,6 +2168,27 @@ else {
 				const portal = Object.assign(new component_portal(), owner, { node: {} });
 				expect(await portal.navigate({})).toBe(false);
 				expect(classes.has('loading')).toBe(false);
+				// and when the user keeps what is typed in its rows (the row lock is refused)
+				await strip.paginate(10);
+				let asked_rows = 0;
+				const held = Object.assign(new component_portal(), owner, {
+					node: {},
+					record_windows: {
+						list: { commit_uncommitted: () => ({ pending: [{}] }), freeze: () => {} },
+					},
+				});
+				let turned = false;
+				globals.confirm = () => {
+					asked_rows += 1;
+					return false;
+				};
+				const refused = await held.navigate({
+					callback: async () => {
+						turned = true;
+					},
+				});
+				expect([refused, turned, asked_rows]).toEqual([false, false, 1]);
+				expect(classes.has('loading')).toBe(false);
 				// a turn that renders unlocks it once, and leaves no listener behind
 				await strip.paginate(20);
 				const events = event_manager as Any;
@@ -2620,6 +2641,85 @@ else {
 	// ────────────────────────────────────────────────────────────────────────────────────
 	// RDA-1775: a pick the server refuses FOR GOOD is not an unsent edit. Here the REAL
 	// change_value / save run; only the transport is replaced.
+	test('RDA-1456: a tool that writes through its own action tells the window that opened it; a dry run does not', async () => {
+		const tool = async (name: string) =>
+			(await import(join(TOOLS_ROOT, name, 'js', `${name}.js`)))[name].prototype;
+		const { data_manager } = await import(
+			join(CLIENT_ROOT, 'dedalo/core/common/js/data_manager.js')
+		);
+		const { tool_common } = await import(
+			join(CLIENT_ROOT, 'dedalo/core/tools_common/js/tool_common.js')
+		);
+		const real_request = data_manager.request;
+		const window_keys = ['opener', 'location', 'addEventListener', 'document'];
+		const before = window_keys.map((key) => [key, globals[key]] as const);
+		const log: string[] = [];
+		globals.opener = { postMessage: (message: { type: string }) => log.push(message.type) };
+		globals.location = { origin: 'https://zz.test' };
+		globals.addEventListener = () => {};
+		globals.document = { createElement: () => ({ style: {} }) }; // read when split.js loads
+		const { ui } = await import(join(CLIENT_ROOT, 'dedalo/core/common/js/ui.js'));
+		const real_message = ui.show_message;
+		ui.show_message = () => {};
+		data_manager.request = async () => {
+			log.push('request');
+			return { ok: false, error: { code: 'client.timeout' } };
+		};
+		const record = { section_tipo: 'test3', section_id: 1, tipo: 'test52' };
+		const self = {
+			model: 'tool_upload',
+			main_element: record,
+			caller: record,
+			context: { config: {} },
+			ar_instances: [],
+			get_tool_label: () => null,
+		};
+		const told = async (run: () => Promise<unknown>) => {
+			log.length = 0;
+			await run();
+			return log.join(' ');
+		};
+		try {
+			const machine = await tool('tool_time_machine');
+			const lang = await tool('tool_lang');
+			const { process_uploaded_file } = await import(
+				join(TOOLS_ROOT, 'tool_upload', 'js', 'tool_upload.js')
+			);
+			const REPORTED = 'saving request saved';
+			expect(await told(() => machine.apply_value.call(self, { dry_run: true }))).toBe('request');
+			expect(await told(() => machine.apply_value.call(self, {}))).toBe(REPORTED);
+			expect(await told(() => machine.bulk_revert_process.call(self, {}))).toBe(REPORTED);
+			expect(await told(() => process_uploaded_file({ ...record, caller: self }))).toBe(REPORTED);
+			const translate = () =>
+				lang.automatic_translation_server.call(self, 'zzengine', 'lg-spa', 'lg-eng', null);
+			expect(await told(translate)).toBe(REPORTED);
+			// the indexation window deletes a tag of the text and its link by their own actions
+			const { component_text_area } = await import(
+				join(CLIENT_ROOT, 'dedalo/core/component_text_area/js/component_text_area.js')
+			);
+			const { component_portal } = await import(
+				join(CLIENT_ROOT, 'dedalo/core/component_portal/js/component_portal.js')
+			);
+			const text = { ...record, text_editor: [{ delete_tag: async () => {} }] };
+			const drop_tag = () => component_text_area.prototype.delete_tag.call(text, '2', 'index');
+			expect(await told(drop_tag)).toBe(REPORTED);
+			const link = { tag_id: '2', type: 'dd96' };
+			const portal = component_portal.prototype;
+			expect(await told(() => portal.delete_locator.call(record, link, ['tag_id']))).toBe(REPORTED);
+			const act = (writes_record?: boolean) =>
+				tool_common.prototype.tool_request.call(self, { action: 'zz_action', writes_record });
+			expect(await told(() => act(true))).toBe(REPORTED);
+			expect(await told(() => act())).toBe('request');
+		} finally {
+			data_manager.request = real_request;
+			ui.show_message = real_message;
+			for (const [key, value] of before) {
+				if (value === undefined) delete globals[key];
+				else globals[key] = value;
+			}
+		}
+	});
+
 	test('RDA-1312: a thesaurus picker whose build failed says why, and the next open asks the server again', async () => {
 		const CORE = join(CLIENT_ROOT, 'dedalo/core');
 		const { component_portal } = await import(

@@ -36,6 +36,7 @@
 	import { when_in_viewport } from '../../../core/common/js/events.js'
 	import { ui } from '../../../core/common/js/ui.js'
 	import { ua } from '../../../core/common/js/ua.js'
+	import { broadcast_record_save } from '../../../core/common/js/utils/index.js'
 	import { keyboard_codes } from '../../../core/common/js/utils/keyboard.js'
 	import { render_node_info, prepend_bubble } from '../../../core/common/js/utils/notifications.js'
 	import { has_pending_edit, switch_component_lang } from '../../../core/component_common/js/component_common.js'
@@ -1342,6 +1343,8 @@ const set_run_button = function(nodes, running) {
 export const refresh_after_server_run = async function(self, lang) {
 
 	const component = self.transcription_component
+	// the server wrote the text: the page that opened this window shows it too
+	broadcast_record_save('saved', component)
 	if (lang && component.lang!==lang) {
 		return 'other_language'
 	}

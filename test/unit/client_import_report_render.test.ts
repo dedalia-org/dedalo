@@ -27,6 +27,7 @@ else {
 		classes = new Set<string>();
 		listeners: Record<string, (() => void)[]> = {};
 		text = '';
+		style: Record<string, string> = {};
 		dataset: Record<string, string> = {};
 		content_data?: FakeNode;
 		classList = {
@@ -143,6 +144,140 @@ else {
 		expect(why).toContain('502');
 		expect(still).toContain('may still be running');
 		expect([...form.classes, ...button.classes]).toEqual([]);
+	});
+
+	test('RDA-1456: an import or a transcription tells the page that opened its window', async () => {
+		const TOOLS = join(CLIENT_CORE, '..', '..', '..', 'tools');
+		const load = (tool: string) => import(join(TOOLS, tool, 'js', `render_${tool}.js`));
+		// a tool names the client tree by its served place, not by its place on disk
+		Bun.plugin({
+			name: 'tools-beside-the-client-core',
+			setup(build) {
+				build.onResolve({ filter: /^(\.\.\/)+core\// }, (args) =>
+					(args.importer ?? '').startsWith(TOOLS)
+						? { path: join(CLIENT_CORE, args.path.replace(/^(\.\.\/)+core\//, '')) }
+						: undefined,
+				);
+				// the pane splitter: not on disk, and nothing is split here
+				build.onResolve({ filter: /split\.es\.js$/ }, () => ({
+					path: 'split',
+					namespace: 'no-lib',
+				}));
+				build.onLoad({ filter: /^split$/, namespace: 'no-lib' }, () => ({
+					loader: 'object',
+					exports: { default: () => undefined },
+				}));
+			},
+		});
+		const ONCE_PATH = join(CLIENT_CORE, 'common', 'js', 'unknown_outcome.js');
+		const once = { ...(await import(ONCE_PATH)) };
+		type Settled = { on_settled: (response: unknown) => void };
+		let sent: Settled | undefined;
+		const LOST = { ok: false, error: { code: 'client.timeout', message: 'lost' } };
+		mock.module(ONCE_PATH, () => ({
+			...once,
+			request_once: async (_door: string, options: Settled) => {
+				sent = options;
+				return LOST;
+			},
+		}));
+		const { ui } = await import(UI_PATH);
+		ui.tool = { build_content_data: () => new FakeNode() };
+		const told: string[] = [];
+		const page = globals.window as Record<string, unknown>;
+		page.opener = { postMessage: (message: { type: string }) => told.push(message.type) };
+		page.location = { ...(page.location as object), origin: 'https://zz.test' };
+		let drawn: FakeNode | undefined;
+		class Fragment extends FakeNode {
+			constructor() {
+				super();
+				drawn = this;
+			}
+		}
+		const replaced: Record<string, unknown> = {
+			DocumentFragment: Fragment,
+			SHOW_DEVELOPER: false,
+			page_globals: { dedalo_data_lang: 'lg-eng' },
+		};
+		const before = Object.keys(replaced).map((name) => [name, globals[name]] as const);
+		Object.assign(globals, replaced);
+		Object.assign(globals.document as object, {
+			activeElement: { blur: () => {} },
+			body: { scrollHeight: 0 },
+		});
+		page.scrollTo = () => {};
+		const { data_manager } = await import(join(CLIENT_CORE, 'common/js/data_manager.js'));
+		const spies = [
+			spyOn(data_manager, 'set_local_db_data').mockImplementation(async () => true),
+			spyOn(data_manager, 'request_stream').mockImplementation(async () => ({})),
+			spyOn(data_manager, 'read_stream').mockImplementation(
+				(_stream: unknown, _on_read: unknown, on_done: () => void) => on_done(),
+			),
+		];
+		const caller = { section_tipo: 'test3', section_id: null, tipo: 'test3' };
+		try {
+			for (const name of ['tool_import_marc21', 'tool_import_zotero']) {
+				told.length = 0;
+				const part = { render: async () => new FakeNode(), get_components_data: () => [] };
+				const self = {
+					...tool(),
+					caller,
+					tool_config: {},
+					files_data: [{ name: 'zz.mrc' }],
+					service_upload: part,
+					service_tmp_section: part,
+				};
+				const { prototype } = (await load(name))[`render_${name}`];
+				await prototype.edit.call(self, { render_level: 'content' });
+				await drawn?.querySelector('.processing_import')?.listeners.click?.[0]?.();
+				expect(told, name).toEqual(['saving', 'saved']);
+				// the answer was lost: the records are found later, and the page is told again
+				sent?.on_settled({ ok: true, data: {} });
+				expect(told, name).toEqual(['saving', 'saved', 'saved']);
+			}
+			const { follow_import_job } = await load('tool_import_dedalo_csv');
+			told.length = 0;
+			let ended: ((frame: object) => void) | undefined;
+			follow_import_job({
+				self: {
+					...tool(),
+					caller,
+					job_followers: {
+						follow: (_id: string, on: { on_done: typeof ended }) => (ended = on.on_done),
+					},
+				},
+				job_id: 'zz_job',
+				button_submit: new FakeNode(),
+				process_info_container: new FakeNode(),
+			});
+			expect(told).toEqual([]);
+			ended?.({ is_running: false, data: {}, errors: [] });
+			expect(told).toEqual(['saved']);
+			const { update_process_status } = await load('tool_import_files');
+			told.length = 0;
+			await update_process_status({
+				self: { ...tool(), caller },
+				local_db_id: 'zz_run',
+				container: Object.assign(new FakeNode(), { firstChild: null }),
+				lock_items: [],
+			});
+			await Bun.sleep(40); // its scroll waits 25 ms, and needs this window
+			expect(told).toEqual(['saved']);
+			const { refresh_after_server_run } = await load('tool_transcription');
+			told.length = 0;
+			// the run's language is not the one on show: this editor keeps its text, the page is told
+			const editor = { transcription_component: { ...caller, lang: 'lg-eng' } };
+			expect(await refresh_after_server_run(editor, 'lg-spa')).toBe('other_language');
+			expect(told).toEqual(['saved']);
+		} finally {
+			mock.module(ONCE_PATH, () => once);
+			for (const spy of spies) spy.mockRestore();
+			page.opener = null;
+			for (const [name, value] of before) {
+				if (value === undefined) Reflect.deleteProperty(globals, name);
+				else globals[name] = value;
+			}
+		}
 	});
 
 	/** The text nodes and line breaks append_text_lines asks the page for. */

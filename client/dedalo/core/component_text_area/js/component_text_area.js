@@ -49,7 +49,7 @@
 	import {dd_request_idle_callback, register_unsaved_instance, deregister_unsaved_instance} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
-	import {dd_console} from '../../common/js/utils/index.js'
+	import {dd_console, report_record_write} from '../../common/js/utils/index.js'
 	import {common} from '../../common/js/common.js'
 	import {tr} from '../../common/js/tr.js'
 	import {safe_tag_label} from './tag_label.js'
@@ -1482,7 +1482,8 @@ component_text_area.prototype.delete_tag = function(tag_id, type, key=0) {
 
 	return new Promise(function(resolve){
 
-		data_manager.request({
+		// the server rewrites the text: a page that opened this window shows it (RDA-1456)
+		report_record_write(self, () => data_manager.request({
 			body : {
 				action	: 'delete_tag',
 				dd_api	: 'dd_component_text_area_api', // component_text_area
@@ -1497,7 +1498,7 @@ component_text_area.prototype.delete_tag = function(tag_id, type, key=0) {
 					type	: type // string current selected tag type (passed as param)
 				}
 			}
-		})
+		}))
 		.then(async function(api_response){
 
 			if (!request_failed(api_response)) {

@@ -5,7 +5,7 @@
 
 
 // import
-	import {clone, dd_console, get_json_langs} from '../../../core/common/js/utils/index.js'
+	import {clone, dd_console, get_json_langs, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {instance_scope} from '../../../core/common/js/lifecycle.js'
@@ -394,11 +394,12 @@ tool_lang.prototype.automatic_translation_server = async function(translator, so
 	// call to the API, fetch data and get response
 		return new Promise(function(resolve){
 
-			data_manager.request({
+			// the server writes the translation: the page that opened this window shows it
+			report_record_write(self.main_element, () => data_manager.request({
 				body : rqo,
 				retries : 5, // one try only
 				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
+			}))
 			.then(function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> automatic_translation API response:",'DEBUG',response);
