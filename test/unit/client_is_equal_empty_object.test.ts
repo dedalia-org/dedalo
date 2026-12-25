@@ -1,5 +1,5 @@
 /**
- * DEEP EQUALITY OF EMPTY OBJECTS — client/dedalo/core/common/js/utils/util.js
+ * DEEP EQUALITY OF EMPTY OBJECTS (and the language list's cache) — client/dedalo/core/common/js/utils/util.js
  *
  * `object_equals` skipped its key walk for an object with no keys and fell back to `===`,
  * so `is_equal({}, {})` was FALSE: any value holding an empty object never equalled its own
@@ -34,12 +34,21 @@ else {
 
 	type IsEqual = (a: unknown, b: unknown) => boolean;
 	let is_equal: IsEqual;
+	let get_json_langs: () => Promise<unknown>;
 
 	const globals = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
 
 	beforeAll(async () => {
-		for (const key of ['window', 'page_globals', 'SHOW_DEBUG', 'DEDALO_CORE_URL', 'get_label'])
+		for (const key of [
+			'window',
+			'page_globals',
+			'SHOW_DEBUG',
+			'DEDALO_CORE_URL',
+			'get_label',
+			'fetch',
+			'json_langs',
+		])
 			saved[key] = globals[key];
 		globals.window = globalThis;
 		globals.page_globals = {
@@ -64,8 +73,9 @@ else {
 			get_instance: async () => ({}),
 		}));
 
-		({ is_equal } = (await import(join(CLIENT_COMMON, 'utils', 'util.js'))) as {
+		({ is_equal, get_json_langs } = (await import(join(CLIENT_COMMON, 'utils', 'util.js'))) as {
 			is_equal: IsEqual;
+			get_json_langs: () => Promise<unknown>;
 		});
 	});
 
@@ -116,5 +126,15 @@ else {
 			expect(is_equal(d, d)).toBe(true);
 			expect(is_equal(new Date(0), new Date(1))).toBe(false);
 		});
+	});
+
+	test('get_json_langs: a language added by an update reaches a browser that kept the old list (RDF-6)', async () => {
+		const kept = [{ dd_lang: 'lg-zho', locale: 'zh' }];
+		const served = [...kept, { dd_lang: 'lg-chi', locale: 'zh' }];
+		// the HTTP cache of a browser holding an old copy: these modes never ask the server
+		const unasked = ['force-cache', 'only-if-cached'];
+		globals.fetch = async (_url: string, init: { cache?: string } = {}) =>
+			Response.json(unasked.includes(init.cache ?? 'default') ? kept : served);
+		expect(await get_json_langs()).toEqual(served);
 	});
 }

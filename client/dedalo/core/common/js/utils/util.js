@@ -1537,8 +1537,8 @@ export const JSON_LANGS_TIMEOUT_MS = 5000
 * Returns immediately from the window cache when the data has already been
 * loaded. Concurrent calls before the first response arrives all receive the
 * same in-flight Promise (_json_langs_promise) to prevent duplicate HTTP
-* requests. The request is sent with cache: 'force-cache' because lang.json
-* does not change at runtime.
+* requests. The request always revalidates (cache: 'no-cache', a 304 when nothing
+* changed): an update can add a language, and a kept copy would go on lacking it.
 *
 * Sample record shape:
 * { section_id: 34, dd_lang: 'lg-aar', tld4: 'aar', tld2: 'aa',
@@ -1580,7 +1580,7 @@ export const get_json_langs = function () {
 		_json_langs_promise = fetch(DEDALO_CORE_URL + '/common/js/lang.json', {
 			method		: 'GET',
 			credentials	: 'same-origin',
-			cache		: 'force-cache', // force use cache because the file do not changes
+			cache		: 'no-cache', // the browser asks whether its copy is still the file (see above)
 			// bounded: a stalled answer would pin the in-flight singleton (and every
 			// caller joined to it) forever; aborted, it releases like any failure
 			signal		: AbortSignal.timeout(JSON_LANGS_TIMEOUT_MS)

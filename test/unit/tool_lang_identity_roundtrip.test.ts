@@ -45,6 +45,8 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { basename, join, resolve } from 'node:path';
+import langList from '../../client/dedalo/core/common/js/lang.json';
+import { INSTALL_LANG_CODES } from '../../src/core/install/lang_catalog.ts';
 import { BROWSER_MODELS } from '../../tools/tool_lang/js/browser_models.js';
 import { resolveClientModuleOverride } from '../helpers/client_module_overrides.ts';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
@@ -2716,10 +2718,7 @@ else {
 					...run.model,
 				},
 				status_container: status,
-				json_langs: ['spa:es', 'eng:en', 'fra:fr', 'zho:zh', 'bre:br', 'nob:nb'].map((pair) => ({
-					dd_lang: `lg-${pair.split(':')[0]}`,
-					locale: pair.split(':')[1],
-				})),
+				json_langs: langList,
 				get_label: () => null,
 				owner_scope: owner,
 			}).then(
@@ -2754,9 +2753,18 @@ else {
 			// what a configuration stored before the lists says
 			expect(await to('zho', 'eng', { langs: 'all' })).toBe(true);
 			expect(asked).toEqual(['<2en> 青铜器', '<2no> 青铜器', '<2en> 青铜器']);
+			// every language the installer offers, by the code it stores (RDF-6: Chinese is lg-chi)
+			for (const code of INSTALL_LANG_CODES) {
+				const lang = code.slice(3);
+				const other = lang === 'eng' ? 'spa' : 'eng';
+				expect(await to(lang, other, {}), `from ${code}`).toBe(true);
+				expect(await to(other, lang, {}), `to ${code}`).toBe(true);
+			}
+			expect(asked).toContain('<2zh> 青铜器');
+			asked.length = 0;
 			// qwen's own table does not name Breton
 			expect(await to('zho', 'bre', { name: 'qwen', langs: 'all' })).toBe(false);
-			expect(asked.length).toBe(3);
+			expect(asked.length).toBe(0);
 		});
 
 		test('two languages asked for at once: each saves its own text (RDA-919)', async () => {
