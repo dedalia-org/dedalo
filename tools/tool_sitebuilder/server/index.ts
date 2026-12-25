@@ -62,6 +62,7 @@ import {
 	ownedSessionIds,
 	recordSessionOwner,
 } from './session_owner.ts';
+import { sessionStreamSlots } from './session_stream_slots.ts';
 import { relaySessionFrames, siteBuilderFailure, siteBuilderRefusal } from './wire.ts';
 // The tool's retention rule for its session ownership table (registered on load).
 import './retention.ts';
@@ -632,17 +633,25 @@ async function sessionStream(context: ToolActionContext): Promise<ToolResponse> 
 	const rawAfter = context.options.after;
 	const after = typeof rawAfter === 'number' && Number.isFinite(rawAfter) ? rawAfter : -1;
 
+	// COUNTED before the daemon is asked (RDA-1702): the slot comes back on every way the stream
+	// ends, an upstream that never opened included.
+	const release = sessionStreamSlots.admit(context.principal.userId);
 	const upstreamAbort = new AbortController();
 	const upstream = await daemonStream(
 		`/v1/sessions/${id}/events?after=${after}`,
 		actorFor(context),
 		upstreamAbort.signal,
-	);
+	).catch((error: unknown) => {
+		release();
+		throw error;
+	});
 
 	// THE STREAM DOOR (WIRE-MAP): every error record becomes the converter's body for its
 	// reason's code; every other record passes byte-for-byte (wire.ts relaySessionFrames).
-	const relayed = relaySessionFrames(upstream.body as ReadableStream<Uint8Array>, () =>
-		upstreamAbort.abort(),
+	const relayed = relaySessionFrames(
+		upstream.body as ReadableStream<Uint8Array>,
+		() => upstreamAbort.abort(),
+		release,
 	);
 
 	// stream/streamContentType/streamHeaders are EXTENSION KEYS the dd_tools_api

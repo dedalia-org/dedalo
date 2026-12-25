@@ -1,7 +1,10 @@
 /**
  * HOW MANY LONG STREAMS ONE USER MAY HOLD AT ONCE — the one admission of every follow stream
  * (diffusion: diffusion/api/follow_stream_slots.ts, RCZ-187; the two job wires of dd_utils_api
- * below, RDA-591, owner decision 2026-12-23). Each family has its own count.
+ * below, RDA-591, owner decision 2026-12-23; the site builder's session stream:
+ * tools/tool_sitebuilder/server/session_stream_slots.ts, RDA-1702). Each family has its own count.
+ * Every event stream of the engine and its tools is admitted here or exempt by name with its
+ * reason: test/unit/job_stream.test.ts.
  *
  * The holders are a keyed COUNTER each family declares as a module Map, where
  * module_state_tripwire lists it: written by the admission that took the slot, decremented by

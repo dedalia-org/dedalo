@@ -632,7 +632,8 @@ The chat stream reuses the existing tool-dispatch stream seam rather than a new 
 `session_stream` returns a `ReadableStream` that relays the daemon's SSE records
 (`relaySessionFrames`): an error record becomes the converter's body, a data record that is not
 JSON is dropped, and every other record passes byte for byte;
-its `cancel()` aborts the upstream fetch (browser closed → daemon leg torn down). The one
+its `cancel()` aborts the upstream fetch (browser closed → daemon leg torn down). A user holds at
+most four of these streams (`server/session_stream_slots.ts`, `site_builder.too_many_streams`). The one
 core edit for this feature is in `src/core/api/handlers/dd_tools_api.ts`: the `tool_request`
 stream branch now merges an optional `body.streamHeaders` from the tool response (so the tool
 can set `X-Accel-Buffering: no`), keeping the tool's `streamContentType`. That merge is

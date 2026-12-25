@@ -17,7 +17,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getJobEvents } from '../../src/core/api/job_stream.ts';
 import { getUtilsProcessStatus } from '../../src/core/api/process_status.ts';
@@ -27,7 +27,9 @@ import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { type JobStatusFrame, mediaJobs } from '../../src/core/media/jobs.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { createSession, destroySession } from '../../src/core/security/session_store.ts';
+import { engineServerFiles } from '../helpers/door_census.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const OWNER = 4242;
 const OTHER = 9999;
@@ -142,6 +144,39 @@ describe('get_job_events', () => {
 		const last = frames[frames.length - 1] as Record<string, unknown>;
 		expect(last.is_running).toBe(false);
 		expect(last.data).toEqual({ report: 'done' });
+	});
+
+	test('the last frame says HOW the job ended, live or read afterwards; no other frame does', async () => {
+		const endings = {
+			done: async () => ({ report: 'ok' }),
+			error: async () => {
+				throw new Error('zz boom');
+			},
+			cancelled: ({ signal }: { signal: AbortSignal }) =>
+				new Promise<unknown>((_resolve, reject) => {
+					signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+				}),
+		};
+		for (const [outcome, worker] of Object.entries(endings)) {
+			const record = mediaJobs.submit(
+				'test_outcome',
+				async (ctx) => {
+					ctx.onData({ step: 1 });
+					await Bun.sleep(20);
+					return worker(ctx);
+				},
+				{ lane: 'media', userId: OWNER },
+			);
+			const live = getJobEvents(rqo(record.id), principal(OWNER));
+			if (outcome === 'cancelled') setTimeout(() => mediaJobs.stop(record.id), 30);
+			const frames = await drain(live.stream as ReadableStream<Uint8Array>);
+			expect(frames.at(-1)).toMatchObject({ is_running: false, status: outcome });
+			expect(frames.filter((frame) => 'status' in frame)).toHaveLength(1);
+			const after = getJobEvents(rqo(record.id), principal(OWNER));
+			expect(await drain(after.stream as ReadableStream<Uint8Array>)).toMatchObject([
+				{ is_running: false, status: outcome },
+			]);
+		}
 	});
 
 	test("another user's job is refused — and looks exactly like a job that does not exist", async () => {
@@ -403,23 +438,48 @@ describe('the cap on job progress streams (RDA-591)', () => {
 			expect(jobStreamSlots.open(USER)).toBe(JOB_STREAMS_PER_USER);
 		});
 	}
+});
 
-	test('every file of core/api that opens a stream of its own admits it', () => {
-		const dir = join(import.meta.dir, '../../src/core/api');
-		const streaming = readdirSync(dir, { recursive: true, encoding: 'utf-8' })
-			.filter((file) => file.endsWith('.ts'))
-			.map((file) => ({ file, text: readFileSync(join(dir, file), 'utf-8') }))
-			.filter(({ text }) =>
-				/new ReadableStream[<(][\s\S]*SSE_HEADERS|SSE_HEADERS[\s\S]*new ReadableStream[<(]/.test(
-					text,
-				),
-			);
-		expect(streaming.map(({ file }) => file).sort()).toEqual([
-			'job_stream.ts',
-			'process_status.ts',
-		]);
-		for (const { file, text } of streaming) {
-			expect([file, text.includes('jobStreamSlots.admit(')]).toEqual([file, true]);
+/**
+ * RDA-1702: every file that names the event-stream type, or the headers that carry it. Each
+ * says how its streams are COUNTED: the admission call it makes, or why it makes none.
+ */
+const EVENT_STREAM_FILES: Record<string, { admits: string } | { exempt: string }> = {
+	'src/core/api/job_stream.ts': { admits: 'jobStreamSlots.admit(' },
+	'src/core/api/process_status.ts': { admits: 'jobStreamSlots.admit(' },
+	'src/diffusion/api/actions.ts': { admits: 'admitFollowStream(' },
+	'tools/tool_sitebuilder/server/index.ts': { admits: 'sessionStreamSlots.admit(' },
+	'src/diffusion/jobs/sse.ts': {
+		exempt:
+			'declares the headers; every stream that carries them is opened by diffusion/api/actions.ts',
+	},
+	'src/core/api/handlers/dd_mcp_api.ts': {
+		exempt: 'agent_chat_stream is one paid turn, not a follow stream: reserveAgentRun meters it',
+	},
+	'src/core/api/handlers/dd_tools_api.ts': {
+		exempt: 'reads the content type a tool declared; the tool that opened the stream admits it',
+	},
+	'tools/tool_sitebuilder/server/daemon_client.ts': {
+		exempt: 'the Accept header of the upstream request that index.ts admits first',
+	},
+};
+
+test('every event stream of the engine and its tools is admitted, or exempt by name', () => {
+	const read = (file: string) =>
+		stripComments(readFileSync(join(import.meta.dir, '../..', file), 'utf8'));
+	const naming = engineServerFiles()
+		.map(({ file }) => ({ file, code: read(file) }))
+		.filter(({ code }) =>
+			/['"`]text\/event-stream|\bSSE_HEADERS\b|\bsseResponseHeaders\b/.test(code),
+		);
+	expect(naming.map(({ file }) => file).sort()).toEqual(Object.keys(EVENT_STREAM_FILES).sort());
+	for (const { file, code } of naming) {
+		const row = EVENT_STREAM_FILES[file];
+		if (row !== undefined && 'admits' in row) {
+			expect([file, code.includes(row.admits)]).toEqual([file, true]);
 		}
-	});
+	}
+	expect(read('src/core/api/handlers/dd_mcp_api.ts')).toMatch(
+		/reserveAgentRun\([^)]*'dd_mcp_api\.agent_chat_stream'/,
+	);
 });

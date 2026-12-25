@@ -340,10 +340,12 @@ export function streamLostFrame(): string {
  * nothing is ever flushed raw. A record that outgrows `MAX_RELAY_RECORD_BYTES` before its
  * terminator, or an upstream that dies, ends the stream with the converter's `stream_lost`
  * body; the cause is the server log's. `cancel()` (the browser went away) aborts the upstream.
+ * `onEnd` runs on every way the relay ends (it may run twice: the caller's is idempotent).
  */
 export function relaySessionFrames(
 	upstream: ReadableStream<Uint8Array>,
 	abortUpstream: () => void,
+	onEnd: () => void = () => {},
 ): ReadableStream<Uint8Array> {
 	const reader = upstream.getReader();
 	const decoder = new TextDecoder();
@@ -361,6 +363,7 @@ export function relaySessionFrames(
 		return true;
 	};
 	const lose = (controller: ReadableStreamDefaultController<Uint8Array>, cause: string): void => {
+		onEnd();
 		console.error('[tool_sitebuilder] session stream lost:', cause);
 		controller.enqueue(encoder.encode(streamLostFrame()));
 		controller.close();
@@ -385,6 +388,7 @@ export function relaySessionFrames(
 					return;
 				}
 				if (chunk.done) {
+					onEnd();
 					buffer += decoder.decode();
 					if (buffer.trim() !== '') emit(controller, trimEndChars(buffer, '\n'));
 					buffer = '';
@@ -415,6 +419,7 @@ export function relaySessionFrames(
 			}
 		},
 		cancel() {
+			onEnd();
 			abortUpstream();
 			ignoreRejection(reader.cancel());
 		},

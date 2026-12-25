@@ -291,7 +291,7 @@ export const ERROR_REGISTRY = {
 		message:
 			"The file is too large to send inside a JSON request: upload it through the multipart upload (multipart/form-data, key_dir 'identify' or 'assistant') and send the {key_dir, tmp_name} it answers",
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 		details_keys: ['max_bytes'],
 		hint: "Upload the file with a multipart/form-data POST to the API path (key_dir 'identify' for identify_by_image, 'assistant' for assistant images), then send the {key_dir, tmp_name} it answers instead of the bytes.",
@@ -404,7 +404,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_request_invalid_model',
 		message: 'Invalid or unsupported component model',
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 	},
 	'request.invalid_options': {
@@ -508,7 +508,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_rate_limited',
 		message: 'Too many requests',
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: true,
 	},
 
@@ -548,7 +548,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_engine_uncovered_scope',
 		message: 'This operation is uncovered scope on this server (ledgered)',
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 	},
 
@@ -1175,6 +1175,21 @@ export const ERROR_REGISTRY = {
 			'marked "local" in the model picker to include restricted records.',
 	},
 
+	// The account the MCP server runs as can no longer serve (deleted, deactivated, or global
+	// admin in write mode): the sentence names DEDALO_MCP_USER_ID and what to repair (RDA-1180).
+	'mcp.service_account_refused': {
+		category: 'permission',
+		status: 403,
+		label_key: 'error_mcp_service_account_refused',
+		message: 'The user account this MCP server runs as can no longer serve it',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+		hint:
+			'No tool of this server will work until its administrator repairs the account it runs ' +
+			'as. Tell the user what the message says; do not retry.',
+	},
+
 	// A write tool called on a surface whose write opt-in is off — a deployment
 	// posture, not the user's profile (that is perm.denied).
 	'mcp.write_disabled': {
@@ -1760,6 +1775,18 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: true,
+	},
+	// A user past the cap on open agent-session streams (RDA-1702,
+	// tools/tool_sitebuilder/server/session_stream_slots.ts). The turn is not affected. `limit` = the cap.
+	'site_builder.too_many_streams': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_site_builder_too_many_streams',
+		message: 'This user already has the maximum number of agent session views open',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
 	},
 	'site_builder.invalid_slug': {
 		category: 'caller',
@@ -2781,6 +2808,21 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	/**
+	 * The recovery file's rebuild would lose rows the superuser may accept to lose
+	 * (options.accept_shrink); `lost` says which. A refusal the waiver does not lift
+	 * stays maintenance.action_failed.
+	 */
+	'maintenance.recovery_shrink': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_maintenance_recovery_shrink',
+		message: 'The recovery file was not rebuilt',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+		details_keys: ['lost'],
+	},
 	'maintenance.dev_mode_required': {
 		category: 'conflict',
 		status: 409,
@@ -3273,7 +3315,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_tool_action_failed',
 		message: 'The tool action could not be completed',
 		severity: 'error',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 	},
 	'diffusion.connection_failed': {
@@ -3939,7 +3981,7 @@ export const ERROR_REGISTRY = {
 		// A NET-NEW relation locator refused by the insert chokepoint's
 		// constraint gates (relations/save.ts refuseByPickerConstraint):
 		// `constraint` names which — off_target / project_not_member /
-		// preset_not_owner / term_not_selectable / selection_limit — and `section_tipo` the linked
+		// preset_not_owner / term_not_selectable / selection_limit / frame_on_other_model — and `section_tipo` the linked
 		// section the actor itself named in the payload. The read-grant refusal
 		// is NOT this code: it is the generic perm.denied, so a refusal never
 		// describes what the actor may not reach.

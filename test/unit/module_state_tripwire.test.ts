@@ -524,6 +524,8 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	'diffusion/api/follow_stream_slots.ts:followStreamHolders',
 	// The same counter for the two job wires of dd_utils_api (RDA-591).
 	'core/api/stream_slots.ts:jobStreamHolders',
+	// And for the site builder's session streams (RDA-1702).
+	'tools/tool_sitebuilder/server/session_stream_slots.ts:sessionStreamHolders',
 	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 reviews 2 #4, 3 #7): keyed by
 	// the registered listener/clearer, one origin per LIVE invalidation-channel
 	// registration (unregister forgets it), BOUNDED by MAX_CACHE_ORIGINS — both

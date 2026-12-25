@@ -570,8 +570,9 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   install converts via `--refresh-units` (RCY-060); the group membership is removed only
   when the install record says the installer added it. Gates: `web_site_gate_drill` (g),
   `reference_apache_site_tripwire`, `install_host_steps_native`, `refresh_units_verb_native`.
-- `MEDIA_DEV_ROUTE_ENABLED` must stay `false`: that route serves media from Bun with
-  no per-record ACL and bypasses these rules entirely (MEDIA-04).
+- `MEDIA_DEV_ROUTE_ENABLED` must never be `true` in production: where protection is switched
+  off (`DEDALO_MEDIA_ACCESS_MODE=false`) it opens the engine's own media route on the socket,
+  with no per-record ACL (MEDIA-04). With a mode chosen, or none, the socket never serves media.
 
 **Assistant streaming (`dd_mcp_api:agent_chat_stream`, WC-013):** the chat is
 an SSE response that can run for minutes on hard questions (adaptive-thinking
@@ -605,7 +606,7 @@ ruling 2026-11-13 A3).
 **Connection budget.** Count PHYSICAL backends, not gate slots: the acquire
 gates bound connections IN USE, and a Bun pool keeps an idle connection open
 until its idle timeout. Each process may hold `DB_POOL_MAX +
-2 × DB_MAINTENANCE_POOL_MAX + 4` connections to the matrix database
+2 × DB_MAINTENANCE_POOL_MAX + 5` connections to the matrix database
 (`src/core/db/connection_budget.ts`, measured against `pg_stat_activity` by
 `statement_ceiling_scope_native`; the dedicated session by `id_widening_native` W11): the request pool; BOTH maintenance pools —
 the transactional one and its non-transactional twin
@@ -615,12 +616,13 @@ connections for 30 s after an optimize run; at most 2 short-lived dedicated
 connections (a cancel, a transaction-status verdict), which take no pool slot;
 one dedicated session (the online migration run, held for the run on its own
 client so a pool recycle never finds it holding a pool generation; a second
-caller waits for it); and the process liveness lease (one connection for the
-process lifetime, its own client, outside the request pool — RCY-144).
+caller waits for it); the process liveness lease (one connection for the
+process lifetime, its own client, outside the request pool — RCY-144); and the
+cache channel (one LISTENing connection for the process lifetime — below).
 Every engine process counts: the server, each diffusion runner (up to
 `DEDALO_DIFFUSION_MAX_RUNNERS`), the RAG drain. All together must stay under
-Postgres `max_connections` (typically 100). Defaults: 10 + 2 × 2 + 4 = 18 per
-process; server + 2 runners = 54 → fine; server + 8 runners = 162 → NOT. The
+Postgres `max_connections` (typically 100). Defaults: 10 + 2 × 2 + 5 = 19 per
+process; server + 2 runners = 57 → fine; server + 8 runners = 171 → NOT. The
 vector store's own pool (a separate database on the same cluster, when it is
 one) comes on top, with the same acquire wait and statement ceiling
 (`src/ai/rag/vector_pool.ts`; index builds and backfills are exempt).
@@ -630,6 +632,20 @@ All keys are live in `src/core/db/pool.ts` (behind the `postgres.ts` facade): an
 pool so saturation is observable (`db_pool_waits` counter, `getPoolStats()` —
 request pool plus `maintenance`) and bounded; `DEDALO_SLOW_QUERY_MS` is
 evaluated in `src/core/db/query_tap.ts`, called from all three executor lanes.
+
+**Cache channel** (`src/core/db/cache_channel.ts`, RDA-1445). The caches live in
+each process. Every process announces what it made stale with a Postgres `NOTIFY`
+after its transaction settled, and the long-lived ones (server, stand-alone MCP
+server, diffusion runner) `LISTEN` and drop their own copy; a (re)connected listener
+drops everything. A failed send never fails a write: it is reported
+(`degraded_cache_channel_notice_not_sent`) and sent again. **It needs a direct
+connection or a pooler in SESSION mode.** Behind PgBouncer in transaction mode the
+`LISTEN` is accepted and nothing arrives: the process probes itself at start and
+every minute, logs `[cache_channel] degraded what=notices_undelivered`, and
+`/health` lists `cache_notices_undelivered` (not red). Until it is fixed each
+process serves its own caches as if it were alone: restart the others after a
+change. `idle_session_timeout` on the server closes the idle listener; it
+reconnects by itself, and drops every cache each time.
 
 **Maintenance runs unbounded, on its own pool** (`withUnboundedStatements`,
 PERF-11). Before PERF-11 the ceiling could not be on by default: it is a
@@ -1047,6 +1063,8 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   `dd_utils_api` (`get_job_events`, `get_process_status`) have the same cap with
   a count of their own (`request.too_many_streams`); past it the browser asks for
   one frame every 3 seconds instead, so nobody loses the progress of a job.
+  The site builder's session streams have a third count (`site_builder.too_many_streams`);
+  the agent's turn goes on without them.
 - **Table-statistics health (WC-073)** — the Database-info panel computes a
   `statistics` verdict and shows a warning when it reads `degraded`. Two
   signals: tables ≥64 MB with `last_analyze` AND `last_autoanalyze` NULL, and
@@ -1562,11 +1580,11 @@ a shape, so an operator learns three doors, not one per subsystem:
 | `bun scripts/reconcile.ts list` / `run <name> [--apply] [--scope a,b] [--json]` | the same from a terminal (`list` also says who may apply each one, `apply` / `apply_reason`); exit 2 = drift reported and not repaired, or something the run could not judge or repair (`NOT JUDGED OR REPAIRED: <what> <how many>`; `unjudged` in the report) |
 | `GET /api/v1/counters` → `reconcile` | per name: `schedule`, `auto_apply`, `last_run_at`, `last_apply`, `last_drift`, `last_applied`, `last_deferred` (why the last apply could not happen, else null), `last_refused` (why the last apply was refused by its own precondition — not owed, not re-armed — else null), `last_error` (a code, never text) |
 
-**An apply that rewrites the ontology belongs in the widget.** The ontology caches live
-inside the running service, and nothing tells them of a write another process made. So
-from a terminal, apply `ontology`, `ontology_identifiers`, `ontology_machine_names`,
-`ontology_machine_names_strays` and `hierarchy` only with the service STOPPED, as §6.6
-does; if one was applied under a running service, restart it. A dry run is safe at any
+**An apply that rewrites the ontology belongs in the widget.** The running service hears
+of a terminal's write through the cache channel (§4) and drops its ontology caches; when
+`/health` lists `cache_notices_undelivered` it hears nothing: then restart it after an
+apply of `ontology`, `ontology_identifiers`, `ontology_machine_names`,
+`ontology_machine_names_strays` or `hierarchy` made under it. A dry run is safe at any
 time.
 
 The registered set (grow/shrink only through `REGISTERED_NAMES` + the catalog;
@@ -2387,7 +2405,9 @@ what an operator should act on without the probe going red
 (`legacy_password_accounts`: run `bun run dedalo:migrate-passwords`, or the
 Maintenance → Legacy passwords panel — the same door,
 `src/core/security/legacy_password_migration.ts`; the panel is also where a
-global admin reads the NUMBER, which `/health` never carries). That
+global admin reads the NUMBER, which `/health` never carries;
+`cache_notices_undelivered`: this process does not hear the other processes' cache
+notices, §4 *Cache channel*). The password
 notice is not a boot snapshot: the count is taken at boot and again by `/health`
 at most once a minute (`boot_state.ts LEGACY_PASSWORD_RECOUNT_MS` — never per
 call), so it goes within a minute of the command-line migration, with no

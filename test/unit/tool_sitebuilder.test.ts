@@ -98,6 +98,9 @@ let pairingAnswer: () => Record<string, unknown> = () => ({
  */
 let nextProblem: unknown = null;
 
+/** When set, this daemon answers the path it names with a 302 to the same path elsewhere. */
+let redirect: { path: string; origin: string } | null = null;
+
 /** How much of the 'huge' answer the engine took, in MB. */
 let sentMb = 0;
 
@@ -127,6 +130,10 @@ beforeAll(async () => {
 				username: req.headers.get('x-dedalo-username'),
 				body,
 			});
+
+			if (redirect !== null && url.pathname === redirect.path) {
+				return Response.redirect(redirect.origin + url.pathname, 302);
+			}
 
 			if (nextProblem !== null && url.pathname !== '/health') {
 				const thrown = nextProblem;
@@ -241,7 +248,21 @@ beforeAll(async () => {
 			if (url.pathname === '/v1/sites/validationme/sessions') {
 				return daemonProblem(new daemonErrors.ValidationError('daemon prose: prompt too long'));
 			}
-			if (url.pathname.endsWith('/events')) {
+			// a turn that is still running: the daemon keeps its stream open, or dies under it
+			const running = /^\/v1\/sessions\/(held|dies)\/events$/.exec(url.pathname)?.[1];
+			if (running !== undefined) {
+				const first = 'id: 0\ndata: {"seq":0,"body":{"type":"turn_start"}}\n\n';
+				const stream = new ReadableStream({
+					async start(controller) {
+						controller.enqueue(new TextEncoder().encode(first));
+						if (running === 'held') return;
+						await Bun.sleep(10);
+						controller.error(new Error('the daemon died'));
+					},
+				});
+				return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+			}
+			if (url.pathname.endsWith('/events') && !url.pathname.includes('/refused/')) {
 				const sse =
 					'id: 0\ndata: {"seq":0,"body":{"type":"turn_start"}}\n\nid: 1\ndata: {"seq":1,"body":{"type":"turn_end","state":"idle"}}\n\n';
 				return new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } });
@@ -697,6 +718,44 @@ describe('tool_sitebuilder proxy', () => {
 		pairingAnswer = () => ({ instance_fingerprint: pairedFingerprint() });
 	});
 
+	test('SEC7-232: a redirect is never followed, on the probe, a call or the stream', async () => {
+		let hits = 0;
+		const other = Bun.serve({
+			port: 0,
+			fetch: () => {
+				hits += 1;
+				return Response.json({ instance_fingerprint: pairedFingerprint(), data: [] });
+			},
+		});
+		const { daemonStream } = await import('../../tools/tool_sitebuilder/server/daemon_client.ts');
+		const list = () => tool.apiActions.list_sites!.handler(ctx(DEV, {}));
+		const stream = () =>
+			daemonStream(
+				'/v1/sites/demo/events',
+				{ user_id: 7, username: 'user_7' },
+				AbortSignal.timeout(3000),
+			);
+		const savedToken = siteBuilder.token;
+		try {
+			await list(); // the control: with no redirect the call is answered
+			for (const [path, call] of [
+				['/v1/sites', list],
+				['/v1/sites/demo/events', stream],
+				['/health', list],
+			] as const) {
+				// a pairing not proved yet, so the probe really runs
+				if (path === '/health') siteBuilder.token = 'a-token-asked-through-a-redirect';
+				redirect = { path, origin: `http://127.0.0.1:${other.port}` };
+				expect((await refusalOf(call())).code, path).toBe('site_builder.unreachable');
+				expect(hits, path).toBe(0);
+			}
+		} finally {
+			redirect = null;
+			siteBuilder.token = savedToken;
+			other.stop(true);
+		}
+	});
+
 	test('unconfigured install: every action fails closed and isAvailable is false', async () => {
 		const savedUrl = siteBuilder.url;
 		siteBuilder.url = undefined;
@@ -759,6 +818,52 @@ describe('tool_sitebuilder proxy', () => {
 		expect(text).toBe(
 			'id: 0\ndata: {"seq":0,"body":{"type":"turn_start"}}\n\nid: 1\ndata: {"seq":1,"body":{"type":"turn_end","state":"idle"}}\n\n',
 		);
+	});
+});
+
+/**
+ * RDA-1702 — a session stream is a follow stream like the job wires (core/api/stream_slots.ts):
+ * one user holds at most four, and every way one ends gives its slot back.
+ */
+describe('the cap on open session streams', () => {
+	/** Written out: a change of the cap is a decision. */
+	const STREAMS_PER_USER = 4;
+	const FOLLOWER: Principal = { userId: 1702, isGlobalAdmin: true, isDeveloper: false };
+	const open = async (session_id: string, principal = FOLLOWER) => {
+		const answer = await tool.apiActions.session_stream!.handler(ctx(principal, { session_id }));
+		return answer.stream as ReadableStream<Uint8Array>;
+	};
+	const asked = () => requests.filter(({ path }) => path.endsWith('/events?after=-1')).length;
+
+	test('the fifth is refused before the daemon is asked; one that ends makes room', async () => {
+		const held: ReadableStream<Uint8Array>[] = [];
+		try {
+			for (let n = 0; n < STREAMS_PER_USER; n++) held.push(await open('held'));
+			const before = asked();
+			const refusal = await refusalOf(open('held'));
+			expect(toErrorBody(refusal)).toMatchObject({
+				code: 'site_builder.too_many_streams',
+				retryable: true,
+				details: { limit: STREAMS_PER_USER },
+			});
+			expect(asked()).toBe(before);
+			// another user has a count of its own
+			await (await open('held', { ...FOLLOWER, userId: 1703 })).cancel();
+
+			await held.pop()?.cancel();
+			held.push(await open('held'));
+			expect((await refusalOf(open('held')))?.code).toBe('site_builder.too_many_streams');
+		} finally {
+			for (const stream of held) await stream.cancel();
+		}
+	});
+
+	test('a stream the daemon ends, breaks or never opens gives its slot back', async () => {
+		for (let n = 0; n <= STREAMS_PER_USER; n++) {
+			expect(await new Response(await open('ends')).text()).toContain('turn_end');
+			expect(await new Response(await open('dies')).text()).toContain('site_builder.stream_lost');
+			expect((await refusalOf(open('refused')))?.code).toBe('site_builder.rejected');
+		}
 	});
 });
 
