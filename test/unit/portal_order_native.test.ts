@@ -64,7 +64,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
+import { config, INSTALLED_DATA_LANGS } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sqoSchema } from '../../src/core/concepts/sqo.ts';
@@ -103,10 +103,12 @@ import {
 	declaredOrderSignature,
 	orderLocatorsByViewOrder,
 } from '../../src/core/relations/order_locators.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { buildOrderPath } from '../../src/core/search/order_path.ts';
 import { readComponentData } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
 import { MAX_CASCADE_DEPTH } from '../../src/core/section/record/observer_limits.ts';
 import { getObserverSubscriptions } from '../../src/core/section/record/observer_subscriptions.ts';
@@ -411,6 +413,122 @@ afterAll(async () => {
 		[SECTION, created.join(',')],
 	)) as { n: number }[];
 	expect(rows[0]?.n).toBe(0);
+});
+
+/** The save door on a portal of test3, as root. */
+const saveOn = (portal: string, host: number, changedData: unknown[]) =>
+	saveComponentData({
+		componentTipo: portal,
+		sectionTipo: SECTION,
+		sectionId: host,
+		lang: 'lg-nolan',
+		userId: USER_ID,
+		principal: ROOT,
+		changedData: changedData as never,
+	});
+
+describe('RDA-1758 — the stored order does not depend on the language of whoever saves', () => {
+	const MAIN = config.lang.dataLangDefault;
+	const OTHER = [...INSTALLED_DATA_LANGS].find(
+		(lang) => lang !== MAIN && lang !== 'lg-nolan',
+	) as string;
+	const seedLangs = async (sectionId: number, values: Record<string, string>) => {
+		await assertTestDatabase('portal_order_native lang seed');
+		const items = Object.entries(values).map(([lang, value]) => ({ id: 1, lang, value }));
+		await sql.unsafe(
+			`UPDATE ${TABLE}
+			 SET string = COALESCE(string, '{}'::jsonb) || jsonb_build_object($2::text, $3::text::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $4`,
+			[SECTION, ORDER_COLUMN, JSON.stringify(items), sectionId],
+		);
+	};
+
+	test('main language first, then a language that has a value; a view order still follows the request', async () => {
+		expect(OTHER).toBeDefined(); // FLOOR: the suite declares two languages
+		const [first, second, third] = [await newRecord(), await newRecord(), await newRecord()];
+		await seedLangs(first, { [MAIN]: 'Zz Charlie', [OTHER]: 'Zz Alpha' });
+		await seedLangs(second, { [MAIN]: '', [OTHER]: 'Zz Bravo' }); // cleared in the main language
+		await seedLangs(third, { [MAIN]: 'Zz Alpha', [OTHER]: 'Zz Charlie' });
+		// a value kept without a language is shown to every reader: it sorts by it too
+		const nolan = await newRecord();
+		await seedLangs(nolan, { 'lg-nolan': 'Zz Aztec', [OTHER]: 'Zz Zulu' });
+		const all = [first, second, third, nolan];
+		const value = all.map((id, index) => locator(DECLARED, id, index + 1));
+		for (const lang of [MAIN, OTHER]) {
+			await runWithRequestLangs({ applicationLang: MAIN, dataLang: lang }, async () => {
+				const host = await newRecord();
+				expect((await saveOn(DECLARED, host, [{ action: 'set_data', value }])).ok).toBe(true);
+				expect(idsOf(await stored(host, DECLARED)), lang).toEqual([third, nolan, second, first]);
+			});
+		}
+		// control: the TEMPORARY order reads the language the user is looking at
+		const viewed = await runWithRequestLangs({ applicationLang: MAIN, dataLang: OTHER }, () =>
+			orderLocators.rankByViewColumn(value, ORDER_COLUMN, 'ASC'),
+		);
+		expect(idsOf(viewed)).toEqual(all);
+	});
+});
+
+describe('RDA-1779 — an `order` on a column no search can sort on orders nothing and blocks no write', () => {
+	const IRI_COLUMN = 'test140'; // component_iri: `sortable: false`
+	const IMAGE_COLUMN = 'test99'; // component_image
+	const ON_IRI = `${TLD}80`; // iri asc, then test52 asc
+	const IMAGE_FIRST = `${TLD}81`; // a portal showing an image first
+	const ON_PORTAL = `${TLD}82`; // orders by IMAGE_FIRST only
+	const portalOf = (tipo: string, columns: Record<string, unknown>[]) =>
+		upsertScratchPortal(tipo, [
+			{
+				sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+				show: {
+					ddo_map: columns.map((column) => ({ parent: 'self', section_tipo: 'self', ...column })),
+				},
+			},
+		]);
+
+	beforeAll(async () => {
+		await portalOf(ON_IRI, [
+			{ tipo: IRI_COLUMN, order: 'asc' },
+			{ tipo: ORDER_COLUMN, order: 'asc' },
+		]);
+		await portalOf(IMAGE_FIRST, [{ tipo: IMAGE_COLUMN }]);
+		await portalOf(ON_PORTAL, [{ tipo: IMAGE_FIRST, order: 'asc' }]);
+		await clearOntologyDerivedCaches();
+	});
+
+	test('the unsortable column is no declared order; the sortable one beside it still is', async () => {
+		expect(await declaredOrderOf(ON_IRI, SECTION)).toEqual([
+			{ tipo: ORDER_COLUMN, direction: 'ASC' },
+		]);
+		expect(await componentDeclaresOrder(ON_PORTAL, SECTION)).toBe(false);
+	});
+
+	test('save, unlink and the delete of a linked record work', async () => {
+		for (const [portal, saved] of [
+			[ON_IRI, [alpha, bravo, charlie]],
+			[ON_PORTAL, [charlie, alpha, bravo]],
+		] as const) {
+			const host = await newRecord();
+			const doomed = await newRecord();
+			await seedValue(doomed, 'Zulu');
+			const value = [...unsorted(portal), locator(portal, doomed, 4)];
+			expect((await saveOn(portal, host, [{ action: 'set_data', value }])).ok).toBe(true);
+			expect(idsOf(await stored(host, portal))).toEqual([...saved, doomed]);
+			await deleteSectionRecord(SECTION, doomed, USER_ID);
+			expect(idsOf(await stored(host, portal))).toEqual([...saved]);
+			const unlinked = await saveOn(portal, host, [{ action: 'remove', id: 1, value: null }]);
+			expect(unlinked.ok).toBe(true);
+			expect(idsOf(await stored(host, portal))).toEqual(saved.filter((id) => id !== charlie));
+		}
+	}, 30000);
+
+	test('the reconcile judges the portal and NAMES the column', async () => {
+		const run = await reconcilePortalDeclaredOrder({ scope: [ON_IRI, ON_PORTAL] });
+		expect(run.failed).toBe(0);
+		expect(run.skipped.map(({ tipo, reason }) => [tipo, reason.split("'")[1]])).toEqual([
+			[ON_IRI, IRI_COLUMN],
+			[ON_PORTAL, IMAGE_FIRST],
+		]);
+	}, 60000);
 });
 
 describe('chokepoint — every door stores a declared-order key sorted', () => {

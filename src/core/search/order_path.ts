@@ -26,6 +26,7 @@
  * list is served by read_tm.ts, not this generic path.
  */
 
+import { getComponentModel } from '../components/registry.ts';
 import { ACTIVITY_SECTION_TIPO, ACTIVITY_WHEN_TIPO } from '../concepts/section.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import { getModelByTipo, getNode } from '../ontology/resolver.ts';
@@ -202,6 +203,20 @@ async function buildPortalOrderPath(
 		path.push(await stepFor(firstDdo.tipo, ddoSection ?? sectionTipo));
 	}
 	return path;
+}
+
+/**
+ * Can a search order by this path? Its LEAF decides: a model whose descriptor says
+ * `sortable: false` (iri, media, info…) holds no sort key, and the assembler refuses
+ * it (sql_assembler.ts assertSortableModel). An EMPTY path cannot be ordered by either.
+ */
+export function orderPathIsSortable(
+	path: readonly { model?: string | null; component_tipo?: string; column?: string }[],
+): boolean {
+	const leaf = path.at(-1);
+	if (leaf === undefined) return false;
+	if (leaf.column !== undefined || leaf.component_tipo === 'section_id') return true;
+	return getComponentModel(leaf.model ?? '')?.sortable !== false;
 }
 
 /**

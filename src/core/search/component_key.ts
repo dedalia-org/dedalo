@@ -154,7 +154,7 @@ async function buildHopFloor(
 	}
 	if (raising.length === 0) return new Set();
 	// one full request_config build per source, the price its twin (hop_scope.ts
-	// hopTargetsAt) pays — charged before it runs
+	// requestTargetSections) pays — charged before it runs
 	chargeRequestBudget(raising.length * REQUEST_CONFIG_BUILD_UNITS, 'search.hop_floor');
 	return searchHopFloor(principal, hopComponent, raising);
 }

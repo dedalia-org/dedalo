@@ -217,3 +217,20 @@ mid-sweep" is ruled 2026-11-27: deferred past 7.0. When it lands, the store is t
 PROPOSED as a section-based store on the master ontology (the standard schema) — no
 bespoke engine table. Until then the operator dry run still lists what a cut sweep left.
 No behaviour change.
+
+## Addendum 2026-12-24 — which language, and which columns, a declared order sorts by (RDA-1758, RDA-1779)
+
+- **Language.** Before: a translatable column was ranked in the data language of whoever wrote the portal, a
+  target with no value in it counted as empty, so the same links were stored in another order by another user.
+  After: a declared order ranks by the installation's main data language (`DEDALO_DATA_LANG_DEFAULT`), then, for a
+  target with no value there, by the first slice of the display fallback chain that has one (the no-language one included)
+  (`sql_assembler.ts` `callerIndependentSortKey`). `sqo.view_order` and its save (`sort_by_column`) keep the
+  request's data language: that order is the one the user sees. A stored array ranked in another language is
+  drift: the `portal_declared_order` reconcile, or its next write, sorts it.
+- **Sortable columns only.** Before: an `order` on a column a search cannot sort by (an IRI, a media or information
+  field, a portal showing one first) made every write of a portal with two or more links answer
+  `search.invalid_sqo`, the delete of a linked record included. After: such a column is no declared order
+  anywhere (`order_locators.ts` `judgedDeclaredColumns`): `context.declared_order` leaves it out, the other ordered
+  columns still apply, and with none left the portal keeps the order it is given. The observer registry reports it
+  (`orderUnresolved`) and the reconcile names it in `detail.skipped`.
+- **Gate:** `portal_order_native` RDA-1758 and RDA-1779. No frozen fixture declares `order`.

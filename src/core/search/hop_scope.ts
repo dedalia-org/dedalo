@@ -42,12 +42,9 @@
  * Ledger: engineering/wire_contract/WC-2026-10-01-search-hop-configured-targets.md.
  */
 
-import {
-	chargeRequestBudget,
-	memoizedInRequest,
-	REQUEST_CONFIG_BUILD_UNITS,
-} from '../api/request_budget.ts';
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { findRecordTable } from '../ontology/resolver.ts';
+import { requestTargetSections } from '../relations/request_config/target_memo.ts';
 import { noteFrontierRefusal, type SqlFrontierScope } from '../security/frontier_scope.ts';
 import { type HopFloor, searchComponentReadable } from './component_key.ts';
 import { assertValidTipo } from './identifier_gate.ts';
@@ -171,24 +168,14 @@ async function configuredTargets(step: HopCandidateStep): Promise<string[]> {
 	const targets = new Set<string>();
 	for (const source of new Set(step.sourceSections)) {
 		if (source === '') continue;
-		for (const target of await hopTargetsAt(step.hopComponent, source)) targets.add(target);
+		const configured = await requestTargetSections(step.hopComponent, source, async () => {
+			// lazy:cycle the config builder scopes its filters through this search
+			const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
+			return getElementTargetSectionTipos;
+		});
+		for (const target of configured) targets.add(target);
 	}
 	return [...targets];
-}
-
-/**
- * A hop component's configured targets at one source section: a full
- * request_config build, so built ONCE per request and charged at its weight
- * first (RCZ-091, class K1): every leaf through the same hop rebuilt it,
- * uncharged — 1 000 leaves × T sources of builds for one ~120 KB body.
- */
-function hopTargetsAt(hopComponent: string, source: string): Promise<readonly string[]> {
-	return memoizedInRequest(`search.hop_targets\u0000${hopComponent}\u0000${source}`, async () => {
-		// lazy:cycle the config builder scopes its filters through this search
-		const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
-		chargeRequestBudget(REQUEST_CONFIG_BUILD_UNITS, 'search.hop_targets');
-		return getElementTargetSectionTipos(hopComponent, source);
-	});
 }
 
 function noteDenied(scope: SqlFrontierScope, section: string, component: string | undefined): void {

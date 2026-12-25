@@ -378,6 +378,39 @@ describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
 		expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
 	}, 60000);
 
+	test('E‴: a frame sent to a portal is refused: it would escape the cap (RDA-1787)', async () => {
+		await resetHost({ [CAPPED]: [link(CAPPED, X, 1)] });
+		const bytes = JSON.stringify(await stored(CAPPED));
+		const { id: _id, ...forged } = link(CAPPED, Y, 0, { main_component_tipo: 'test52', id_key: 7 });
+		for (const value of [{ ...forged, type: 'dd490' }, forged]) {
+			const refused = await save(CAPPED, 'component_portal', [
+				{ action: 'insert', id: null, value },
+			]);
+			expect([refused.status, refused.code]).toEqual([400, 'relation.insert_refused']);
+			expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
+			// refused for what it is, not by the cap: a portal without one refuses it too
+			const { outcomes } = await validateRelationInserts([value], {
+				componentTipo: CAPPED,
+				model: 'component_portal',
+				hostSectionTipo: HOST,
+				hostSectionId: HOST_ID,
+				translatable: false,
+				lang: 'lg-nolan',
+				existingItems: [],
+				storedItems: [],
+			});
+			expect(outcomes[0]?.code).toBe('frame_on_other_model');
+		}
+		// one an earlier version stored is written back, not lost by an unrelated save
+		const old = { ...forged, id: 2, type: 'dd490' };
+		await resetHost({ [CAPPED]: [link(CAPPED, X, 1), old] });
+		const replay = await save(CAPPED, 'component_portal', [
+			{ action: 'set_data', id: null, value: [link(CAPPED, X, 1), old] },
+		]);
+		expect(replay.code).toBeNull();
+		expect((await stored(CAPPED)).length).toBe(2);
+	}, 60000);
+
 	test('F: an import frame is judged in ITS main item’s cap scope', async () => {
 		const frame = (idKey: number, target: number = X) => ({
 			type: 'dd490',

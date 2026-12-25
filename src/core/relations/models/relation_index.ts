@@ -45,6 +45,7 @@ import {
 	PORTAL_LIST_LIMIT,
 } from '../relation_core.ts';
 import type { InjectableConfigItem } from '../request_config/caller_injection.ts';
+import { requestTargetSections } from '../request_config/target_memo.ts';
 import { portalResolver } from './portal.ts';
 
 /** Pointing sections whose CONTEXT SEED (contextSeedId) was already asked for in
@@ -129,9 +130,12 @@ export async function resolveIndexConfig(
 	// exists; an EMPTY extraction falls back to the ['all'] default.
 	let targetSections: string[] | 'all' = 'all';
 	if (hasRequestConfig) {
-		const { getElementTargetSectionTipos } = await import('../request_config/build.ts');
-		const tipos = await getElementTargetSectionTipos(tipo, ownerSectionTipo);
-		if (tipos.length > 0) targetSections = tipos;
+		const tipos = await requestTargetSections(tipo, ownerSectionTipo, async () => {
+			// lazy:cold only a node that declares a request_config needs the builder
+			const { getElementTargetSectionTipos } = await import('../request_config/build.ts');
+			return getElementTargetSectionTipos;
+		});
+		if (tipos.length > 0) targetSections = [...tipos];
 	}
 
 	// The expandPortal EDIT limit chain (relation_core): sqo.limit ??

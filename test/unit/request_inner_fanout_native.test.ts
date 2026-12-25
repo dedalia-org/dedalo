@@ -119,6 +119,11 @@ import { type Principal, resolvePrincipal } from '../../src/core/security/permis
 import * as recordScope from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import {
 	ACL_GRANTED_COMPONENT,
 	ACL_GRANTED_SECTION,
 	ACL_NON_ADMIN_USER_ID,
@@ -1008,6 +1013,22 @@ describe('RCZ-100 — picker text that is no date drops the date clause', () => 
 		await sql.unsafe(built.sql, built.params as never);
 	});
 
+	test('the picker’s wildcard "*casa" searches the text field; a date and a record id do not refuse it', async () => {
+		const leaf = (tipo: string) => ({
+			q: '*casa',
+			path: [{ section_tipo: SECTION, component_tipo: tipo }],
+		});
+		for (const group of ['$or', '$and']) {
+			const filter = { [group]: [leaf('test52'), leaf(DATE), leaf('section_id')] };
+			const built = await withLangs(() =>
+				buildSearchSql({ section_tipo: [SECTION], limit: 5, filter } as never, {}),
+			);
+			expect(built.sql).toContain('test52');
+			expect(built.sql).not.toContain(DATE);
+			await sql.unsafe(built.sql, built.params as never);
+		}
+	});
+
 	test('under $and the dropped date clause WIDENS — the group keeps only its text leaf (WC addendum 2026-12-17)', async () => {
 		const leaf = (tipo: string) => ({
 			q: '#12',
@@ -1060,6 +1081,29 @@ describe('RCZ-101 — a relation_index leaf needs no declared section', () => {
 
 describe('RCZ-091 — a repeated refusal is noted once; a hop’s targets are built once, charged', () => {
 	const HIDDEN = 'test52';
+	/** An index component that declares where its pointers come from. */
+	const CONFIGURED_INDEX = situation({
+		name: 'configured index in a filter',
+		tld: 'zzrifc',
+		nodes: [
+			{
+				tipo: 'zzrifc1',
+				parent: 'test45',
+				model: 'component_relation_index',
+				order_number: 991,
+				properties: {
+					source: {
+						request_config: [
+							{
+								sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+								show: { ddo_map: [] },
+							},
+						],
+					},
+				},
+			},
+		],
+	});
 	const leaves = (count: number, path: (index: number) => unknown[]) => ({
 		section_tipo: [SECTION],
 		limit: 5,
@@ -1125,6 +1169,27 @@ describe('RCZ-091 — a repeated refusal is noted once; a hop’s targets are bu
 		expect(out.refusals).toBeGreaterThanOrEqual(1); // control: the hop did refuse
 		expect(out.refusals).toBeLessThanOrEqual(2); // the leaf's own key + the hop target
 		expect(out.spent).toBeGreaterThanOrEqual(1000); // the build is charged at its weight
+	});
+
+	test('200 leaves on an index component with its own request_config: one target build (RDA-1786)', async () => {
+		await ensureSituation(CONFIGURED_INDEX);
+		try {
+			const out = await inOneRequest({
+				section_tipo: [SECTION],
+				limit: 5,
+				filter: {
+					$and: Array.from({ length: 200 }, () => ({
+						q: null,
+						q_operator: '*',
+						path: [{ section_tipo: SECTION, component_tipo: 'zzrifc1' }],
+					})),
+				},
+			});
+			expect(out.targetBuilds).toBe(1);
+			expect(out.spent).toBeGreaterThanOrEqual(REQUEST_CONFIG_BUILD_UNITS);
+		} finally {
+			expect(await dropSituation(CONFIGURED_INDEX)).toBe(0);
+		}
 	});
 });
 

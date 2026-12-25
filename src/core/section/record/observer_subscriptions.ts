@@ -137,7 +137,8 @@
  *   - a DECLARED or law-derived edge on the same key wins (`orderShadowed`) —
  *     the kill switch stays an ontology edit;
  *   - shared keys (two portals ordering through one relation) are ONE edge;
- *   - a column whose path resolves EMPTY derives nothing and is RED
+ *   - a column whose path resolves EMPTY, or ends on a model no search can sort on
+ *     (`sortable: false`, order_path.ts orderPathIsSortable), derives nothing and is RED
  *     (`orderUnresolved`): no edge, and no search, can keep that order;
  *   - derived edges are listed (`orderDerived`), take part in the cycle scan,
  *     and are exempt from the observe-entry contract checks (no authored
@@ -175,6 +176,7 @@ import {
 	isAliasNode,
 	orderedColumnsFromDdoMap,
 } from '../../relations/order_locators.ts';
+import { buildOrderPath, orderPathIsSortable } from '../../search/order_path.ts';
 import { registerSectionDataListener } from '../../section_record/save_event.ts';
 import { isSuiteDatabaseName } from '../../test_data/test_database_marker_constants.ts';
 import { resolveExternalLaw } from './external_laws/classify.ts';
@@ -994,7 +996,7 @@ function authoringErrors(d: SubscriptionIndex['diagnostics']): string[] {
 	// portal's target section).
 	for (const unresolved of d.orderUnresolved ?? []) {
 		errors.push(
-			`unresolved declared order: '${unresolved}' (portal:column@target_section) resolves no order path — the declared order cannot be applied nor kept; fix the column or the portal's target section`,
+			`unresolved declared order: '${unresolved}' (portal:column@target_section) resolves no path a search can sort on — the declared order cannot be applied nor kept; fix the column or the portal's target section`,
 		);
 	}
 	// ACYCLICITY (measured today: depth 2, zero cycles — a cycle is an
@@ -1204,14 +1206,15 @@ async function computeOrderDerivedContext(): Promise<OrderDerivedContext> {
 	const declared = await declaredOrderPortals();
 	const hostSections = await plantDeclaredPortalDataSources(declared);
 	if (declared.length === 0) return EMPTY_ORDER_CONTEXT;
-	// CONVENTIONS §2 rationale 3 (rarely hit): only an ontology that declares a
-	// column `order` loads the order-path module here — the same lazy edge
-	// order_locators.ts takes for it (and editConfig takes for the config builder).
-	const { buildOrderPath } = await import('../../search/order_path.ts');
+	// a path no search can sort on keeps no order: judged like no path at all (orderUnresolved)
+	const sortablePath: typeof buildOrderPath = async (...args) => {
+		const path = await buildOrderPath(...args);
+		return orderPathIsSortable(path) ? path : [];
+	};
 	const columns: OrderDerivedColumn[] = [];
 	for (const node of declared) {
 		const hostSection = hostSections.get(node.tipo) ?? '';
-		columns.push(...(await portalOrderColumns(node.tipo, hostSection, buildOrderPath)));
+		columns.push(...(await portalOrderColumns(node.tipo, hostSection, sortablePath)));
 	}
 	return { columns };
 }

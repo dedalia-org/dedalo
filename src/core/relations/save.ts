@@ -71,6 +71,7 @@ import {
 } from './dataframe.ts';
 import {
 	historyStamp,
+	isFrameEntry,
 	mainsOfSlotChange,
 	readMainSlots,
 	recordKeyChangeRows,
@@ -1186,6 +1187,7 @@ export type RelationInsertRefusalCode =
 	| 'off_target'
 	| 'project_not_member'
 	| 'preset_not_owner'
+	| 'frame_on_other_model'
 	| 'term_not_selectable'
 	| 'selection_limit';
 
@@ -1324,6 +1326,8 @@ export async function validateRelationInserts(
 		capCounts.add(value);
 	};
 	const refuseIntroduced = async (value: Record<string, unknown>) => {
+		const misplaced = frameOnOtherModel(value, context);
+		if (misplaced !== null) return misplaced;
 		const scope = capScopeOf(value, context);
 		return refuseByPickerConstraint(
 			value,
@@ -1892,7 +1896,25 @@ function capScopeOf(
 	context: RelationInsertContext,
 ): DataframePairing | null {
 	if (context.pairing !== undefined && context.pairing !== null) return context.pairing;
-	return isDataframeEntry(value) ? framesOwnScope(value, context.componentTipo) : null;
+	if (context.model !== 'component_dataframe' || !isDataframeEntry(value)) return null;
+	return framesOwnScope(value, context.componentTipo);
+}
+
+/**
+ * A NET-NEW frame on a component that stores no frames (RDA-1787): refused. Every reader
+ * tells a frame from a link by the entry's own keys (dataframe_slots.ts isFrameEntry), so
+ * one stored in a portal would escape its `data_limit` and be dropped by a Time Machine
+ * restore. One already stored is written back, as every stored link (gate 0).
+ */
+function frameOnOtherModel(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+): InsertRefusal | null {
+	if (context.model === 'component_dataframe' || !isFrameEntry(value)) return null;
+	return {
+		code: 'frame_on_other_model',
+		reason: `'${context.componentTipo}' holds links, not dataframe entries (type 'dd490' / main_component_tipo)`,
+	};
 }
 
 /** A pairing-less frame's own main item (main_component_tipo + id_key), or null (legacy: no id_key). */
@@ -2357,7 +2379,7 @@ async function assertUnlinkableComponent(grant: RecordGrant): Promise<void> {
 	const model = await getModelByTipo(tipo);
 	if (model === null || getColumnNameByModel(model) !== 'relation') {
 		throw new DedaloError('request.invalid_model', {
-			publicMessage: `delete_locator: '${tipo}' (${model ?? 'unknown model'}) holds no locators`,
+			message: `delete_locator: '${tipo}' (${model ?? 'unknown model'}) holds no locators`,
 			coordinates: { section_tipo: sectionTipo, tipo, model: model ?? '' },
 		});
 	}

@@ -535,8 +535,8 @@ describe('request weight budget — E2', () => {
 				'request_config.parent_targets: a parent’s configured targets, ontology-derived (no record write changes them); key = parent tipo + section, principal-independent (the grant is judged before the memo is read)',
 			'src/core/relations/request_config/from_rqo.ts memoizedInRequest request_config.declared_modes':
 				'request_config.declared_modes: the modes an owner’s OWN config declares per ddo tipo (RCZ-006), ontology-derived (no record write changes them); key = owner tipo + section + mode + kind; one request = one principal',
-			'src/core/search/hop_scope.ts memoizedInRequest search.hop_targets':
-				'search.hop_targets: a hop component’s configured targets at one source section (RCZ-091), ontology-derived (no record write changes them); key = hop component + source section, principal-independent (each target’s grant is judged after the memo is read)',
+			'src/core/relations/request_config/target_memo.ts memoizedInRequest relations.target_sections':
+				'relations.target_sections: a component’s configured targets at one source section (RCZ-091, RDA-1786), ontology-derived (no record write changes them); key = component + source section, principal-independent (each target’s grant is judged after the memo is read)',
 			'src/core/search/component_key.ts memoizedForOwner search.hop_floor':
 				'search.hop_floor: the pairs a hop’s subdatum floor admits (RDA-034; ontology + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
 			'src/core/relations/datalist.ts memoizedForOwner datalist.listing':
@@ -613,7 +613,7 @@ describe('request weight budget — E2', () => {
 			'src/ai/mcp/label_resolution.ts mcp.label_scan',
 			'src/ai/mcp/save_weight.ts mcp.save_weight',
 			'src/core/search/hop_scope.ts search.hop_scope',
-			'src/core/search/hop_scope.ts search.hop_targets',
+			'src/core/relations/request_config/target_memo.ts relations.target_sections',
 			// RDA-034: the subdatum floor's own build of the same config
 			'src/core/search/component_key.ts search.hop_floor',
 			// RCZ-001/005 remainder (owner ruling 2026-12-17): the emission weight + the inverse scan
