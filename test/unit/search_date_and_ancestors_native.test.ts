@@ -265,6 +265,18 @@ describe('partial-date search — the remaining date_modes PHP dispatches', () =
 		);
 	});
 
+	test('RDA-1608: the same on the timestamp column of the activity log', () => {
+		const q = [{ start: { year: 2026, month: 5, day: 3, hour: 14, minute: 30 } }];
+		const built = (op: string) => buildDateFragment(q, op, ctx({ table: 'matrix_activity' }));
+		expect(built('>')).toMatchObject({
+			sentence: 'm."timestamp" >= _Q1_::timestamp',
+			tokenValues: { _Q1_: '2026-05-03 14:31:00' },
+		});
+		expect(built('=')).toMatchObject({
+			tokenValues: { _Q1_: '2026-05-03 14:30:00', _Q2_: '2026-05-03 14:31:00' },
+		});
+	});
+
 	test('an unhandled date_mode THROWS instead of silently returning nothing', () => {
 		// 'time_range' (live on actv59): PHP logs an ERROR and emits NO sentence,
 		// i.e. a silent empty result. Uncovered scope must fail loudly.

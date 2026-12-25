@@ -85,7 +85,56 @@ function leafInput(
 		: oneOperator(read, { list: model === 'component_section_id', date: column === 'date' });
 	// '**' has no term to anchor: it is '*', "has a value"
 	if (/^\*{2,}$/.test(typedText(q, qOperator))) return { q: null, qOperator: '*', empty: false };
+	assertOperatorTakesValue(q, qOperator, isStarText({ isText, model, column }, qOperator));
 	return { q, qOperator, empty: isEmptySearchInput(q, qOperator) || isEmptyRange(q, model) };
+}
+
+/**
+ * Is a `*` typed before a value its text? In a text field always (it anchors: `*casa`).
+ * A date or a record id asked with no q_operator holds the picker's one text, which every
+ * field gets: `*casa` is the wildcard of the text fields beside it. A date drops it and a
+ * record id matches none, as any other text they cannot read (RCZ-100).
+ */
+function isStarText(
+	field: { isText: boolean; model: string; column: string },
+	qOperator: string | null,
+): boolean {
+	if (field.isText) return true;
+	return !qOperator && (field.column === 'date' || field.model === 'component_section_id');
+}
+
+/** The operators that ask without a value. In a text field `*` anchors one (`*casa`, "ends with"). */
+const VALUELESS_OPERATOR = /^(!\*|!!|\*)/;
+const VALUELESS_OPERATOR_OF_TEXT = /^(!\*|!!)/;
+
+/** The text of a leaf's value; '' for a structured one (a locator, a date). */
+function textOfQ(q: unknown): string {
+	return isStructured(Array.isArray(q) ? q[0] : q) ? '' : (extractNormalizedQ(q) ?? '');
+}
+
+/** Is there a value? The same sign again is none: `!*` beside `!*`, `**`. */
+function holdsValue(q: unknown, text: string): boolean {
+	return text === '' ? !isEmptySearchInput(q, null) : /[^!*\s]/.test(text);
+}
+
+/**
+ * A value beside an operator that takes none is refused (RDA-1668): `!*` with `casa`
+ * answered every empty record, and nothing said that `casa` was not read. `starIsText`:
+ * a `*` typed before the value is no operator here.
+ */
+export function assertOperatorTakesValue(
+	q: unknown,
+	qOperator: string | null,
+	starIsText: boolean,
+): void {
+	const text = textOfQ(q);
+	const typed = `${qOperator ?? ''}${text}`.trim();
+	const operator = (starIsText ? VALUELESS_OPERATOR_OF_TEXT : VALUELESS_OPERATOR).exec(typed)?.[1];
+	if (operator === undefined || !holdsValue(q, text)) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `search: operator '${operator}' takes no value, and one was sent`,
+		publicMessage: `The operator '${operator}' takes no value: remove the value, or choose another operator`,
+	});
 }
 
 /** A text field holds no locator: it was searched as the text '[object Object]', and counted as no term (RDA-635). */

@@ -73,6 +73,20 @@ describe('conformTmFilter — number columns (id/section_id/bulk_process_id)', (
 			}
 		}
 	});
+	test('RDA-1668: a value beside `!*` (or `*` outside a text) is refused; on a text the star anchors', () => {
+		for (const [tipo, q, operator] of [
+			['dd1212', '5', '!*'],
+			['dd1212', '5', '*'],
+			['dd559', '2026', '!*'],
+			['dd577', 'test3', '!*'],
+			['dd1574', 'x', '!*'],
+			['dd578', { section_tipo: 'dd128', section_id: 1 }, '!*'],
+		] as const) {
+			expect(refusalOfSync(() => one(tipo, [q], operator)).code, tipo).toBe('search.invalid_sqo');
+		}
+		expect(one('dd577', ['3'], '*')).toEqual(one('dd577', ['*3'], ''));
+		expect(one('dd1574', ['x'], '*')).toEqual(one('dd1574', ['*x'], ''));
+	});
 	test('non-numeric input never matches (1=0)', () => {
 		expect(one('dd1212', ['abc'], '=').sql).toBe('1=0');
 	});
@@ -90,6 +104,16 @@ describe('conformTmFilter — date column (timestamp, WC-036 span semantics)', (
 			sql: '"timestamp" >= $1::date',
 			params: ['2026-07-17'],
 		});
+	});
+	test('RDA-1608: a typed clock is a period of its own, up to the last minute of a month', () => {
+		const at = (clock: Record<string, number>, operator: string) =>
+			one('dd559', [{ start: { year: 2026, month: 2, day: 28, ...clock } }], operator);
+		expect(at({ hour: 23, minute: 59 }, '=')).toEqual({
+			sql: '("timestamp" >= $1::timestamp AND "timestamp" < $2::timestamp)',
+			params: ['2026-02-28 23:59:00', '2026-03-01 00:00:00'],
+		});
+		expect(at({ hour: 14 }, '<=').params).toEqual(['2026-02-28 15:00:00']);
+		expect(at({ hour: 14, minute: 5, second: 7 }, '>').params).toEqual(['2026-02-28 14:05:08']);
 	});
 });
 

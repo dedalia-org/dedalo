@@ -15,6 +15,7 @@ import {
 	getSearchBuilderFamily,
 } from '../../src/core/components/registry.ts';
 import { getColumnNameByModel } from '../../src/core/ontology/resolver.ts';
+import { __test as elementsContextInternals } from '../../src/core/resolve/section_elements_context.ts';
 import {
 	buildSearchOptionsTitle,
 	CLASSIFIED_SEARCH_OPERATOR_MODELS,
@@ -86,6 +87,9 @@ describe('search_operators drift guard', () => {
 		});
 		expect(unsearchable).toContain('component_svg'); // the census sees the media family
 		expect(unsearchable.filter((model) => !excluded.has(model))).toEqual([]);
+		// … nor is one offered to a caller that sends no list of its own (RDA-1308)
+		const byDefault = elementsContextInternals.DEFAULT_EXCLUDE;
+		expect(unsearchable.filter((model) => !byDefault.has(model))).toEqual([]);
 		// the list names real models: a misspelt entry leaves its field offered
 		const unknown = [...excluded].filter(
 			(model) => model.startsWith('component_') && getComponentModel(model) === undefined,

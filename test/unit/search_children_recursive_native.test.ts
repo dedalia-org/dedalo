@@ -237,6 +237,21 @@ test('fixed_children_filter narrows the EXPANDED set, it is not dropped', async 
 	expect(ids).not.toContain(B1);
 });
 
+test('RDA-1387: a childless root answers to fixed_children_filter too, and keeps the pagination', async () => {
+	const step = { section_tipo: SECTION, component_tipo: DESCRIPTOR_TIPO };
+	const asked = (q_operator: string, more = {}) =>
+		searchIds(
+			rootSqo(CHILDLESS, {
+				children_recursive: true,
+				fixed_children_filter: { q: null, q_operator, path: [step] },
+				...more,
+			}),
+		);
+	expect(await asked('*')).toEqual([]); // the root holds no descriptor: it was listed
+	expect(await asked('!*')).toEqual([CHILDLESS]);
+	expect(await asked('!*', { limit: 10, offset: 5 })).toEqual([]);
+});
+
 test('a childless root keeps the CALLER pagination (documented PHP divergence)', async () => {
 	expect(await searchIds(rootSqo(CHILDLESS, { children_recursive: true }))).toEqual([CHILDLESS]);
 

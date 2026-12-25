@@ -366,6 +366,21 @@ function differentStarsShape(key: string, expected: string): string {
 	);
 }
 
+/**
+ * RDA-1590: a string `=` reads the edge stars of its term, as an iri / json `=` does and
+ * as `!=` does on a string: it is the wildcard search of that text. It compared the
+ * whole value with the text, stars included.
+ */
+function equalStarsShape(key: string, before: Record<string, unknown>): string | null {
+	const [, context, q, flag] = /^string\|(\w+)\|=\|([^|]*\*|\*[^|]*)(\|.*)$/.exec(key) ?? [];
+	if (context === undefined || q === undefined) return null;
+	const [, lead = '', term = '', trail = ''] = /^(\**)(.*?)(\**)$/.exec(q) ?? [];
+	// a term under three characters carries no store pre-filter
+	const at = term.length < 3 ? context.replace('_store', '') : context;
+	const twin = before[`string|${at}|null|${lead && '*'}NIF${trail || !term ? '*' : ''}${flag}`];
+	return JSON.stringify(twin).replaceAll('"NIF"', JSON.stringify(term));
+}
+
 /** A string case whose effective q is the single '=' or '!=' (key: string|lang|op|q|flag). */
 function isStringCaseFoldCase(key: string): boolean {
 	if (!key.startsWith('string|')) return false;
@@ -397,6 +412,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let severalActors = 0;
 		let numberText = 0;
 		let differentStars = 0;
+		let equalStars = 0;
 		let jsonValues = 0;
 		let differentValues = 0;
 		for (const [key, value] of Object.entries(after)) {
@@ -443,6 +459,9 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			const valued = differentHasValueShape(key, expected);
 			if (valued !== expected) differentValues++;
 			expected = valued;
+			const wildcard = equalStarsShape(key, before);
+			if (wildcard !== null) equalStars++;
+			expected = wildcard ?? expected;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -462,6 +481,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(severalActors).toBe(10);
 		expect(numberText).toBe(35);
 		expect(differentStars).toBe(27);
+		expect(equalStars).toBeGreaterThan(20);
 		expect(jsonValues).toBe(53);
 		expect(differentValues).toBe(324);
 		// The exemption is a named, bounded set — not a hole.

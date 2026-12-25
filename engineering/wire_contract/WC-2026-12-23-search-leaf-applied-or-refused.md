@@ -170,3 +170,27 @@ counted rewrites), `tm_filter`, `tm_history_visibility_native`, `tm_inspector_ac
 into `-10...5` and `!=5` into `5`. A text pasted in the record id box keeps the list, range or comparison of each line.
 
 Gates: `search_operators`, `section_elements_context_native`, `component_settle_native`.
+
+## Addendum 2026-12-24 (RDA-1590/1668/1672/1608)
+
+**`=x*` is the wildcard on a text field too** (RDA-1590). Beside `=`, glued or in `q_operator`, the star at the edge of a
+text, email or text-area term was compared as a character, so `=museo*` found nothing while `!=museo*` excluded what
+begins with it. It reads as on an IRI and a json field. A quoted star (`='x*'`) is its text.
+
+**A value beside an operator that takes none is refused** (RDA-1668). `!*` or `!!` with a value, and `*` with one outside
+the text fields, answered every empty record (every duplicate, every filled one) and dropped the value: now
+`search.invalid_sqo`, on every field, relations and Time Machine columns included. In a text field `*` beside a value
+anchors it (`*casa`, ends with); the Time Machine columns do the same now. On a date or a record id, `*casa` in `q` with
+no `q_operator` is the picker's text for all its fields (RCZ-100): the date drops it and the record id matches none, as
+before, so the text fields beside them still answer.
+
+**The Time Machine Value filter reads a backslash as text** (RDA-1672). It was the pattern's escape character: a path was
+not found, and a term ending in one answered 500. A backslash and a double quote typed there are matched as the
+snapshot's JSON writes them; `==` still compares with the whole JSON text. `%` and `_` stay wildcards.
+
+**A typed clock time on the When columns** (RDA-1608). On the activity log and the Time Machine the hour, minute and second
+of a full date were dropped (`>` 14:30 began the next day). They bound the period they name, as on every date field
+(RDA-658). With no clock time the SQL is unchanged.
+
+Gates: `search_deep_semantics_native`, `builder_shallow_snapshot`, `tm_filter`, `secret_value_never_raw_native`,
+`search_pattern_escape_tripwire` (every bound LIKE pattern is a named site), `search_date_and_ancestors_native`.

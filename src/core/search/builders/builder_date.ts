@@ -90,8 +90,10 @@ export interface NormalizedDate {
 /** One half-open boundary comparison against a date column (`col cmp bound`). */
 export interface DateBoundary {
 	cmp: '>=' | '<';
-	/** A `YYYY-MM-DD` date string (cast to ::date by the caller). */
+	/** A `YYYY-MM-DD` date, or with a typed clock a `YYYY-MM-DD HH:MM:SS` moment. */
 	bound: string;
+	/** The SQL type the caller casts the bound to. */
+	cast: 'date' | 'timestamp';
 }
 
 /** The comparison operators the date family accepts (PHP's own switch arms). */
@@ -550,6 +552,51 @@ function periodBounds(
 	};
 }
 
+/** One bound pair of a period, and what it is cast to. */
+interface PeriodBounds {
+	lower: string;
+	upper: string;
+	cast: DateBoundary['cast'];
+}
+
+/**
+ * The bounds of the clock period a full date names (`14:30` is that minute, `14` that
+ * hour — RDA-658's rule, RDA-1608), or null when it names none. The whole-day bounds are
+ * asked first: they validate the date and give the day after it.
+ */
+function clockBounds(
+	date: NormalizedDate,
+	day: { lower: string; upper: string },
+): PeriodBounds | null {
+	if (date.day === null || clockRangeEnd(date) === null) return null;
+	const start = (date.hour ?? 0) * 3600 + (date.minute ?? 0) * 60 + (date.second ?? 0);
+	const end = start + clockPeriodSeconds(date);
+	return {
+		lower: `${day.lower} ${clockText(start)}`,
+		upper: end >= 86_400 ? `${day.upper} 00:00:00` : `${day.lower} ${clockText(end)}`,
+		cast: 'timestamp',
+	};
+}
+
+/** The length of the clock period: a second, a minute or an hour, by the finest typed field. */
+function clockPeriodSeconds(date: NormalizedDate): number {
+	if (date.second !== null) return 1;
+	return date.minute !== null ? 60 : 3600;
+}
+
+/** `HH:MM:SS` of a second of the day. */
+function clockText(seconds: number): string {
+	return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+		.map(pad2)
+		.join(':');
+}
+
+/** The `[lower, upper)` bounds of the period the typed value covers, clock included. */
+function typedBounds(year: number, date: NormalizedDate): PeriodBounds {
+	const day = periodBounds(year, date.month, date.day);
+	return clockBounds(date, day) ?? { ...day, cast: 'date' };
+}
+
 /**
  * The SARGable `timestamp`-column comparison(s) a `(date, operator)` implies —
  * the SINGLE source of truth shared by the standard date builder (matrix_activity
@@ -582,21 +629,21 @@ export function timeMachineDatePredicates(
 	operator: string,
 ): DateBoundary[] | null {
 	if (date.year === null) return null;
-	const { lower, upper } = periodBounds(date.year, date.month, date.day);
+	const { lower, upper, cast } = typedBounds(date.year, date);
 	switch (operator) {
 		case '>':
-			return [{ cmp: '>=', bound: upper }];
+			return [{ cmp: '>=', bound: upper, cast }];
 		case '>=':
-			return [{ cmp: '>=', bound: lower }];
+			return [{ cmp: '>=', bound: lower, cast }];
 		case '<':
-			return [{ cmp: '<', bound: lower }];
+			return [{ cmp: '<', bound: lower, cast }];
 		case '<=':
-			return [{ cmp: '<', bound: upper }];
+			return [{ cmp: '<', bound: upper, cast }];
 		default:
 			// '=' / '' — inside the period.
 			return [
-				{ cmp: '>=', bound: lower },
-				{ cmp: '<', bound: upper },
+				{ cmp: '>=', bound: lower, cast },
+				{ cmp: '<', bound: upper, cast },
 			];
 	}
 }
@@ -614,7 +661,7 @@ function buildTimeMachineDateFragment(
 	const parts = predicates.map((predicate, index) => {
 		const token = `_Q${index + 1}_`;
 		tokens[token] = predicate.bound;
-		return `${column} ${predicate.cmp} ${token}::date`;
+		return `${column} ${predicate.cmp} ${token}::${predicate.cast}`;
 	});
 	const sentence = parts.length > 1 ? `(${parts.join(' AND ')})` : (parts[0] as string);
 	return fragment(sentence, tokens);

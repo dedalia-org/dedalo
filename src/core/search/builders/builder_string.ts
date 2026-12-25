@@ -25,12 +25,14 @@ import {
 	extractNormalizedQ,
 	folded,
 	fragment,
+	isAnchored,
 	isExact,
 	isLiteralQ,
 	likeContainsPattern,
 	regexOperand,
 	splitLeafUnits,
 	unquoted,
+	wildcardMatch,
 	wildcardTerm,
 } from './types.ts';
 
@@ -219,7 +221,11 @@ export function classifyString(
 		};
 	}
 	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
-	if (effective.startsWith('=')) return { kind: 'pos', op: 'equal' };
+	// `=x*` IS the wildcard `x*`, as on an IRI or a json field, and as `!=x*` reads it
+	// (RDA-1590); a quoted star (`='x*'`) is its text.
+	if (effective.startsWith('=')) {
+		return { kind: 'pos', op: isAnchored(equalsText(effective)) ? 'wildcard' : 'equal' };
+	}
 	if (effective.startsWith('-')) {
 		return {
 			kind: 'neg',
@@ -230,6 +236,11 @@ export function classifyString(
 	if (isLiteralQ(effective)) return { kind: 'pos', op: 'literal' };
 	if (effective.startsWith('*') || effective.endsWith('*')) return { kind: 'pos', op: 'wildcard' };
 	return { kind: 'pos', op: 'contains' };
+}
+
+/** The text after a leading `=`; a text without one as it is. */
+function equalsText(effective: string): string {
+	return effective.startsWith('=') ? effective.slice(1).trim() : effective;
 }
 
 /** What `String.trim` drops, as `btrim`'s character list. */
@@ -313,7 +324,7 @@ export function buildStringFragment(
 	// Operator prefixes may arrive glued to q (e.g. '!=word') — PHP dispatches
 	// on the leading characters of q when q_operator is not set. The ONE parse
 	// is classifyString's.
-	const effective = operator !== '' ? operator + q : q;
+	const effective = effectiveOf(rawQ, qOperator);
 	const { op } = classifyString(rawQ, qOperator, opts);
 
 	switch (op) {
@@ -435,15 +446,9 @@ export function buildStringFragment(
 		}
 		case 'wildcard': {
 			// Wildcard anchoring: leading '*' = ends-with, trailing '*' = begins-with.
-			const hasLead = effective.startsWith('*');
-			const hasTrail = effective.endsWith('*');
-			const qClean = wildcardTerm(effective);
-			const matchLogic =
-				hasLead && hasTrail
-					? `${stored} ~* ${regexOperand('_Q1_', context)}`
-					: hasLead
-						? `${stored} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
-						: `${stored} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
+			const term = equalsText(effective);
+			const qClean = wildcardTerm(term);
+			const matchLogic = wildcardMatch(context, 'value', term);
 			// Anchored variants still pre-filter on the plain (unanchored) RAW q —
 			// a value matching '^q'/'q$' contains q, so the superset holds.
 			return withStorePrefilter(

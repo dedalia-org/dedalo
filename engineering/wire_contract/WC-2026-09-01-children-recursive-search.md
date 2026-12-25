@@ -108,3 +108,10 @@ section answers as before.
 multi-delete).
 
 **Fixture interaction (DEC-14b):** none; no fixture carries the flag.
+
+## Addendum 2026-12-24 — a childless root answers to `fixed_children_filter` (RDA-1387)
+
+**Before:** when no matched root had a descendant, the plain search ran and the clause was dropped: a picker limited to
+terms usable in indexing listed a leaf term that is not. **After:** the clause narrows the roots as it does beside
+descendants, with the caller's pagination and `full_count`. Without the clause nothing changes. Gate:
+`search_children_recursive_native`.

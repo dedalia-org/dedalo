@@ -28,7 +28,7 @@
  * reason.
  */
 
-import { config } from '../../config/config.ts';
+import { config, INSTALLED_DATA_LANGS } from '../../config/config.ts';
 import { getComponentModel, isLangSlicedModel } from '../components/registry.ts';
 import type { Sqo, SqoFilterNode } from '../concepts/sqo.ts';
 import { getSectionTipos } from '../concepts/sqo.ts';
@@ -44,6 +44,7 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
+import { equivalentLangsOf } from '../resolve/lang_alias.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { USERNAME_COMPONENT } from '../section_record/username_rule.ts';
 import { getUserFilterRecords } from '../security/filter_records.ts';
@@ -302,6 +303,8 @@ async function orderSelectExpression(input: {
 	orderAlias: string;
 	/** The order entry's explicit lang, already validated. */
 	langRaw: string | undefined;
+	/** SearchOptions.callerIndependentOrder. */
+	callerIndependent: boolean;
 }): Promise<string> {
 	const { model, column, source, sortAlias, orderAlias, langRaw } = input;
 	if (column === 'date') {
@@ -326,6 +329,9 @@ async function orderSelectExpression(input: {
 		return `(jsonb_path_query_first(${source}, '$[*].value') #>> '{}') AS ${sortAlias}`;
 	}
 	const translatable = await getTranslatableByTipo(input.componentTipo);
+	if (translatable && input.callerIndependent) {
+		return `${callerIndependentSortKey(source)} AS ${sortAlias}`;
+	}
 	// T2-SL-2: an order entry without `lang` sorts in the REQUEST data lang (PHP
 	// DEDALO_DATA_LANG is per-request) — never the install DEDALO_DATA_LANG, which
 	// answered every session the same slice.
@@ -338,6 +344,23 @@ async function orderSelectExpression(input: {
 		'order lang (request scope)',
 	);
 	return `(jsonb_path_query_first(${source}, '$[*] ? (@.lang == $lang).value', '{"lang":"${lang}"}') #>> '{}') AS ${sortAlias}`;
+}
+
+/**
+ * A translatable value's sort key that does not depend on who asks (RDA-1758): the
+ * install's main data language, else the first slice of the display fallback chain
+ * holding a value, the no-language one included (resolve/component_data.ts
+ * findFallbackSlice). The langs are the installation's own config.
+ */
+function callerIndependentSortKey(source: string): string {
+	// lang-law-exempt(stored-order): a stored order must not depend on the request (RDA-1758)
+	const main = config.lang.dataLangDefault;
+	const langs = new Set([main, ...equivalentLangsOf(main), ...INSTALLED_DATA_LANGS]);
+	const slices = [...langs].map((lang) => {
+		const code = assertValidLang(lang, 'order lang (installed)');
+		return `NULLIF(jsonb_path_query_first(${source}, '$[*] ? (@.lang == $lang).value', '{"lang":"${code}"}') #>> '{}', '')`;
+	});
+	return `COALESCE(${slices.join(', ')})`;
 }
 
 /**
@@ -375,7 +398,12 @@ async function buildOrderClauses(
 	 * whose alias another entry already joined, or a refused one, binds nothing
 	 * (it was bound positionally up front: orphan `$N`, a 500 for the list).
 	 */
-	acl?: { orderAcl: NamedTokenCollector; params: ParamsCollector },
+	acl?: {
+		orderAcl: NamedTokenCollector;
+		params: ParamsCollector;
+		/** SearchOptions.callerIndependentOrder. */
+		callerIndependent?: boolean;
+	},
 ): Promise<string[]> {
 	const orderClauses: string[] = [];
 	// One output alias per DISTINCT sort expression (RCZ-099, the RCY-154 class
@@ -568,6 +596,7 @@ async function buildOrderClauses(
 				sortAlias,
 				orderAlias,
 				langRaw,
+				callerIndependent: acl?.callerIndependent === true,
 			});
 		let sortAlias = `${orderDataTipo}_order`;
 		let selectExpression = await sortSelect(sortAlias);
@@ -781,6 +810,13 @@ export interface SearchOptions {
 	 * section pin and every ACL part still apply. [] = no record.
 	 */
 	withinRecords?: readonly RecordAddress[];
+	/**
+	 * THE ORDER WILL BE STORED — server-only, never from the SQO: an order entry without
+	 * `lang` sorts a translatable value by the install's main data language (then the
+	 * fallback chain), not by the request's ({@link callerIndependentSortKey}). For a
+	 * portal's declared order, which every reader sees (relations/order_locators.ts).
+	 */
+	callerIndependentOrder?: boolean;
 }
 
 /** One record, by its full identity. */
@@ -1637,8 +1673,9 @@ async function buildChildrenRecursiveSql(
 	const byLocator = await collectRecursiveDescendants(roots);
 
 	// No descendants: the roots ARE the answer — run the plain search so the
-	// caller's own limit/offset and full_count still apply.
-	if (byLocator.size === 0) {
+	// caller's own limit/offset and full_count still apply. With a fixed clause the
+	// roots answer to it as they do beside descendants (RDA-1387): the combined search.
+	if (byLocator.size === 0 && fixedChildrenNode(base.fixed_children_filter) === undefined) {
 		return await buildSearchSql({ ...base, children_recursive: false } as unknown as Sqo, options);
 	}
 
@@ -2381,7 +2418,7 @@ async function assemblePlainSearch(
 		joinFragments,
 		pathScope,
 		matrixTable,
-		{ orderAcl, params },
+		{ orderAcl, params, callerIndependent: options.callerIndependentOrder },
 	);
 
 	// Flatten the explicit-order shape when DISTINCT ON is provably a no-op:

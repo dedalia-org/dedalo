@@ -1440,13 +1440,16 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			}
 		});
 
-		test("RCY-036: a '!!' leaf under q_split renders ONE aggregate, whatever its words, and is charged one", async () => {
+		test("RCY-036: a '!!' leaf under q_split renders ONE aggregate, however often it is written, and is charged one", async () => {
 			const leaf = {
-				q: Array.from({ length: 5 }, () => `!!${SHARED_VALUE}`).join(' '),
+				q: '!! !! !! !! !!',
 				q_split: true,
 				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
 			};
-			// '!!' reads the whole value: its term is not cut into words (RDA-021)
+			// '!!' reads the whole value: it is not cut into words (RDA-021), nor takes one (RDA-1668)
+			await expect(idsForLeaf({ ...leaf, q: `!!${SHARED_VALUE}` }, ROOT)).rejects.toMatchObject({
+				code: 'search.invalid_sqo',
+			});
 			const built = await buildSearchSql(
 				sanitizeClientSqo({ section_tipo: [SECTION], filter: { $and: [leaf] } } as never),
 				{ principal: ROOT },

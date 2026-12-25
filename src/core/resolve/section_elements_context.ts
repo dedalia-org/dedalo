@@ -527,3 +527,6 @@ async function elementSimpleContext(
 	await stampTargetSections(simple, { model, tipo, sectionTipo, principal });
 	return simple;
 }
+
+/** For search_operators.test.ts: the list a request without its own gets. */
+export const __test = { DEFAULT_EXCLUDE };

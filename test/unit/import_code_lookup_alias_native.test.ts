@@ -152,6 +152,28 @@ describe('RCX-082: the lookup reads an alias id component under its DATA tipo', 
 		expect(await findSectionIdsByCodes(target, [identifier], root)).toEqual([holder]);
 	});
 
+	test('a code with a star at an edge is text, not a wildcard (RDA-1590 follow-up)', async () => {
+		// more look-alikes than the candidate cap, then the one the code names
+		const store = async (value: string): Promise<number> => {
+			const id = await createSectionRecord(SECTION, -1);
+			created.push(id);
+			const saved = await saveComponentData({
+				componentTipo: CODE,
+				sectionTipo: SECTION,
+				sectionId: id,
+				lang: 'lg-nolan',
+				changedData: [{ action: 'set_data', id: null, value: [{ value }] }],
+				userId: -1,
+			});
+			expect(saved.ok).toBe(true);
+			return id;
+		};
+		for (let n = 0; n < 55; n++) await store(`${RUN}star${n}`);
+		const starred = await store(`${RUN}star*`);
+		const target = { sectionTipo: SECTION, componentTipo: CODE };
+		expect(await findSectionIdsByCodes(target, [`${RUN}star*`], root)).toEqual([starred]);
+	}, 60000);
+
 	test('a look-alike spelling is still not an address through the alias', async () => {
 		const target = { sectionTipo: SECTION, componentTipo: CODE_ALIAS };
 		// Same call, exact spelling: the holder (so the empty answer below is a

@@ -445,6 +445,9 @@ const FAMILIES: readonly (readonly [string, string, string, string])[] = [
 	['relation', 'test54', 'component_relation_related', ''],
 ];
 
+/** The operators that ask without a value. */
+const VALUELESS: ReadonlySet<string> = new Set(['*', '!*', '!!']);
+
 const shallow = (tipo: string, q: unknown, q_operator?: string) => ({
 	q,
 	...(q_operator === undefined ? {} : { q_operator }),
@@ -564,8 +567,9 @@ describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 		for (const [family, tipo, model, value] of FAMILIES) {
 			if (family === 'relation') continue; // its value is a locator
 			for (const [operator] of searchOperatorsInfo(model)) {
-				if (operator.includes('text') || operator === '!!' || operator === '...') continue;
-				if (operator === '*' || operator === '!*') continue;
+				// a value pattern, and the range: written around the value, never beside it
+				if (operator.includes('text') || operator === '...') continue;
+				if (VALUELESS.has(operator)) continue; // the test below
 				const ids = await ask({ $and: [shallow(tipo, value, operator)] });
 				expect({ family, operator, widened: ids.length === 2 }).toEqual({
 					family,
@@ -574,6 +578,41 @@ describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 				});
 			}
 		}
+	});
+
+	test('RDA-1668: a value beside an operator that takes none is refused, glued or not', async () => {
+		let asked = 0;
+		for (const [family, tipo, model, value] of FAMILIES) {
+			const isText = ['string', 'iri', 'json'].includes(family);
+			const given = family === 'relation' ? [locator(T1)] : value;
+			for (const [operator] of searchOperatorsInfo(model)) {
+				if (!VALUELESS.has(operator)) continue;
+				// in a text field the star anchors its value: `*Mar`, "ends with"
+				if (operator === '*' && isText) continue;
+				const leaves = [shallow(tipo, given, operator)];
+				// `*1936` with no operator on a date is the picker's text, dropped (RCZ-100)
+				const pickerText = operator === '*' && family === 'date';
+				if (family !== 'relation' && !pickerText) {
+					leaves.push(shallow(tipo, `${operator}${value}`));
+				}
+				for (const leaf of leaves) {
+					const refusal = await run({ $and: [leaf] }, LAW_UNIVERSE).then(
+						() => null,
+						(error: { code?: string }) => error.code,
+					);
+					expect({ family, leaf, refusal }).toEqual({
+						family,
+						leaf,
+						refusal: 'search.invalid_sqo',
+					});
+					asked += 1;
+				}
+			}
+		}
+		expect(asked).toBeGreaterThan(12); // FLOOR
+		expect(await ask({ $and: [shallow('test52', 'mar', '*')] })).toEqual([FULL]);
+		// the same sign in both boxes is one operator, asked twice
+		expect(await ask({ $and: [shallow('test52', '!*', '!*')] })).toEqual([BARE]);
 	});
 
 	test('what a family cannot express is refused, never dropped', async () => {
@@ -822,7 +861,7 @@ describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
 
 	test('RDA-667: `!=` with stars excludes exactly what the same text with `=` finds', async () => {
 		const everyone = ids(0).map((id) => id - FIRST);
-		for (const tipo of ['test140', 'test18']) {
+		for (const tipo of TEXT_FIELDS) {
 			for (const [term, found] of [
 				['*museo*', [0, 4]],
 				['*local', [4]],
@@ -835,6 +874,9 @@ describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
 					term,
 					found: both(...found),
 				});
+				// RDA-1590: with its `=`, glued or in the operator box, in every text field
+				expect((await ask(tipo, `=${term}`)).own, `${tipo} =${term}`).toEqual([...found]);
+				expect((await ask(tipo, term, { q_operator: '=' })).own).toEqual([...found]);
 				for (const [q, more] of [
 					[`!=${term}`, {}],
 					[term, { q_operator: '!=' }],

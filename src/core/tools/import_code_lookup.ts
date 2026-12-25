@@ -200,8 +200,10 @@ async function codeQueryFor(componentTipo: string, wanted: string): Promise<Code
 	if (model !== null && getComponentModel(model)?.render === 'html') {
 		return { operator: '==', q: textAsParagraph(wanted), html: true };
 	}
-	// '=' drops ONE pair of quotes around its term: a code of its own quotes gets another
-	return { operator: '=', q: isLiteralQ(wanted) ? `'${wanted}'` : wanted, html: false };
+	// '=' drops ONE pair of quotes around its term: a code of its own quotes gets another, and
+	// so does one with a star at an edge, which unquoted is the wildcard (RDA-1590)
+	const quoted = isLiteralQ(wanted) || wanted.startsWith('*') || wanted.endsWith('*');
+	return { operator: '=', q: quoted ? `'${wanted}'` : wanted, html: false };
 }
 
 /**

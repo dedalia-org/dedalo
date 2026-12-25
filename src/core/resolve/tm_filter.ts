@@ -39,7 +39,12 @@ import {
 	timeMachineDatePredicates,
 } from '../search/builders/builder_date.ts';
 import { splitOpenRange } from '../search/builders/open_range.ts';
-import { assertUnaddressedLeafEmpty, assertValueCount, oneOperator } from '../search/leaf_law.ts';
+import {
+	assertOperatorTakesValue,
+	assertUnaddressedLeafEmpty,
+	assertValueCount,
+	oneOperator,
+} from '../search/leaf_law.ts';
 import { TM_COLUMN_MATRIX_ID } from '../tm_record/tm_record.ts';
 
 /** How a dd15 column-component compares (its physical column + value kind). */
@@ -106,7 +111,17 @@ function firstQ(q: unknown): unknown {
 
 /** A LIKE pattern that matches q as a substring; q's own %/_ act as wildcards (PHP parity). */
 function containsPattern(q: string): string {
-	return `%${q}%`;
+	return `%${likeText(q)}%`;
+}
+
+/** A backslash is LIKE's escape character: doubled, it is the backslash that was typed (RDA-1672). */
+function likeText(q: string): string {
+	return q.replaceAll('\\', '\\\\');
+}
+
+/** A typed text as the snapshot's JSON spells it (a stored `\` is `\\` there, a `"` is `\"`). */
+function jsonText(q: string): string {
+	return JSON.stringify(q).slice(1, -1);
 }
 
 /** The number comparisons, longest first: '' and '==' are equality. */
@@ -195,16 +210,26 @@ function emitDate(col: string, rawQ: unknown, operator: string, sink: ParamSink)
 	const parts = predicates.map((predicate) => {
 		// Every date match is a range — even "on this day" is `>= d AND < d+1`.
 		markRange(sink, predicate.cmp);
-		return `${col} ${predicate.cmp} ${bind(sink, predicate.bound)}::date`;
+		return `${col} ${predicate.cmp} ${bind(sink, predicate.bound)}::${predicate.cast}`;
 	});
 	return parts.length > 1 ? `(${parts.join(' AND ')})` : (parts[0] as string);
 }
 
+/**
+ * `!*` / `*` of a code column: empty, or holding a code. Null for any other question; beside
+ * a value the star anchors it (`*x`, "ends with"), as in every text field.
+ */
+function codePresence(col: string, operator: string, text: string): string | null {
+	if (operator === '!*') return `(${col} IS NULL OR ${col} = '')`;
+	if (operator !== '*' || !isOnlyStars(text)) return null;
+	return `(${col} IS NOT NULL AND ${col} != '')`;
+}
+
 /** Scalar varchar columns (tipo, section_tipo): exact by default, ILIKE for wildcards. */
 function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
-	if (operator === '!*') return `(${col} IS NULL OR ${col} = '')`;
-	if (operator === '*') return `(${col} IS NOT NULL AND ${col} != '')`;
 	const text = String(firstQ(rawQ) ?? '');
+	const presence = codePresence(col, operator, text);
+	if (presence !== null) return presence;
 	const effective = operator !== '' ? operator + text : text;
 	if (effective === '') return null;
 	if (effective.startsWith('!!')) refuseOperator('!!');
@@ -282,15 +307,22 @@ export function secretFreeSnapshotValue(table: string): string {
 
 /** The `data` jsonb column (Value): compared as its SECRET-FREE text projection. */
 function emitJson(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
-	const presence = presencePredicate(col, operator);
-	if (presence !== null) return presence;
 	const q = String(firstQ(rawQ) ?? '');
+	const presence = isOnlyStars(q) ? presencePredicate(col, operator) : null;
+	if (presence !== null) return presence;
 	const effective = operator !== '' ? operator + q : q;
 	if (effective === '') return null;
 	const { negated, pattern } =
-		operator === '=' ? { negated: false, pattern: wildcardPattern(q) } : jsonLikePattern(effective);
+		operator === '='
+			? { negated: false, pattern: wildcardPattern(jsonText(q)) }
+			: jsonLikePattern(effective);
 	// `col` is the fixed TM_FILTER_COLUMNS entry for dd1574 — always `data`.
 	return `${secretFreeSnapshotText()} ${negated ? 'NOT ILIKE' : 'ILIKE'} ${bind(sink, pattern)}`;
+}
+
+/** Nothing, or the `*` operator itself typed as the value. */
+function isOnlyStars(text: string): boolean {
+	return /^!?\**$/.test(text);
 }
 
 /** `!*` / `*`: the column's emptiness (no comparison of its bytes), else null. */
@@ -300,10 +332,14 @@ function presencePredicate(col: string, operator: string): string | null {
 	return null;
 }
 
-/** The Value q as an ILIKE pattern: `==` exact, `!=`/`-` negated contains, `*` anchors, else (and `=`, "similar to") contains. */
-function jsonLikePattern(effective: string): { negated: boolean; pattern: string } {
-	if (effective.startsWith('!!')) refuseOperator('!!');
-	if (effective.startsWith('==')) return { negated: false, pattern: effective.slice(2) };
+/**
+ * The Value q as an ILIKE pattern: `==` exact (the WHOLE snapshot, given as its JSON text),
+ * `!=`/`-` negated contains, `*` anchors, else (and `=`, "similar to") contains.
+ */
+function jsonLikePattern(typed: string): { negated: boolean; pattern: string } {
+	if (typed.startsWith('!!')) refuseOperator('!!');
+	if (typed.startsWith('==')) return { negated: false, pattern: likeText(typed.slice(2)) };
+	const effective = jsonText(typed);
 	if (effective.startsWith('='))
 		return { negated: false, pattern: wildcardPattern(effective.slice(1)) };
 	const negatedInner = negatedQ(effective);
@@ -322,7 +358,7 @@ function negatedQ(effective: string): string | null {
 function wildcardPattern(effective: string): string {
 	const hasLead = effective.startsWith('*');
 	const hasTrail = effective.endsWith('*');
-	const inner = effective.replaceAll('*', '');
+	const inner = likeText(effective.replaceAll('*', ''));
 	if (hasLead && hasTrail) return `%${inner}%`;
 	if (hasLead) return `%${inner}`;
 	if (hasTrail) return `${inner}%`;
@@ -424,6 +460,7 @@ function emitValue(
 	const { q, qOperator: operator } = TEXT_KINDS.has(kind)
 		? read
 		: oneOperator(read, { list: kind === 'number', date: kind === 'date' });
+	assertOperatorTakesValue(q, operator, TEXT_KINDS.has(kind));
 	const negated = excludes(kind, q, operator ?? '');
 	if (isEmptySearchInput(q, operator)) return { sql: null, negated };
 	return { sql: emitColumn(target, q, operator ?? '', sink), negated };
