@@ -34,7 +34,11 @@ import {
 	withRequestBudget,
 } from '../src/security/request-budget';
 import { raiseNonUniqueMatch, resolveRelations } from '../src/services/resolve.service';
-import { columnIsRecordKey, invalidateSchemaCache, tableExists } from '../src/services/schema.service';
+import {
+	columnIsRecordKey,
+	invalidateSchemaCache,
+	tableExists,
+} from '../src/services/schema.service';
 
 const DB = dbNames[0];
 const BIG_ROWS = 5000;
@@ -65,7 +69,7 @@ const COLUMNS_OF: Record<string, string[]> = {
 };
 
 /** The read of `src` rows the chokepoint tests send (its projection: every column). */
-const SRC_READ = { columns: COLUMNS_OF.src as string[] };
+const SRC_READ = { columns: COLUMNS_OF.src as string[], table: 'src' };
 
 const statements: string[] = [];
 
@@ -347,6 +351,7 @@ describe('W7 review 2 #3/#4: a row read and its probe share ONE projection', () 
 		await expect(
 			dbExecute(DB, 'SELECT `section_id`, `section_id` FROM `src`', [], {
 				columns: ['section_id', 'section_id'],
+				table: 'src',
 			}),
 		).rejects.toThrow('declared the column "section_id" twice');
 		expect(statements).toEqual([]);
@@ -360,12 +365,18 @@ describe('W7 review 2 #3/#4: a row read and its probe share ONE projection', () 
 		try {
 			__setTestDbExecute(answer(true), { probes: true });
 			await expect(
-				dbExecute(DB, 'SELECT `section_id` FROM `src`', [], { columns: ['section_id'] }),
+				dbExecute(DB, 'SELECT `section_id` FROM `src`', [], {
+					columns: ['section_id'],
+					table: 'src',
+				}),
 			).rejects.toThrow('other columns than its probe measured');
 			// Control: the rows the probe measured pass.
 			__setTestDbExecute(answer(false), { probes: true });
 			expect(
-				await dbExecute(DB, 'SELECT `section_id` FROM `src`', [], { columns: ['section_id'] }),
+				await dbExecute(DB, 'SELECT `section_id` FROM `src`', [], {
+					columns: ['section_id'],
+					table: 'src',
+				}),
 			).toEqual([{ section_id: 1 }]);
 		} finally {
 			__setTestDbExecute(seam);

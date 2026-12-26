@@ -54,6 +54,7 @@ BASE_PATH=/publication/server_api/v2
 
 # Security (optional)
 API_KEYS=  # Leave empty for open access, or set comma-separated keys
+RESTRICTED_TERMS=  # term_ids (ts1_23,ts1_45) whose passages are never served; empty = off
 RATE_LIMIT_RPM=100
 # An IPv6 client is its /64 network (one bucket per network, not per address).
 RATE_LIMIT_IPV6_PREFIX=64
@@ -218,7 +219,7 @@ All errors are `application/problem+json`:
 }
 ```
 
-Statuses: `400` validation, `401` missing/invalid API key, `404` unknown database/table/record/route, `405` wrong method (with `Allow` header), `413` request body over `MAX_BODY_SIZE`, or response too large (the request's row or data budget, `response-too-large`), `422` fulltext not configured on the table, `429` rate limited or request statement budget exceeded, `500` internal (`relation-resolution-failed` included), `501` AV not configured on the database, `504` request timeout.
+Statuses: `400` validation, `401` missing/invalid API key, `404` unknown database/table/record/route, `405` wrong method (with `Allow` header), `413` request body over `MAX_BODY_SIZE`, or response too large (the request's row or data budget, `response-too-large`), `422` fulltext not configured on the table, `429` rate limited or request statement budget exceeded, `500` internal (`relation-resolution-failed` included), `501` AV not configured on the database, `503` restricted passages not read yet (with `Retry-After`), `504` request timeout.
 
 ### Caching — ETag / 304
 
@@ -240,7 +241,7 @@ Link: </publication/server_api/v2/dedalo_web/tables/interview/records?offset=100
 
 ### Response timing
 
-Every response carries the total server processing time in the `X-Response-Time` header (e.g. `X-Response-Time: 4.21ms`). The body is never rewritten to carry it: since 2026-11-30 there is no `meta.response_time_ms` (it cost the whole body three extra copies per response — WC-2026-11-30-publication-api-v2-timing-header).
+Every response carries the total server processing time in the `X-Response-Time` header (e.g. `X-Response-Time: 4.21ms`), except while `RESTRICTED_TERMS` is set: it would tell what a question about a hidden word cost. The body is never rewritten to carry it: since 2026-11-30 there is no `meta.response_time_ms` (it cost the whole body three extra copies per response — WC-2026-11-30-publication-api-v2-timing-header).
 
 ## MCP Integration
 
@@ -325,6 +326,7 @@ sudo bun run --cwd /opt/dedalo/publication_api_v2 start
 - **DoS bounds**: max 1000 rows per page, at most 10 resolved columns (the levels of a dotted path included), relation expansion capped at depth 3 × 50 rows per cell, at most 500 database statements per request (`MAX_QUERIES_PER_REQUEST`, `429` past that), at most 20,000 rows and ~32 MB of data read per request (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`; a read that would cross either is refused BEFORE it is sent, `413`), one MCP `POST` charged one rate-limit token per JSON-RPC message and run under the same budgets and deadline, fragment extraction capped (10 terms, 64 chars/term, 1,000,000 characters of a text and 2,000,000 of a request searched), filters, lists, patterns and sort fields bounded ([the full table](../../../docs/diffusion/publication_api/v2/security.md#denial-of-service-bounds)), request-level timeout (`REQUEST_TIMEOUT_MS`) plus a per-statement limit MariaDB enforces (`DB_STATEMENT_TIMEOUT_MS`), so a slow statement is killed and its connection released — not merely abandoned. **Every bound is declared once** — the parameter bounds in `src/validators.ts`, parsed by BOTH doors (REST and MCP) and clamped again at the SQL boundary; the per-request bounds in `src/constants.ts`, charged at the one database door (`src/db/pool.ts`) — so no caller and no future entry layer can skip one. Over a parameter bound is a `400`, never a silent clamp
 - **Rate limiting**: token bucket per client (`RATE_LIMIT_RPM`, default 100/min) → `429`. A client is an IPv4 address or an IPv6 `/64` network (`RATE_LIMIT_IPV6_PREFIX`), canonicalized (`::ffff:a.b.c.d` = the IPv4 client); at most `RATE_LIMIT_MAX_BUCKETS` buckets (default 100000) are held, beyond which newcomers share one overflow bucket. A `POST /batch` costs one token **per sub-query**, so batching saves round trips without multiplying the quota. The client IP comes from `X-Forwarded-For` only when a proxy is declared (`TRUST_PROXY`, which defaults to the deployment mode: on for apache/nginx, off for standalone), and from the connection's peer address otherwise. Behind a proxy the header is read from the RIGHT — both shipped configs APPEND, so the trustworthy entry is the one your proxy wrote, at `length - TRUSTED_PROXY_HOPS` (default 1) — so a spoofed or rotating `X-Forwarded-For` cannot buy a fresh bucket in either mode
 - **Optional API key**: set `API_KEYS=key1,key2` to require `X-API-Key` (timing-safe comparison); empty = open access
+- **Restricted passages**: `RESTRICTED_TERMS=ts1_23,ts1_45` blanks every transcription passage indexed with those terms, in every answer (REST, batch, MCP), and leaves the records that hold one out of text searches, filters and counts. It replaces v1's `TERM_ID_RESTRICTED` / `AR_RESTRICTED_TERMS`. It does not cover the media files, v1's subtitles or a copy of the text without index marks ([the full list](../../../docs/diffusion/publication_api/v2/security.md#restricted-passages)). The one door is `dbExecute` in `src/db/pool.ts`, over `src/restricted/`
 - **CORS**: configurable via `CORS_ORIGIN`; `*` also admits keyed requests from any site
 
 ## Performance
@@ -348,6 +350,7 @@ publication/server_api/v2/
 │   ├── routes/               # One handler per resource
 │   ├── services/             # records, search, schema, resolve, batch, av-indexation
 │   ├── db/                   # Pools (per database), query builder, TTL cache
+│   ├── restricted/           # RESTRICTED_TERMS: which passages, their blanking, the withheld records
 │   ├── security/             # API key auth, CORS, rate limiting
 │   ├── middleware/           # errors (problem+json), http-cache, timeout, compress, logging
 │   ├── utils/                # filter/sort parsing, fragments, Link headers
@@ -371,8 +374,9 @@ bun run start      # production
 1. Create service in `src/services/`
 2. Create route handler in `src/routes/`
 3. Register the route pattern in `src/router.ts`
-4. Update OpenAPI spec in `src/docs/openapi.yaml`
-5. Add tests in `tests/`
+4. List the route (or the MCP tool) in `tests/restricted-passages.test.ts`: a request that must not show a restricted passage, or why it carries no text. A condition or an order over a published column asks `hiddenCells` first (`src/db/query-builder.ts`)
+5. Update OpenAPI spec in `src/docs/openapi.yaml`
+6. Add tests in `tests/`
 
 ## Migration from v1 (PHP)
 

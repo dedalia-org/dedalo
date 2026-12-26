@@ -40,7 +40,7 @@ export async function readPublicationSchemaData(db: string): Promise<unknown> {
 		db,
 		`SELECT data FROM \`${PUBLICATION_SCHEMA_TABLE}\` WHERE id = ?`,
 		[PUBLICATION_SCHEMA_ID],
-		{ columns: ['data'] },
+		{ columns: ['data'], table: PUBLICATION_SCHEMA_TABLE },
 	);
 	return (rows as Record<string, unknown>[])[0]?.data ?? null;
 }

@@ -18,7 +18,12 @@
 import type { ReservedSQL } from 'bun';
 import { SQL } from 'bun';
 import { config, dbNameSet } from '../config';
+import { COLUMNS } from '../constants';
 import { NotFoundError, TimeoutError } from '../errors';
+import { blankRows } from '../restricted/guard';
+import type { RawRead, RestrictedPassages, Withheld } from '../restricted/passages';
+import { restrictedPassagesOf } from '../restricted/passages';
+import { stopWithheldScans, withheldRecords } from '../restricted/withheld';
 import {
   chargeQuery,
   chargeResult,
@@ -26,14 +31,15 @@ import {
   insideRequestBudget,
   reserveResult,
 } from '../security/request-budget';
-import { remainingRequestMs } from '../security/request-deadline';
+import { outsideRequestDeadline, remainingRequestMs } from '../security/request-deadline';
 import { type ProbedResult, probedResultOf, projectionMismatch, repeatedColumn, resultProbeSql } from './result-probe';
 import type { DbRow } from './types';
 
 /**
  * One pool per configured database: a MariaDB session binds `database` at
  * connect time and the schema queries rely on DATABASE(). Worst-case open
- * connections are DB_NAMES.length × DB_POOL_MAX. Pools hold no request
+ * connections are DB_NAMES.length × DB_POOL_MAX, and one more a database while a scan
+ * for restricted passages runs (scanRows). Pools hold no request
  * identity — they are process state, cached for the life of the process.
  */
 const pools = new Map<string, SQL>();
@@ -167,16 +173,22 @@ let testProbes = false;
  * probe of a row read is MEASURED from the rows the seam answers for the read itself — a
  * stub answers what it always answered. `{ probes: true }` sends the probe statement to the
  * seam instead, so a gate can answer it and see exactly which statements were sent.
+ * `scanWaitMs` shortens the time a scan is waited for (scanRows), with or without a stand-in.
  */
-export function __setTestDbExecute(fn: DbExecuteFn | null, options: { probes?: boolean } = {}): void {
+export function __setTestDbExecute(fn: DbExecuteFn | null, options: { probes?: boolean; scanWaitMs?: number } = {}): void {
   testExecute = fn;
   testProbes = fn !== null && options.probes === true;
+  scanWaitMs = options.scanWaitMs ?? SCAN_WAIT_MS;
 }
 
 /**
  * WHAT A STATEMENT READS BACK — declared at EVERY call (W7 review #5), so no row read can
  * reach the database unmeasured:
- *   - `{ columns }` — a ROW READ of a published table. Inside a served request it is first
+ *   - `{ columns, table }` — a ROW READ of a published table. `table` is whose rows they are: what
+ *     tells which of their passages are restricted (RESTRICTED_TERMS), blanked here before any
+ *     caller sees them. `keyAdded`: the statement also reads `section_id`, which the caller did
+ *     not ask for, only to tell that (keyedColumns); it is dropped with the blanking.
+ *     Inside a served request it is first
  *     PROBED (db/result-probe.ts) and refused with the result budget's 413 BEFORE it is sent
  *     when what it would return does not fit; `columns` is the statement's own projection
  *     — an EXPLICIT column list (schema.service withTableProjection), never `*`, each name
@@ -187,7 +199,78 @@ export function __setTestDbExecute(fn: DbExecuteFn | null, options: { probes?: b
  *     (W7 review 2 #13). Every 'bounded' site is enumerated, with its reason, by
  *     tests/read-declaration-census.test.ts. Charged after the read like every result set.
  */
-export type ReadDeclaration = { readonly columns: readonly string[] } | 'bounded';
+export type ReadDeclaration = RowReadDeclaration | 'bounded';
+
+export interface RowReadDeclaration {
+  readonly columns: readonly string[];
+  readonly table: string;
+  readonly keyAdded?: boolean;
+}
+
+/**
+ * The passages and the withheld keys (src/restricted) are read by the pool itself: that read serves
+ * nobody, so it is neither blanked nor charged to the request that happened to meet a cold cache. It
+ * fails, the request fails.
+ */
+async function restrictionsOf(db: string): Promise<RestrictedPassages | null> {
+  assertKnownDb(db);
+  return restrictedPassagesOf(db, (sql, params) => readRows(db, sql, params, 'bounded'));
+}
+
+/**
+ * The records that answer no question about `column` (RESTRICTED_TERMS), for whoever builds a WHERE
+ * or an ORDER BY over it; null: none, or the setting is off.
+ */
+export async function withheldRecordsOf(db: string, table: string, column: string): Promise<Withheld | null> {
+  const passages = await restrictionsOf(db);
+  const read: RawRead = (sql, params) => outsideRequestDeadline(() => scanRows(db, sql, params));
+  return passages && withheldRecords({ db, table, passages, read }, column);
+}
+
+/** The most a statement of a scan may take: a whole table is read. */
+const SCAN_LIMIT_MS = 10 * 60_000;
+/** The longest its answer is waited for: the server ended it before, unless nobody is there any more. */
+const SCAN_WAIT_MS = SCAN_LIMIT_MS + 30_000;
+let scanWaitMs = SCAN_WAIT_MS;
+/** The scans running (one a database): the server's id of their connection → database. */
+const runningScans = new Map<number, string>();
+
+/**
+ * A statement of a scan, on a connection of its own: with DB_POOL_MAX=1 it would stop every request.
+ * Exported for its gate (a database that never answers); production reaches it through withheldRecordsOf.
+ */
+export async function scanRows(db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
+  if (testExecute !== null) return inScanTime(db, testExecute(db, sql, params, SCAN_LIMIT_MS), () => {});
+  const connection = new SQL({ ...buildOptions(db), max: 1 });
+  // Not waited for: over a dead network it may not end either.
+  return inScanTime(db, sendScan(connection, db, sql, params), () => void connection.close({ timeout: 0 }).catch(() => {}));
+}
+
+/**
+ * `answer`, or a failure when it does not come (a network that drops the connection without a word):
+ * no later scan of the database begins before this one ends. `drop` runs either way.
+ */
+async function inScanTime(db: string, answer: Promise<DbRow[]>, drop: () => void): Promise<DbRow[]> {
+  const { promise: expired, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(() => reject(new Error(`a scan of ${db} had no answer in ${scanWaitMs} ms`)), scanWaitMs);
+  try {
+    return await Promise.race([answer, expired]);
+  } finally {
+    clearTimeout(timer);
+    drop();
+  }
+}
+
+async function sendScan(connection: SQL, db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
+  let id = 0;
+  try {
+    id = Number(((await connection.unsafe('SELECT CONNECTION_ID() AS id')) as DbRow[])[0]?.id);
+    runningScans.set(id, db);
+    return (await connection.unsafe(boundStatementSql(sql, SCAN_LIMIT_MS), params)) as DbRow[];
+  } finally {
+    runningScans.delete(id);
+  }
+}
 
 export async function dbExecute<T extends DbRow[] = DbRow[]>(
   db: string,
@@ -217,6 +300,7 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   let rows: DbRow[];
   try {
     rows = await readRows(db, sql, params, read);
+    if (read !== 'bounded') await withholdRestricted(db, rows, read);
   } finally {
     release?.();
   }
@@ -225,6 +309,14 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // and charged with no await between: no sibling sees the read counted twice or not at all.
   chargeResult(rows);
   return rows as T;
+}
+
+/** THE BLANKING DOOR (RESTRICTED_TERMS): no row leaves this module with a restricted passage in it. */
+async function withholdRestricted(db: string, rows: DbRow[], read: RowReadDeclaration): Promise<void> {
+  if (rows.length === 0) return;
+  const restriction = (await restrictionsOf(db))?.of(read.table) ?? null;
+  if (restriction !== null) blankRows(rows, restriction);
+  if (read.keyAdded === true) for (const row of rows) delete row[COLUMNS.SECTION_ID];
 }
 
 /** Send the read (or the seam) and hold it to its declaration. */
@@ -326,6 +418,9 @@ export async function runBounded(pool: SQL, sql: string, params: unknown[]): Pro
 }
 
 export async function closePools(): Promise<void> {
+  stopWithheldScans();
+  // Ended, not waited for: a scan may take minutes, and closing its connection leaves the server at it.
+  await Promise.all([...runningScans].map(([id, db]) => getPool(db).unsafe(`KILL QUERY ${id}`).catch(() => {})));
   const open = [...pools.values()];
   pools.clear();
   await Promise.all(open.map(pool => pool.close().catch(() => {})));

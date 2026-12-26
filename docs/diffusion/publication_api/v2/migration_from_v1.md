@@ -83,7 +83,7 @@ What changes for the caller:
 
 - Records live under `data` (always an array for list/search/single — a single record returns one row per language variant).
 - `pagination.total` appears **only** when you request `count=true` (it costs an extra `COUNT` query); never assume `total` exists.
-- The server processing time is in the `X-Response-Time` header.
+- The server processing time is in the `X-Response-Time` header (not sent while `RESTRICTED_TERMS` is set).
 - **No more double-parsing** — values are real JSON types, not nested strings.
 
 Pagination moves from v1's flat `offset` / `count` query vars to v2's `limit` (default `100`, max `1000`) / `offset` (max `100000`), with an RFC 8288 `Link` header carrying `rel="next"` / `rel="prev"`. No `next` is given past the `offset` maximum, although more rows exist: a longer list is walked by `section_id` range. See [querying](querying.md#pagination).
@@ -124,11 +124,13 @@ v1 configuration lived in constants and globals in the legacy server's config fi
 | `DEFAULT_LANG` | _none_ | Language is a per-request `lang` param (`lg-xxx`); there is no server-wide default variant. |
 | `API_WEB_USER_CODE` | `API_KEYS` | Optional, timing-safe `X-API-Key`. Empty = open access. |
 | `ACCESS_CONTROL_ALLOW_ORIGIN` | `CORS_ORIGIN` | |
-| `TERM_ID_RESTRICTED`, `AR_RESTRICTED_TERMS` | _none_ | **Not applied by v2**: the passages v1 blanks are served. See the warning below. |
+| `TERM_ID_RESTRICTED`, `AR_RESTRICTED_TERMS` | `RESTRICTED_TERMS` (comma-list) | One list for both. See the warning below. |
 | _none_ | `RATE_LIMIT_RPM`, `CACHE_MAX_AGE`, `REQUEST_TIMEOUT_MS`, `DEPLOYMENT_MODE` | New v2 controls (rate limit, caching, timeouts, apache/nginx/standalone). |
 
-!!! warning "Restricted passages are served by v2"
-    v1 removes from a transcription the passages indexed with a restricted term. v2 does not: records, search, fragments and audiovisual fragments return the published text whole. If your v1 configuration sets `TERM_ID_RESTRICTED` or `AR_RESTRICTED_TERMS`, do not list that database in `DB_NAMES` until the restricted text is no longer published in it.
+!!! warning "Copy the restricted terms to v2"
+    v2 does not read the v1 configuration. If yours sets `TERM_ID_RESTRICTED` or `AR_RESTRICTED_TERMS`, write **all** those terms in `RESTRICTED_TERMS`, separated by commas (`ts1_23,ts1_45`, not the JSON list of v1), before you list the database in `DB_NAMES`. Until then v2 serves those passages.
+
+    v2 goes further than v1: it blanks the passages of every term in the list, in every answer, and a text that holds one is not found by its words. As in v1, only the exact terms count, not their narrower terms. The subtitles are still served by v1, which v2 does not change. See [Restricted passages](security.md#restricted-passages).
 
 The most important shift is **`DEFAULT_DDBB` → `DB_NAMES`**: v1 served one configured database; v2 serves every database in `DB_NAMES`, selected by the `{db}` path segment. The full v2 env table is in the [v2 overview](index.md#configure).
 

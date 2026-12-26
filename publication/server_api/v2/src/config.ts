@@ -47,6 +47,19 @@ export const sqlIdentifierList = z
   );
 
 /**
+ * RESTRICTED_TERMS: comma-separated `term_id`s as the thesaurus tables hold them (`ts1_23`,
+ * `hierarchy1_246`). An empty member (`ts1_23,`) is refused like any other malformed one: what
+ * was meant to stand there is unknown. EXPORTED FOR THE TESTS.
+ */
+const TERM_ID = /^[a-z][a-z0-9]*_[0-9]+$/i;
+export const termIdList = z
+  .string()
+  .refine(
+    value => value.split(',').every(item => TERM_ID.test(item.trim())),
+    'must be a comma-separated list of term_ids like ts1_23',
+  );
+
+/**
  * A REAL boolean from the environment — `z.coerce.boolean()` is not one.
  *
  * `z.coerce.boolean()` is `Boolean(input)`, and every environment variable is a string:
@@ -245,6 +258,12 @@ const envSchema = z.object({
   AV_SPEAKER_TABLE: sqlIdentifier.default('informant'),
   AV_THESAURUS_TABLES: z.preprocess(emptyToUndefined, sqlIdentifierList.optional()),
 
+  // The terms whose passages are never served (src/restricted): every stretch of a transcription
+  // indexed with one of these term_ids is blanked at the database door, before anything is cut,
+  // searched or counted. Unset = off. A value that does not parse stops the boot: a typo must
+  // never read as "nothing is restricted".
+  RESTRICTED_TERMS: z.preprocess(emptyToUndefined, termIdList.optional()),
+
   // envBoolean, not z.coerce.boolean(): MCP_ENABLED=false used to parse TRUE, so the
   // documented way to switch the agent surface off did nothing.
   MCP_ENABLED: envBooleanDefault(true),
@@ -397,3 +416,6 @@ export const avSchema = {
   /** null = discovered per database (av-indexation.service thesaurusTables). */
   thesaurusTables: config.AV_THESAURUS_TABLES === undefined ? null : parseList(config.AV_THESAURUS_TABLES),
 } as const;
+
+/** The term_ids whose passages are blanked; empty = the setting is off. */
+export const restrictedTermIds: readonly string[] = [...new Set(parseList(config.RESTRICTED_TERMS ?? ''))];

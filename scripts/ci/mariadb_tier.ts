@@ -215,6 +215,9 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 	// TODO-108 (2026-12-07, from the legs — not yet measured in ci:local): four scratch api_av_*
 	// tables created, filled (3 + 3 + 4 + 2 rows) and dropped; the API reads them.
 	['test/unit/publication_api_v2_av_fragments_native.test.ts', { rises: ['rows_inserted'] }],
+	// RESTRICTED_TERMS (2026-12-26, from the legs — not yet measured in ci:local): four scratch
+	// api_rst_* tables created, filled and dropped twice; the API reads them.
+	['test/unit/publication_api_v2_restricted_native.test.ts', { rises: ['rows_inserted'] }],
 	[
 		'test/unit/public_tier_bounded_probe_native.test.ts',
 		{

@@ -232,6 +232,26 @@ export function causeText(cause: unknown): unknown {
   return cause instanceof Error ? (cause.stack ?? cause.message) : cause;
 }
 
+/**
+ * RESTRICTED_TERMS: which records of a table hold a restricted passage is being read
+ * (restricted/withheld.ts), and until it is known a question about their text has no safe answer.
+ * 503 with Retry-After: the reading goes on, and the same request succeeds once it is done.
+ */
+export class RestrictedNotReadyError extends ApiError {
+  readonly retryAfterSeconds = 10;
+  constructor(public table: string, cause?: unknown) {
+    super(
+      503,
+      `${PROBLEM_TYPE_BASE}restricted-records-not-ready`,
+      'Restricted Records Not Ready',
+      `The records of "${table}" with restricted passages are still being read; ask again in a few seconds`,
+      { table },
+    );
+    this.name = 'RestrictedNotReadyError';
+    this.cause = cause;
+  }
+}
+
 // The whole request outran REQUEST_TIMEOUT_MS (middleware/timeout.ts). 504 rather than 503:
 // the race abandons the in-flight work rather than cancelling it, so from the client's point
 // of view the upstream — the database — is what failed to answer in time.
@@ -246,7 +266,7 @@ export class TimeoutError extends ApiError {
  * An error that STOPS the request — the per-request query budget (429), its row/byte
  * budget (413, RCX-115/118) or a time limit
  * (504: a statement MariaDB killed at max_statement_time, or one refused past the request
- * deadline; db/pool.ts). Best-effort code (the AV terms lookup) may skip what it cannot
+ * deadline; db/pool.ts), or the restricted records not known yet (503). Best-effort code (the AV terms lookup) may skip what it cannot
  * read, but never one of these; relation resolution passes them through unwrapped
  * (resolve.service.ts asResolutionFailure). Swallowing them
  * answers 200 with silently missing data where the documented status is 429/504
@@ -255,5 +275,6 @@ export class TimeoutError extends ApiError {
 export function isRequestStop(error: unknown): boolean {
   return error instanceof BudgetExceededError
     || error instanceof ResponseTooLargeError
-    || error instanceof TimeoutError;
+    || error instanceof TimeoutError
+    || error instanceof RestrictedNotReadyError;
 }

@@ -53,7 +53,7 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | `DB_USER` | string | `readonly_user` | Database user (should have only `SELECT`). |
 | `DB_PASSWORD` | string | _(empty)_ | Database password. |
 | `DB_NAMES` | string | `dedalo_web` | **Comma-separated allowlist** of public databases the API exposes. Every data route is scoped by a `{db}` path segment that must appear here; an unknown `{db}` returns `404`. At least one name is required — an empty list aborts startup. |
-| `DB_POOL_MAX` | int | `10` | Maximum connections **per database** pool. |
+| `DB_POOL_MAX` | int | `10` | Maximum connections **per database** pool. With `RESTRICTED_TERMS`, one more per database while a table is read for its restricted passages. |
 
 !!! note "One pool per database"
     The API opens **one connection pool per entry in `DB_NAMES`** (`src/db/pool.ts`), because a MariaDB session binds the `database` at connect time and schema queries rely on `DATABASE()`. The worst-case number of open connections is therefore `DB_NAMES.length × DB_POOL_MAX`. Size `DB_POOL_MAX` and your MariaDB `max_connections` accordingly.
@@ -74,6 +74,7 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
 | `API_KEYS` | string | _(empty)_ | Comma-separated API keys. **Empty = open access.** When set, requests must present a matching `X-API-Key` (timing-safe comparison); otherwise `401`. |
+| `RESTRICTED_TERMS` | string | _(empty)_ | Comma-separated `term_id`s, for example `ts1_23,ts1_45`. The passages of a transcription indexed with one of them are blanked in every answer. **Empty = off.** Anything that is not a list of `term_id`s stops the start. Restart the service to change it. See [Restricted passages](security.md#restricted-passages). |
 | `RATE_LIMIT_RPM` | int | `100` | Token-bucket requests-per-minute per client. Exceeding it returns `429`. Must be ≥ 1: there is no value that turns the limit off. A `/batch` spends one per query, so below `20` a full batch is always refused. |
 | `RATE_LIMIT_IPV6_PREFIX` | int (16–128) | `64` | IPv6 network length counted as ONE client: every address in the same `/64` shares one bucket. Lower it (`56`, `48`) to group harder. IPv4 clients are one bucket per address, including when the socket reports them as `::ffff:a.b.c.d`. |
 | `RATE_LIMIT_MAX_BUCKETS` | int | `100000` | Most clients metered at once (the limiter's memory bound). Beyond it, a client without a bucket takes the slot of a client that has been idle for a full minute; if there is none, it shares one overflow bucket. A client that sends at least one request per minute keeps its bucket. |
@@ -174,6 +175,8 @@ RATE_LIMIT_IPV6_PREFIX=64
 RATE_LIMIT_MAX_BUCKETS=100000
 CORS_ORIGIN=*
 MAX_BODY_SIZE=65536
+# Comma-separated term_ids whose passages are never served. Empty = off.
+RESTRICTED_TERMS=
 
 # Media
 MEDIA_BASE_URL=/dedalo/media

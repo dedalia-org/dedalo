@@ -71,6 +71,9 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 The envelope is the shared `RecordList` shape: `data` rows plus `pagination`. `pagination.total` is present only with `count=true`, and an RFC 8288 `Link` header carries `rel="next"` / `rel="prev"` when more pages exist (see [HTTP semantics](http_semantics.md)).
 
+!!! note "Restricted passages"
+    Where the server sets [`RESTRICTED_TERMS`](security.md#restricted-passages), a record whose text holds a restricted passage is not found by a search on that text, and `relevance` counts the searched words instead of using the MariaDB score. On that column `>`, `<`, `~` and `@` are refused with a `400`. The text and audiovisual fragments of such a record are cut from the blanked text.
+
 !!! warning "Column must have a FULLTEXT index"
     Searching a column with no FULLTEXT index returns a `400` Validation Error (`Column "…" has no FULLTEXT index; fulltext search is not available on it`), translated from MariaDB error 1191. A column that does not exist on the table also yields a `400`, listing the table's FULLTEXT-indexed columns in a `fulltext_columns` member.
 

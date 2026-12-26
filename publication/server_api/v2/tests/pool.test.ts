@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
 import { handler } from '../src/app';
 import { config, dbNames } from '../src/config';
-import { __setTestDbExecute, assertKnownDb, closePools, dbExecute, getPool, normalizeValues, runBounded } from '../src/db/pool';
+import { __setTestDbExecute, assertKnownDb, closePools, dbExecute, getPool, normalizeValues, runBounded, scanRows } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
 import { NotFoundError, TimeoutError } from '../src/errors';
 import { remainingRequestMs, withRequestDeadline } from '../src/security/request-deadline';
@@ -186,6 +186,22 @@ describe('the wait for a connection is inside the request deadline', () => {
       void pool.close({ timeout: 0 }).catch(() => {});
     }
   }, 10_000);
+
+  test('a scan over a host that never answers fails in its own time, its connection closed', async () => {
+    const closed = Promise.withResolvers<void>();
+    const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, close: () => closed.resolve() } });
+    const { DB_SOCKET, DB_HOST, DB_PORT } = config;
+    Object.assign(config, { DB_SOCKET: '', DB_HOST: '127.0.0.1', DB_PORT: silent.port });
+    __setTestDbExecute(null, { scanWaitMs: 100 });
+    try {
+      await expect(scanRows(dbNames[0], 'SELECT 1', [])).rejects.toThrow('had no answer in 100 ms');
+      await closed.promise;
+    } finally {
+      __setTestDbExecute(null);
+      Object.assign(config, { DB_SOCKET, DB_HOST, DB_PORT });
+      silent.stop(true);
+    }
+  }, 5_000);
 
   test('GET /health over a database that hangs is its own 503 naming it, not the 504', async () => {
     const saved = config.REQUEST_TIMEOUT_MS;

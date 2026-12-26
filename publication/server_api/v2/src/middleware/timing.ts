@@ -1,3 +1,5 @@
+import { restrictedTerms } from '../restricted/passages';
+
 /**
  * Server-side processing time, reported as an `X-Response-Time` header — and ONLY there.
  *
@@ -10,11 +12,15 @@
  *
  * The value measures everything INSIDE this layer (routing, the database, the ETag), so it
  * still sits outside withHttpCache (see app.ts).
+ *
+ * NOT SENT WHILE RESTRICTED_TERMS IS SET: it would print, to a hundredth of a millisecond, what a
+ * question about a hidden word cost (src/restricted).
  */
 export function withTiming(handler: (req: Request) => Promise<Response>): (req: Request) => Promise<Response> {
   return async (req: Request) => {
     const start = performance.now();
     const res = await handler(req);
+    if (restrictedTerms().length > 0) return res;
     const responseTimeMs = Math.round((performance.now() - start) * 100) / 100;
 
     const headers = new Headers(res.headers);

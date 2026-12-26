@@ -25,6 +25,7 @@
 
 import { MAX_FILTER_VALUE_LENGTH, MAX_FILTERS, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SERVER_CONDITIONS, MAX_SORT_CLAUSES } from '../constants';
 import { ValidationError } from '../errors';
+import { askedOf } from '../restricted/guard';
 import type { Predicate } from './filter-operands';
 import { comparesValues, comparisonPredicate } from './filter-operands';
 
@@ -185,6 +186,9 @@ export function parseSort(sort: string): OrderClause[] {
   return clauses;
 }
 
+/** The SQL of "this row answers no question about the column", or null when every row does (query-builder hiddenCells). */
+export type HidesCell = (column: string, qualifier?: string) => string | null;
+
 /**
  * Renders conditions into a WHERE fragment (without the `WHERE` keyword) and the
  * positionally matching parameter list. An empty condition list yields an empty
@@ -199,6 +203,8 @@ export function buildWhere(
   conditions: FilterCondition[],
   /** Column → DATA_TYPE: what a value MEANS there (utils/filter-operands.ts). Absent: every column is text. */
   types: ReadonlyMap<string, string> = new Map(),
+  /** Given: a condition on a row it names is not met, whatever the operator (`ne`, `not_in` included). */
+  hides?: HidesCell,
 ): { sql: string; params: (string | number | null)[] } {
   // The backstop under the doors' MAX_FILTERS (parseFilterParams, the MCP toConditions), which
   // count the CLIENT's conditions: the server's own come on top, never out of the caller's 25.
@@ -207,11 +213,17 @@ export function buildWhere(
   }
   // Every predicate holds placeholders and carries its operands; no operand is ever formatted
   // into the SQL string, and the params array stays aligned with the placeholders.
-  const predicates = conditions.map(item => predicateOf(item, types.get(item.field)));
+  const predicates = conditions.map(item => withheldFrom(item, predicateOf(item, types.get(item.field)), hides));
 
   // AND only — see the module header. Conditions never carry their own SQL text, so
   // this join cannot produce anything predicateOf did not emit.
   return { sql: predicates.map(predicate => predicate.sql).join(' AND '), params: predicates.flatMap(predicate => predicate.params) };
+}
+
+/** The predicate, never met by a record with a restricted passage there. Whether a cell is NULL says no word of it. */
+function withheldFrom({ field, operator }: FilterCondition, predicate: Predicate, hides: HidesCell | undefined): Predicate {
+  if (operator === 'is_null' || operator === 'is_not_null') return predicate;
+  return { sql: askedOf(hides?.(field) ?? null, predicate.sql), params: predicate.params };
 }
 
 /** One condition as SQL + operands. An allowlist of operators: an unknown one throws. */
@@ -235,11 +247,15 @@ function predicateOf({ field, operator, values }: FilterCondition, type: string 
 
 // `direction` is not interpolated user input: it is a closed union produced by
 // parseSort, so only the two literals can reach the SQL. The field still is user
-// input, hence the same validate-then-quote as everywhere else.
-export function buildOrder(clauses: OrderClause[], qualifier?: string): string {
-  const prefix = qualifier === undefined ? '' : `\`${qualifier}\`.`;
+// input, hence the same validate-then-quote as everywhere else. A cell with a restricted passage
+// sorts as NULL: its place among the others would tell how its text begins.
+export function buildOrder(clauses: OrderClause[], qualifier?: string, hides?: HidesCell): string {
+  const quotedQualifier = qualifier === undefined ? undefined : `\`${qualifier}\``;
+  const prefix = quotedQualifier === undefined ? '' : `${quotedQualifier}.`;
   return clauses.map(({ field, direction }) => {
     validateIdentifier(field, 'sort field');
-    return `${prefix}\`${field}\` ${direction}`;
+    const cell = `${prefix}\`${field}\``;
+    const hidden = hides?.(field, quotedQualifier) ?? null;
+    return `${hidden === null ? cell : `CASE WHEN ${hidden} THEN NULL ELSE ${cell} END`} ${direction}`;
   }).join(', ');
 }

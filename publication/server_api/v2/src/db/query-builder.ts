@@ -23,11 +23,13 @@
 
 import { COLUMNS } from '../constants';
 import { ValidationError } from '../errors';
-import type { FilterCondition, OrderClause } from '../utils/query-params';
+import { keyedColumns, withheldRowSql } from '../restricted/guard';
+import type { Withheld } from '../restricted/passages';
+import type { FilterCondition, HidesCell, OrderClause } from '../utils/query-params';
 import { buildOrder, buildWhere } from '../utils/query-params';
 import { clampLimit, clampOffset } from '../validators';
 import { decodeRows } from './column-formats';
-import { dbExecute } from './pool';
+import { dbExecute, withheldRecordsOf } from './pool';
 import type { DbRow, TableRow } from './types';
 
 // Deliberately narrower than MariaDB's own identifier grammar (which allows
@@ -111,6 +113,23 @@ export function pageOrder(order: readonly OrderClause[], tableColumns: readonly 
 }
 
 /**
+ * Which rows of `table` answer no question about each of `columns` (src/restricted), for every WHERE
+ * and ORDER BY over one of them: the SQL condition that names them. undefined = none for any.
+ */
+export async function hiddenCells(db: string, table: string, columns: readonly string[]): Promise<HidesCell | undefined> {
+  const withheld = new Map<string, Withheld>();
+  for (const column of new Set(columns)) {
+    const records = await withheldRecordsOf(db, table, column);
+    if (records !== null) withheld.set(column, records);
+  }
+  if (withheld.size === 0) return undefined;
+  return (column, qualifier) => {
+    const records = withheld.get(column);
+    return records === undefined ? null : withheldRowSql(records, qualifier);
+  };
+}
+
+/**
  * Runs one SELECT against a published table, with an optional COUNT(*) twin.
  *
  * Ordering of the bound params matters: MariaDB binds `?` positionally, so the
@@ -137,14 +156,16 @@ export async function executeQuery<T extends TableRow = TableRow>(
   // column of the probe's derived table, errno 1060; W7 review 2 #4).
   const projection = [...new Set(fields && fields.length > 0 ? fields : tableColumns)];
   for (const column of projection) validateColumnName(column);
-  const selectFields = projection.map(column => projectedColumn(column, temporalColumns)).join(', ');
+  const read = keyedColumns(projection, tableColumns);
+  const selectFields = read.columns.map(column => projectedColumn(column, temporalColumns)).join(', ');
 
-  const { sql: whereSql, params: whereParams } = buildWhere(conditions, columnTypes);
+  const hides = await hiddenCells(db, table, [...conditions, ...order].map(({ field }) => field));
+  const { sql: whereSql, params: whereParams } = buildWhere(conditions, columnTypes, hides);
   // Table-qualified: a bare name would bind to the select ALIAS, i.e. the CAST text of a
   // temporal column (same order, but no index) — the stored column orders.
   // A PAGE ends in the record key (pageOrder): without it, rows tied on the caller's sort come
   // back in whatever order each page's own statement leaves them.
-  const orderSql = buildOrder(limit === undefined ? order : pageOrder(order, tableColumns), table);
+  const orderSql = buildOrder(limit === undefined ? order : pageOrder(order, tableColumns), table, hides);
 
   let sql = `SELECT ${selectFields} FROM \`${table}\``;
   const params: (string | number | null)[] = [];
@@ -181,7 +202,7 @@ export async function executeQuery<T extends TableRow = TableRow>(
   // `pagination.total`.
   const rows = boundedLimitValue === 0
     ? []
-    : await dbExecute<DbRow[]>(db, sql, params, { columns: projection });
+    : await dbExecute<DbRow[]>(db, sql, params, { columns: read.columns, keyAdded: read.keyAdded, table });
 
   let total: number | undefined;
   if (withTotal) {

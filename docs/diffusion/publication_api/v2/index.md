@@ -64,7 +64,7 @@ HEAD → deadline → compression → timing → request-id → http-cache → C
 - **Validation:** environment config and every request are validated with Zod schemas.
 
 !!! note "`X-Response-Time`"
-    Every response carries the total server processing time in the `X-Response-Time` header.
+    Every response carries the total server processing time in the `X-Response-Time` header, unless [`RESTRICTED_TERMS`](security.md#restricted-passages) is set.
     The body is never rewritten to carry it: there is no `meta.response_time_ms` (removed
     2026-11-30 — it cost every JSON body three extra copies). See
     [HTTP semantics](http_semantics.md#response-timing-x-response-time).
@@ -107,6 +107,7 @@ Edit `.env`. The most important variables (all read from the process environment
 | `REQUEST_TIMEOUT_MS` | `10000` | Request-level timeout (`0` disables) |
 | `DB_STATEMENT_TIMEOUT_MS` | `10000` | Per-statement MariaDB time limit, also on MCP (`0` disables) |
 | `API_KEYS` | _(empty)_ | Comma-separated keys; empty = open access |
+| `RESTRICTED_TERMS` | _(empty)_ | Terms whose passages are blanked in every answer ([Restricted passages](security.md#restricted-passages)) |
 | `RATE_LIMIT_RPM` | `100` | Token-bucket rate limit per client, per minute |
 | `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 network length counted as one client |
 | `RATE_LIMIT_MAX_BUCKETS` | `100000` | Most clients metered at once; the rest share one overflow bucket |

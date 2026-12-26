@@ -69,10 +69,11 @@
 import { COLUMNS, MAX_NOTICE_VALUE_CHARS, MAX_RESOLVE_DEPTH, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID } from '../constants';
 import { decodeRows, invalidateColumnFormats, readPublicationSchemaData } from '../db/column-formats';
 import { dbExecute } from '../db/pool';
-import { validateColumnName, validateTableName } from '../db/query-builder';
+import { hiddenCells, validateColumnName, validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 import { isNoSuchTableError, isRequestStop, RelationResolutionError, ValidationError } from '../errors';
+import { askedOf } from '../restricted/guard';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
 import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
 
@@ -898,18 +899,25 @@ async function fetchRowsByIds(
   // result is then charged, rows and bytes, against the request's budget like every other
   // (db/pool.ts → request-budget chargeResult).
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
+  const asked = await askableCell(db, table, matchColumn);
   // An EXPLICIT projection the pool probes as is (W7 review 2 #3): one list for both.
   const rows = await withTableProjection(db, table, (columns, temporal) => {
     // Truthy, like the top-level doors: an empty lang (MCP has no pattern) means none.
     const byLang = !!lang && columns.includes(COLUMNS.LANG);
     return dbExecute<DbRow[]>(
       db,
-      `SELECT ${quotedColumns(columns, undefined, temporal)} FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders})${byLang ? ` AND \`${COLUMNS.LANG}\` = ?` : ''} LIMIT ${rowLimit}`,
+      `SELECT ${quotedColumns(columns, undefined, temporal)} FROM \`${table}\` WHERE ${asked(`\`${matchColumn}\` IN (${placeholders})`)}${byLang ? ` AND \`${COLUMNS.LANG}\` = ?` : ''} LIMIT ${rowLimit}`,
       byLang ? [...params, lang] : params,
-      { columns },
+      { columns, table },
     );
   });
   return decodeWeighed(db, table, rows as Record<string, unknown>[], costs);
+}
+
+/** A match on a target column (`resolve_relations=f:table.column`), never met by a record with a restricted passage there. */
+async function askableCell(db: string, table: string, column: string): Promise<(match: string) => string> {
+  const hidden = (await hiddenCells(db, table, [column]))?.(column) ?? null;
+  return match => askedOf(hidden, match);
 }
 
 /**
@@ -964,6 +972,7 @@ async function fetchLastMatches(
   costs?: RowCosts,
 ): Promise<Record<string, unknown>[]> {
   const placeholders = params.map(() => '?').join(',');
+  const asked = await askableCell(db, table, matchColumn);
   const match = `\`${matchColumn}\``;
   const key = `\`${COLUMNS.SECTION_ID}\``;
   // `match_key` names the GROUP, not a spelling (review 2 #4): the digest of the value's
@@ -976,7 +985,7 @@ async function fetchLastMatches(
   // partial date is an Invalid Date to the driver, which threw (TODO-106, RCY-273).
   const tallies = (await withTableProjection(db, table, (_columns, temporal) => dbExecute<DbRow[]>(
     db,
-    `SELECT ${projectedValue(matchColumn, temporal)} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
+    `SELECT ${projectedValue(matchColumn, temporal)} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${asked(`${match} IN (${placeholders})`)} GROUP BY ${match}`,
     params,
     'bounded',
   ))) as {
@@ -1002,9 +1011,9 @@ async function fetchLastMatches(
     const byLang = !!lang && columns.includes(COLUMNS.LANG);
     return dbExecute<DbRow[]>(
       db,
-      `SELECT ${quotedColumns(columns, 't', temporal)} FROM \`${table}\` t JOIN (SELECT ${match} AS match_value, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}) w ON t.${key} = w.kept_section_id AND t.${match} = w.match_value${byLang ? ` WHERE t.\`${COLUMNS.LANG}\` = ?` : ''} ORDER BY ${order} LIMIT ${rowLimit}`,
+      `SELECT ${quotedColumns(columns, 't', temporal)} FROM \`${table}\` t JOIN (SELECT ${match} AS match_value, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${asked(`${match} IN (${placeholders})`)} GROUP BY ${match}) w ON t.${key} = w.kept_section_id AND t.${match} = w.match_value${byLang ? ` WHERE t.\`${COLUMNS.LANG}\` = ?` : ''} ORDER BY ${order} LIMIT ${rowLimit}`,
       byLang ? [...params, lang] : params,
-      { columns },
+      { columns, table },
     );
   });
   return decodeWeighed(db, table, rows as Record<string, unknown>[], costs);

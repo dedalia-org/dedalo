@@ -216,6 +216,10 @@ function parseFieldList(fields: unknown): string[] | undefined {
   return list.length > 0 ? list : undefined;
 }
 
+/** What an assistant must know of RESTRICTED_TERMS (src/restricted), said on every tool that serves or searches a text. */
+const RESTRICTED_BLANKED = ' Text shown as *** is a passage the institution does not make public: say so, never guess it.';
+const RESTRICTED_NOT_FOUND = `${RESTRICTED_BLANKED} A record whose text holds one is not found or counted by words of that text, so an empty result does not prove a word absent.`;
+
 /**
  * The nine tools, in the order an agent naturally needs them: discover the databases,
  * introspect a schema, then query — structured (`search_records`, `get_record`,
@@ -250,7 +254,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'search_records',
-    description: 'Search and query records from any published table. Supports structured filters, pagination, sorting, field selection, and relation resolution. Use this to retrieve structured data from the Dédalo publication database.',
+    description: `Search and query records from any published table. Supports structured filters, pagination, sorting, field selection, and relation resolution. Use this to retrieve structured data from the Dédalo publication database.${RESTRICTED_NOT_FOUND}`,
     inputSchema: {
       db: dbParam,
       table: z.string().describe('Target table name (e.g., interview, ts_themes, publications)'),
@@ -282,7 +286,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'get_record',
-    description: 'Get a single record by section_id. Records can have one row per language; without lang all language variants are returned.',
+    description: `Get a single record by section_id. Records can have one row per language; without lang all language variants are returned.${RESTRICTED_BLANKED}`,
     inputSchema: {
       db: dbParam,
       table: z.string().describe('Target table name'),
@@ -305,7 +309,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'count_records',
-    description: 'Count records matching structured filters without fetching data. Also supports fulltext counting with the q parameter.',
+    description: `Count records matching structured filters without fetching data. Also supports fulltext counting with the q parameter.${RESTRICTED_NOT_FOUND}`,
     inputSchema: {
       db: dbParam,
       table: z.string().describe('Target table name'),
@@ -343,7 +347,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'fulltext_search',
-    description: 'Perform full-text search using MariaDB FULLTEXT indexing. Returns results with relevance scores and highlighted text fragments.',
+    description: `Perform full-text search using MariaDB FULLTEXT indexing. Returns results with relevance scores and highlighted text fragments.${RESTRICTED_NOT_FOUND}`,
     inputSchema: {
       db: dbParam,
       table: z.string().describe('Target table name'),
@@ -373,7 +377,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'get_text_fragment',
-    description: 'Extract text fragments from large publication texts (books, thesis, etc.). Returns excerpts with page references and highlighted matches.',
+    description: `Extract text fragments from large publication texts (books, thesis, etc.). Returns excerpts with page references and highlighted matches.${RESTRICTED_BLANKED}`,
     inputSchema: {
       db: dbParam,
       table: z.string().describe('Table containing the text (e.g., publications)'),
@@ -399,7 +403,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'get_av_fragment',
-    description: 'Extract audiovisual fragments matching words. Pass the audiovisual table (its own transcription) or the interview table (searched through every tape it relates to). Returns transcription excerpts with timecodes and, per fragment, the media URLs of its tape (video clip, posterframe, subtitles).',
+    description: `Extract audiovisual fragments matching words. Pass the audiovisual table (its own transcription) or the interview table (searched through every tape it relates to). Returns transcription excerpts with timecodes and, per fragment, the media URLs of its tape (video clip, posterframe, subtitles).${RESTRICTED_BLANKED}`,
     inputSchema: {
       db: dbParam,
       table: z.string().optional().describe(`Table name (default: ${avSchema.table}, the configured AV_TABLE)`),
@@ -427,7 +431,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'get_av_indexation_fragment',
-    description: 'Resolve an indexation locator (from thesaurus) to an audiovisual fragment. section_id is the AUDIOVISUAL record (section_tipo rsc167). Without tc_in/tc_out the tag_id passage is cut between its index marks. Returns transcription, video clip, posterframe and subtitles URLs with timecodes, speakers, and associated thesaurus terms.',
+    description: `Resolve an indexation locator (from thesaurus) to an audiovisual fragment. section_id is the AUDIOVISUAL record (section_tipo rsc167). Without tc_in/tc_out the tag_id passage is cut between its index marks. Returns transcription, video clip, posterframe and subtitles URLs with timecodes, speakers, and associated thesaurus terms.${RESTRICTED_BLANKED}`,
     inputSchema: {
       db: dbParam,
       section_id: mcpBounded.section_id,
