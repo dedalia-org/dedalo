@@ -1233,10 +1233,12 @@ class web_data {
 	* Fields are rebuilt by sanitize_sql_field and tables by sanitize_sql_table.
 	* The WHERE part is appended later from sql_filter (see get_rows_data)
 	* @param mixed $fullselect
+	* @param callable|null $lacks_id = null
+	* 	(string $table) : bool. True for a table without `id` column: its fields read `section_id` instead
 	* @return string|null $safe_fullselect
 	* 	null when invalid
 	*/
-	public static function sanitize_sql_fullselect(mixed $fullselect) : ?string {
+	public static function sanitize_sql_fullselect(mixed $fullselect, ?callable $lacks_id=null) : ?string {
 
 		if (!is_string($fullselect) || trim($fullselect)==='') {
 			return null;
@@ -1286,6 +1288,9 @@ class web_data {
 			if ($ar_tables===null || count($ar_tables)!==1) {
 				return null;
 			}
+			if ($lacks_id!==null && $lacks_id($ar_tables[0])===true) {
+				$ar_safe_fields = array_map('web_data::field_id_to_section_id', $ar_safe_fields);
+			}
 
 			$sql .= 'SELECT ' . implode(',', $ar_safe_fields) . ' FROM `' . $ar_tables[0] . '`'
 				. ($alias!=='' ? ' AS `'.$alias.'`' : '');
@@ -1293,6 +1298,52 @@ class web_data {
 
 		return $sql;
 	}//end sanitize_sql_fullselect
+
+
+
+	/**
+	* ID_TO_SECTION_ID
+	* Tables created by v7 have no `id` column (primary key: section_id, lang), but
+	* websites made for v6 tables ask for it. Names `section_id` where the SQL names `id`.
+	* Only for SQL that already passed its allow-list. Literals, functions (id(...)),
+	* table qualifiers (id.x) and aliases (x AS id) are left untouched.
+	* @param string $sql
+	* @return string
+	*/
+	public static function id_to_section_id(string $sql) : string {
+
+		// literals and back quoted names are consumed whole, so that their content is never read as a name
+		$pattern = '/\'(?:[^\'\\\\]|\\\\.|\'\')*+\'|"(?:[^"\\\\]|\\\\.|"")*+"|`(?:[^`]|``)++`|[\p{L}\p{N}_$]++/su';
+
+		return preg_replace_callback($pattern, function(array $m) use($sql) : string {
+			[$token, $offset] = $m[0];
+			if (strtolower(trim($token, '`'))!=='id') {
+				return $token;
+			}
+			$before	= substr($sql, 0, $offset);
+			$after	= ltrim( substr($sql, $offset + strlen($token)) );
+			$is_alias = preg_match('/(?:\bAS|[`)\'0-9])\s+$/i', $before)===1;
+			if ($is_alias || strpos($after, '(')===0 || strpos($after, '.')===0) {
+				return $token;
+			}
+			return '`section_id`';
+		}, $sql, -1, $count, PREG_OFFSET_CAPTURE) ?? $sql;
+	}//end id_to_section_id
+
+
+
+	/**
+	* FIELD_ID_TO_SECTION_ID
+	* id_to_section_id for one SELECT field already rebuilt by sanitize_sql_field.
+	* A plain `id` keeps its column name, so that ORDER BY and UNION still find it
+	* @param string $safe_field
+	* @return string
+	*/
+	public static function field_id_to_section_id(string $safe_field) : string {
+
+		return web_data::id_to_section_id($safe_field)
+			. (preg_match('/^(?:DISTINCT )?`id`$/iD', $safe_field)===1 ? ' AS `id`' : '');
+	}//end field_id_to_section_id
 
 
 
@@ -1412,7 +1463,13 @@ class web_data {
 						return $response;
 					}
 					// use the rebuilt select, never the client text
-					$sql_options->sql_fullselect = self::sanitize_sql_fullselect($sql_options->sql_fullselect);
+					$fullselect_lacks_id = false; // of the last table: the one that WHERE belongs to
+					$sql_options->sql_fullselect = self::sanitize_sql_fullselect(
+						$sql_options->sql_fullselect,
+						function(string $table) use($sql_options, &$fullselect_lacks_id) : bool {
+							return $fullselect_lacks_id = self::table_lacks_id($table, $sql_options->db_name);
+						}
+					);
 				}
 
 			// section_id
@@ -1547,6 +1604,15 @@ class web_data {
 					$sql_options->ar_fields = web_data::split_sql_list( (string)$sql_options->ar_fields );
 				}
 
+			// `id` on tables without that column (v7). Tables are looked up only when the request names it
+				$names_id = self::names_id_column([
+					...array_map('strval', $sql_options->ar_fields),
+					(string)$sql_options->sql_filter,
+					(string)$sql_options->group,
+					(string)$sql_options->order
+				]);
+				$some_table_lacks_id = false;
+
 			// strQuery
 				$strQuery = '';
 
@@ -1566,7 +1632,11 @@ class web_data {
 					$strQuery .= PHP_EOL . $sql_options->sql_fullselect;
 
 					# WHERE
-					$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_options->sql_filter, $sql_options->ignore_tags);
+					$some_table_lacks_id = $fullselect_lacks_id;
+					$sql_filter = $fullselect_lacks_id
+						? self::id_to_section_id((string)$sql_options->sql_filter)
+						: $sql_options->sql_filter;
+					$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_filter, $sql_options->ignore_tags);
 
 				}else{
 
@@ -1576,18 +1646,25 @@ class web_data {
 					$end_table = end($ar_tables);
 					foreach ($ar_tables as $table) {
 
+						$lacks_id = $names_id && self::table_lacks_id($table, $sql_options->db_name);
+						$some_table_lacks_id = $some_table_lacks_id || $lacks_id;
+
 						# SELECT
-						$strQuery .= PHP_EOL . self::build_sql_select($sql_options->ar_fields);
+						$strQuery .= PHP_EOL . self::build_sql_select($sql_options->ar_fields, $lacks_id);
 
 						# FROM
 						$strQuery .= PHP_EOL . self::build_sql_from($table);
 
 						# WHERE
-						$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_options->sql_filter, $sql_options->ignore_tags);
+						$sql_filter = $lacks_id
+							? self::id_to_section_id((string)$sql_options->sql_filter)
+							: $sql_options->sql_filter;
+						$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_filter, $sql_options->ignore_tags);
 
 						# GROUP
 						if(!empty($sql_options->group)) {
-							$strQuery .= PHP_EOL . self::build_sql_group($sql_options->group);
+							$sql_group = self::build_sql_group($sql_options->group);
+							$strQuery .= PHP_EOL . ($lacks_id ? self::id_to_section_id($sql_group) : $sql_group);
 						}
 
 						# UNION
@@ -1599,7 +1676,12 @@ class web_data {
 
 				// order
 					if(!empty($sql_options->order)) {
-						$strQuery .= PHP_EOL . self::build_sql_order($sql_options->order);
+						$sql_order = self::build_sql_order($sql_options->order);
+						// a selected `id` is a result column: ORDER BY finds it by its name
+						if ($some_table_lacks_id && !self::selects_id_column($strQuery)) {
+							$sql_order = self::id_to_section_id($sql_order);
+						}
+						$strQuery .= PHP_EOL . $sql_order;
 					}
 
 				// limit
@@ -1731,8 +1813,15 @@ class web_data {
 						return $response;
 					}
 				}
-				$safe_fields = implode(',', array_map(function($field_name){
-					return web_data::safe_field_name($field_name);
+				// `id` on a table without that column (v7)
+				$lacks_id = self::names_id_column([...array_map('strval', $sql_options->ar_fields), (string)$sql_options->sql_filter])
+					&& self::table_lacks_id($ar_table[0], $sql_options->db_name);
+				if ($lacks_id && !empty($sql_options->sql_filter)) {
+					$sql_options->sql_filter = self::id_to_section_id((string)$sql_options->sql_filter);
+				}
+				$safe_fields = implode(',', array_map(function($field_name) use($lacks_id){
+					$safe_name = web_data::safe_field_name($field_name);
+					return $lacks_id ? web_data::field_id_to_section_id($safe_name) : $safe_name;
 				}, $sql_options->ar_fields));
 				$safe_table = '`'.$ar_table[0].'`';
 				$safe_lang  = is_string($sql_options->lang) ? $sql_options->lang : '';
@@ -2325,14 +2414,78 @@ class web_data {
 
 
 		/**
+		* NAMES_ID_COLUMN
+		* Cheap test that avoids a table lookup in requests that never name `id`.
+		* A false positive (a literal with that word) only costs the lookup
+		* @param array $ar_sql
+		* @return bool
+		*/
+		private static function names_id_column(array $ar_sql) : bool {
+
+			return preg_match('/\bid\b/i', implode(' ', $ar_sql))===1;
+		}//end names_id_column
+
+
+
+		/**
+		* SELECTS_ID_COLUMN
+		* @param string $strQuery
+		*	Query under construction, one clause by line (without ORDER BY)
+		* @return bool
+		*	True when the first select gives a result column named `id`
+		*/
+		private static function selects_id_column(string $strQuery) : bool {
+
+			return preg_match('/^SELECT (.*?)(?: FROM `[^`]+`.*)?$/m', $strQuery, $m)===1
+				&& preg_match('/(?:^|[ ,])`id`(?:,|$)/', $m[1])===1;
+		}//end selects_id_column
+
+
+
+		/**
+		* TABLE_LACKS_ID
+		* @param string $table
+		* @param string|bool|null $db_name = null
+		* @return bool
+		*	True when the table has `section_id` but no `id` (created by v7).
+		*	False too when the table can not be read: the query itself reports it
+		*/
+		private static function table_lacks_id(string $table, string|bool|null $db_name=null) : bool {
+
+			static $cache = [];
+
+			$key = (string)$db_name . '.' . $table;
+			if (!isset($cache[$key])) {
+				$ar_columns = [];
+				$ar_table	= web_data::sanitize_sql_table($table);
+				if ($ar_table!==null && count($ar_table)===1) {
+					try {
+						$dbh = web_data::get_PDO_connection(null, null, null, !empty($db_name) ? (string)$db_name : null);
+						$ar_columns = $dbh->query('SHOW COLUMNS FROM `'.$ar_table[0].'`')->fetchAll(PDO::FETCH_COLUMN, 0);
+					} catch (PDOException $e) {
+						error_log(__METHOD__ .' '. $e->getMessage());
+					}
+				}
+				$cache[$key] = in_array('section_id', $ar_columns, true) && !in_array('id', $ar_columns, true);
+			}
+
+			return $cache[$key];
+		}//end table_lacks_id
+
+
+
+		/**
 		* BUILD_SQL_SELECT
 		* @param array $ar_fields
+		* @param bool $lacks_id = false
+		*	True when the table has no `id` column: `section_id` is read instead
 		* @return string $sql
 		*/
-		private static function build_sql_select(array $ar_fields) : string {
+		private static function build_sql_select(array $ar_fields, bool $lacks_id=false) : string {
 
-			$ar_safe_fields = array_map(function($field_name){
-				return web_data::safe_field_name($field_name);
+			$ar_safe_fields = array_map(function($field_name) use($lacks_id){
+				$safe_name = web_data::safe_field_name($field_name);
+				return $lacks_id ? web_data::field_id_to_section_id($safe_name) : $safe_name;
 			}, $ar_fields);
 
 			$sql = 'SELECT '.implode(',', $ar_safe_fields);

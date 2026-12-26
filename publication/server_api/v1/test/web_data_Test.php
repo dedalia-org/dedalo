@@ -720,6 +720,84 @@ final class web_data_test extends TestCase {
 
 
 
+	/* ID COLUMN
+	----------------------------------------------------------------------- */
+
+	public static function provider_id_to_section_id() : array {
+		return [
+			'order'				=> ['ORDER BY `id` ASC', 'ORDER BY `section_id` ASC'],
+			'order list'		=> ['ORDER BY `name` ASC, `id` DESC', 'ORDER BY `name` ASC, `section_id` DESC'],
+			'order field'		=> ['ORDER BY FIELD(`id`, 3, 1)', 'ORDER BY FIELD(`section_id`, 3, 1)'],
+			'group'				=> ['GROUP BY `id`', 'GROUP BY `section_id`'],
+			'filter'			=> ['id=3 AND `id` IN (1,2) OR (t.id > 1)', '`section_id`=3 AND `section_id` IN (1,2) OR (t.`section_id` > 1)'],
+			'filter upper'		=> ['ID = 3', '`section_id` = 3'],
+			'other names'		=> ['section_id=1 AND id_type=2 AND `term_id`=3', 'section_id=1 AND id_type=2 AND `term_id`=3'],
+			'single literal'	=> ["name = 'id' AND x = 'it''s id'", "name = 'id' AND x = 'it''s id'"],
+			'escaped literal'	=> ["name = 'a\\' id ' AND id=1", "name = 'a\\' id ' AND `section_id`=1"],
+			'double literal'	=> ['name = " id "', 'name = " id "'],
+			'back quoted name'	=> ['`my id` = 1', '`my id` = 1'],
+			'alias'				=> ['`term_id` AS `id`', '`term_id` AS `id`'],
+			'implicit alias'	=> ['`term_id` `id`', '`term_id` `id`'],
+			'qualifier'			=> ['id.name = 1', 'id.name = 1'],
+			'unicode name'		=> ['idé = 1', 'idé = 1'],
+		];
+	}//end provider_id_to_section_id
+
+
+
+	#[DataProvider('provider_id_to_section_id')]
+	public function test_id_to_section_id(string $sql, string $expected) : void {
+
+		$this->assertSame($expected, web_data::id_to_section_id($sql));
+	}//end test_id_to_section_id
+
+
+
+	public function test_select_of_a_table_without_id_keeps_the_column_name() : void {
+
+		// date range request of the numismatic websites
+		$ar_fields = ['id','section_id','MIN(ref_date_in + 0) AS min'];
+		$this->assertSame(
+			'SELECT `section_id` AS `id`,`section_id`,MIN(`ref_date_in` + 0) AS `min`',
+			self::invoke('build_sql_select', $ar_fields, true)
+		);
+		// table with `id` (v6): untouched
+		$this->assertSame(
+			'SELECT `id`,`section_id`,MIN(`ref_date_in` + 0) AS `min`',
+			self::invoke('build_sql_select', $ar_fields)
+		);
+		$this->assertSame('SELECT DISTINCT `section_id` AS `id`', self::invoke('build_sql_select', ['DISTINCT id'], true));
+		$this->assertSame('SELECT COUNT(`section_id`) AS `COUNT(id)`', self::invoke('build_sql_select', ['COUNT(id)'], true));
+		$this->assertSame('SELECT `term_id` AS `id`', self::invoke('build_sql_select', ['term_id AS id'], true));
+	}//end test_select_of_a_table_without_id_keeps_the_column_name
+
+
+
+	public function test_fullselect_reads_section_id_only_in_tables_without_id() : void {
+
+		$lacks_id = function(string $table) : bool { return $table==='v7_table'; };
+		$this->assertSame(
+			'SELECT `id`,`a` FROM `v6_table` UNION SELECT `section_id` AS `id`,`a` FROM `v7_table`',
+			web_data::sanitize_sql_fullselect('SELECT id,a FROM v6_table UNION SELECT id,a FROM v7_table', $lacks_id)
+		);
+		$this->assertSame(
+			'SELECT `id` FROM `v7_table`',
+			web_data::sanitize_sql_fullselect('SELECT id FROM v7_table')
+		);
+	}//end test_fullselect_reads_section_id_only_in_tables_without_id
+
+
+
+	public function test_selects_id_column() : void {
+
+		$this->assertTrue(self::invoke('selects_id_column', "-- x\nSELECT `section_id` AS `id`,`a`\nFROM `t`"));
+		$this->assertTrue(self::invoke('selects_id_column', "-- x\nSELECT `id`,`a` FROM `t` UNION SELECT `section_id` AS `id`,`a` FROM `u`\nWHERE 1"));
+		$this->assertFalse(self::invoke('selects_id_column', "-- x\nSELECT `section_id`,COUNT(`section_id`) AS `COUNT(id)`\nFROM `t`"));
+		$this->assertFalse(self::invoke('selects_id_column', "-- x\nSELECT *\nFROM `t`\nWHERE id=1"));
+	}//end test_selects_id_column
+
+
+
 	/* PROCESS_RESULT
 	----------------------------------------------------------------------- */
 

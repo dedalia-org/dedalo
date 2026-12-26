@@ -4099,6 +4099,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`.
 
+- **The publication API v1 accepts the column `id` on databases published by v7.**
+
+    Websites made for v6 databases ask for the column `id`, which the tables created by v7 do not have. Those requests failed: in numismatic websites the date filters of the catalogue, the map and the analysis pages showed 0 to 0. The API now reads `section_id` in its place, in `ar_fields`, `sql_filter`, `group`, `order` and `sql_fullselect`, so these websites need no change. Tables that have `id` are read as before.
+
 - **Joining the values of one source no longer adds separators for the others.**
 
     In a column with several sources, a `parser_helper::merge` step with an `id` works on one of them, but
@@ -4183,7 +4187,7 @@ Merged since the last release; these ship with the next one.
 
 - **The publication API v1 answers requests without an order on databases published by v7.**
 
-    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`. A request that names `id` itself, in `order` or `ar_fields`, still needs a table that has that column.
+    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`.
 
 - **Decommissioning a site builder instance works while the web server is stopped.**
 
