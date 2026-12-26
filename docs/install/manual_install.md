@@ -714,6 +714,7 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
@@ -1094,6 +1095,7 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
@@ -1160,6 +1162,18 @@ server {
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
+	location = /dedalo/core/api/v1/map_tile {
+		proxy_pass http://dedalo_@@INSTANCE@@;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		limit_req zone=dedalo_@@INSTANCE@@_tiles burst=400 nodelay;
+		proxy_read_timeout 300s;
+		proxy_send_timeout 300s;
+		proxy_buffering off;
+		proxy_request_buffering off;
+	}
 		proxy_request_buffering off;
 	}
 	location ^~ /__dedalo_upload/ {

@@ -121,12 +121,14 @@ function httpServer(input: SiteInput): string[] {
  * API zone, the upload location (an API multipart request, moved there at server
  * scope) the larger upload zone — both keyed by the client address, never by a
  * header the client chooses (a `Content-Range` key let any API request out of the
- * API zone and into the 5x upload allowance).
+ * API zone and into the 5x upload allowance). Map tiles have a zone of their own
+ * (tileLocation): one map view asks for up to a few hundred of them.
  */
 export function nginxRateZoneLines(name: string): string[] {
 	return [
 		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_api:10m rate=20r/s;`,
 		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_upload:10m rate=100r/s;`,
+		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_tiles:10m rate=100r/s;`,
 	];
 }
 
@@ -157,6 +159,24 @@ function apiLocation(name: string): string[] {
 	);
 }
 
+/** The map tile proxy's one path (core/edge/routes.ts `map_tile`; the site policy gate holds the two equal). */
+const MAP_TILE_LOCATION = '/dedalo/core/api/v1/map_tile';
+
+/**
+ * The map tiles: the API door's settings under their own ceiling (owner 2026-12-26). In the
+ * API zone (20r/s, burst 40) one map view on a large screen was refused with 503 and took
+ * the page's own calls with it. An EXACT location: it wins over the API regex and takes no
+ * other path. burst=400 is also the burst the engine grants one person's provider calls
+ * (geo/tile_proxy/principal_budget.ts), so neither hop refuses a view the other admits.
+ */
+function tileLocation(name: string): string[] {
+	return proxied(
+		name,
+		`= ${MAP_TILE_LOCATION}`,
+		apiProxyLines(`limit_req zone=dedalo_${name}_tiles burst=400 nodelay;`),
+	);
+}
+
 /**
  * The upload door: an API multipart request, moved here at server scope
  * (nginxUploadSplitLines), proxied back under its original path with the
@@ -180,6 +200,7 @@ function engineLocations(name: string, limits: ProxyBodyLimits, mediaDir: string
 	return [
 		...proxied(name, '= /health'),
 		...apiLocation(name),
+		...tileLocation(name),
 		...uploadLocation(name, limits),
 		...ENGINE_PREFIXES.flatMap((prefix) => proxied(name, prefix)),
 		...proxied(name, '= /dedalo/core/component_text_area/tag/'),

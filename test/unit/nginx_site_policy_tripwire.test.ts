@@ -17,6 +17,10 @@
  *      takes DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT chunks at once, or parts of a
  *      large upload are refused with 503 (44ef2289f9; undone by SEC7-014/208,
  *      restored 2026-12-22).
+ *  (a3) map tiles have their OWN ceiling (owner 2026-12-26): one exact location
+ *      of the engine's tile path, 100r/s burst 400 nodelay in a zone no other
+ *      location counts in, and every other directive the API location's (nginx
+ *      inherits none of them between siblings).
  *  (b) RCY-197 — those locations stream the body to the engine
  *      (`proxy_request_buffering off`): buffered, nginx stores up to the body
  *      limit before the engine can refuse it on its headers.
@@ -51,6 +55,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { catalogEntry } from '../../src/config/catalog/index.ts';
 import { ENGINE_RESPONSE_HEADERS } from '../../src/core/api/static_asset.ts';
+import { EDGE_ROUTES, edgeRouteMatches } from '../../src/core/edge/routes.ts';
 import { siteText } from '../../src/core/install/host/production/web.ts';
 import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
 import { NGINX_UPLOAD_LOCATION } from '../../src/core/install/host/web/body_limits.ts';
@@ -58,6 +63,9 @@ import { enginePagePattern, PROXY_SITE_HEADERS } from '../../src/core/install/ho
 import { nginxConfFiles } from '../helpers/deploy_artifact_corpus.ts';
 import { HOST_VARIANTS, productionPlanCtx, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
+
+/** The engine's tile door (src/core/edge/routes.ts map_tile). */
+const MAP_TILE_LOCATION = '/dedalo/core/api/v1/map_tile';
 
 // The docker plan's image decisions follow the installer's release kind: a stable one.
 pinInstallerIdentity(PINNED_IDENTITY.stable);
@@ -159,6 +167,37 @@ function addressProblems(server: Directive, locations: Directive[]): string[] {
 		});
 }
 
+const limitOf = (location: Directive): string =>
+	own(location, 'limit_req')
+		.map((d) => d.args.join(' '))
+		.join(' + ');
+
+/** Everything a location says but its rate limit, order aside. */
+const besidesLimit = (location: Directive): string[] =>
+	(location.children ?? [])
+		.filter((d) => d.name !== 'limit_req')
+		.map((d) => [d.name, ...d.args].join(' '))
+		.sort();
+
+/** (a3) what is wrong with the tile door of a server that proxies the API by a regex. */
+function tileProblems(locations: Directive[], zones: Directive[]): string[] {
+	const api = locations.find((d) => d.args[0] === '~' && /api\/v1/.test(d.args[1] ?? ''));
+	if (api === undefined) return [];
+	const doors = locations.filter((d) => d.args.join(' ') === `= ${MAP_TILE_LOCATION}`);
+	const [door] = doors;
+	if (door === undefined || doors.length !== 1) return ['(a3) no single exact map tile location'];
+	const zone = /^zone=(\S+) burst=400 nodelay$/.exec(limitOf(door))?.[1];
+	const out: string[] = [];
+	if (zone === undefined) out.push(`(a3) the tile limit is '${limitOf(door)}'`);
+	if (!zones.some((d) => d.args[1]?.startsWith(`zone=${zone}:`) && d.args[2] === 'rate=100r/s'))
+		out.push('(a3) the tile zone does not admit 100r/s');
+	const sharers = locations.filter((d) => limitOf(d).includes(`zone=${zone} `));
+	if (sharers.length !== 1) out.push('(a3) another location counts in the tile zone');
+	if (!Bun.deepEquals(besidesLimit(door), besidesLimit(api)))
+		out.push('(a3) the tile location differs from the API one beyond its limit');
+	return out;
+}
+
 function problems(text: string, mediaDir = 'media'): string[] {
 	const tree = parse(text);
 	const out: string[] = [];
@@ -184,6 +223,7 @@ function problems(text: string, mediaDir = 'media'): string[] {
 	for (const server of walk(tree, 'server')) {
 		const locations = walk(server.children ?? [], 'location');
 		out.push(...addressProblems(server, locations));
+		out.push(...tileProblems(locations, walk(tree, 'limit_req_zone')));
 		// (a) + (b): the engine's API doors
 		for (const location of locations) {
 			const proxied = own(location, 'proxy_pass').length > 0;
@@ -325,7 +365,7 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 			const tree = parse(text);
 			expect(walk(tree, 'server').length, name).toBeGreaterThan(0);
 			if (!name.endsWith('stage 1')) {
-				expect(walk(tree, 'limit_req').length, name).toBeGreaterThanOrEqual(2);
+				expect(walk(tree, 'limit_req').length, name).toBeGreaterThanOrEqual(3);
 				expect(walk(tree, 'location').length, name).toBeGreaterThan(5);
 			}
 		}
@@ -405,6 +445,34 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 				expect(problems(broken(deploy, door, shape)).join()).toContain(
 					"(a2) location ^~ /__dedalo_upload/ refuses the client's own burst",
 				);
+		});
+
+		test('(a3) tiles: no door, the API zone, a small burst, a lost header, a shared zone', () => {
+			// the path is the engine's own door, matched exactly: the one with a slash is not it
+			const door = EDGE_ROUTES.find((route) => route.id === 'map_tile');
+			if (door === undefined) throw new Error('no map_tile door');
+			expect(edgeRouteMatches(door, 'GET', MAP_TILE_LOCATION)).toBe(true);
+			expect(edgeRouteMatches(door, 'GET', `${MAP_TILE_LOCATION}/`)).toBe(false);
+			const limit = 'limit_req zone=dedalo_tiles burst=400 nodelay;';
+			const at = deploy.indexOf(`location = ${MAP_TILE_LOCATION}`);
+			const inDoor = (from: string, to: string): string =>
+				deploy.slice(0, at) + broken(deploy.slice(at), from, to);
+			for (const [text, said] of [
+				[inDoor(MAP_TILE_LOCATION, `${MAP_TILE_LOCATION}/`), 'no single exact'],
+				[inDoor(limit, 'limit_req zone=dedalo_api burst=40 nodelay;'), 'the tile limit is'],
+				[inDoor(limit, 'limit_req zone=dedalo_tiles burst=400;'), 'the tile limit is'],
+				[inDoor(limit, 'limit_req zone=dedalo_api burst=400 nodelay;'), 'does not admit 100r/s'],
+				[
+					broken(
+						deploy,
+						'limit_req zone=dedalo_upload burst=100',
+						'limit_req zone=dedalo_tiles burst=100',
+					),
+					'another location counts',
+				],
+				[inDoor('proxy_read_timeout 300s;', ''), 'differs from the API one'],
+			] as const)
+				expect(problems(text).join('\n')).toContain(said);
 		});
 
 		test('(b) a buffered API body', () => {

@@ -185,7 +185,7 @@ Apache has no such subtlety: an `Alias` maps the URL onto `MEDIA_PATH` directly.
 | --- | --- | --- |
 | read timeout | **≥ `SERVER_IDLE_TIMEOUT_S`** (255 s; the site uses 300 s) | a large export or a long tool action is killed by the web server one hop before the engine would have finished it |
 | response buffering | **off** on the API location | the assistant chat (SSE), diffusion progress and NDJSON exports stall or die |
-| request rate | **`limit_req` per source address** (nginx): 20 requests a second, burst 40, on the API; 100 a second, burst 100, on multipart uploads. Each location counts every request against one zone keyed by the source address, whatever headers it carries. **Apache sites have no request-rate ceiling**: `mod_ratelimit` limits bandwidth, not requests. If you need one on Apache, put a rate limiter in front (a load balancer, or a module such as `mod_qos` that you configure and test yourself) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
+| request rate | **`limit_req` per source address** (nginx): 20 requests a second, burst 40, on the API; 100 a second, burst 400, on map tiles; 100 a second, burst 100, on multipart uploads. Each location counts every request against one zone keyed by the source address, whatever headers it carries. **Apache sites have no request-rate ceiling**: `mod_ratelimit` limits bandwidth, not requests. If you need one on Apache, put a rate limiter in front (a load balancer, or a module such as `mod_qos` that you configure and test yourself) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
 | max request body | **the engine's caps + headroom, split by request**: an API multipart upload (one chunk) `SERVER_MAX_BODY_BYTES` + headroom (288 MiB with the defaults), everything else `SERVER_MAX_JSON_BODY_AUTH_BYTES` + headroom (9 MiB). The installer derives both from the instance's `private/.env` when it plans the install; the `deploy/` files carry the defaults. The installer records the limits it wrote as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card reports a mismatch and names the limit to set (the new value + an eighth, at least 1 MiB). A cap raised later on a production instance has ONE path: the installer's `--refresh-units` (as root) re-renders the site, that record and the install record together from `private/.env`, then restart the instance. On the Docker stack, raise the nginx limit and set the record in `.dedalo.env`. On Apache, `LimitRequestBody` is **not** applied to a proxied request: the sites refuse the declared `Content-Length` with mod_rewrite instead | too low: every upload fails with `413` (nginx's default is 1 MB; the client uploads in ~4 MB chunks). Too high: an oversized body reaches the engine, which then has to refuse it itself |
 | `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`). On nginx, every location that proxies to the engine must write the header, not only the API | the login throttle keys on the wrong address; a location that does not write it lets the client choose the address in the audit records |
 | `open_file_cache` | **off** on the media locations | unpublishing a record does not take effect until the cache expires |
@@ -251,10 +251,12 @@ upstream dedalo_ts {
 # the burst immediately — a page load fans out into a dozen parallel component
 # reads, so a burst is normal and only a flood is refused. A multipart upload
 # (each chunk of one) gets its own, larger zone in its own location: the client
-# sends up to 50 at once. Both zones are keyed by the source address, never by a
-# header the client chooses.
+# sends up to 50 at once. Map tiles get a third zone: one map view asks for up to a
+# few hundred, and they must not use up the room of the API calls. Every zone is
+# keyed by the source address, never by a header the client chooses.
 limit_req_zone $binary_remote_addr zone=dedalo_api:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_tiles:10m rate=100r/s;
 
 server {
 	listen 80;
@@ -324,6 +326,21 @@ server {
 		proxy_read_timeout 300s;    # >= SERVER_IDLE_TIMEOUT_S (255)
 		proxy_send_timeout 300s;
 		proxy_buffering off;        # SSE + NDJSON streaming
+	}
+
+	# Map tiles: the exact path wins over the API regex above, so only tiles count in
+	# the tile zone. The other lines repeat the API location's.
+	location = /dedalo/core/api/v1/map_tile {
+		limit_req zone=dedalo_tiles burst=400 nodelay;
+		proxy_request_buffering off;
+		proxy_pass http://dedalo_ts;
+		proxy_http_version 1.1;
+		proxy_set_header Host              $host;
+		proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_read_timeout 300s;
+		proxy_send_timeout 300s;
+		proxy_buffering off;
 	}
 
 	# An API multipart upload (one chunk), moved here by the rewrite above: the
