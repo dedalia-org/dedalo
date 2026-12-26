@@ -1457,6 +1457,8 @@ describe('media write doors: an unmounted root is refused before anything is wri
 					env: {
 						...process.env,
 						DEDALO_TEST_MEDIA_ROOT: root,
+						// the suite's own domain: the developer's, inherited from the environment, is unknown to the suite database
+						DEDALO_DIFFUSION_DOMAIN: 'test',
 						DOORS_WEB_SOURCE: source,
 						DOORS_FILES_VOLUME: filesVolume,
 					},
