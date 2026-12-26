@@ -70,8 +70,8 @@
 #
 # Usage (the nightly unit's ExecStart, and the same thing by hand):
 #
-#     dedalo-db-backup.sh --dir <directory> [--dir-key <KEY>] --label <label> \
-#         --keep <n> [--keep-monthly <m>] \
+#     dedalo-db-backup.sh [--env-file <file>] --dir <directory> [--dir-key <KEY>] \
+#         --label <label> --keep <n> [--keep-monthly <m>] \
 #         --db-key <KEY> --host-key <KEY> --port-key <KEY> \
 #         --user-key <KEY> --password-key <KEY> [--socket-key <KEY>] \
 #         [--db <name>] [--pg-dump <bin>] [--pg-restore <bin>]
@@ -79,8 +79,11 @@
 # The connection is given as the NAMES OF THE ENV KEYS to read, not as values.
 # That is deliberate: the unit then reads as the mapping it is (store 1 uses the
 # main DB keys, store 2 the DEDALO_RAG_DB_* ones), no secret is ever on a command
-# line or in a systemd argv, and there is exactly one place — resolve_key below —
-# that knows about the TS-native/PHP-alias pair. `--db` overrides the resolved
+# line or in a systemd argv, and there is exactly one place — config_value below —
+# that knows about the TS-native/PHP-alias pair. `--env-file` names the engine's
+# settings file (the units pass <install dir>/private/.env), read by the engine's own
+# grammar; without it only the process environment is read (the docker stacks'
+# database store). `--db` overrides the resolved
 # database name for a caller that has one but no key.
 #
 # RETENTION (RCX-086). Every run adds a full dump, so a series that is never
@@ -111,6 +114,7 @@
 # series was pruned).
 set -u # no -e: every failure is judged at its site (fail, the partial-dump trap) so nothing half-made keeps a final name
 
+ENV_FILE=''
 DIR=''
 DIR_KEY=''
 LABEL='timer'
@@ -133,6 +137,7 @@ fail() {
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+	--env-file) ENV_FILE=${2:?--env-file needs a file}; shift 2 ;;
 	--dir) DIR=${2:-}; shift 2 ;;
 	--dir-key) DIR_KEY=${2:-}; shift 2 ;;
 	--label) LABEL=${2:-}; shift 2 ;;
@@ -174,26 +179,180 @@ alias_of() {
 	esac
 }
 
-# The value of one config key with the engine's own precedence. `eval` on a name
-# that has been checked to be a plain identifier is the only way a POSIX shell can
-# read a variable whose NAME is data.
-value_of() {
-	name=$1
-	case "$name" in
-	'' | *[!A-Za-z0-9_]*) fail "'$name' is not a config key name" ;;
-	esac
-	eval "printf '%s' \"\${$name:-}\""
+# >>> THE ENGINE'S .env READER — the same bytes in deploy/dedalo-db-backup.sh and
+# deploy/dedalo-tree-backup.sh: each script is one file, so root's copy of it (the
+# instance's bin directory, a container's file mount) can never miss a helper.
+#
+# --env-file is read HERE, by the engine's grammar (src/config/env.ts parseEnvFile), and
+# never by systemd, whose EnvironmentFile= drops a backslash outside quotes, reads escapes
+# inside them and keeps an inline comment: the backup connected with another password than
+# the engine. Never sourced, never executed: `$`, backquotes and `export ` mean nothing.
+# The rules, line by line:
+#   - blanks around the line, the key and the value are dropped (JavaScript's trim());
+#   - an empty line, a `#` line and a line with no `KEY=` are skipped;
+#   - one pair of surrounding quotes is dropped, and `\"` inside double quotes is `"`;
+#   - the LAST line that names a key wins;
+#   - a `#` after a blank in an unquoted value, or anything after a closing quote, is
+#     REFUSED, on any line: the engine refuses to start on that file too.
+# Refused besides, because no shell can hand the engine's value on: a NUL byte anywhere, and
+# a value that is not UTF-8. A refusal names the line and the key, never the value.
+#
+# A key is resolved as the engine's readEnv does: the process environment, then the file,
+# then both again under the key's PHP-catalog name. SET BUT EMPTY IS SET: it stops the search.
+# LIMIT: a `.env` in the engine's own code folder, which Bun loads before the engine starts,
+# is not read here. No installation has one; settings live in ../private/.env.
+# Gate: test/unit/env_file_shell_reader_native.test.ts (one corpus, both readers).
+ENV_TEXT=''
+NEWLINE='
+'
+# What JavaScript's trim() and \s call a blank, one per line, as UTF-8 bytes.
+ENV_BLANKS=$(printf ' \n\t\n\013\n\014\n\r\n\302\240\n\341\232\200\n\342\200\200\n\342\200\201\n\342\200\202\n\342\200\203\n\342\200\204\n\342\200\205\n\342\200\206\n\342\200\207\n\342\200\210\n\342\200\211\n\342\200\212\n\342\200\250\n\342\200\251\n\342\200\257\n\342\201\237\n\343\200\200\n\357\273\277')
+
+# TRIMMED = <text> without the blanks around it (parse_env_file sets the IFS this needs).
+env_trim() {
+	TRIMMED=$1
+	again=yes
+	while [ -n "$again" ]; do
+		again=''
+		for blank in $ENV_BLANKS; do
+			case "$TRIMMED" in "$blank"*) TRIMMED=${TRIMMED#"$blank"} again=yes ;; esac
+			case "$TRIMMED" in *"$blank") TRIMMED=${TRIMMED%"$blank"} again=yes ;; esac
+		done
+	done
 }
 
+# Does <value> (trimmed), written as <written>, carry what a reader may take as a comment?
+env_ambiguous() {
+	case "$1" in
+	'"' | "'") return 0 ;;
+	'"'*'"' | "'"*"'") return 1 ;;
+	'"'* | "'"*) return 0 ;;
+	*'#'*) ;;
+	*) return 1 ;;
+	esac
+	case "$1" in
+	'#'*) case "$2" in '#'*) ;; *) return 0 ;; esac ;; # `KEY= # note`
+	esac
+	for blank in $ENV_BLANKS; do
+		case "$1" in *"$blank#"*) return 0 ;; esac
+	done
+	return 1
+}
+
+# UNQUOTED = <value> without its pair of quotes.
+env_unquote() {
+	UNQUOTED=$1
+	case "$1" in
+	"'"*"'") UNQUOTED=${1#?} UNQUOTED=${UNQUOTED%?} ;;
+	'"'*'"')
+		inner=${1#?}
+		inner=${inner%?}
+		UNQUOTED=''
+		while :; do
+			case "$inner" in *'\"'*) ;; *) break ;; esac
+			UNQUOTED=$UNQUOTED${inner%%'\"'*}'"'
+			inner=${inner#*'\"'}
+		done
+		UNQUOTED=$UNQUOTED$inner
+		;;
+	esac
+}
+
+# The key as a message may show it: itself, or a description of a malformed one.
+env_shown_key() {
+	case "$1" in
+	[0-9]* | *[!A-Za-z0-9_]*) echo 'a malformed key name' ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+# <file> → one `KEY=value` line per setting, the value as the engine holds it. A subshell:
+# its locale, IFS and noglob are its own.
+parse_env_file() (
+	LC_ALL=C
+	export LC_ALL
+	IFS=$NEWLINE
+	set -f
+	[ "$(tr -d '\000' <"$1" | wc -c)" -eq "$(wc -c <"$1")" ] ||
+		fail "$1 holds a NUL byte: it is not a text file. NOTHING was read from it"
+	number=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		number=$((number + 1))
+		env_trim "$line"
+		case "$TRIMMED" in
+		'' | '#'* | '='*) continue ;;
+		*=*) ;;
+		*) continue ;;
+		esac
+		written=${TRIMMED#*=}
+		env_trim "${TRIMMED%%=*}"
+		name=$TRIMMED
+		env_trim "$written"
+		if env_ambiguous "$TRIMMED" "$written"; then
+			fail "$1 line $number ($(env_shown_key "$name")): a '#' after the value is not a comment here, or a quote is not closed. Move the comment to its own line, or quote the value. The engine refuses this file too"
+		fi
+		env_unquote "$TRIMMED"
+		printf '%s=%s\n' "$name" "$UNQUOTED"
+	done <"$1" || exit 1
+)
+
+load_env_file() {
+	[ -n "$ENV_FILE" ] || return 0
+	{ [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ]; } ||
+		fail "the settings file '$ENV_FILE' is missing or this account cannot read it"
+	ENV_TEXT=$(parse_env_file "$ENV_FILE") || exit 1
+}
+
+# The value the file gives <name>; status 3 when no line names it.
+env_file_value() {
+	printf '%s\n' "$ENV_TEXT" | (
+		code=3
+		value=''
+		while IFS= read -r line; do
+			case "$line" in "$1="*) value=${line#*=} code=0 ;; esac
+		done
+		if [ -n "$(printf '%s' "$value" | LC_ALL=C tr -d '\001-\177')" ]; then
+			printf '%s' "$value" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 ||
+				fail "the value of $1 in '$ENV_FILE' is not UTF-8 text (or this host has no iconv to check it)"
+		fi
+		printf '%s' "$value"
+		exit "$code"
+	)
+}
+
+# The value of <key>; status 3 when it is set nowhere, 1 when it was refused. `eval` only on
+# a name checked to be a plain identifier: a POSIX shell has no other way to read a variable
+# whose NAME is data.
+config_value() {
+	case "$1" in
+	'' | [0-9]* | *[!A-Za-z0-9_]*) fail "'$1' is not a config key name" ;;
+	esac
+	for name in "$1" "$(alias_of "$1")"; do
+		[ -n "$name" ] || continue
+		if eval "[ -n \"\${$name+set}\" ]"; then
+			eval "printf '%s' \"\$$name\""
+			return 0
+		fi
+		env_file_value "$name" && return 0
+		code=$?
+		[ "$code" -eq 3 ] || exit "$code"
+	done
+	return 3
+}
+
+# The value of <key>, empty when it is set nowhere. Call it as `X=$(value_of KEY) || exit 1`:
+# a refusal inside $(…) ends only the subshell.
+value_of() {
+	config_value "$1"
+	code=$?
+	[ "$code" -eq 3 ] || return "$code"
+}
+# <<< THE ENGINE'S .env READER
+load_env_file
+
+# The value of a key given as an argument; an argument left out is a key not asked for.
 resolve_key() {
-	key=$1
-	[ -n "$key" ] || return 0
-	value=$(value_of "$key")
-	if [ -z "$value" ]; then
-		alias_name=$(alias_of "$key")
-		[ -n "$alias_name" ] && value=$(value_of "$alias_name")
-	fi
-	printf '%s' "$value"
+	[ -z "$1" ] || value_of "$1"
 }
 
 # DEDALO_BACKUP_DIR moves the dumps (src/core/area_maintenance/backup.ts
@@ -202,7 +361,7 @@ resolve_key() {
 # backupFreshness() scans it — a nightly dump written anywhere else is a backup the
 # engine cannot see, which is the same as not having one.
 if [ -n "$DIR_KEY" ]; then
-	dir_value=$(value_of "$DIR_KEY")
+	dir_value=$(value_of "$DIR_KEY") || exit 1
 	[ -n "$dir_value" ] && DIR=$dir_value
 fi
 
@@ -223,16 +382,16 @@ case "$LABEL" in
 esac
 
 DB=$DB_OVERRIDE
-[ -n "$DB" ] || DB=$(resolve_key "$DB_KEY")
+[ -n "$DB" ] || DB=$(resolve_key "$DB_KEY") || exit 1
 # Store 2's database name legitimately has no value: DEDALO_RAG_DB_NAME unset means
 # "the engine's default vector database". A backup may not invent a name — dumping
 # a database nobody named is either a failure or, worse, a dump of the wrong one.
 [ -n "$DB" ] || fail "no database name: neither --db nor the key '$DB_KEY' (nor its PHP alias) is set. Set it in ../private/.env, or drop this store's ExecStart line if the subsystem is not installed."
 
-HOST=$(resolve_key "$HOST_KEY")
-PORT=$(resolve_key "$PORT_KEY")
-USER=$(resolve_key "$USER_KEY")
-SOCKET=$(resolve_key "$SOCKET_KEY")
+HOST=$(resolve_key "$HOST_KEY") || exit 1
+PORT=$(resolve_key "$PORT_KEY") || exit 1
+USER=$(resolve_key "$USER_KEY") || exit 1
+SOCKET=$(resolve_key "$SOCKET_KEY") || exit 1
 [ -n "$PORT" ] || PORT=5432
 # A socket outranks host/port — the ONE transport rule the engine applies to every
 # connection (src/config/pg_transport.ts): DB_SOCKET for the matrix (store 1,
@@ -254,13 +413,14 @@ fi
 # The client must not be OLDER than the server (an older pg_dump refuses a newer
 # server outright). DEDALO_PG_BIN_PATH is the key the engine's own resolvePgDump
 # honours for exactly this; a bare binary name is resolved through it when set.
+PG_BIN_PATH=$(value_of DEDALO_PG_BIN_PATH) || exit 1
 resolve_bin() {
 	bin=$1
 	case "$bin" in
 	/*) printf '%s' "$bin"; return ;;
 	esac
-	if [ -n "${DEDALO_PG_BIN_PATH:-}" ]; then
-		candidate="${DEDALO_PG_BIN_PATH%/}/$bin"
+	if [ -n "$PG_BIN_PATH" ]; then
+		candidate="${PG_BIN_PATH%/}/$bin"
 		if [ -x "$candidate" ]; then
 			printf '%s' "$candidate"
 			return
@@ -479,7 +639,7 @@ echo "dedalo-db-backup: dumping '$DB' from '${HOST:-<local socket>}:$PORT' as '$
 # PGPASSWORD is EXPORTED, never passed as an argument: a command line is world
 # readable in /proc on Linux, so a password on the argv of a nightly job is a
 # password disclosed to every local account, every night.
-PGPASSWORD=$(resolve_key "$PASSWORD_KEY")
+PGPASSWORD=$(resolve_key "$PASSWORD_KEY") || exit 1
 export PGPASSWORD
 
 # The TLS mode is the ENGINE'S (RDA-872): DB_SSLMODE for every PostgreSQL connection,
@@ -488,11 +648,19 @@ export PGPASSWORD
 # unverified, and in clear text when the server offers no TLS.
 PGSSLMODE=''
 case "$DB_KEY" in
-DEDALO_RAG_*) PGSSLMODE=$(value_of DEDALO_RAG_DB_SSLMODE) ;;
+DEDALO_RAG_*) PGSSLMODE=$(value_of DEDALO_RAG_DB_SSLMODE) || exit 1 ;;
 esac
-[ -n "$PGSSLMODE" ] || PGSSLMODE=$(value_of DB_SSLMODE)
+[ -n "$PGSSLMODE" ] || PGSSLMODE=$(value_of DB_SSLMODE) || exit 1
 [ -n "$PGSSLMODE" ] || PGSSLMODE=disable
 export PGSSLMODE
+# With verify-ca/verify-full libpq needs the authority's certificate, which the manual lets
+# an operator name in the settings file (PGSSLROOTCERT) — and a client certificate, a
+# revocation list. They are libpq's own names, not the engine's keys, so pg_dump gets them
+# from here: nothing else puts a line of that file into its environment.
+for tls_key in PGSSLROOTCERT PGSSLCERT PGSSLKEY PGSSLCRL; do
+	tls_value=$(value_of "$tls_key") || exit 1
+	[ -z "$tls_value" ] || export "$tls_key=$tls_value"
+done
 
 set -- --format=custom --blobs --file="$PART"
 [ -n "$HOST" ] && set -- "$@" --host="$HOST"

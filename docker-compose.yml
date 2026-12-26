@@ -458,8 +458,14 @@ services:
             --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT \
             --user-key DB_USER --password-key DB_PASSWORD \
             --pg-dump pg_dump --pg-restore pg_restore
+          # The media store: the settings file only where there is one — before the install
+          # wrote it, this environment is complete by itself. A file that is there and
+          # cannot be read is still refused.
+          set --
+          test ! -e /private/.env || set -- --env-file /private/.env
           "$$D/dedalo-backup-step.sh" run media \
-            "$$D/dedalo-tree-backup.sh" --label media --source-key MEDIA_PATH \
+            "$$D/dedalo-tree-backup.sh" "$$@" \
+            --label media --source-key MEDIA_PATH \
             --dest /backups/media --keep "$$DEDALO_BACKUP_KEEP"
           # /export_artifacts: tool_export's temporary, owner-only files (TTL-swept,
           # access re-checked on every download) — never kept in a generation.

@@ -73,7 +73,10 @@
 #
 #     dedalo-tree-backup.sh --dest <directory> --label <what> \
 #         [--source <path> | --source-key <KEY>] [--keep <n>] [--exclude <pattern>]
-#         [--pid-lock]
+#         [--env-file <file>] [--pid-lock]
+#
+# --env-file names the engine's settings file (the units pass <install dir>/private/.env),
+# read by the engine's own grammar; without it only the process environment is read.
 #
 # --pid-lock skips the flock(1) half of the lock even where flock exists (see
 # ONE RUN PER DESTINATION below), so a gate can drive the lock directory alone.
@@ -92,6 +95,7 @@
 # Exit 0 only when a complete new generation exists under its final name.
 set -u # no -e: every failure is judged at its site through fail, so the lock and the work copy are settled first
 
+ENV_FILE=''
 DEST=''
 LABEL=''
 SOURCE=''
@@ -107,6 +111,7 @@ fail() {
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+	--env-file) ENV_FILE=${2:?--env-file needs a file}; shift 2 ;;
 	--dest) DEST=${2:-}; shift 2 ;;
 	--label) LABEL=${2:-}; shift 2 ;;
 	--source) SOURCE=${2:-}; shift 2 ;;
@@ -130,20 +135,179 @@ alias_of() {
 	esac
 }
 
-value_of() {
-	name=$1
-	case "$name" in
-	'' | *[!A-Za-z0-9_]*) fail "'$name' is not a config key name" ;;
-	esac
-	eval "printf '%s' \"\${$name:-}\""
+# >>> THE ENGINE'S .env READER — the same bytes in deploy/dedalo-db-backup.sh and
+# deploy/dedalo-tree-backup.sh: each script is one file, so root's copy of it (the
+# instance's bin directory, a container's file mount) can never miss a helper.
+#
+# --env-file is read HERE, by the engine's grammar (src/config/env.ts parseEnvFile), and
+# never by systemd, whose EnvironmentFile= drops a backslash outside quotes, reads escapes
+# inside them and keeps an inline comment: the backup connected with another password than
+# the engine. Never sourced, never executed: `$`, backquotes and `export ` mean nothing.
+# The rules, line by line:
+#   - blanks around the line, the key and the value are dropped (JavaScript's trim());
+#   - an empty line, a `#` line and a line with no `KEY=` are skipped;
+#   - one pair of surrounding quotes is dropped, and `\"` inside double quotes is `"`;
+#   - the LAST line that names a key wins;
+#   - a `#` after a blank in an unquoted value, or anything after a closing quote, is
+#     REFUSED, on any line: the engine refuses to start on that file too.
+# Refused besides, because no shell can hand the engine's value on: a NUL byte anywhere, and
+# a value that is not UTF-8. A refusal names the line and the key, never the value.
+#
+# A key is resolved as the engine's readEnv does: the process environment, then the file,
+# then both again under the key's PHP-catalog name. SET BUT EMPTY IS SET: it stops the search.
+# LIMIT: a `.env` in the engine's own code folder, which Bun loads before the engine starts,
+# is not read here. No installation has one; settings live in ../private/.env.
+# Gate: test/unit/env_file_shell_reader_native.test.ts (one corpus, both readers).
+ENV_TEXT=''
+NEWLINE='
+'
+# What JavaScript's trim() and \s call a blank, one per line, as UTF-8 bytes.
+ENV_BLANKS=$(printf ' \n\t\n\013\n\014\n\r\n\302\240\n\341\232\200\n\342\200\200\n\342\200\201\n\342\200\202\n\342\200\203\n\342\200\204\n\342\200\205\n\342\200\206\n\342\200\207\n\342\200\210\n\342\200\211\n\342\200\212\n\342\200\250\n\342\200\251\n\342\200\257\n\342\201\237\n\343\200\200\n\357\273\277')
+
+# TRIMMED = <text> without the blanks around it (parse_env_file sets the IFS this needs).
+env_trim() {
+	TRIMMED=$1
+	again=yes
+	while [ -n "$again" ]; do
+		again=''
+		for blank in $ENV_BLANKS; do
+			case "$TRIMMED" in "$blank"*) TRIMMED=${TRIMMED#"$blank"} again=yes ;; esac
+			case "$TRIMMED" in *"$blank") TRIMMED=${TRIMMED%"$blank"} again=yes ;; esac
+		done
+	done
 }
 
+# Does <value> (trimmed), written as <written>, carry what a reader may take as a comment?
+env_ambiguous() {
+	case "$1" in
+	'"' | "'") return 0 ;;
+	'"'*'"' | "'"*"'") return 1 ;;
+	'"'* | "'"*) return 0 ;;
+	*'#'*) ;;
+	*) return 1 ;;
+	esac
+	case "$1" in
+	'#'*) case "$2" in '#'*) ;; *) return 0 ;; esac ;; # `KEY= # note`
+	esac
+	for blank in $ENV_BLANKS; do
+		case "$1" in *"$blank#"*) return 0 ;; esac
+	done
+	return 1
+}
+
+# UNQUOTED = <value> without its pair of quotes.
+env_unquote() {
+	UNQUOTED=$1
+	case "$1" in
+	"'"*"'") UNQUOTED=${1#?} UNQUOTED=${UNQUOTED%?} ;;
+	'"'*'"')
+		inner=${1#?}
+		inner=${inner%?}
+		UNQUOTED=''
+		while :; do
+			case "$inner" in *'\"'*) ;; *) break ;; esac
+			UNQUOTED=$UNQUOTED${inner%%'\"'*}'"'
+			inner=${inner#*'\"'}
+		done
+		UNQUOTED=$UNQUOTED$inner
+		;;
+	esac
+}
+
+# The key as a message may show it: itself, or a description of a malformed one.
+env_shown_key() {
+	case "$1" in
+	[0-9]* | *[!A-Za-z0-9_]*) echo 'a malformed key name' ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+# <file> → one `KEY=value` line per setting, the value as the engine holds it. A subshell:
+# its locale, IFS and noglob are its own.
+parse_env_file() (
+	LC_ALL=C
+	export LC_ALL
+	IFS=$NEWLINE
+	set -f
+	[ "$(tr -d '\000' <"$1" | wc -c)" -eq "$(wc -c <"$1")" ] ||
+		fail "$1 holds a NUL byte: it is not a text file. NOTHING was read from it"
+	number=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		number=$((number + 1))
+		env_trim "$line"
+		case "$TRIMMED" in
+		'' | '#'* | '='*) continue ;;
+		*=*) ;;
+		*) continue ;;
+		esac
+		written=${TRIMMED#*=}
+		env_trim "${TRIMMED%%=*}"
+		name=$TRIMMED
+		env_trim "$written"
+		if env_ambiguous "$TRIMMED" "$written"; then
+			fail "$1 line $number ($(env_shown_key "$name")): a '#' after the value is not a comment here, or a quote is not closed. Move the comment to its own line, or quote the value. The engine refuses this file too"
+		fi
+		env_unquote "$TRIMMED"
+		printf '%s=%s\n' "$name" "$UNQUOTED"
+	done <"$1" || exit 1
+)
+
+load_env_file() {
+	[ -n "$ENV_FILE" ] || return 0
+	{ [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ]; } ||
+		fail "the settings file '$ENV_FILE' is missing or this account cannot read it"
+	ENV_TEXT=$(parse_env_file "$ENV_FILE") || exit 1
+}
+
+# The value the file gives <name>; status 3 when no line names it.
+env_file_value() {
+	printf '%s\n' "$ENV_TEXT" | (
+		code=3
+		value=''
+		while IFS= read -r line; do
+			case "$line" in "$1="*) value=${line#*=} code=0 ;; esac
+		done
+		if [ -n "$(printf '%s' "$value" | LC_ALL=C tr -d '\001-\177')" ]; then
+			printf '%s' "$value" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 ||
+				fail "the value of $1 in '$ENV_FILE' is not UTF-8 text (or this host has no iconv to check it)"
+		fi
+		printf '%s' "$value"
+		exit "$code"
+	)
+}
+
+# The value of <key>; status 3 when it is set nowhere, 1 when it was refused. `eval` only on
+# a name checked to be a plain identifier: a POSIX shell has no other way to read a variable
+# whose NAME is data.
+config_value() {
+	case "$1" in
+	'' | [0-9]* | *[!A-Za-z0-9_]*) fail "'$1' is not a config key name" ;;
+	esac
+	for name in "$1" "$(alias_of "$1")"; do
+		[ -n "$name" ] || continue
+		if eval "[ -n \"\${$name+set}\" ]"; then
+			eval "printf '%s' \"\$$name\""
+			return 0
+		fi
+		env_file_value "$name" && return 0
+		code=$?
+		[ "$code" -eq 3 ] || exit "$code"
+	done
+	return 3
+}
+
+# The value of <key>, empty when it is set nowhere. Call it as `X=$(value_of KEY) || exit 1`:
+# a refusal inside $(…) ends only the subshell.
+value_of() {
+	config_value "$1"
+	code=$?
+	[ "$code" -eq 3 ] || return "$code"
+}
+# <<< THE ENGINE'S .env READER
+load_env_file
+
 if [ -z "$SOURCE" ] && [ -n "$SOURCE_KEY" ]; then
-	SOURCE=$(value_of "$SOURCE_KEY")
-	if [ -z "$SOURCE" ]; then
-		alias_name=$(alias_of "$SOURCE_KEY")
-		[ -n "$alias_name" ] && SOURCE=$(value_of "$alias_name")
-	fi
+	SOURCE=$(value_of "$SOURCE_KEY") || exit 1
 	[ -n "$SOURCE" ] || fail "neither '$SOURCE_KEY' nor its PHP alias is set, and this store's location cannot be guessed. Set $SOURCE_KEY in ../private/.env (it is append-only: add the line) to the directory the engine actually uses, and re-run."
 fi
 
@@ -321,13 +485,14 @@ fi
 media_type_folders() {
 	for pair in DEDALO_IMAGE_FOLDER:image DEDALO_AV_FOLDER:av DEDALO_PDF_FOLDER:pdf \
 		DEDALO_SVG_FOLDER:svg DEDALO_3D_FOLDER:3d; do
-		configured=$(value_of "${pair%%:*}")
+		configured=$(value_of "${pair%%:*}") || exit 1
 		printf '%s\n' "${configured:-${pair#*:}}" | sed -e 's|^/*||' -e 's|/*$||'
 	done
 }
+TYPE_FOLDERS=$(media_type_folders) || exit 1
 # The type folders a kept generation holds and the source does not.
 lost_type_folders() {
-	media_type_folders | while IFS= read -r folder; do
+	printf '%s\n' "$TYPE_FOLDERS" | while IFS= read -r folder; do
 		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && [ -n "$(newest_holding "$folder" holds_file)" ] && echo "$folder"
 	done
 }
@@ -400,7 +565,7 @@ emptied_meanwhile() {
 	holds "$SOURCE" || echo "$SOURCE"
 	[ "$SOURCE_KEY" = MEDIA_PATH ] || return 0
 	lost_type_folders
-	media_type_folders | while IFS= read -r folder; do
+	printf '%s\n' "$TYPE_FOLDERS" | while IFS= read -r folder; do
 		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && holds_file "$WORK/$folder" && echo "$folder"
 	done
 }

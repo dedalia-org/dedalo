@@ -8,7 +8,7 @@
  *    name (another installer's, an operator's edit) — never overwritten;
  *  - the per-instance DROP-INS (`<unit>@<i>.service.d/10-dedalo-install.conf`),
  *    stamped `# dedalo-install <i> <answers digest>`: the SERVICE USER and
- *    GROUP, the INSTALL FOLDER (WorkingDirectory=, HOME, the EnvironmentFile,
+ *    GROUP, the INSTALL FOLDER (WorkingDirectory=, HOME, the backup's settings file,
  *    the rollback/watchdog app dir and code backup root — owner decisions
  *    2026-10-12: both are answers, so no template names them), the pinned
  *    root-owned runtime, the client publish dir, the backup store lines and
@@ -21,9 +21,12 @@
  * the two cannot disagree. Every ExecStart a root-run unit executes lives
  * outside the instance's tree (F2).
  *
- * NO ROOT LINE BESIDE THE INSTANCE'S .env: the backup set's EnvironmentFile is
- * the instance user's to write, and systemd applies it to every ExecStart — a
- * `+` (root) line there would run as root with the instance's LD_PRELOAD/PATH.
+ * NO UNIT READS THE INSTANCE'S .env THROUGH systemd, AND NO ROOT LINE STANDS BESIDE A
+ * STORE THAT READS IT: `EnvironmentFile=` has a grammar of its own (a password with a
+ * backslash was another password for the backup) and would hand the file the instance user
+ * writes — its LD_PRELOAD, its PATH — to every line of the unit. The stores get
+ * `--env-file` and read the keys they need by the engine's grammar
+ * (test/unit/env_file_shell_reader_native.test.ts).
  * The one root store (site_builder) is its own unit
  * (dedalo-backup-site-builder@, pulled in by a Wants= in the set's drop-in).
  *
@@ -261,12 +264,16 @@ interface StoreLine {
 /** The store lines the INSTANCE's set runs (matrix_db, media, private) — as the instance user. */
 export function backupStores(paths: InstancePaths, row: OsRow): StoreLine[] {
 	const bin = paths.binDir;
+	// Read by the scripts themselves, with the engine's grammar. Never `EnvironmentFile=`:
+	// systemd's own drops a backslash outside quotes, so a password was two passwords.
+	const settings = ['--env-file', `${paths.privateDir}/.env`];
 	const stores: StoreLine[] = [
 		{
 			store: 'matrix_db',
 			prefix: '-',
 			args: [
 				`${bin}/dedalo-db-backup.sh`,
+				...settings,
 				...['--label', 'timer', '--dir-key', 'DEDALO_BACKUP_DIR', '--dir', `${paths.backupDir}/db`],
 				// RCX-086: the series is pruned — 14 nightly dumps + one per month for a year.
 				...['--keep', '14', '--keep-monthly', '12'],
@@ -280,6 +287,7 @@ export function backupStores(paths: InstancePaths, row: OsRow): StoreLine[] {
 			prefix: '-',
 			args: [
 				`${bin}/dedalo-tree-backup.sh`,
+				...settings,
 				...['--label', 'media', '--source-key', 'MEDIA_PATH', '--dest', `${paths.backupDir}/media`],
 				...['--keep', '14'],
 			],
@@ -328,8 +336,6 @@ export function backupDropin(
 			: []),
 		'[Service]',
 		...accountLines(paths),
-		'EnvironmentFile=',
-		`EnvironmentFile=${paths.privateDir}/.env`,
 		systemdEnvironment({ key: 'DEDALO_BACKUP_STATE_DIR', value: paths.backupStateDir }),
 		systemdEnvironment({ key: 'DEDALO_BACKUP_EXPECTED_STORES', value: expectedStores(stores) }),
 		'ExecStart=',

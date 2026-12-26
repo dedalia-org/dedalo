@@ -82,11 +82,21 @@ cat /home/ded_<i>/backups/state/LAST_OK          # the stores of the last good r
 journalctl -u dedalo-backup@<i> -n 50
 ```
 
-**A value with a backslash in `../private/.env`** — a database password, for example —
-must stand in single quotes: `DB_PASSWORD='ab\cd'`. The nightly unit reads the same file
-through systemd, which drops a backslash outside quotes, so the backup would use another
-password than the engine. The installer writes such a value quoted; check a line written
-by hand, or by an installer older than this rule.
+**The backup reads `../private/.env` by the same rules as the engine.** Quotes, `#`, `$`
+and backslashes mean the same to both, so the password that logs the engine in is the one
+the backup uses. A line the engine refuses (a comment after a value, a quote that is not
+closed) stops the backup too, and the journal names the line and the key, never the value.
+Only the keys the backup needs are read: the file is never run, and its other lines never
+reach `pg_dump` or `rsync`.
+
+Two things stop the database and media backups although Dédalo itself runs: a NUL byte
+anywhere in the file, and a value the backup needs that is not UTF-8 text (a password saved
+in Latin-1, for example). The scripts cannot be sure to read what Dédalo reads, so they
+refuse instead of guessing. Save the file as UTF-8.
+
+Units written by an earlier release read the file through systemd, which drops a backslash
+outside quotes. Until you [re-render them](../install/multi_instance.md#re-rendering-the-units),
+keep a value with a backslash in single quotes: `DB_PASSWORD='ab\cd'`.
 
 **With `DB_SSLMODE=verify-ca` or `verify-full`**, the nightly `pg_dump` checks the certificate
 of the PostgreSQL server too, and it does not read the authorities the engine knows. Put the

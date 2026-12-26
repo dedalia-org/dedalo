@@ -24,14 +24,13 @@
  *                                       backup dir when it lies outside, and the
  *                                       folder itself (not recursive) when this
  *                                       install created it: init_t reaches the
- *                                       WorkingDirectory= and EnvironmentFile=
- *                                       there, the engine and the backup units
+ *                                       WorkingDirectory= there, the engine and the backup units
  *                                       are unconfined, and httpd_t is DENIED
  *                                       var_lib_t (B13) — so the web server never
  *                                       reads the tree, whatever path it is at
  *                                       (a /home path would be user_home_t, a
- *                                       /data path default_t: EnvironmentFile
- *                                       breaks, /opt usr_t: httpd reads it).
+ *                                       /data path default_t: init_t cannot
+ *                                       enter it, /opt usr_t: httpd reads it).
  *                                       Never a relabel of an existing folder
  *                                       itself (a hosting account's .ssh stays);
  *    then `restorecon -RF` on each (the instance's subtrees AS the service

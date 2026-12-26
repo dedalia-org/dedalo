@@ -365,6 +365,7 @@ describe('nothing a unit runs as root is a file the instance user can replace (c
 								line,
 								instanceFiles: [],
 							});
+							if (root) expect(line, name).not.toContain('--env-file');
 							// A root-run script that reads a backup root is GIVEN it: never resolved from .env.
 							if (root && /dedalo-(ts-watchdog|code-rollback)\.sh/.test(line)) {
 								expect(line, name).toContain(`--backup-root ${ctx.paths.codeBackupRoot}`);
@@ -497,8 +498,15 @@ describe("the account and the folder are the drop-ins'; the templates name none 
 		expect({
 			user: backup.get('Service.User'),
 			group: backup.get('Service.Group'),
-			env: backup.get('Service.EnvironmentFile'),
-		}).toEqual({ ...account, env: [`${dir}/private/.env`] });
+			// the stores that need a setting read the file themselves; systemd never does
+			env: [
+				...(backup.get('Service.EnvironmentFile') ?? []),
+				...(backup.get('Service.ExecStart') ?? []).flatMap((line) => {
+					const words = systemdWords(line);
+					return words.includes('--env-file') ? [words[words.indexOf('--env-file') + 1]] : [];
+				}),
+			],
+		}).toEqual({ ...account, env: [`${dir}/private/.env`, `${dir}/private/.env`] });
 		const alert = effective(ctx, 'dedalo-backup-alert@.service');
 		expect({ user: alert.get('Service.User'), group: alert.get('Service.Group') }).toEqual(account);
 		const rollback = effective(ctx, 'dedalo-ts-rollback@.service');

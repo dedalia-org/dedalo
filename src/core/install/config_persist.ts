@@ -60,10 +60,11 @@ function existingEnvAssignments(): { key: string; line: string }[] {
 /**
  * Quote a value for the .env file when it needs it (spaces/quotes/backslash/empty).
  *
- * TWO READERS read the line: the engine (parseEnvFile) and systemd, whose
- * EnvironmentFile= hands the same file to the nightly backup unit. systemd drops
- * an UNQUOTED backslash (`ab\cd` → `abcd`, RDA-747: the backup's password was
- * another one); between single quotes both read every character as itself.
+ * TWO READERS may read the line: the engine (parseEnvFile; the backup scripts read by the
+ * same grammar) and systemd's EnvironmentFile=, in the backup unit of a host whose units
+ * were not re-rendered since 2026-12-26. systemd drops an UNQUOTED backslash
+ * (`ab\cd` → `abcd`, RDA-747: the backup's password was another one); between single
+ * quotes both read every character as itself.
  *
  * A `.env` is LINE-BASED, so a CR/LF inside a value cannot be represented —
  * quoting does not help, the parser still splits on the newline and reads the

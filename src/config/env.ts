@@ -38,7 +38,7 @@ export const privateDir: string =
  *
  * AN INLINE COMMENT IS REFUSED, NOT GUESSED (RCX-054). `KEY=2   # note` has three
  * readings among the parsers that read this same file — compose strips the
- * tail, systemd's EnvironmentFile= (the backup units) keeps it, the deploy
+ * tail, systemd's EnvironmentFile= keeps it, the rollback and watchdog
  * shell readers keep it — and this one kept it too, so a documented tuning
  * line silently fell back to the default (`Number('2   # note')` is NaN). The
  * one grammar every reader agrees on is "no such line": an unquoted value with
@@ -48,6 +48,10 @@ export const privateDir: string =
  * fragment) is part of the value, as everywhere; a value that needs ` #` is
  * quoted, which envQuote (core/install/config_persist.ts) already writes.
  * Gate: test/unit/env_inline_comment_refusal.test.ts.
+ *
+ * THE BACKUP SCRIPTS READ THE SAME FILE BY THESE RULES, in shell (deploy/dedalo-db-backup.sh
+ * and dedalo-tree-backup.sh, `--env-file`): a rule changed here is changed there.
+ * Gate: test/unit/env_file_shell_reader_native.test.ts (one corpus, both readers).
  */
 export function parseEnvFile(fileContent: string): Record<string, string> {
 	const parsedEntries: Record<string, string> = {};
@@ -137,8 +141,8 @@ function isAmbiguousEnvValue(value: string): boolean {
  * `parseEnvFile(`K=${formatEnvValue(v)}`).K === v` for every value a `.env` line can hold.
  * It is DEFINED by that round trip, so it cannot drift from the reader: a value the
  * parser reads back verbatim is written verbatim (a JSON list stays a readable plain
- * line) unless it holds a backslash, which systemd's EnvironmentFile= — the nightly
- * backup's reader of the same file — drops from an unquoted value (RDA-747); otherwise it is single-quoted (literal inside — the remedy the refusal message
+ * line) unless it holds a backslash, which systemd's EnvironmentFile= — how a backup unit
+ * rendered before 2026-12-26 reads the same file — drops from an unquoted value (RDA-747); otherwise it is single-quoted (literal inside — the remedy the refusal message
  * names for a value holding ` #`); a value that itself holds a `'` is double-quoted with
  * each `"` escaped. Empty is written `""`. A CR, LF or NUL cannot live on one line — a
  * newline would START A NEW `KEY=` LINE (key injection, OPS-02) — so it is refused, never

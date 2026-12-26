@@ -527,7 +527,7 @@ EOF
 
 Its `refresh` line is the installer's command and does not work on a hand install (see above): the units are updated from this page.
 
-The backup set: three stores — the database, the media and the private directory — each from the root-owned bin directory, all run as the service user, with the `.env` as their environment:
+The backup set: three stores — the database, the media and the private directory — each from the root-owned bin directory, all run as the service user; the first two read the settings they need from `private/.env` themselves (`--env-file`):
 
 ```shell
 sudo install -d -m 0755 "/etc/systemd/system/dedalo-backup@$I.service.d"
@@ -536,18 +536,16 @@ render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-backup@$I.service.d/10-ded
 [Service]
 User=@@USER@@
 Group=@@GROUP@@
-EnvironmentFile=
-EnvironmentFile=@@DIR@@/private/.env
 Environment="DEDALO_BACKUP_STATE_DIR=@@BACKUP_DIR@@/state"
 Environment="DEDALO_BACKUP_EXPECTED_STORES=matrix_db media private"
 ExecStart=
-ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run matrix_db /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-db-backup.sh --label timer --dir-key DEDALO_BACKUP_DIR --dir @@BACKUP_DIR@@/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump @@PG_BIN@@/pg_dump --pg-restore @@PG_BIN@@/pg_restore
-ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run media /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label media --source-key MEDIA_PATH --dest @@BACKUP_DIR@@/media --keep 14
+ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run matrix_db /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-db-backup.sh --env-file @@DIR@@/private/.env --label timer --dir-key DEDALO_BACKUP_DIR --dir @@BACKUP_DIR@@/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump @@PG_BIN@@/pg_dump --pg-restore @@PG_BIN@@/pg_restore
+ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run media /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --env-file @@DIR@@/private/.env --label media --source-key MEDIA_PATH --dest @@BACKUP_DIR@@/media --keep 14
 ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run --last private /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label private --source @@DIR@@/private/ --dest @@BACKUP_DIR@@/private --keep 14 --exclude /backups/db --exclude /backups/rag --exclude /export_artifacts
 EOF
 ```
 
-To back up the site builder too (the installer's `--backup-site-builder`), add two lines right after the stamp: `[Unit]` and `Wants=dedalo-backup-site-builder@<i>.service`. That store runs as root in a unit of its own, with no `EnvironmentFile`. Never add a root (`+`) line to the backup set: systemd applies the set's `EnvironmentFile=` (a file the service user writes) to every line, root lines included.
+To back up the site builder too (the installer's `--backup-site-builder`), add two lines right after the stamp: `[Unit]` and `Wants=dedalo-backup-site-builder@<i>.service`. That store runs as root in a unit of its own. Never add a root (`+`) line to the backup set, and never an `EnvironmentFile=`: the scripts read `private/.env` themselves (`--env-file`), by the engine's rules. systemd reads that file by other rules, and it would give what the service user writes there to every line, root lines included.
 
 The backup alert, the code rollback and the watchdog:
 
@@ -714,9 +712,9 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
 server {
@@ -1095,9 +1093,9 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
 server {
@@ -1162,6 +1160,8 @@ server {
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
+		proxy_request_buffering off;
+	}
 	location = /dedalo/core/api/v1/map_tile {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
@@ -1172,8 +1172,6 @@ server {
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
-		proxy_request_buffering off;
-	}
 		proxy_request_buffering off;
 	}
 	location ^~ /__dedalo_upload/ {

@@ -1675,7 +1675,11 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 	});
 
 	test('positive control: a unit whose User= NAMES root is judged as one with no User= (RDA-1750)', () => {
-		const backup = read('deploy/dedalo-backup.service');
+		// The unit reads no EnvironmentFile (2026-12-26): one is planted, as it shipped before.
+		const backup = read('deploy/dedalo-backup.service').replace(
+			/^\[Service\]$/m,
+			'[Service]\nEnvironmentFile=/opt/dedalo/private/.env',
+		);
 		const problemsAs = (user: string) =>
 			rootUnitProblems('backup', backup.replace(/^User=.*$/m, user));
 		expect(problemsAs('User=DEDALO_USER')).toEqual([]);

@@ -8,7 +8,7 @@
  * matrix_db ExecStart line out of the EFFECTIVE rendered unit (template + the
  * instance's drop-in, as systemd merges them), for every supported OS row, and
  * RUNS it through the shipped script — only the machine-bound words swapped (the
- * script path, the dump directory, the pg_dump/pg_restore binaries) — over a
+ * script path, the settings file, the dump directory, the pg_dump/pg_restore binaries) — over a
  * planted series. Outcome measured: exit 0 and the oldest dumps pruned. A rendered
  * line without --keep exits 3 and prunes nothing: red.
  *
@@ -90,7 +90,7 @@ function matrixDbArgv(execs: readonly string[]): string[] {
 	throw new Error('no matrix_db ExecStart line in the rendered dedalo-backup@ unit');
 }
 
-/** Swap the machine-bound words only: the script, --dir, --pg-dump, --pg-restore. */
+/** Swap the machine-bound words only: the script, --env-file (the database name), --dir, --pg-dump, --pg-restore. */
 function localized(argv: readonly string[], dir: string, tools: ReturnType<typeof toolchain>) {
 	const out = [...argv];
 	expect(out[0]).toMatch(/\/dedalo-db-backup\.sh$/);
@@ -100,6 +100,9 @@ function localized(argv: readonly string[], dir: string, tools: ReturnType<typeo
 		expect(at, flag).toBeGreaterThan(0);
 		out[at + 1] = value;
 	};
+	const settings = join(ROOT, 'settings.env');
+	writeFileSync(settings, `DB_NAME=${DB}\n`);
+	swap('--env-file', settings);
 	swap('--dir', dir);
 	swap('--pg-dump', tools.dump);
 	swap('--pg-restore', tools.restore);
@@ -118,7 +121,7 @@ describe('the installer-rendered dedalo-backup@ unit prunes the dump series (RCX
 			const argv = localized(matrixDbArgv(execs), dir, tools);
 			const result = spawnSync('sh', argv, {
 				encoding: 'utf8',
-				env: { PATH: `${tools.bin}:/usr/bin:/bin`, DB_NAME: DB },
+				env: { PATH: `${tools.bin}:/usr/bin:/bin` },
 			});
 			expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
 			const files = readdirSync(dir);
@@ -144,7 +147,7 @@ describe('the installer-rendered dedalo-backup@ unit prunes the dump series (RCX
 			const tools = toolchain();
 			const result = spawnSync('sh', localized(matrixDbArgv(execs), dir, tools), {
 				encoding: 'utf8',
-				env: { PATH: `${tools.bin}:/usr/bin:/bin`, DB_NAME: DB },
+				env: { PATH: `${tools.bin}:/usr/bin:/bin` },
 			});
 			expect(result.status).toBe(0);
 			const files = readdirSync(dir);
