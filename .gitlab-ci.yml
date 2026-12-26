@@ -44,7 +44,7 @@ hermetic:
   variables:
     GIT_DEPTH: 0 # install_host_render_tripwire judges every committed render of the unit templates
   image:
-    name: ghcr.io/dedalia-org/dedalo-ci@sha256:b2667df601c4f8a5bc8ba85ea69f91673f64cf3759e3ce5effb62f0b833e438d
+    name: ghcr.io/dedalia-org/dedalo-ci@sha256:129eafdab98e5f0283ed16755758eb5b448ed8bcb8a612e892e288593eefb598
     docker:
       user: "1001"
   # uid 1001 has no passwd entry in the image, so HOME would be `/` (unwritable): bun's
