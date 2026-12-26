@@ -119,6 +119,23 @@ describe('error_capture console.error recording', () => {
 		expect(entry?.msg).toBe('ApiError [db.unreachable]: Down [req id-rej]');
 	});
 
+	test('a storm of rejections that differ only in request id stays one entry', async () => {
+		const { ApiError } = await import(join(REPO_ROOT, 'client/dedalo/core/common/js/api_error.js'));
+		const reject = (reason: unknown) =>
+			win.dispatchEvent(Object.assign(new Event('unhandledrejection'), { reason }));
+		const rejections = () =>
+			(win.dedalo_js_errors ?? []).filter((e) => e.type === 'unhandledrejection');
+		reject(new Error('root cause'));
+		for (let i = 1; i <= 60; i++) {
+			reject(new ApiError({ code: 'server.busy', message: 'Busy', request_id: `id-s${i}` }));
+		}
+		const storm = rejections().filter((e) => e.msg?.startsWith('ApiError [server.busy]'));
+		expect(storm.length).toBe(1);
+		expect(storm[0]?.count).toBe(60);
+		expect(storm[0]?.msg).toBe('ApiError [server.busy]: Busy [req id-s58, id-s59, id-s60]');
+		expect(rejections().some((e) => e.msg === 'root cause')).toBe(true);
+	});
+
 	test('circular args are described, never stringified', () => {
 		const circ: Record<string, unknown> = {};
 		circ.self = circ;
