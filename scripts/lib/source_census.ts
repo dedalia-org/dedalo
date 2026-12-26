@@ -2975,8 +2975,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'dynamic_import_tag_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412), S3 merge (1412 -> 1396), observers.ts unused dynamic imports (1396 -> 1394), frame permission checks imported statically (1302 -> 1296).
-		totalCeiling: 1296,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412), S3 merge (1412 -> 1396), observers.ts unused dynamic imports (1396 -> 1394), frame permission checks imported statically (1302 -> 1296), indexation branch (1296 -> 1287).
+		totalCeiling: 1287,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:
@@ -2995,8 +2995,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'double_cast_baseline',
-		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170), S3 merge (170 -> 167). Lower it when the census shrinks.
-		totalCeiling: 152,
+		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170), S3 merge (170 -> 167), typed count locators (152 -> 151). Lower it when the census shrinks.
+		totalCeiling: 151,
 		baseline: 'engineering/double_cast_baseline.json',
 		gate: 'test/unit/double_cast_census.test.ts',
 		counts:
@@ -3020,8 +3020,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
-		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925), linked tools (3852 -> 3851).
-		totalCeiling: 3851,
+		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925), linked tools (3852 -> 3851), indexation branch (3851 -> 3850).
+		totalCeiling: 3850,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

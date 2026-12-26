@@ -8,7 +8,6 @@
 		"src/ai/mcp/tools/records_read.ts": 1,
 		"src/ai/rag/queue.ts": 2,
 		"src/core/api/dispatch.ts": 1,
-		"src/core/api/handlers/dd_core_api/count.ts": 1,
 		"src/core/api/handlers/dd_core_api/save.ts": 1,
 		"src/core/api/handlers/dd_external_api.ts": 3,
 		"src/core/api/handlers/dd_mcp_api.ts": 2,
@@ -91,8 +90,8 @@
 		"tools/tool_export/server/spool_reader.ts": 1
 	},
 	"summary": {
-		"files": 87,
-		"total": 152,
+		"files": 86,
+		"total": 151,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -104,7 +103,6 @@
 		"src/ai/mcp/tools/records_read.ts": ["c36749552b63"],
 		"src/ai/rag/queue.ts": ["3584dcdf677b", "f84eeeac7b16"],
 		"src/core/api/dispatch.ts": ["37b98e5d398d"],
-		"src/core/api/handlers/dd_core_api/count.ts": ["85e9d51c5d7c"],
 		"src/core/api/handlers/dd_core_api/save.ts": ["eb15523f9217"],
 		"src/core/api/handlers/dd_external_api.ts": ["52fa86e29c3b", "9f86875c0939", "c7e8902477dd"],
 		"src/core/api/handlers/dd_mcp_api.ts": ["9ff0fd590a63", "f99de33713e2"],

@@ -18,6 +18,7 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - A data frame follows only its own permissions, whatever its main field allows.
+    - The site builder's agents and builds share a memory and processor limit, and two builds run at once. Run `provision apply` for each site builder instance.
     - In published texts, each linked person keeps their own name when another has none.
     - Backups and the installer connect to PostgreSQL with the configured TLS mode.
     - A timeout longer than about 24 days stops the server at start.
@@ -431,6 +432,16 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-23-site-builder-publish-job-and-outcome`.
 
 #### Fixed
+
+- **The list of indexations of a thesaurus term opens for a branch of any number of terms, and its pages reach every row.**
+
+    In the thesaurus, the button with the arrow (`⇣U`) shows how many records are indexed with a term or with any term below it. A click on it opened the list, but it failed when the branch had more than 2,048 terms. It now opens for these branches too. The list also includes the records indexed with terms of another thesaurus that hang from the branch, which the number on the button already counted.
+
+    The pages of the list, for both buttons (`U` and `⇣U`), could end too soon. A record indexed twice with the term has two rows, but the pages were counted by records, so the last rows could not be reached. The pages are now counted by rows. The number on the button is still the number of records, so the two numbers can differ.
+
+    The total also counts the rows that you do not have permission to read. They are not shown, so a page can have fewer rows than the others, or be empty, and the next one can have more.
+
+    Wire contract: `WC-2026-12-26-indexation-grid-branch`.
 
 - **An imported text stays tied to its translations.**
 
@@ -3616,6 +3627,26 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-26-dataframe-own-permissions`.
 
+- **Map tiles have their own request limit in nginx**
+
+    A map of a large screen asks for a few hundred tiles at once, and nginx counted them in the same limit as the API (20 requests a second for each address). The tiles took the room of the page's own calls, and people behind one public address felt it first. Tiles now have a limit apart: 100 requests a second for each address, with a burst of 400. Every other limit stays as it was. The Apache sites have no request limit, so nothing changes there.
+
+    An existing site keeps its old file until it is written again: `--refresh-units` on a host made by the installer; the image update, or `deploy/dedalo-image-update.sh --site`, on a Docker host; on a site written by hand, copy the new `limit_req_zone` line and the `map_tile` location from `deploy/nginx.conf`.
+
+- **The media backup leaves the temporary uploads out**
+
+    The nightly media backup copied the folder where uploads are assembled and wait for their import (`DEDALO_UPLOAD_TMP_SUBDIR`, `upload/service_upload/tmp` by default), and kept those files for fourteen nights. It now leaves out that one folder; any other folder is copied, whatever its name, and every run names the one it left out. If the setting points at a folder that also holds other files of Dédalo (`import`, for example), nothing is left out and the run says so. After a restore, a file that was uploaded but never imported must be uploaded again. Older copies are not changed.
+
+    The backup scripts of the host must be this release's: `--refresh-units` on a host made by the installer, a new container of the `backup` service on a Docker host.
+
+- **The site builder's agents and builds share a memory and processor limit, and two builds run at once. Run `provision apply` for each site builder instance.** *(action needed)*
+
+    Each agent turn and each build already had its own limit, but nothing limited all of them together, so several at once could take the memory the database needs. Now all the runs of a museum share 6 GB of memory and six cores, and never more than half of the machine's memory. They use no swap. The limit is each museum's own: on a server with one museum, half of the memory stays for the database and the other services, but two busy museums may together use all of it, so size a shared server for that. Two builds run at once; up to eight more wait in order. The tool shows the place of a waiting build and can cancel it.
+
+    After the update, replace the provisioner's copy and run `provision apply` for each instance. Until then its site builder starts no agent turn and no build, creates no site, and refuses to delete a site that has been built (nothing is removed). Its log names the limit that is missing.
+
+    Wire contract: `WC-2026-12-26-site-builder-build-queue`.
+
 - **Production: a media folder linked to a disk the service cannot write is refused at the start.** *(action needed)*
 
     On a production installation the server unit opens only the folders of the installation for writing. When `image`, `av` or another folder of `MEDIA_PATH` was a symbolic link to another disk, Dédalo started and then every upload into it failed. The server now refuses to start and names the folder and its target. **Action needed** if one of your media folders is such a link: remove the link and mount that disk at the folder's own place, `<media>/image` ([Re-rendering the units](./install/multi_instance.md#re-rendering-the-units)).
@@ -3933,6 +3964,14 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **The Publication API v2 can keep passages of a transcription out of its answers.**
+
+    Set `RESTRICTED_TERMS` to a list of thesaurus terms (for example `ts1_23,ts1_45`) and every passage of a transcription indexed with one of them is blanked in every answer: records, searches, fragments, batches and the MCP tools. A record that holds one is no longer found, counted or sorted by its text, so a hidden word cannot be guessed by searching for it. While the setting is on, answers do not carry the `X-Response-Time` header, and the first question about the text of a large table may answer `503` with `Retry-After` while its records are read.
+
+    The setting is empty by default. Only the exact terms of the list count: write their narrower terms too if they must be hidden. If your API v1 sets `TERM_ID_RESTRICTED` or `AR_RESTRICTED_TERMS`, write those terms here too: v2 does not read the v1 configuration. It does not cover the media files or the subtitles; the Security page of the Publication API v2 lists what stays out.
+
+    Wire contract: `WC-2026-12-26-publication-api-v2-restricted-passages`.
+
 - **The server says when a media folder is on a volume without hard links.**
 
     On a volume without hard links (exFAT, FAT, some network shares) every upload and new version of a media
@@ -4109,6 +4148,12 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **The nightly backup reads the settings file by the engine's rules**
+
+    The backup got the settings of `../private/.env` through systemd, which reads some characters differently: a database password with a backslash was one password for Dédalo and another for the backup, which then failed. The backup scripts now read the file themselves, by the same rules as Dédalo. A line Dédalo refuses (a comment after a value, a quote that is not closed) stops the backup too, and the journal names the line and the key, never the value. So does a NUL byte in the file, or a value the backup needs that is not UTF-8 text, although Dédalo itself runs with them: save the file as UTF-8. The rest of the file no longer reaches `pg_dump` or `rsync`.
+
+    Run `--refresh-units` on a host made by the installer. On a host set up by hand, install the scripts and write the backup units again: remove `EnvironmentFile=` and add `--env-file <install folder>/private/.env` to the database and media lines. Until then the old units work as before.
 
 - **The publication no longer names unpublished people through an unpublished record.**
 
@@ -7257,6 +7302,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Suggestions still come from similar records when the daily limit of image requests is used up.**
+
+    When `get_proposals` was asked for both sources and the user's daily limit of vision calls was used up, the whole request was refused and the suggestions of similar records were lost. They are now returned, and the answer says that the photograph was not examined: in the entry of the vision source and in the notice `identify.vision_budget_exhausted`. A request for the vision source alone is still refused.
+
+    The identification tool is still withdrawn in this version, and it is the tool that lets a user ask for the vision source. So this is seen only when the tool returns.
+
+    Wire contract: `WC-2026-12-26-identify-vision-allowance-partial`.
+
 - **Update cache always answers every counter, and a JSON upload refuses the options it cannot honour.**
 
     `tool_update_cache.update_cache` left six counters out of its answer when the server skipped the whole selection; they are now present, at 0. `tool_upload.process_uploaded_file` into a `component_json` ignored `process_options`: an unknown key or `ocr: true` is now refused with `request.invalid_options`, and the staged file and the value stay as they were.
@@ -7569,7 +7622,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 251 entries"
+??? note "Wire contract — 255 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7821,7 +7874,11 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-25-unique-hidden-duplicate`
     - `WC-2026-12-26-dataframe-own-permissions`
     - `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`
+    - `WC-2026-12-26-identify-vision-allowance-partial`
+    - `WC-2026-12-26-indexation-grid-branch`
     - `WC-2026-12-26-publication-api-v1-id-and-order`
+    - `WC-2026-12-26-publication-api-v2-restricted-passages`
+    - `WC-2026-12-26-site-builder-build-queue`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
