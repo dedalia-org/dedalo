@@ -900,6 +900,52 @@ function reportRetiredParserSpelling(
 	}
 }
 
+/** The declared parser steps, runtime and rewriters alike; null when the field declares no parser. */
+function parserStepsOf(
+	fieldProperties: Record<string, unknown> | null,
+): Record<string, unknown>[] | null {
+	const process = fieldProperties?.process as Record<string, unknown> | undefined;
+	const rawParser = process?.parser;
+	if (rawParser === undefined || rawParser === null) return null;
+	// PHP validate normalizes a single parser object to a one-item array (:531).
+	return (Array.isArray(rawParser) ? rawParser : [rawParser]) as Record<string, unknown>[];
+}
+
+const GROUP_JOINING_FNS: ReadonlySet<unknown> = new Set([
+	'parser_helper::merge',
+	'parser_locator::parents',
+]);
+
+/** A step whose `groups_separator` is honourable; a wrong value is refused by its own rule. */
+function joinsGroups(step: Record<string, unknown>): boolean {
+	if (!GROUP_JOINING_FNS.has(step?.fn)) return false;
+	const options = step.options as Record<string, unknown> | null | undefined;
+	return typeof options?.groups_separator === 'string';
+}
+
+/**
+ * A parser asked to join groups nobody makes would silently publish one flat record list. The
+ * groups come from a `"level": "group"` hop; without one, from the first hop when it reads
+ * children and nothing merges them (resolver.ts groupsByFirstHop).
+ */
+function joinsGroupsNobodyMakes(
+	steps: Record<string, unknown>[] | null,
+	sourceChain: readonly ResolveStep[],
+): boolean {
+	if (steps === null || !steps.some(joinsGroups)) return false;
+	if (sourceChain.some((step) => step.kind === 'relation-hop' && step.level === 'group')) {
+		return false;
+	}
+	return steps.some((step) => step?.fn === 'parser_helper::merge') || !firstHopReads(sourceChain);
+}
+
+/** The first ddo is a hop another ddo hangs under. */
+function firstHopReads(sourceChain: readonly ResolveStep[]): boolean {
+	const first = sourceChain[0];
+	if (first?.kind !== 'relation-hop') return false;
+	return sourceChain.some((step) => step.kind !== 'system' && step.parent === first.tipo);
+}
+
 /**
  * Split the field's parser array (spec §5): runtime steps survive in order,
  * rewriters are absorbed (warning until the resolver lands their rewrites),
@@ -912,18 +958,14 @@ function compileTransform(
 	fieldLabel: string,
 	diagnostics: CompileDiagnostics,
 ): ParserStepConfig[] {
-	const process = fieldProperties?.process as Record<string, unknown> | undefined;
-	const rawParser = process?.parser;
-	if (rawParser === undefined || rawParser === null) {
+	const parserSteps = parserStepsOf(fieldProperties);
+	if (parserSteps === null) {
 		reportRetiredParserSpelling(fieldProperties, fieldTipo, fieldLabel, diagnostics);
 		return [];
 	}
-	// PHP validate normalizes a single parser object to a one-item array (:531).
-	const parserSteps = Array.isArray(rawParser) ? rawParser : [rawParser];
 
 	const transform: ParserStepConfig[] = [];
-	for (const raw of parserSteps) {
-		const step = raw as Record<string, unknown>;
+	for (const step of parserSteps) {
 		const fn = typeof step?.fn === 'string' ? (step.fn as string) : '';
 		if (fn === '') {
 			diagnostics.errors.push(
@@ -1082,13 +1124,10 @@ async function compileFieldPlan(
 			`field '${fieldTipo}' (${label}): process 'untranslated' must be 'empty' or 'fallback' (got ${JSON.stringify(untranslated)})`,
 		);
 	}
-	// A merge asked to join groups nobody makes would silently publish one flat record list.
-	const joinsGroups = transform.some(
-		(step) => step.fn === 'parser_helper::merge' && step.options.groups_separator !== undefined,
-	);
+	// Every ddo compiled: one left out is already reported, or its package is not installed.
 	if (
-		joinsGroups &&
-		!sourceChain.some((step) => step.kind === 'relation-hop' && step.level === 'group')
+		sourceChain.length === ddoMap.length &&
+		joinsGroupsNobodyMakes(parserStepsOf(properties), sourceChain)
 	) {
 		diagnostics.errors.push(
 			`field '${fieldTipo}' (${label}): 'groups_separator' needs a ddo with "level": "group"`,

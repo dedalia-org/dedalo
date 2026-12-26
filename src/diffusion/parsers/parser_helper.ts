@@ -244,6 +244,7 @@ function mergeRecords(
 	const valuesSep = (options.values_separator as string | undefined) ?? recordsSep;
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
 	const marksUntranslated = options.mark_untranslated === true;
+	const splitText = textSplitterOf(options, valuesSep);
 
 	const records = [...new Set(items.map((item) => recordSlotKey(item)))];
 	// One output item per language view: each source of each record has answered with its own rung.
@@ -256,20 +257,22 @@ function mergeRecords(
 		const rows = records.map((record) =>
 			columns
 				.map((column) =>
-					columnText(
+					columnTexts(
 						column,
 						slots.get(columnSlotKey(record, column.tipo)) ?? [],
 						valuesSep,
+						splitText,
 						isLent,
 					),
 				)
-				.filter((text) => emptyColumns || text !== ''),
+				.filter((texts) => emptyColumns || texts.length > 1 || texts[0] !== '')
+				.flat(),
 		);
 		return { lang, shown, rows };
 	});
 	const result: ParserItem[] = [];
 	for (const { lang, shown, rows } of withoutEmptyNeutral(views)) {
-		const value = styledRows(splitRows(rows, options, valuesSep), options, fieldsSep, recordsSep);
+		const value = styledRows(rows, options, fieldsSep, recordsSep);
 		result.push({ ...mergedFrom(items, shown), lang, value });
 	}
 	return result;
@@ -312,24 +315,33 @@ function columnSlotsOf(
 	return slots;
 }
 
+const marked = (text: string): string => (text === '' ? '' : `<mark>${text}</mark>`);
+
 /**
- * One slot as its column publishes it: its values joined by the values separator, what another
- * language lends (`isLent`) inside <mark> — one mark when all of the slot is lent.
+ * One slot as its column publishes it: its values joined by the values separator, then split into
+ * list elements (`splitText`; one text without `split_values`). What another language lends
+ * (`isLent`) stands inside <mark>, put AFTER the split so no element holds half a tag — one mark
+ * per element when all of the slot is lent.
  */
-function columnText(
+function columnTexts(
 	column: MergeColumn,
 	values: readonly ParserItem[],
 	valuesSep: string,
+	splitText: (text: string) => string[],
 	isLent: (item: ParserItem) => boolean,
-): string {
-	const textOf = (items: readonly ParserItem[]): string =>
-		plainColumnText(column, items.map(({ value }) => String(value)).join(valuesSep));
-	const marked = (text: string): string => (text === '' ? '' : `<mark>${text}</mark>`);
-	if (!values.some(isLent)) return textOf(values);
-	if (values.every(isLent)) return marked(textOf(values));
+): string[] {
+	const textsOf = (items: readonly ParserItem[]): string[] =>
+		splitText(plainColumnText(column, items.map(({ value }) => String(value)).join(valuesSep)));
+	if (!values.some(isLent)) return textsOf(values);
+	if (values.every(isLent)) return textsOf(values).map(marked);
 	return values
-		.map((item) => (isLent(item) ? marked(textOf([item])) : textOf([item])))
-		.join(valuesSep);
+		.map((item) => (isLent(item) ? textsOf([item]).map(marked) : textsOf([item])))
+		.reduce((before, next) => continued(continued(before, splitText(valuesSep)), next));
+}
+
+/** Two split texts written one after the other: the last element of one goes on in the next. */
+function continued(before: readonly string[], next: readonly string[]): string[] {
+	return [...before.slice(0, -1), `${before.at(-1) ?? ''}${next[0] ?? ''}`, ...next.slice(1)];
 }
 
 function plainColumnText({ model }: MergeColumn, text: string): string {
@@ -344,19 +356,17 @@ function plainColumnText({ model }: MergeColumn, text: string): string {
 }
 
 /** `split_values`: each value of a slot its own element; a joined column re-joins them. */
-function splitRows(
-	rows: string[][],
+function textSplitterOf(
 	options: Record<string, unknown>,
 	valuesSep: string,
-): string[][] {
+): (text: string) => string[] {
 	const splitBy = options.split_values;
-	if (typeof splitBy !== 'string' || splitBy === '') return rows;
+	if (typeof splitBy !== 'string' || splitBy === '') return (text) => [text];
 	const joinsColumns = options.merge === 'string' || options.merge === 'flat';
-	return rows.map((row) =>
-		joinsColumns
-			? row.map((text) => text.split(splitBy).join(valuesSep))
-			: row.flatMap((text) => text.split(splitBy)),
-	);
+	return (text) => {
+		const texts = text.split(splitBy);
+		return joinsColumns ? [texts.join(valuesSep)] : texts;
+	};
 }
 
 /** v6 emits pure-integer values as JSON numbers; the round trip coerces "1"→1, never "007" & co. */

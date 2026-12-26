@@ -361,8 +361,8 @@ One component can hold several values: a mint (`numisdata16`) named both `Arse` 
 
 | Option | Effect on the slot |
 | --- | --- |
-| `values_separator` | The text that joins the values. Default: the value of `records_separator`. |
-| `split_values` | The text to split the slot by, so each value is its own list element: `split_values:' | '` gives `["Arse","Saguntum"]` instead of `["Arse | Saguntum"]`. Under `'string'` and `'flat'` the values are joined again with `values_separator`. |
+| `values_separator` | The text that joins the values. Default: the value of `records_separator`. Any other type of value stops the publication plan with an error. |
+| `split_values` | The text to split the slot by, so each value is its own list element: `split_values:' | '` gives `["Arse","Saguntum"]` instead of `["Arse | Saguntum"]`. Under `'string'` and `'flat'` the values are joined again with `values_separator`. An empty text, or any other type of value, stops the publication plan with an error. |
 
 A position declared with the ddo key `empty_value` keeps its slot: `["1","0","3"]`.
 
@@ -370,8 +370,8 @@ Two more options change the text of a merge:
 
 | Option | Effect |
 | --- | --- |
-| `mark_untranslated` | `true` writes a text taken from another language inside `<mark>…</mark>`. |
-| `groups_separator` | Merges each group of a `"level": "group"` entry on its own and joins the groups with this text. Needs `merge:'string'`. `parser_locator::parents` has the same option. See [the levels of a path](native_engine.md#the-levels-of-a-path). |
+| `mark_untranslated` | `true` writes a text taken from another language inside `<mark>…</mark>`. With `split_values`, each list element has its own mark. |
+| `groups_separator` | Merges each group of a `"level": "group"` entry on its own and joins the groups with this text. Needs `merge:'string'`. `parser_locator::parents` has the same option, and also joins the groups that the first entry of the path makes when another entry hangs under it and the column has no `merge`. With no groups to join, the publication plan stops with an error. See [the levels of a path](native_engine.md#the-levels-of-a-path). |
 
 ### parser_text
 

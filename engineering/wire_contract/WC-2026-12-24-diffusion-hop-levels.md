@@ -15,3 +15,9 @@
   `level: "group"`, a repeated level, or a misspelt value refuses the compile.
 - **Reason:** one entry per scene is what the public site aligns with its images.
 - **Gate reconciliation:** no fixture edit. Gates: `test/unit/diffusion_ddo_hop_native.test.ts` (`inner_*`, `outer_groups`, the refusals), `test/unit/diffusion_parsers.test.ts` (merge groups).
+- **Addendum 2026-12-26:** which `groups_separator` refuses the compile, for both parsers. A
+  `"level": "group"` hop makes the groups. Without one, the first hop makes them when another ddo
+  hangs under it and the column has no `parser_helper::merge`, so `parser_locator::parents` can join
+  those. In every other case the option refuses the compile; for `parents` it was ignored with no
+  message. A map with a ddo of an ontology package that is not installed is not judged: the column
+  stays empty and the element publishes. Gate: `test/unit/diffusion_option_refusals_native.test.ts`.

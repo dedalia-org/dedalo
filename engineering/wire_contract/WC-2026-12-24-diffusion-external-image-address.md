@@ -13,3 +13,6 @@
 - **Reason:** a published path to a missing file is a broken image.
 - **Gate reconciliation:** no fixture edit. Gates: `test/unit/diffusion_ddo_hop_native.test.ts` (`image`). Repair on an install: publish again the records with
   external images.
+- **Addendum 2026-12-26:** no change of shape. An address of any other scheme (`javascript:`, `data:`,
+  `file:`), or of none, is not published: the column keeps the file path. The scheme is read in any
+  case (`HTTPS://`). Gate: `test/unit/diffusion_option_refusals_native.test.ts`.
