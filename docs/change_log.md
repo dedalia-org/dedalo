@@ -4109,6 +4109,8 @@ Merged since the last release; these ship with the next one.
 
     Websites made for v6 databases ask for the column `id`, which the tables created by v7 do not have. Those requests failed: in numismatic websites the date filters of the catalogue, the map and the analysis pages showed 0 to 0. The API now reads `section_id` in its place, in `ar_fields`, `sql_filter`, `group`, `order` and `sql_fullselect`, so these websites need no change. Tables that have `id` are read as before.
 
+    Wire contract: `WC-2026-12-26-publication-api-v1-id-and-order`.
+
 - **Joining the values of one source no longer adds separators for the others.**
 
     In a column with several sources, a `parser_helper::merge` step with an `id` works on one of them, but

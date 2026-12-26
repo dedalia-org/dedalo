@@ -39,7 +39,7 @@ const SECTION_N = 'zzdor10';
 const ELEMENT = 'zzdor22';
 const BAD_ELEMENT = 'zzdor32';
 /** No installation has this package. */
-const ABSENT = 'zzzznotinstalled1';
+const ABSENT = 'zzdorabsent1';
 
 /** record id → the address its link holds, and whether it is published. */
 const ADDRESSES: readonly (readonly [address: string, published: boolean])[] = [
