@@ -39,6 +39,11 @@
  *      chain: under a read-only portal R, a child C (own 0 → 1) caps C's own
  *      children too, even where their own grant is 2.
  *
+ *      ONE EXCEPTION (owner decision 2026-12-26, WC-2026-12-26-dataframe-own-permissions):
+ *      a component_dataframe is never capped by its MAIN — its parent node, always (a
+ *      frame ddo pairs with the main record, relation_core.ts). The main's own caller
+ *      still caps it. The fixed slot dd560 keeps its main's level.
+ *
  *   `child->get_component_permissions()` is the child INSTANCE's level:
  *   resolve_component_read_permission(section, tipo, ITS section_id, ITS mode)
  *   (class.component_common.php:3455-3483, :3512-3612) — the generic matrix
@@ -85,7 +90,10 @@
  */
 
 import type { ElementNode, ElementNodeRegistry } from '../relations/element_registry.ts';
-import { inheritSubdatumPermission } from '../security/permissions.ts';
+import { inheritSubdatumPermission, isIndependentOfMain } from '../security/permissions.ts';
+
+/** A caller level that caps nothing. */
+const UNCAPPED = 3;
 
 /** What a door supplies (module header). */
 export interface NodeLevelPolicy {
@@ -165,9 +173,15 @@ export class NodePermissionLevels {
 
 	async #compute(node: ElementNode): Promise<number> {
 		if (this.isTop(node)) return this.#policy.topLevelOf(node);
-		const parent = this.#parentElementOf(node) as ElementNode;
 		const own = await this.#policy.ownLevelOf(node.section_tipo, node.tipo, null, node.mode);
-		return this.#inherit(own, await this.levelOf(parent), node.section_tipo, node.tipo);
+		return this.#inherit(own, await this.#callerLevelOf(node), node.section_tipo, node.tipo);
+	}
+
+	/** The level that caps a nested `node`: its caller's; a dataframe skips its main (module header). */
+	async #callerLevelOf(node: ElementNode): Promise<number> {
+		const parent = this.#parentElementOf(node) as ElementNode;
+		if (!(await isIndependentOfMain(node.tipo))) return this.levelOf(parent);
+		return this.isTop(parent) ? UNCAPPED : this.#callerLevelOf(parent);
 	}
 
 	/** PHP :2564-2571 inheritance, the raise bounded by NodeLevelPolicy.raises. */
@@ -193,8 +207,7 @@ export class NodePermissionLevels {
 	): Promise<number | undefined> {
 		if (node === undefined) return undefined;
 		if (this.isTop(node)) return this.#policy.topLevelOf(node);
-		const parent = this.#parentElementOf(node) as ElementNode;
 		const own = await this.#policy.ownLevelOf(itemSectionTipo, itemTipo, itemSectionId, node.mode);
-		return this.#inherit(own, await this.levelOf(parent), itemSectionTipo, itemTipo);
+		return this.#inherit(own, await this.#callerLevelOf(node), itemSectionTipo, itemTipo);
 	}
 }

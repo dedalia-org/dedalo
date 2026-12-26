@@ -431,6 +431,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A data frame can be edited when its own permissions allow it, even if the main field is read-only.**
+
+    The main field and its data frame are two components, each with its own permissions. With read-only access to the main field and read and write access to the data frame, the frame button was shown without any action. It now opens, creates and removes frames as the permissions of the data frame say. Check the profiles that give write access to a data frame whose main field is read-only: those users can now edit it.
+
+    Wire contract: `WC-2026-12-26-dataframe-own-permissions`.
+
 - **An imported text stays tied to its translations.**
 
     When an import (CSV, MARC21, Zotero, RDF) or an assistant replaced one language of a translatable text, the
@@ -7556,7 +7562,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 250 entries"
+??? note "Wire contract — 251 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7806,6 +7812,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-25-diffusion-locator-own-order`
     - `WC-2026-12-25-diffusion-map-pairs-by-record`
     - `WC-2026-12-25-unique-hidden-duplicate`
+    - `WC-2026-12-26-dataframe-own-permissions`
     - `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`
     - `WC-2026-12-26-publication-api-v1-id-and-order`
 

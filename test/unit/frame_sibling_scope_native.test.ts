@@ -26,7 +26,10 @@
  * column of a section read and of the history list, and its direct get_data, serve P's
  * frames and not M's. PA/FA is a sibling-ANCHORED pair (frames on Z, main on S): its
  * paired and whole direct reads serve whoever holds PA on S and refuse who does not.
- * Mutants (each red): slotAsColumn returning the record → both column legs;
+ * A frame's LEVEL is its own (owner decision 2026-12-26): `noMain` reads P and writes F, so F is
+ * served at 2 under P; under a read-only portal of ANOTHER record (HOST_P) it is capped like P.
+ * Mutants (each red): NodePermissionLevels judging the frame by its main → both level legs;
+ * skipping the main's own caller too → the HOST_P leg; slotAsColumn returning the record → both column legs;
  * sectionOfFrameMain always the frame section → the anchored legs.
  */
 
@@ -39,6 +42,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { newRecordScopeLedger } from '../../src/core/security/scope_ledger.ts';
 import { sourceComponentLevel } from '../../src/core/security/write_door.ts';
+import { chainedLevel } from '../../src/core/security/writer_chain_scope.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -58,6 +62,8 @@ const ZF = `${TLD}8`;
 const M = `${TLD}9`;
 const PA = `${TLD}10`;
 const FA = `${TLD}11`;
+const HOST = `${TLD}12`;
+const HOST_P = `${TLD}13`;
 
 const IN_PROJECT = 975_311;
 const OUT_PROJECT = 975_312;
@@ -139,6 +145,22 @@ const SITUATION = situation({
 		{ tipo: TN, parent: T, model: 'component_input_text' },
 		{ tipo: Z, ...SECTION_NODE },
 		FILTER_NODE(ZF, Z),
+		{ tipo: HOST, ...SECTION_NODE },
+		{
+			tipo: HOST_P,
+			parent: HOST,
+			model: 'component_portal',
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [S], source: 'section' }] },
+							show: { ddo_map: [{ tipo: P, parent: 'self', section_tipo: S }] },
+						},
+					],
+				},
+			},
+		},
 	],
 	records: [
 		...[1, 2].map((id) => ({
@@ -157,6 +179,17 @@ const SITUATION = situation({
 			section_id: id,
 			columns: { string: { [TN]: [{ id: 1, lang: 'lg-nolan', value: `target ${id}` }] } },
 		})),
+		{
+			section_tipo: HOST,
+			section_id: 1,
+			columns: {
+				relation: {
+					[HOST_P]: [
+						{ id: 1, type: 'dd151', section_tipo: S, section_id: 2, from_component_tipo: HOST_P },
+					],
+				},
+			},
+		},
 		{
 			section_tipo: Z,
 			section_id: 1,
@@ -182,6 +215,8 @@ const SHARED_GRANTS: Grant[] = [
 	[Z, Z, 1],
 	[Z, F, 1],
 	[Z, FA, 1],
+	[HOST, HOST, 1],
+	[HOST, HOST_P, 1],
 ];
 const IDENTITIES = profileIdentities('zzfbs', {
 	persona: {
@@ -278,7 +313,10 @@ async function facadeRead(principal: Principal, rqo: Record<string, unknown>) {
 		} as never,
 		() => routeSectionRead(rqo as never, principal),
 	);
-	return result.body as { data?: { data?: Item[] }; error?: { code?: string } };
+	return result.body as {
+		data?: { data?: Item[]; context?: unknown[] };
+		error?: { code?: string };
+	};
 }
 
 /** The mains whose frames an answer carries. */
@@ -433,6 +471,72 @@ describe('a frame is served to its main’s reader (SEC7-095)', () => {
 		expect(await saveSlot(noMain, setData([pFrame, mFrame]))).toBe('saved');
 		expect(await saveSlot(persona, setData([mFrame]), M)).toBe('saved');
 		expect(await directRead(ROOT, F, S)).toEqual([P, M]);
+	});
+});
+
+describe('a frame has its own permissions, whatever its main allows (owner decision 2026-12-26)', () => {
+	const levels = async (principal: Principal, rqo: Record<string, unknown>) => {
+		const body = await facadeRead(principal, { action: 'read', ...rqo });
+		const context = (body.data?.context ?? []) as { tipo: string; permissions: number }[];
+		const of = (tipo: string) =>
+			context.filter((entry) => entry.tipo === tipo).map((entry) => entry.permissions);
+		return { main: of(P), frame: of(F) };
+	};
+	const sectionList = (section: string, id: number, ddo_map: unknown[]) => ({
+		source: {
+			action: 'search',
+			model: 'section',
+			tipo: section,
+			section_tipo: section,
+			mode: 'list',
+		},
+		sqo: {
+			section_tipo: [section],
+			filter_by_locators: [{ section_tipo: section, section_id: id }],
+		},
+		show: { ddo_map },
+	});
+	const frameOfP = { tipo: F, parent: P, section_tipo: S, model: 'component_dataframe' };
+	const underMain = sectionList(S, 2, [{ tipo: P, parent: 'self', section_tipo: S }, frameOfP]);
+
+	test('the section read: main 1 and frame 2 stay 1 and 2; frame 1 stays 1', async () => {
+		expect(await levels(noMain, underMain)).toEqual({ main: [1], frame: [2] });
+		expect(await levels(persona, underMain)).toEqual({ main: [1], frame: [1] });
+	});
+
+	test('the main read alone (get_data): the same levels', async () => {
+		const mainRead = {
+			source: {
+				action: 'get_data',
+				model: 'component_portal',
+				tipo: P,
+				section_tipo: S,
+				section_id: 2,
+				mode: 'edit',
+			},
+			show: { ddo_map: [{ ...frameOfP, parent: 'self' }] },
+		};
+		expect(await levels(noMain, mainRead)).toEqual({ main: [1], frame: [2] });
+		expect(await levels(persona, mainRead)).toEqual({ main: [1], frame: [1] });
+	});
+
+	test('the picker chain: a frame writer under a read-only main writes; under HOST_P it does not', async () => {
+		const own = [
+			{ tipo: P, section_tipo: S },
+			{ tipo: F, section_tipo: S },
+		];
+		expect(await chainedLevel(noMain, own)).toBe(2);
+		expect(await chainedLevel(persona, own)).toBe(1);
+		expect(await chainedLevel(noMain, [{ tipo: HOST_P, section_tipo: HOST }, ...own])).toBe(1);
+	});
+
+	test('under a read-only portal of another record the frame is read-only', async () => {
+		const nested = sectionList(HOST, 1, [
+			{ tipo: HOST_P, parent: 'self', section_tipo: HOST },
+			{ tipo: P, parent: HOST_P, section_tipo: S },
+			frameOfP,
+		]);
+		expect(await levels(noMain, nested)).toEqual({ main: [1], frame: [1] });
 	});
 });
 
