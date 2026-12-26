@@ -477,6 +477,8 @@ Count records matching SQO criteria.
 
 Returns the total count of records matching the SQO. The read strategy owns counting (the default matrix source runs the SQO full-count; `sqo.mode: "related"` counts inverse references; `sqo.mode: "tm"` counts `matrix_time_machine`). Requires level ≥ 1 on every SQO target section — for `sqo.mode: "related"`, on the section of every host in `sqo.filter_by_locators` instead (`["all"]` is not a section). A related count counts only the referencing records the caller may see, so it equals the number of records the caller's References pages hold.
 
+With `sqo.mode: "related"` and `sqo.breakdown: true`, the count is the total of an indexation list: the number of **pointers** the pages of [`get_indexation_grid`](#get_indexation_grid) are cut from, for the same `source` and SQO. It is not narrowed to what the caller may read: the withheld rows of the pages are in it. `sqo.children_recursive: true` (the whole branch of one term) counts the same way, with or without `breakdown`. Either key needs `source.section_tipo`, `source.section_id` and `source.tipo`, else `request.invalid_source` (HTTP 400); the other refusals are the ones of the list. `group_by` is not read here.
+
 ### Example Request
 
 ```json
@@ -667,16 +669,19 @@ Build the thesaurus "show indexations" grid for a term component in a record.
     - `tipo`: string (required) — the element the grid was opened from. The door requires it; the grid content itself is driven by the SQO below.
 - `sqo`: object (required in practice)
     - `section_tipo`: string or array (required) — the sections to search for records indexing the term. `"all"` searches every section. **Absent or empty answers an empty grid.**
-    - `filter_by_locators`: array (required) — the term locators to find inverse references to. **An empty list answers an empty grid.**
+    - `filter_by_locators`: array (required) — the term locators to find inverse references to. The term of `source` must be among them. **An empty list answers an empty grid.** A request holds at most 2,048 of them.
+    - `children_recursive`: bool (optional, default `false`) — list the **whole branch** of the term: `filter_by_locators` then names exactly one term, the one of `source`, and the server finds its descendants. There is no list to send, so the branch can have more than 2,048 terms. A pointer at a descendant the caller cannot read is a withheld row (see *Returns*).
     - `limit` (default 500) / `offset`.
 
 ### Returns
 
-`{ ok: true, request_id, data: [ <grid cell>, … ] }` — the nested grid-cell tree the thesaurus indexation view renders, grouped by the top record each indexation belongs to. Records outside the caller's scope are dropped from the groups; a section with no indexation-list configuration is skipped and logged, never guessed at.
+`{ ok: true, request_id, data: [ <grid cell>, … ] }` — the nested grid-cell tree the thesaurus indexation view renders, grouped by the top record each indexation belongs to. The page (`limit` / `offset`) is a window over **pointers**: a record that points at the listed terms three times has three rows. A row the caller may not read, because of its term, its group's record, its own record or the text it quotes, is left out and counted in the top-level key `withheld_rows`, with a `perm.out_of_scope` notice; nothing else is said of it. So a page can be empty while later pages have rows. A section with no indexation-list configuration is skipped and logged, never guessed at.
 
 ### Usage
 
-Read permission (level ≥ 1) on the term's section is required (`perm.denied`, HTTP 403). A missing `section_tipo` / `section_id` / `tipo` — or a `section_id` that is not a record address — refuses with `request.invalid_source` (HTTP 400).
+Read permission (level ≥ 1) on the term's section is required (`perm.denied`, HTTP 403). A missing `section_tipo` / `section_id` / `tipo` — or a `section_id` that is not a record address — refuses with `request.invalid_source` (HTTP 400). With `children_recursive: true`, naming no term, more than one, or a term other than the one of `source` refuses with `search.invalid_sqo` (HTTP 400).
+
+To page the list, send the same SQO with another `offset`. For its total, send the same `source` and SQO to [`count`](#count) with `sqo.mode: "related"` and `sqo.breakdown: true`: it counts pointers, the unit of the page, so `ceil(total / limit)` pages reach every row. Without `breakdown` a list of `filter_by_locators` is counted in records, and its last pages would be missed.
 
 ### Example Request
 

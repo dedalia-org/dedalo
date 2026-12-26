@@ -58,6 +58,7 @@ A refused row is OMITTED; a group left with no row and a section left with no gr
 `notices:[{code:'perm.out_of_scope'}]` entry beside any `search.page_clamped`. Rows of groups the
 AUTHZ-05 scope already hides are NOT counted (that count would be an existence oracle over records
 the caller cannot reach — `scopeInverseReferenceHits`); only rows of groups the caller may see are.
+(Changed 2026-12-26: they are counted now. See the addendum of that date.)
 
 Paging: the past-the-page probe (`indexationRowsPast`, READ-4) applies the same quote key to the
 tail in SQL (`quotableTail`: the DISTINCT (owner section, tag component) pairs, judged once each by a
@@ -117,3 +118,8 @@ render fewer rows than the total promises. No client change.
 - **Shape after (TS):** the grid's payload is byte-identical. A request whose quotes or relation
   cells exceed the request weight budget is refused `request.budget_exceeded` before the work,
   instead of holding the server.
+
+## Addendum 2026-12-26 — `withheld_rows` counts every row permissions leave out
+
+The rows of groups outside the AUTHZ-05 scope are counted too, and the recursive badge names its root
+instead of every term: WC-2026-12-26-indexation-grid-branch.

@@ -349,9 +349,9 @@ export const render_ts_line = function(self) {
 			// elements.  Two sub-modes:
 			//   !show_data  → direct indexations of this node only; badge shows total
 			//                 and calls self.show_indexations() with a single locator.
-			//   show_data==='children' → recursive indexations; fetches all descendant
-			//                 locators first via self.get_children_recursive(), then
-			//                 passes the full list to self.show_indexations().
+			//   show_data==='children' → recursive indexations; names this node and asks
+			//                 for its branch (children_recursive): the SERVER expands it,
+			//                 as it did for the count, whatever its size.
 			// If total is 0 in the direct case, no button is rendered at all.
 			case ('component_relation_index'): {
 				if (!current_element.show_data) {
@@ -375,10 +375,6 @@ export const render_ts_line = function(self) {
 							// show_indexations() can recycle or close the same panel.
 							const uid = current_element.tipo +'_'+ self.section_tipo +'_'+ self.section_id
 
-							// Re-read total at click time in case the badge was rendered
-							// before the count_result was updated by a background refresh.
-							const current_total = parseInt(current_element.count_result?.total || 0)
-
 							self.show_indexations({
 								uid 				: uid,
 								button_obj			: button_show_indexations,
@@ -388,7 +384,7 @@ export const render_ts_line = function(self) {
 								component_tipo		: current_element.tipo,
 								target_div			: self.indexations_container,
 								value				: null,
-								total				: current_total,
+								total				: null, // the badge counts records, the list is paged by pointers
 								totals_group		: current_element.count_result?.totals_group,
 								filter_by_locators	: [{
 									section_tipo	: self.section_tipo,
@@ -424,31 +420,27 @@ export const render_ts_line = function(self) {
 
 						button_recursive_indexations.classList.add('loading_spinner')
 
-						// First resolve all descendant locators, then pass them as
-						// filter_by_locators so show_indexations() searches across the
-						// full subtree rather than just this node.
-						self.get_children_recursive({
-							section_tipo	: self.section_tipo,
-							section_id		: self.section_id
+						// The whole branch, by its root: the server expands it with the
+						// expansion this badge was counted over.
+						self.show_indexations({
+							uid 				: `${current_element.tipo}_recursive`,
+							button_obj			: button_recursive_indexations,
+							event				: e,
+							section_tipo		: self.section_tipo,
+							section_id			: self.section_id,
+							component_tipo		: current_element.tipo,
+							target_div			: self.indexations_container,
+							value				: null,
+							total				: null,
+							totals_group		: current_element.count_result.totals_group,
+							filter_by_locators	: [{
+								section_tipo	: self.section_tipo,
+								section_id		: self.section_id
+							}],
+							children_recursive	: true
 						})
-						.then(function(children_recursive){
-
-							self.show_indexations({
-								uid 				: `${current_element.tipo}_recursive`,
-								button_obj			: button_recursive_indexations,
-								event				: e,
-								section_tipo		: self.section_tipo,
-								section_id			: self.section_id,
-								component_tipo		: current_element.tipo,
-								target_div			: self.indexations_container,
-								value				: null,
-								total				: null,
-								totals_group		: current_element.count_result.totals_group,
-								filter_by_locators	: children_recursive
-							})
-							.then(function(){
-								button_recursive_indexations.classList.remove('loading_spinner')
-							})
+						.then(function(){
+							button_recursive_indexations.classList.remove('loading_spinner')
 						})
 					}
 					a11y.make_activable(button_recursive_indexations, {

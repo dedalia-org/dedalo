@@ -311,7 +311,11 @@ When a `ddo_map` icon's tipo is a `component_relation_index`, the server counts 
 
 On click, the client does **not** open the component: it calls `ts_object.show_indexations()`, which renders a **`dd_grid` with view `indexation`** — the records the badge counted (the component's own relation type and target sections), grouped by section, with a micro paginator — toggled inside the row's `indexations_container`. A second click hides it; the grid instance is cached per button. The grid's own data source is a separate subsystem, see [dd_grid](../system/dd_grid.md).
 
-The recursive variant — `ddo_map` entry with `"show_data": "children"` — renders a `⇣U:n` button that first collects all descendant terms and shows the indexations of the whole branch. The count has no size limit of its own. The list behind it does: a click on a branch of more than 2,048 terms is refused.
+The recursive variant — `ddo_map` entry with `"show_data": "children"` — renders a `⇣U:n` button that shows the indexations of the whole branch. The client names only the term (`children_recursive: true` in the request) and the server finds its descendants, for the count, for each page of the list and for the list's total: one expansion, `termBranch()` in `src/core/relations/term_branch.ts`. A branch therefore opens whatever number of terms it has, within the limits every subtree walk has.
+
+The badge and the list cover the same branch and count different things. The badge counts **records**: a record that points at the branch three times counts once. The list has one row per **pointer**: that record has three rows, and the paginator's total counts the three.
+
+Both cover every pointer, whoever asks. A row whose content the user cannot read (its term, its record, or the text it quotes) keeps its place in its page but is not drawn: the answer carries how many were withheld and names nothing of them. For a user with restricted projects a page can therefore show fewer rows than its size, or none, while later pages have more.
 
 !!! warning "Dispatch is by model, not type"
     These elements arrive with `type: "icon"` like any other icon; the client dispatches them by `model === 'component_relation_index'` (`render_ts_line.js`). Matching by type silently sends the U button to the generic "open component" path.

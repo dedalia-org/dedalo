@@ -52,11 +52,13 @@ import {
 	storesRelationLocators,
 } from '../components/registry.ts';
 import type { ComponentModel, RenderClass } from '../components/types.ts';
+import { LocatorAddressSet } from '../concepts/locator.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import {
 	canonicalizeStoredSectionId,
 	isSectionId,
 	type SectionId,
+	sectionIdAddressSqlValue,
 } from '../concepts/section_id.ts';
 import { type ClientPage, offsetPastPage } from '../concepts/sqo.ts';
 import { getActiveTlds } from '../db/dd_ontology.ts';
@@ -111,12 +113,16 @@ import {
 	stripMarks,
 } from '../resolve/tr_mark_scan.ts';
 import {
+	countInverseReferenceLocators,
 	findInverseReferenceLocators,
 	findInverseReferenceLocatorsPast,
+	type InverseReferenceLocatorHit,
 	type RelatedLocatorFilter,
 } from '../search/search_related.ts';
+import { noteFrontierRefusal } from '../security/frontier_scope.ts';
 import { sanitizeRichText } from '../security/html_sanitize.ts';
 import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
+import { anyRowInScope, scopedRows, scopeInverseReferenceHits } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { isSecretComponent, redactStoredSlice } from '../security/secret_value.ts';
@@ -2063,15 +2069,11 @@ async function processDdoMap(
  * than the oracle, not equal to it. That is the point (it is the half that
  * defends the projects-exempt tables), but it is a divergence and it carries
  * its entry.
- *
- * Dynamic import, like the other AUTHZ-05 doors (resolve/relation_list.ts,
- * resolve/related_sections.ts): record_scope pulls in the search assembler.
  */
 export async function scopeIndexationGroups<T>(
 	groups: Map<string, Map<string, T[]>>,
 	principal: Principal,
 ): Promise<Map<string, Map<string, T[]>>> {
-	const { scopeInverseReferenceHits } = await import('../security/record_scope.ts');
 	const hits = sectionTopGroupHits(groups);
 	const allowed = await scopeInverseReferenceHits(hits, principal);
 	const allowedKeys = new Set(allowed.map((hit) => `${hit.section_tipo}|${hit.key}`));
@@ -2172,6 +2174,19 @@ async function indexationSinkQuery(
 }
 
 /**
+ * The TOTAL of the grid: the POINTERS its pages are cut from — one per row, the page's own
+ * question ({@link indexationSinkQuery}) without its window, so ceil(total / limit) pages
+ * reach every row. A record pointing three times is three rows and three here (the badge
+ * counts the record once). UNSCOPED, as the page's window is and as the badge is: a row the
+ * caller may not read keeps its place in a page, counted in that page's `withheld_rows`.
+ */
+export async function countIndexationRows(args: GridArgs): Promise<number> {
+	const query = await indexationSinkQuery(args);
+	if (query === null) return 0;
+	return countInverseReferenceLocators(query.filterLocators, { sectionTipos: query.sectionTipos });
+}
+
+/**
  * Whether ANY group past the served page — the grid's own question and order,
  * from the page's end — is one THIS CALLER may see (READ-4: a DEFAULTED page
  * owes the `search.page_clamped` notice exactly when it cut something the
@@ -2185,10 +2200,9 @@ async function indexationSinkQuery(
  * (record_scope anyRowInScope: the section grant, then one EXISTS under the
  * list's own record predicate — the halves scopeIndexationGroups applies). So
  * the notice answers only "is there anything for you past this page" — a
- * question the caller can already ask by paging forward. An unscoped probe
- * would answer "do more than offset+limit references exist", counting records
- * the caller cannot reach (a binary search on the offset yields the exact
- * unscoped total); a probe that READ the tail window by window cost a deep
+ * question the caller can already ask by paging forward. It is not the total:
+ * that one counts every pointer, withheld ones too (countIndexationRows). A
+ * probe that READ the tail window by window cost a deep
  * OFFSET read per window for a non-admin whose tail is hidden.
  */
 export async function indexationRowsPast(
@@ -2209,14 +2223,14 @@ export async function indexationRowsPast(
 	// (withholdUnquotableRows); the probe asks about the SAME rows or it would
 	// owe a notice for a tail the caller can never page to. Silent gate: a past
 	// row is not part of this answer, so it records no refusal.
-	const quoted = await quotableTail(tail, indexationQuoteGate(principal, false));
+	const ofReadableTerms = await readableTermsTail(tail, principal);
+	const quoted = await quotableTail(ofReadableTerms, indexationQuoteGate(principal, false));
 	if (quoted === null) return false;
 	// …and the ROW's own record scope (withholdUnquotableRows' third half): a
 	// tail row whose indexing record is outside the caller's projects is one
 	// the page would withhold, so it owes no notice either. The group leg lists
 	// its sections from the UNNARROWED tail's projection, so what the probe reads
 	// does not depend on what the row leg kept (READ-4's bound).
-	const { anyRowInScope, scopedRows } = await import('../security/record_scope.ts');
 	const rowScoped = await scopedRows(quoted, principal);
 	return anyRowInScope(sectionTopProjection(rowScoped), principal, sectionTopProjection(quoted));
 }
@@ -2272,7 +2286,6 @@ async function quoteAllowed(
 	const { getPermissions } = await import('../security/permissions.ts');
 	const allowed = (await getPermissions(principal, sectionTipo, sectionTipo)) >= 1;
 	if (!allowed && loud) {
-		const { noteFrontierRefusal } = await import('../security/frontier_scope.ts');
 		noteFrontierRefusal(
 			{ principal, surface: 'door', door: INDEXATION_GRID_DOOR },
 			{ surface: 'door', door: INDEXATION_GRID_DOOR, sectionTipo, key: 'component' },
@@ -2317,6 +2330,64 @@ async function quotableTail(
 	};
 }
 
+/**
+ * The page's rows whose TERM the caller may read. A branch holds terms the caller did not
+ * name (gateIndexationTerms expands it unscoped); a pointer at one they may not read is a
+ * withheld row, and nothing of it — nor of the term — is built. Listed terms were gated one
+ * by one, so for them this drops nothing.
+ */
+async function rowsOfReadableTerms(
+	hits: readonly InverseReferenceLocatorHit[],
+	principal: Principal,
+): Promise<InverseReferenceLocatorHit[]> {
+	const terms = hits.map((hit) => termOfHit(hit));
+	const readable = new LocatorAddressSet(await scopeInverseReferenceHits(terms, principal));
+	const kept = hits.filter((_, index) => readable.has(terms[index]));
+	noteWithheldRecords(
+		terms.filter((at) => !readable.has(at)).map((at) => at.section_tipo),
+		principal,
+	);
+	return kept;
+}
+
+/** The term a hit's pointer names (the question's filter admitted it: an address). */
+function termOfHit(hit: IndexationHit): { section_tipo: string; section_id: number } {
+	const entry = (hit.locator_data ?? {}) as { section_tipo?: unknown; section_id?: unknown };
+	return { section_tipo: String(entry.section_tipo), section_id: Number(entry.section_id) };
+}
+
+/** The SQL twin of {@link rowsOfReadableTerms} over the tail, its columns kept. */
+async function readableTermsTail(tail: BoundTail, principal: Principal): Promise<BoundTail> {
+	const byTerm = await scopedRows(
+		{
+			sql: `SELECT pointer.locator_data->>'section_tipo' AS section_tipo,
+				${sectionIdAddressSqlValue("pointer.locator_data->>'section_id'")} AS section_id,
+				pointer.section_tipo AS owner_tipo, pointer.section_id AS owner_id,
+				pointer.locator_data
+			FROM (${tail.sql}) AS pointer`,
+			params: tail.params,
+		},
+		principal,
+	);
+	return {
+		sql: `SELECT owned.owner_tipo AS section_tipo, owned.owner_id AS section_id, owned.locator_data FROM (${byTerm.sql}) AS owned`,
+		params: byTerm.params,
+	};
+}
+
+/** One refusal per section with a withheld record: the log line + the request's perm.out_of_scope notice. */
+function noteWithheldRecords(sectionTipos: readonly string[], principal: Principal): void {
+	for (const sectionTipo of new Set(sectionTipos)) {
+		noteFrontierRefusal(
+			{ principal, surface: 'door', door: INDEXATION_GRID_DOOR },
+			{ surface: 'door', door: INDEXATION_GRID_DOOR, sectionTipo, key: 'record' },
+		);
+	}
+}
+
+/** A bound SELECT over the breakdown's rows. */
+type BoundTail = { sql: string; params: readonly unknown[] };
+
 type IndexGroups = Map<string, Map<string, IndexLocator[]>>;
 
 /**
@@ -2325,10 +2396,8 @@ type IndexGroups = Map<string, Map<string, IndexLocator[]>>;
  * outside the caller's record scope (the record the fragment is quoted FROM —
  * a group's scope is its section_top's, never its rows'), is withheld,
  * COUNTED, and an emptied group leaves no husk (as scopeIndexationGroups).
- * Only rows of groups the caller may see are counted — a row of an
- * out-of-scope group stays uncounted, or the count would be an existence
- * oracle over records the caller cannot reach (record_scope.ts
- * scopeInverseReferenceHits). The past probe (indexationRowsPast) applies the
+ * `withheld` is this step's own count; the page's `withheld_rows` also holds the
+ * rows of the groups and terms refused before it (buildGridRows). The past probe (indexationRowsPast) applies the
  * same two halves to the tail.
  */
 export async function withholdUnquotableRows(
@@ -2388,20 +2457,11 @@ async function rowRecordsInScope(groups: IndexGroups, principal: Principal): Pro
 			section_id: Number(locator.section_id),
 		})),
 	);
-	const { scopeInverseReferenceHits } = await import('../security/record_scope.ts');
 	const visible = new Set((await scopeInverseReferenceHits(rows, principal)).map(rowRecordKey));
-	const refusedSections = new Set(
+	noteWithheldRecords(
 		rows.filter((row) => !visible.has(rowRecordKey(row))).map((row) => row.section_tipo),
+		principal,
 	);
-	if (refusedSections.size > 0) {
-		const { noteFrontierRefusal } = await import('../security/frontier_scope.ts');
-		for (const sectionTipo of refusedSections) {
-			noteFrontierRefusal(
-				{ principal, surface: 'door', door: INDEXATION_GRID_DOOR },
-				{ surface: 'door', door: INDEXATION_GRID_DOOR, sectionTipo, key: 'record' },
-			);
-		}
-	}
 	return visible;
 }
 
@@ -2543,6 +2603,23 @@ type GridArgs = {
 	sqo: IndexationGridSqo;
 };
 
+/** The page's rows this caller is served, grouped: term, group, quote and record all readable. */
+async function servedGroups(
+	hits: readonly InverseReferenceLocatorHit[],
+	quoteGate: IndexationQuoteGate,
+	principal: Principal,
+): Promise<IndexGroups> {
+	const groups = groupBySectionTop(await rowsOfReadableTerms(hits, principal));
+	const authorizedGroups = await scopeIndexationGroups(groups, principal);
+	noteWithheldRecords(
+		sectionTopGroupHits(groups)
+			.filter((top) => !authorizedGroups.get(top.section_tipo)?.has(top.key))
+			.map((top) => top.section_tipo),
+		principal,
+	);
+	return (await withholdUnquotableRows(authorizedGroups, quoteGate, principal)).groups;
+}
+
 async function buildGridRows(
 	args: GridArgs,
 	principal: Principal,
@@ -2567,17 +2644,12 @@ async function buildGridRows(
 		order: 'section_id',
 	});
 
-	const groups = groupBySectionTop(hits);
-
-	const authorizedGroups = await scopeIndexationGroups(groups, principal);
 	// The quote key per row (WC-2026-11-10-indexation-grid-read-door).
 	const quoteGate = indexationQuoteGate(principal, true);
-	const { groups: scopedGroups, withheld } = await withholdUnquotableRows(
-		authorizedGroups,
-		quoteGate,
-		principal,
-	);
-	let withheldRows = withheld;
+	const scopedGroups = await servedGroups(hits, quoteGate, principal);
+	// EVERY pointer of the page that is not served, whatever refused it: the total
+	// counts them (countIndexationRows), so the page says them.
+	let withheldRows = hits.length - groupRowCount(scopedGroups);
 
 	const ctx: GridContext = {
 		dataLang: currentDataLang(),

@@ -3,16 +3,23 @@
  * moved verbatim out of handlers/dd_core_api.ts when its coreApiActions literal
  * became one module per action under handlers/dd_core_api/). `read` and
  * `count` share Gate B and the related-search host gate, so the two can never
- * gate differently; `get_indexation_grid` shares the host-section check.
+ * gate differently; `get_indexation_grid` and the `count` of its branch share the
+ * terms gate (gateIndexationTerms).
  * Helpers used by ONE action live in that action's module.
  */
 
+import { LocatorAddressSet } from '../../concepts/locator.ts';
 import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
-import { hostRecordId } from '../../concepts/section_id.ts';
+import { coerceSectionId, hostRecordId } from '../../concepts/section_id.ts';
 import { getSectionTipos } from '../../concepts/sqo.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { termBranch } from '../../relations/term_branch.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { getPermissions, type Principal } from '../../security/permissions.ts';
+import {
+	assertHostRecordsInScope,
+	scopeInverseReferenceHits,
+} from '../../security/record_scope.ts';
 import { directReadSourceLevel } from '../../security/search_element_grant.ts';
 import type { TargetSearchScope } from '../../security/writer_chain_scope.ts';
 
@@ -84,7 +91,6 @@ export async function gateRelatedHostRecords(
 	);
 	// BATCHED (RCY-022): deduped, one scope statement per section chunk — never one
 	// probe per wire entry
-	const { assertHostRecordsInScope } = await import('../../security/record_scope.ts');
 	await assertHostRecordsInScope(principal, hosts, 'related_host');
 }
 
@@ -225,4 +231,127 @@ export async function scopedTargetSearch(
 		ungranted,
 		lang: typeof source.lang === 'string' ? source.lang : currentDataLang(),
 	});
+}
+
+/** One term an indexation list is about, canonical (int id). */
+type IndexedTerm = { section_tipo: string; section_id: number };
+
+/**
+ * THE LOCATOR GATE of the indexation grid (WC-2026-11-10-indexation-grid-read-door,
+ * addendum LOCATOR SWAP). The grid is BUILT from `sqo.filter_by_locators`, not from
+ * `source` — so gating the source alone let a caller granted on one term name any
+ * other host. Every entry is therefore a HOST and passes the source's own gate: the
+ * section read grant >= 1 (assertHostSectionsReadable) + the record scope, batched
+ * (scopeInverseReferenceHits — the same predicate principalCanAccessRecord asks per
+ * id); one failure REFUSES the call with `perm.denied` (same for missing and
+ * out-of-scope: no existence oracle) — a client naming a host it may not read is
+ * refused, never narrowed. And the source term must be among them (the client sends
+ * [term], render_ts_line.js), or the request is not about its source:
+ * `search.invalid_sqo`. An entry that names no record (no id: a section-wide sweep;
+ * a non-address id; no section) is malformed, refused the same way. An ABSENT/empty
+ * list names nothing to show: the SOURCE is the host then, gated the same way, and the
+ * answer is an empty grid (a total of 0).
+ * Returns the canonical entries: the build reads exactly what was gated.
+ */
+async function gateIndexationGridLocators(
+	raw: unknown,
+	source: IndexedTerm,
+	principal: Principal,
+): Promise<IndexedTerm[]> {
+	const locators = canonicalGridLocators(raw);
+	if (locators.length > 0 && !new LocatorAddressSet(locators).has(source)) {
+		throw invalidGridLocators('filter_by_locators does not name the source term');
+	}
+	await assertHostTermsReadable(locators.length === 0 ? [source] : locators, principal);
+	return locators;
+}
+
+/** The section grant and the record scope of every term; one failure refuses the call. */
+async function assertHostTermsReadable(terms: IndexedTerm[], principal: Principal): Promise<void> {
+	await assertHostSectionsReadable(
+		terms.map((term) => term.section_tipo),
+		principal,
+	);
+	const visible = new LocatorAddressSet(await scopeInverseReferenceHits(terms, principal));
+	const refused = terms.find((term) => !visible.has(term));
+	if (refused !== undefined) {
+		throw new DedaloError('perm.denied', { coordinates: { ...refused } });
+	}
+}
+
+/** The wire `filter_by_locators` as canonical host locators; a malformed entry throws. */
+function canonicalGridLocators(raw: unknown): IndexedTerm[] {
+	if (raw === undefined || raw === null) return [];
+	if (!Array.isArray(raw)) throw invalidGridLocators('filter_by_locators is not an array');
+	return raw.map((entry: { section_tipo?: unknown; section_id?: unknown } | null) => {
+		const sectionId = canonicalGridLocatorId(entry?.section_id);
+		if (typeof entry?.section_tipo !== 'string' || sectionId === null) {
+			throw invalidGridLocators('a filter_by_locators entry names no record');
+		}
+		return { section_tipo: entry.section_tipo, section_id: sectionId };
+	});
+}
+
+/** A positive record address (int, or the client's legacy string form), else null. */
+function canonicalGridLocatorId(value: unknown): number | null {
+	try {
+		const id = coerceSectionId(value, 'rqo.dd_core_api.get_indexation_grid.filter_by_locators');
+		return id >= 1 ? id : null;
+	} catch {
+		// swallow:probe invalid section_id coerces to null
+		return null;
+	}
+}
+
+function invalidGridLocators(reason: string): DedaloError {
+	return new DedaloError('search.invalid_sqo', {
+		message: `indexation grid: ${reason}`,
+		publicMessage: 'The indexation grid needs filter_by_locators naming its source term',
+	});
+}
+
+/** What an indexation request says of its terms — untrusted. */
+type IndexationTermsSqo =
+	| { filter_by_locators?: unknown; children_recursive?: unknown }
+	| null
+	| undefined;
+
+/**
+ * Whether an indexation request asks for the BRANCH of its term (`children_recursive`)
+ * instead of listing terms. The parse door types the key (sqoSchema); a caller that
+ * reaches the handler another way is refused here, never read as "no".
+ */
+export function asksTermBranch(sqo: IndexationTermsSqo): boolean {
+	const asked = sqo?.children_recursive;
+	if (asked === undefined || asked === null) return false;
+	if (typeof asked !== 'boolean') throw invalidGridLocators('children_recursive is not a boolean');
+	return asked;
+}
+
+/**
+ * THE TERMS OF AN INDEXATION LIST, gated — for its page (get_indexation_grid) and for its
+ * total (count), so the two are about the same terms.
+ *
+ * Listed (`filter_by_locators`): {@link gateIndexationGridLocators}.
+ *
+ * The branch (`children_recursive: true`, WC-2026-12-26-indexation-grid-branch):
+ * `filter_by_locators` names ONE term, the source's own, gated by that same function; the
+ * server expands it with the expansion the badge counts over (relations/term_branch.ts), so
+ * no request has to carry the branch. UNSCOPED, like the badge: every pointer of the branch
+ * is a row of the list and one of its total. The build withholds, and counts, the rows whose
+ * term the caller may not read (indexation_grid.ts rowsOfReadableTerms).
+ */
+export async function gateIndexationTerms(
+	sqo: IndexationTermsSqo,
+	source: IndexedTerm,
+	principal: Principal,
+): Promise<IndexedTerm[]> {
+	const branch = asksTermBranch(sqo);
+	const terms = await gateIndexationGridLocators(sqo?.filter_by_locators, source, principal);
+	if (!branch) return terms;
+	const [root] = terms;
+	if (root === undefined || terms.length > 1) {
+		throw invalidGridLocators('children_recursive needs exactly one term');
+	}
+	return termBranch(root);
 }

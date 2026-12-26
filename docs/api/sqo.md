@@ -101,7 +101,7 @@ The SQO is the query language, but not every SQO is equally trusted. **A client-
 - **fixed_children_filter** : `object` a filter clause ANDed over the expanded set when `children_recursive` is true; it narrows the descendants without touching the filter that selected the roots. Ignored when `children_recursive` is false. **optional** ex : `{"q":{...}, "path":[{...}], "q_operator":null}`
 - **remove_distinct** : `bool` (true || false) remove duplicate records when the SQL query has a sub-select with multiple criteria that can return duplicate records. Default : false **optional**
 - **skip_projects_filter** : `bool` (true || false) remove the mandatory component_filter applied to all users except root and global admin users. Default : false **optional**
-- **breakdown** : `bool` accepted and read by nothing (see [breakdown](#breakdown)) **optional**
+- **breakdown** : `bool` read only by a `count` in `related` mode: the total of an indexation list, in pointers (see [breakdown](#breakdown)) **optional**
 - **parsed** : `bool` internal state of the SQO: whether the components already added their operators to `q`. The server sets it; a value sent by a client is replaced by `false` **optional**
 - **select** : `array of objects` array of ddo that defines the SELECT columns. When omitted, the search returns `section_id`, `section_tipo` and every typed data column (`DEFAULT_SELECT_COLUMNS` in `src/core/search/sql_assembler.ts`: `data`, `relation`, `string`, `date`, `iri`, `geo`, `number`, `media`, `misc`, `meta`). **optional** — narrowing via an explicit `select` to specific component columns is not implemented; the engine always projects the default full column set.
 
@@ -154,7 +154,7 @@ fixed_children_filter   : {          // optional, only read when children_recurs
                             }
 remove_distinct         : (true || false) // default false
 skip_projects_filter    : (true || false) // default false
-breakdown               : (true || false) // accepted and read by nothing
+breakdown               : (true || false) // only in a related `count`: pointers, not records
 parsed                  : (true || false) // state of the sqo, set by the server: false in every client SQO
 select                  : [{    // array of objects, optional. Return specific component columns instead of the full typed-column set
                             section_tipo
@@ -1669,6 +1669,8 @@ A descendant that lives in another section (a branch of one thesaurus placed und
 
 `filter_by_locators` is dropped in the second pass — the pins already selected the roots, and keeping them would narrow the answer back to those roots. The `filter` that selected the roots is replaced by the id set for the same reason.
 
+In a related search (`mode: "related"`) the key has one use: the list of the records that index a term's whole branch, and its total. `filter_by_locators` then names that one term. See [`get_indexation_grid`](classes/dd_core_api.md#get_indexation_grid).
+
 Example: give me the term [hierarchy25](https://dedalo.dev/ontology/hierarchy25) 'Benimamet' in the Spain hierarchy es1 **and every term below it**:
 
 ```json
@@ -1782,9 +1784,11 @@ Definition: `bool` (true || false) remove the mandatory component_filter applied
 
 ### breakdown
 
-Accepted for older clients and read by nothing: a client search in `related` mode always answers one row per **record** that points at the locator, never one row per locator. A record that points at it twice is one row, with its full data; read the individual locators from its `relation` column.
+Read by one request: a [`count`](classes/dd_core_api.md#count) in `related` mode with `breakdown: true` answers the total of an indexation list, which has one row per **locator**. It needs the `source` of the list.
 
-The server does split by locator where its own features need it, for example the indexation list of a thesaurus term, and there no SQO asks for it.
+A search reads it nowhere: a client search in `related` mode always answers one row per **record** that points at the locator, never one row per locator. A record that points at it twice is one row, with its full data; read the individual locators from its `relation` column.
+
+The server does split by locator where its own features need it, for example the indexation list of a thesaurus term, and there the SQO of the list does not have to ask for it.
 
 Example: an audiovisual record stores two locators pointing to the same person, `"section_id": 7, "section_tipo": "rsc197"`, and one pointing to another person. The data is in the record's `relation` column, keyed by the indexation component tipo (`rsc860`):
 

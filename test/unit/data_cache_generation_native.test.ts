@@ -462,11 +462,11 @@ const ADOPTED_CACHES: Record<string, string[]> = {
 		'ontologySectionsCache',
 	],
 	'src/core/relations/request_config/presets.ts': ['activePresetsCache'],
+	'src/core/relations/term_branch.ts': ['descendantsCache'],
 	'src/core/resolve/environment.ts': ['projectsLangsCache'],
 	'src/core/resolve/lang_names.ts': ['nameCache'],
 	'src/core/resolve/read_tm.ts': ['tmBareCountCache'],
 	'src/core/ts_object/term_resolver.ts': ['mainLangCache', 'termByLocatorCache'],
-	'src/core/ts_object/ts_object.ts': ['resolvedChildCache'],
 };
 
 describe('RCX-271 census: every write to a record-write-channel cache goes through the data guard', () => {

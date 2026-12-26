@@ -244,9 +244,9 @@ entries (full-drop on overflow, not an LRU). The `M` badge shares it under a
 inherits the same invalidation. It evicts per node on the
 `` `${tipo}_${id}_` `` prefix (`invalidateNode()` in `term_resolver.ts`), and
 registers with `clearOntologyDerivedCaches()` for a full flush. `ts_object.ts`
-does **not** duplicate this cache — it only keeps a separate `resolvedChildCache`
-(node-identity keyed, bounded 1000, full-drop on overflow) for the recursive
-indexation search.
+does **not** duplicate this cache. The branches of the recursive indexation count
+are kept by `termBranch()` (`relations/term_branch.ts`): keyed by the term's
+address, bounded 1000, dropped whole on any record write.
 
 ## Instantiation & lifecycle (server)
 
@@ -303,7 +303,7 @@ where `options.area_model === 'area_ontology'` matters (`getArElements()`).
 
 | function | purpose |
 | --- | --- |
-| `getCountDataGroupBy(sectionTipo, sectionId, componentTipo, ddoEntry)` | Count indexation callers grouped by section via `countInverseReferences()` (`search/search_related.ts`). With `show_data` on the ddo entry, first resolves the term's children **recursively** (`getChildrenRecursive()`, cached by node identity) and counts the whole branch. |
+| `getCountDataGroupBy(sectionTipo, sectionId, componentTipo, ddoEntry)` | Count indexation callers grouped by section via `countInverseReferences()` (`search/search_related.ts`). With `show_data` on the ddo entry, first expands the term to its whole branch (`termBranch()`, `relations/term_branch.ts`) and counts over it. The list the badge opens is built from the same expansion. |
 | `getPermissionsElement(sectionTipo, elementName, principal)` | Resolve the integer permission for `'button_new'`/`'button_delete'` (special-cased for hierarchy/thesaurus root sections via `getPermissions()`), or any other element model (recursive child lookup via a local `dd_ontology` subtree walk). |
 
 ### `ts_object.ts` — term resolution
@@ -320,7 +320,7 @@ Every caller (diffusion, export, portals, `ts_object.ts` itself) imports
 
 | function | purpose |
 | --- | --- |
-| `invalidateNode(sectionTipo, sectionId)` | Targeted eviction after a mutation: evicts the node's term cache (`term_resolver.ts`'s own `invalidateNode()`) and clears `resolvedChildCache` entirely. |
+| `invalidateNode(sectionTipo, sectionId)` | Targeted eviction after a mutation: evicts the node's term cache (`term_resolver.ts`'s own `invalidateNode()`) and drops the kept branches (`clearTermBranches()`, `relations/term_branch.ts`). |
 
 There is **no manual "clear everything" call** — every `dd_ontology` write fans
 out through `clearOntologyDerivedCaches()`, which both `term_resolver.ts`'s
@@ -406,7 +406,6 @@ steal each other's DOM.
 | `sync_open_dom()` | The **only** place the `open` / `hide` classes change. |
 | `render_children(options)` / (view) `render_child` | Build child nodes into `DocumentFragment`s and attach synchronously; register children in the parent's `ar_instances`. |
 | `update_children_state(options)` | Re-fetch/re-render children and refresh content after a change. |
-| `get_children_recursive(options)` | Resolve all descendants (used by the recursive indexation button). |
 | `add_child()` | Create a child term via `dd_ts_api.add_child`. |
 | `update_parent_data(options)` | Move this node to a new parent via `dd_ts_api.update_parent_data` (source props `new_parent_*` / `old_parent_*`). |
 | `swap_parent(options)` | Apply a move client-side; triggers `rekey()`. |
@@ -414,7 +413,7 @@ steal each other's DOM.
 | `save_order(value)` | Persist sibling order via `dd_ts_api.save_order`. |
 | `toggle_nd(button_obj)` | Toggle the ND-children view. |
 | `delete_term(options)` | Delete the term (and destroy self + persisted status); callers must capture `self.caller` **before** calling it. |
-| `show_indexations(options)` | The "U" button: render a **`dd_grid` with view `'indexation'`** into the row's `indexations_container` (toggle on second click; grid cached per button). Does **not** open the component. |
+| `show_indexations(options)` | The "U" button: render a **`dd_grid` with view `'indexation'`** into the row's `indexations_container` (toggle on second click; grid cached per button). With `children_recursive: true` it names one term and the server lists its whole branch. The list is paged by pointers and asks for its own total; the badge counts records. Does **not** open the component. |
 | `show_component_in_ts_object(options)` | The generic "open this element's component inline" path (the default ts-line dispatch). |
 | `parse_search_result(data, to_hilite)` | Orchestrate search-result rendering: `build_search_instances` → `hierarchize_search_instances` (orphans reported, never dropped) → `open_search_branches` (top-down recursion) → `hilite_search_results`. |
 | `open_record(section_id, section_tipo)` | Open the term's full record in an edit window. |
@@ -515,7 +514,7 @@ import { invalidateNode } from 'src/core/ts_object/ts_object.ts';
 
 // inside a successful add_child / move / reorder transaction (ts_api.ts), post-commit:
 invalidateNode(sectionTipo, sectionId);
-// evicts the node's cached term strings and clears resolvedChildCache
+// evicts the node's cached term strings and drops the kept branches
 ```
 
 ## Related

@@ -235,7 +235,9 @@ describe('AUTHZ-05: the indexation grid scopes through the SHARED helper', () =>
 			'utf8',
 		);
 		// Under the AUTHZ-05 tripwire: the shared helper, by name.
-		expect(src).toContain("import('../security/record_scope.ts')");
+		expect(src).toMatch(
+			/import \{[^}]*\bscopeInverseReferenceHits\b[^}]*\} from '\.\.\/security\/record_scope\.ts'/,
+		);
 		expect(src).toMatch(/scopeInverseReferenceHits\(hits, principal\)/);
 		// And NOT a private re-implementation of the projects half: no CALL to
 		// isRecordInScope survives anywhere in the grid (prose may name it).

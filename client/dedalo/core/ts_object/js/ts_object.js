@@ -26,7 +26,7 @@
 	import {ApiError, CLIENT_ERROR, request_failed, request_skipped, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error, outcome_unknown} from '../../common/js/error_dispatch.js'
 	import {error_text, render_build_failure} from '../../common/js/render_api_error.js'
-	import {request_complete, max_page_limit, bound_sqo_limit} from '../../common/js/sqo_limit.js'
+	import {max_page_limit, bound_sqo_limit} from '../../common/js/sqo_limit.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
 
 
@@ -1158,95 +1158,6 @@ ts_object.prototype.update_children_state = async function(options = {}) {
 
 	return true
 }//end update_children_state
-
-
-
-/**
-* GET_CHILDREN_RECURSIVE
-* Returns a flat list of all descendant locators for a given term by
-* issuing a section search with children_recursive:true. Used when a
-* batch operation needs every descendant (e.g. deletion with cascade).
-* (!) Uses the generic section search API (action:'read'), not dd_ts_api,
-* with a hardcoded ddo_map:[] — no component data is requested. The read is
-* walked at the server's client ceiling (request_complete), never `limit: 0`.
-* @param {Object} options
-* @param {string} options.section_tipo - Tipo of the root term to recurse from.
-* @param {string|number} options.section_id - Record ID of the root term.
-* @returns {Promise<Array|boolean>} Array of { section_tipo, section_id }
-*   locator objects on success; false on validation failure or API error.
-*/
-ts_object.prototype.get_children_recursive = async function( options ) {
-
-	// short vars
-		const section_tipo	= options.section_tipo
-		const section_id	= options.section_id
-
-	// check vars
-		if (!section_tipo || typeof section_tipo==="undefined") {
-			console.log("[get_children_recursive] Error. section_tipo is not defined");
-			return false
-		}
-		if (!section_id || typeof section_id==="undefined") {
-			console.log("[get_children_recursive] Error. section_id is not defined");
-			return false
-		}
-
-	// API call. A COMPLETENESS read (the whole descendant set): walked page
-	// by page at the server's client ceiling through request_complete
-	// (common/js/sqo_limit.js) — never one request with `limit: 0`, which the
-	// server read as the same ceiling and truncated in silence (audit P2-31 /
-	// CLI-30). Each page answers ONE section item whose `value` holds that
-	// page's locators; the pages' values are concatenated.
-	const rqo = {
-		action			: 'read',
-		source			: {
-			typo			: 'source',
-			type			: 'section',
-			action			: 'search',
-			model			: 'section',
-			tipo			: section_tipo,
-			section_tipo	: section_tipo,
-			section_id		: null,
-			mode			: 'list',
-			lang			: page_globals.dedalo_data_nolan,
-		},
-		show : {
-			ddo_map : []
-		},
-		sqo : {
-			section_tipo	: [section_tipo],
-			filter_by_locators: [{
-				section_tipo	: section_tipo,
-				section_id		: section_id
-			}],
-			children_recursive: true
-		}
-	}
-	const complete = await request_complete(rqo, {
-		count_rows : (datum) => {
-			const item = datum.data.find(el => el.tipo === section_tipo)
-			return Array.isArray(item?.value) ? item.value.length : 0
-		}
-	})
-	if (!complete) {
-		// error case
-		console.warn("[ts_object.get_children] Error, response is null");
-		return false
-	}
-
-	const children_recursive = complete.data
-		.filter(el => el.tipo === section_tipo && Array.isArray(el.value))
-		.flatMap(el => el.value)
-		.map(el => {
-			return {
-				section_tipo	: el.section_tipo,
-				section_id		: el.section_id
-			}
-		})
-
-
-	return children_recursive
-}//end get_children_recursive
 
 
 
@@ -2625,8 +2536,12 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 * @param {*} [options.value=null] - Optional value filter forwarded to the API.
 * @param {Object} [options.pagination={}] - Pagination options.
 * @param {Array} [options.totals_group=[{key:'all'}]] - Target section filter groups.
-* @param {Array} [options.filter_by_locators=[]] - Additional locator filters.
-* @param {number|null} [options.total=null] - Pre-known result count.
+* @param {Array} [options.filter_by_locators=[]] - The terms whose indexations are listed.
+* @param {boolean} [options.children_recursive=false] - List the whole branch of the ONE
+*   term in filter_by_locators: the server expands it. It rides in the sqo, so every
+*   later page, section filter and total of the grid asks for the same branch.
+* @param {number|null} [options.total=null] - Pre-known number of ROWS (pointers) of the
+*   list. Never a badge's count, which is of records; null = the grid asks for it.
 * @returns {Promise<boolean|void>} false when target_div is missing; void otherwise
 *   (the grid is rendered asynchronously via .then()).
 */
@@ -2643,6 +2558,7 @@ ts_object.prototype.show_indexations = async function(options) {
 		const pagination			= options.pagination || {}
 		const totals_group			= options.totals_group || [{key: 'all'}]
 		const filter_by_locators	= options.filter_by_locators || []
+		const children_recursive	= options.children_recursive===true
 
 	// pagination vars
 		const total = options.total || null
@@ -2698,6 +2614,9 @@ ts_object.prototype.show_indexations = async function(options) {
 				offset				: 0,
 				filter_by_locators	: filter_by_locators
 			}
+		}
+		if (children_recursive) {
+			rqo.sqo.children_recursive = true
 		}
 
 	// dd_grid
