@@ -28,7 +28,7 @@ import {
 	type ToolHttpRoute,
 	type ToolServerModule,
 } from './module.ts';
-import { getRoots } from './paths.ts';
+import { getRoots, safeRealpath } from './paths.ts';
 import { guardReasonKeys, reasonKeysDeclarationProblem } from './reason_keys.ts';
 
 /** A successfully loaded tool: its module plus provenance for confinement/reporting. */
@@ -340,6 +340,10 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 		}
 		for (const name of entries) {
 			if (!TOOL_NAME_PATTERN.test(name)) continue;
+			if (refuseLinkedOut(root.path, name)) {
+				failed.push(name);
+				continue;
+			}
 			const serverEntry = resolve(root.path, name, 'server', 'index.ts');
 			if (!existsSync(serverEntry)) continue;
 
@@ -379,6 +383,16 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 	collisions = collided;
 	failedLoads = failed;
 	return registry;
+}
+
+/** Whether the package `name` is a link out of its root (paths.ts toolPackageDir) — said once per scan. */
+function refuseLinkedOut(rootPath: string, name: string): boolean {
+	const canonical = safeRealpath(resolve(rootPath, name));
+	if (canonical === null || canonical.startsWith(rootPath + sep)) return false;
+	console.warn(
+		`[tools] refused (a link out of the tools root): ${resolve(rootPath, name)} — copy the tool in, or declare its folder as an additional tools root`,
+	);
+	return true;
 }
 
 async function loadToolModule(
