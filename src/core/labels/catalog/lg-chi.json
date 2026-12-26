@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "请求的对外地址被拒绝",
 	"error_site_builder_agent_failed": "代理因错误而停止。其报告的内容随此消息一同显示。",
 	"error_site_builder_auth": "网站构建器拒绝了服务器凭据；请联系管理员",
+	"error_site_builder_build_not_waiting": "此构建已不在等待：它已开始或已结束。",
+	"error_site_builder_build_queue_full": "此服务器上等待的构建过多。请在其中一个结束后重试。",
 	"error_site_builder_busy": "网站构建器正忙于处理此网站；请稍后重试",
 	"error_site_builder_capacity": "此服务器上运行的代理轮次过多。请稍后重试。",
 	"error_site_builder_confinement_unavailable": "网站构建器无法在此服务器上安全地运行其代理；请联系管理员",

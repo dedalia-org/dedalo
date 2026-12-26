@@ -82,8 +82,9 @@ export const CONFINEMENT_REASON_CODES = Object.freeze({
  *  - the busy reasons (another reservation holds the site) → `site_builder.busy`
  *    (503, retryable): it clears without anyone acting;
  *  - the site-state conflicts → their own 409s, each naming what to do;
- *  - the three limits → their own 429s; only `max_concurrent_sessions` (server-wide turn
- *    concurrency) is retryable, as `site_builder.capacity`.
+ *  - the four limits → their own 429s; the two that clear by themselves are retryable:
+ *    `max_concurrent_sessions` (server-wide turn concurrency, `site_builder.capacity`) and
+ *    `max_waiting_builds` (a full build queue, `site_builder.build_queue_full`).
  */
 export const DAEMON_REASON_CODES = Object.freeze({
 	session_running: 'site_builder.busy',
@@ -98,6 +99,7 @@ export const DAEMON_REASON_CODES = Object.freeze({
 	domain_taken: 'site_builder.domain_taken',
 	webspace_unavailable: 'site_builder.webspace_unavailable',
 	no_build: 'site_builder.no_build',
+	build_not_waiting: 'site_builder.build_not_waiting',
 	preview_changed: 'site_builder.preview_changed',
 	release_gone: 'site_builder.release_gone',
 	public_api_url_missing: 'site_builder.public_address_missing',
@@ -105,6 +107,7 @@ export const DAEMON_REASON_CODES = Object.freeze({
 	max_sites: 'site_builder.site_limit',
 	disk_quota: 'site_builder.disk_quota',
 	max_concurrent_sessions: 'site_builder.capacity',
+	max_waiting_builds: 'site_builder.build_queue_full',
 	...CONFINEMENT_REASON_CODES,
 } as const satisfies Readonly<Record<DaemonReason, ErrorCode>>);
 

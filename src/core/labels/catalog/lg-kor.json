@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "요청한 외부 주소가 거부되었습니다",
 	"error_site_builder_agent_failed": "에이전트가 오류로 중지되었습니다. 에이전트가 보고한 내용이 이 메시지와 함께 표시됩니다.",
 	"error_site_builder_auth": "사이트 빌더가 서버 자격 증명을 거부했습니다. 관리자에게 문의하세요",
+	"error_site_builder_build_not_waiting": "이 빌드는 더 이상 대기 중이 아닙니다. 이미 시작되었거나 끝났습니다.",
+	"error_site_builder_build_queue_full": "이 서버에서 대기 중인 빌드가 너무 많습니다. 하나가 끝나면 다시 시도하세요.",
 	"error_site_builder_busy": "사이트 빌더가 이 사이트를 처리 중입니다. 잠시 후 다시 시도하세요",
 	"error_site_builder_capacity": "이 서버에서 실행 중인 에이전트 턴이 너무 많습니다. 잠시 후 다시 시도하세요.",
 	"error_site_builder_confinement_unavailable": "사이트 빌더가 이 서버에서 에이전트를 안전하게 실행할 수 없습니다. 관리자에게 문의하세요",

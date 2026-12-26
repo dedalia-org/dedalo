@@ -395,7 +395,7 @@ const envSchema = z.object({
   BUILD_REGISTRY_HOSTS: egressHostList('BUILD_REGISTRY_HOSTS').default('registry.npmjs.org'),
   // The per-RUN share of the host, enforced by the kernel on the site's agent unit. Separate
   // from the daemon's own (instance.json `resources`): that one caps the DAEMON, these cap
-  // one agent run; the runs are units of their own and nothing caps their sum (RDA-860).
+  // one agent run; what caps their sum is the slice they run in (drivers/agent_slice.ts, RDA-860).
   // The defaults are layout's AGENT_RUN_CAPS: root renders the same numbers into every agent
   // unit, and the daemon checks what PID 1 loaded against these.
   AGENT_TURN_MEMORY_MAX: z.string().default(AGENT_RUN_CAPS.memoryMax),

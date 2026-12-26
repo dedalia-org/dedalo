@@ -12,7 +12,17 @@ import { config } from '../config';
 import { confinedPath } from '../util/paths';
 import { mkdirPrivate, readFilePrivate, writeFilePrivateAtomic } from '../util/shared_tree';
 
-export type JobOutcome = 'running' | 'success' | 'failed';
+/** `queued` and `cancelled` are a build's: it may have to wait for its turn (`build_queue.ts`). */
+export type JobOutcome = JobPhase | 'success' | 'failed' | 'cancelled';
+
+/** What a job that has not ended is doing. */
+type JobPhase = 'queued' | 'running';
+
+/** A job of this process, and who waits for it to settle. */
+interface LiveJob {
+  phase: JobPhase;
+  readonly settled: ReturnType<typeof Promise.withResolvers<void>>;
+}
 
 /** What every job's record says. */
 export interface JobStatus {
@@ -45,14 +55,14 @@ export function pathForCallerId(build: () => string): string | null {
 
 export class JobRecords {
   /**
-   * The jobs THIS PROCESS is running. A record that says 'running' and is not one of them has no
-   * job behind it: the daemon that ran it died, or its end could not be written.
+   * The jobs THIS PROCESS has taken and not ended. A record that says 'queued' or 'running' and is
+   * not one of them has no job behind it: the daemon that had it died, or its end could not be written.
    */
-  private readonly live = new Set<string>();
+  private readonly live = new Map<string, LiveJob>();
 
   constructor(
     private readonly directory: string,
-    /** What a caller reads for a record that says 'running' with no job behind it. */
+    /** What a caller reads for a record that says 'queued' or 'running' with no job behind it. */
     private readonly interrupted: string,
   ) {}
 
@@ -65,18 +75,18 @@ export class JobRecords {
     return confinedPath(this.dir(slug), `${id}.${extension}`);
   }
 
-  /** Record a job that starts now. BEFORE the file exists: a poll that reads 'running' finds it live. */
-  async begin(slug: string, id: string): Promise<JobStatus> {
+  /** Record a job that starts now, or waits. BEFORE the file exists: a poll that reads it finds it live. */
+  async begin(slug: string, id: string, phase: JobPhase = 'running'): Promise<JobStatus> {
     await mkdirPrivate(config.SITES_ROOT, underSitesRoot(this.dir(slug)));
     const record: JobStatus = {
       id,
-      outcome: 'running',
+      outcome: phase,
       started_at: new Date().toISOString(),
       finished_at: null,
       release: null,
       error: null,
     };
-    this.live.add(id);
+    this.live.set(id, { phase, settled: Promise.withResolvers<void>() });
     try {
       await this.write(slug, record);
     } catch (error) {
@@ -84,6 +94,14 @@ export class JobRecords {
       throw error;
     }
     return record;
+  }
+
+  /** A job that waited runs from now on. */
+  async started(slug: string, record: JobStatus): Promise<void> {
+    const job = this.live.get(record.id);
+    if (job) job.phase = 'running';
+    Object.assign(record, { outcome: 'running', started_at: new Date().toISOString() });
+    await this.write(slug, record);
   }
 
   /**
@@ -99,7 +117,13 @@ export class JobRecords {
 
   /** The job has settled, whether or not its end could be written. */
   settled(id: string): void {
+    this.live.get(id)?.settled.resolve();
     this.live.delete(id);
+  }
+
+  /** Resolves when the job has settled; at once when this process has no such job. */
+  whenSettled(id: string): Promise<void> {
+    return this.live.get(id)?.settled.promise ?? Promise.resolve();
   }
 
   /** ATOMIC: the record is polled while the job settles, and a half-written one reads as no job. */
@@ -115,15 +139,15 @@ export class JobRecords {
     const path = pathForCallerId(() => this.file(slug, id, 'json'));
     if (path === null) return null;
     // Asked BEFORE the read: a job that ends in between has already written its record.
-    const live = this.live.has(id);
+    const phase = this.live.get(id)?.phase;
     const text = await readFilePrivate(config.SITES_ROOT, underSitesRoot(path));
     if (text === null) return null;
     try {
       const record = JSON.parse(text) as JobStatus;
       // Its end is told once it has SETTLED: until then it still holds its site, and whoever acted
       // on "it ended" would be refused as busy.
-      if (live) return { ...record, outcome: 'running', finished_at: null, release: null, error: null };
-      return record.outcome === 'running' ? { ...record, outcome: 'failed', error: this.interrupted } : record;
+      if (phase) return { ...record, outcome: phase, finished_at: null, release: null, error: null };
+      return record.outcome === 'running' || record.outcome === 'queued' ? { ...record, outcome: 'failed', error: this.interrupted } : record;
     } catch {
       return null;
     }

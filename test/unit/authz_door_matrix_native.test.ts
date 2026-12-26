@@ -2228,6 +2228,10 @@ function agentProbe(action: string, options: Record<string, unknown>): Probe {
 const SITE_BUILDER_DOORS: Readonly<
 	Record<string, { options: Record<string, unknown>; call: string }>
 > = {
+	cancel_build: {
+		options: { slug: 'zzauthz', build_id: 'b1' },
+		call: 'POST /v1/sites/zzauthz/builds/b1/cancel',
+	},
 	get_publish: {
 		options: { slug: 'zzauthz', publish_id: 'p1' },
 		call: 'GET /v1/sites/zzauthz/publishes/p1',

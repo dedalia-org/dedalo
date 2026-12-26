@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "The requested outbound address is refused",
 	"error_site_builder_agent_failed": "The agent stopped with an error. What it reported is shown with this message.",
 	"error_site_builder_auth": "The site builder rejected the server credentials; contact the administrator",
+	"error_site_builder_build_not_waiting": "This build is no longer waiting: it has started or has ended.",
+	"error_site_builder_build_queue_full": "Too many builds are waiting on this server. Try again when one of them ends.",
 	"error_site_builder_busy": "The site builder is busy with this site; try again in a moment",
 	"error_site_builder_capacity": "Too many agent turns are running on this server. Try again in a moment.",
 	"error_site_builder_confinement_unavailable": "The site builder cannot run its agent safely on this server; contact the administrator",

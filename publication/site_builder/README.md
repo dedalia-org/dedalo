@@ -127,7 +127,8 @@ pure function of it:**
 name, path, owner, group and mode from it, and `src/provision/render/` turns the result
 into the exact bytes of each artifact — the systemd unit, the daemon's environment file,
 one vhost per site per surface, per declared site and per door the agent units (a socket, a
-target and a service template whose `User=` is that site's own identity), the polkit rule that
+target and a service template whose `User=` is that site's own identity), the two slices where
+all of the museum's runs share a memory and CPU limit (`src/drivers/agent_slice.ts`), the polkit rule that
 lets this museum's daemon stop and kill a live run of its declared sites (never start one —
 F2: polkit cannot bind the run-as uid; PID 1 starts a run when the daemon connects to the
 site's socket), and the pairing fragment the paired engine's `.env` receives. Each rendered file carries a hash of its own body on the first line, so a hand
@@ -280,7 +281,8 @@ expired) and kept, because every archived byte is owned by that number.
 | GET | `/v1/sessions/:id/events?after=N` | SSE event stream (replay + tail) |
 | POST | `/v1/sessions/:id/messages` | follow-up turn (resumed) |
 | POST | `/v1/sessions/:id/stop` | interrupt the running turn |
-| POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status + the end of the log, once the build ended |
+| POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status (`queued` with its `queue_position`, `running`, then how it ended) + the end of the log, once the build ended |
+| POST | `/v1/sites/:slug/builds/:id/cancel` | end a build that still waits for its turn |
 | GET | `/v1/sites/:slug/preview` | preprod URL + current release |
 | POST | `/v1/sites/:slug/publish` | promote preprod → production (requires `confirm: true` and the previewed `release`) |
 | GET/POST | `/v1/sites/:slug/releases`, `/rollback` | prod history / rollback |

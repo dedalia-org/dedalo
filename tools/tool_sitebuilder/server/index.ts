@@ -496,7 +496,7 @@ async function build(context: ToolActionContext): Promise<ToolResponse> {
 	});
 }
 
-/** GET /v1/sites/:slug/builds/:id — the outcome of a single build (running/success/failed). */
+/** GET /v1/sites/:slug/builds/:id — the outcome of a single build (queued/running/success/failed/cancelled). */
 async function getBuild(context: ToolActionContext): Promise<ToolResponse> {
 	// GATED (P2-8(b)) — a read, and a disclosing one: a build outcome carries the build LOG,
 	// i.e. toolchain error text with host paths and whatever the site's source spilled into
@@ -508,6 +508,19 @@ async function getBuild(context: ToolActionContext): Promise<ToolResponse> {
 		return ok(
 			context,
 			await daemonJson('GET', `/v1/sites/${slug}/builds/${id}`, actorFor(context)),
+		);
+	});
+}
+
+/** POST /v1/sites/:slug/builds/:id/cancel — end a build that still waits for its turn. */
+async function cancelBuild(context: ToolActionContext): Promise<ToolResponse> {
+	assertPublisher(context.principal);
+	return proxy(async () => {
+		const slug = requireSlug(context.options);
+		const id = requireId(context.options, 'build_id');
+		return ok(
+			context,
+			await daemonJson('POST', `/v1/sites/${slug}/builds/${id}/cancel`, actorFor(context)),
 		);
 	});
 }
@@ -743,6 +756,12 @@ export const tool: ToolServerModule = {
 			gatedInHandler:
 				'assertPublisher() — developer OR global admin, refusing with site_builder.not_permitted before the daemon call (the daemon executes whatever the engine sends). A read that discloses the build LOG — toolchain error text with host paths.',
 			handler: getBuild,
+		},
+		cancel_build: {
+			permission: null,
+			gatedInHandler:
+				'assertPublisher() — developer OR global admin, refusing with site_builder.not_permitted before the daemon call (the daemon executes whatever the engine sends). It ends a build that has not started, whoever asked for it: sites are shared, like the build itself.',
+			handler: cancelBuild,
 		},
 		preview: {
 			permission: null,

@@ -316,6 +316,14 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Pinned bun (`ExecStart=`) | `layout.daemon.bun` | the declared `engine.bun_bin` |
 | The unit's writable set (`ReadWritePaths=`; `BindPaths=` + `ProtectHome=tmpfs` for a path under `/home`, `/root` or `/run/user`) | `readWritePaths(layout)` | the workspaces and audit roots + the runtime dir + EVERY site webspace + the sites' egress base |
 
+**The limit the runs share** is not in the layout: `agentSliceNames(<instance>)`
+(`src/drivers/agent_slice.ts`) names two nested slices, rendered beside the units. For `museum-a`,
+`dedalo_site_agents_museum_a.slice` (`MemoryMax=50%`, `MemorySwapMax=0`, `CPUWeight=50`: its
+share of the machine) holds
+`dedalo_site_agents_museum_a-runs.slice` (`6G`, `600%`: three times the per-run caps), and every agent
+unit names the inner one. A dash in a slice name nests, so the instance's dashes become `_`.
+The share is PER INSTANCE: no slice holds them all, so two busy museums may together hold all the memory.
+
 **One agent identity per declared SITE, and the units root renders for it (LEAD-1b).**
 Every declared site k runs its agent work — a turn, a build step, a git command — as its own
 unix user `dedalo-a-<instance>_<k>` (`src/drivers/agent_identity.ts`), created by

@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "Eskatutako irteerako helbidea baztertu egin da",
 	"error_site_builder_agent_failed": "Agentea errore batekin gelditu da. Jakinarazi duena mezu honekin batera erakusten da.",
 	"error_site_builder_auth": "Gune-eraikitzaileak zerbitzariaren kredentzialak baztertu ditu; jarri harremanetan administratzailearekin",
+	"error_site_builder_build_not_waiting": "Eraikuntza hau jada ez dago zain: hasi da edo amaitu da.",
+	"error_site_builder_build_queue_full": "Eraikuntza gehiegi daude zain zerbitzari honetan. Saiatu berriro bat amaitzen denean.",
 	"error_site_builder_busy": "Gune-eraikitzailea gune honekin lanpetuta dago; saiatu berriro une batean",
 	"error_site_builder_capacity": "Agente-txanda gehiegi exekutatzen ari dira zerbitzari honetan. Saiatu berriro une batean.",
 	"error_site_builder_confinement_unavailable": "Gune-eraikitzaileak ezin du bere agentea modu seguruan exekutatu zerbitzari honetan; jarri harremanetan administratzailearekin",

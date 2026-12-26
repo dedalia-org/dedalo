@@ -8,7 +8,7 @@
  * (`confinement.ts` confinementProblems, `render/agent_units.ts`), and what PID 1 actually
  * LOADED is checked before every run (`confinement.ts` conformance).
  *
- * THE SPLIT. `REQUIRED` is every key the renderer writes into a socket, target or template on
+ * THE SPLIT. `REQUIRED` is every key the renderer writes into a socket, target, slice or template on
  * any host; `SYSTEMD_FLOOR = max(REQUIRED) = 248` (PrivateIPC). `EXTRA = {PrivatePIDs: 257}`
  * is rendered only when PID 1 is 257 or newer: concurrent runs are kept apart by per-site
  * uids that PID 1 serializes per site (MaxConnections=1 and door-target Conflicts=), which do
@@ -60,6 +60,9 @@ export const REQUIRED: Readonly<Record<string, number>> = Object.freeze({
   FinalKillSignal: 243,
   ExecStart: ANCIENT,
   Environment: ANCIENT,
+  // [Service] and [Slice] — the museum's shared limit (`agent_slice.ts`).
+  Slice: ANCIENT,
+  CPUWeight: 232,
   // [Service] — hardening (the transient argv's set, minus EnvironmentFile and PrivatePIDs).
   UMask: ANCIENT,
   PrivateTmp: ANCIENT,
@@ -71,7 +74,9 @@ export const REQUIRED: Readonly<Record<string, number>> = Object.freeze({
   ProtectHome: 214,
   TasksMax: 227,
   RuntimeMaxSec: 229,
+  // On the slices too, where one states a PERCENTAGE of the machine (231, with the key).
   MemoryMax: 231,
+  MemorySwapMax: 232,
   ReadWritePaths: 231,
   InaccessiblePaths: 231,
   // `strict` is what is rendered, and it is younger than the directive (214).

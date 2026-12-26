@@ -268,6 +268,9 @@ yet expose a visual rollback of agent turns.
 - **Build** runs the site's install and build commands and promotes the static output to the
   pre-production address. **Open ↗** shows that draft in its own tab. It is not shown inside the
   tool: a draft refuses to be framed by any page.
+- Two builds run at once on a museum's site builder. When both places are taken, yours **waits its
+  turn**: the conversation shows its place, and **Cancel build** takes it out of the line. Once a build
+  runs it cannot be cancelled.
 - **Preview** is served behind HTTP basic auth by default, on the site's own domain with the
   preview prefix (`pre.www.museum-d.example`). The reviewer name is declared in
   `serving.preprod.auth.users[]` and its password is the root-owned file that entry names;

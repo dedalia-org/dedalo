@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "O endereço de saída pedido é recusado",
 	"error_site_builder_agent_failed": "O agente parou com um erro. O que ele comunicou é mostrado com esta mensagem.",
 	"error_site_builder_auth": "O construtor de sites rejeitou as credenciais do servidor; contacte o administrador",
+	"error_site_builder_build_not_waiting": "Esta geração já não está em espera: começou ou terminou.",
+	"error_site_builder_build_queue_full": "Há demasiadas gerações em espera neste servidor. Tente novamente quando uma terminar.",
 	"error_site_builder_busy": "O construtor de sites está ocupado com este site; tente novamente dentro de momentos",
 	"error_site_builder_capacity": "Há demasiados turnos de agente em execução neste servidor. Tente novamente dentro de momentos.",
 	"error_site_builder_confinement_unavailable": "O construtor de sites não consegue executar o seu agente em segurança neste servidor; contacte o administrador",

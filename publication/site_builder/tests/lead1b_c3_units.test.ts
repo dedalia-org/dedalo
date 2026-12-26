@@ -39,6 +39,7 @@ import {
   unitNamesFor,
   unitValues,
 } from './support/lead1b_contract';
+import { sliceNamesOf } from './support/lead1b_host';
 import { buildModel, type FsNode, type Principal, routes } from './support/unit_file_reach';
 
 afterEach(sweepScratch);
@@ -101,10 +102,10 @@ function words(values: readonly string[]): string[] {
 describe('G3 — root renders one socket, target and template per (site, door)', () => {
   for (const version of [255, 257]) {
     describe(`at PID 1 = ${version}`, () => {
-      test('exactly 3 files per (k, door), host config owned by root, beside the daemon unit', async () => {
+      test('exactly 3 files per (k, door) and the two slices, host config owned by root, beside the daemon unit', async () => {
         const gate = museo();
         const files = await renderAgentUnits(gate, version);
-        const expected = new Set<string>();
+        const expected = new Set<string>(Object.values(sliceNamesOf('museo')));
         for (const [, k] of gate.identities) {
           for (const door of DOORS) {
             const names = await unitNamesFor(gate.layout.agentUnitPrefix, k, door);

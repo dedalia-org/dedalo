@@ -424,15 +424,23 @@ describe('deleting a site whose tree the daemon cannot unlink', () => {
     expect(siteExists('built')).toBe(true);
   });
 
-  test('a delete that cannot open it has taken the draft down, and can be asked again', async () => {
+  test('a site with nothing of the kind is deleted on a host that can run nothing', async () => {
+    await createProvisionedSite('plain', 'plain');
+    const impossible = { ...policyFromConfig(), mode: 'systemd_scope' as const, identities: {} };
+    expect(await deleteSite('plain', false, impossible)).toMatchObject({ removed: ['preprod'] });
+    expect(existsSync(workspacePath('plain'))).toBe(false);
+  });
+
+  test('a delete that cannot open it is refused before anything goes, and can be asked again', async () => {
     const pkg = await builtSite('stuck');
     const impossible = { ...policyFromConfig(), mode: 'systemd_scope' as const, identities: {} };
     await expect(deleteSite('stuck', false, impossible)).rejects.toBeInstanceOf(Error);
-    expect(existsSync(join(pkg, 'index.js'))).toBe(true);
-    expect({ served: existsSync(surfaceOf('stuck', 'preprod').linkPath), exists: siteExists('stuck') }).toEqual({
-      served: false,
-      exists: true,
-    });
+    expect({
+      served: existsSync(surfaceOf('stuck', 'preprod').linkPath),
+      exists: siteExists('stuck'),
+      repository: existsSync(workspacePath('stuck', '.git', 'HEAD')),
+      built: existsSync(join(pkg, 'index.js')),
+    }).toEqual({ served: true, exists: true, repository: true, built: true });
     await deleteSite('stuck', false);
     expect(existsSync(workspacePath('stuck'))).toBe(false);
   });

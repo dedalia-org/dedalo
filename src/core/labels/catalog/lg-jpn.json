@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "要求された外部アドレスは拒否されました",
 	"error_site_builder_agent_failed": "エージェントはエラーで停止しました。報告内容はこのメッセージとともに表示されます。",
 	"error_site_builder_auth": "サイトビルダーがサーバーの資格情報を拒否しました。管理者に連絡してください",
+	"error_site_builder_build_not_waiting": "このビルドはもう待機していません。開始済みか、終了しています。",
+	"error_site_builder_build_queue_full": "このサーバーで待機中のビルドが多すぎます。いずれかが終了してから再試行してください。",
 	"error_site_builder_busy": "サイトビルダーはこのサイトの処理中です。しばらくしてから再試行してください",
 	"error_site_builder_capacity": "このサーバーで実行中のエージェントターンが多すぎます。しばらくしてから再試行してください。",
 	"error_site_builder_confinement_unavailable": "サイトビルダーはこのサーバーでエージェントを安全に実行できません。管理者に連絡してください",

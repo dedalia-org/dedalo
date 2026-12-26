@@ -7,7 +7,7 @@
  * so there is one place the /v1/sites shape is defined.
  */
 
-import { type BuildStatus, latestBuild } from '../build/builder';
+import { type BuildAnswer, latestBuild } from '../build/builder';
 import { currentRelease } from '../build/promote';
 import { getSessionState } from '../sessions/manager';
 import { readManifest, type SiteManifest } from './manifest';
@@ -18,7 +18,7 @@ export interface SiteStatus {
   slug: string;
   manifest: SiteManifest;
   session: { state: 'idle' | 'running' | 'interrupted' | 'error'; session_id: string | null };
-  last_build: BuildStatus | null;
+  last_build: BuildAnswer | null;
   preprod: { url: string; release: string | null };
   published: SiteManifest['published'];
 }

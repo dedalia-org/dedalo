@@ -17,8 +17,8 @@
  * derivation happens to produce on the day the two sides disagree.
  */
 
-import { existsSync, lstatSync } from 'node:fs';
-import { readdir, rm, stat } from 'node:fs/promises';
+import { constants, existsSync, lstatSync } from 'node:fs';
+import { access, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../config';
 import { writeAgentsFile } from '../context/agents_md';
@@ -254,7 +254,8 @@ async function createReservedSite(input: CreateSiteInput, domain: string, policy
   } catch (error) {
     // Roll back a half-created workspace so a failed create is retryable with the same
     // slug rather than wedged behind a directory that has no valid manifest.
-    await removeWorkspace(input.slug, policy).catch(() => {});
+    await openForRemoval(input.slug, policy).catch(() => {});
+    await removeWorkspace(input.slug).catch(() => {});
     throw error;
   }
 }
@@ -326,6 +327,11 @@ export async function deleteSite(
 
 /** The delete itself, run while `deleteSite` holds the site's `delete` reservation. */
 async function deleteReservedSite(slug: string, purgeProd: boolean, policy: ConfinementPolicy): Promise<DeleteSiteResult> {
+  // What only the site's identity can open is opened BEFORE anything goes: that run can be refused
+  // (no `provision apply` since an update, no identity, a quarantined one), and a delete that found
+  // out after its pages were down left a site half deleted.
+  if (siteExists(slug)) await openForRemoval(slug, policy);
+
   const surfaces: Surface[] = purgeProd ? ['preprod', 'prod'] : ['preprod'];
   const removed: Surface[] = [];
   const skipped: { surface: Surface; reason: string }[] = [];
@@ -340,7 +346,7 @@ async function deleteReservedSite(slug: string, purgeProd: boolean, policy: Conf
 
   // A site whose workspace is already gone is purged of its pages alone: whatever stands at the
   // path without a site.json is not a site, and not this call's to remove.
-  if (siteExists(slug)) await removeWorkspace(slug, policy);
+  if (siteExists(slug)) await removeWorkspace(slug);
   return { slug, removed, skipped };
 }
 
@@ -383,24 +389,52 @@ async function removeSurface(slug: string, surface: Surface): Promise<string | n
  *
  * Everything but `site.json`, then the driver record, then `site.json` with the directory: until
  * the last step the site still exists, and a removal that failed can be asked again.
+ */
+async function removeWorkspace(slug: string): Promise<void> {
+  await emptyWorkspace(slug);
+  await removeSiteDriver(slug);
+  await rm(workspaceDir(slug), { recursive: true, force: true });
+}
+
+/**
+ * Make the workspace one the daemon can remove, or throw with nothing removed.
  *
  * TWO UIDS WROTE THIS TREE, and one cannot always remove what the other made. A site's runs have
  * UMask=0007, which keeps the group's write bit only on what a program asks 0777 for; `bun install`
  * asks 0755, so `node_modules` is the SITE identity's at 0750, and the daemon — in its group — may
  * list it and unlink nothing. Only its owner can open it, so the owner is asked to
- * (`openToDaemon`), and only when the daemon's own attempt failed: a site with nothing of the
- * kind needs no confined run to be deleted.
+ * (`openToDaemon`), and only when there is such a directory: a site with nothing of the kind needs
+ * no confined run to be deleted.
  */
-async function removeWorkspace(slug: string, policy: ConfinementPolicy): Promise<void> {
-  try {
-    await emptyWorkspace(slug);
-  } catch (error) {
-    console.warn(`[workspace] '${slug}': not all of it is the daemon's to remove; asking the site's identity to open it:`, error);
-    await openToDaemon(slug, policy);
-    await emptyWorkspace(slug);
+async function openForRemoval(slug: string, policy: ConfinementPolicy): Promise<void> {
+  const closed = await closedDirectory(workspaceDir(slug));
+  if (closed === null) return;
+  console.warn(`[workspace] '${slug}': '${closed}' is not the daemon's to empty; asking the site's identity to open the tree`);
+  await openToDaemon(slug, policy);
+  const still = await closedDirectory(workspaceDir(slug));
+  if (still !== null) throw new Error(`'${still}' could not be opened, so site '${slug}' cannot be removed. Nothing was.`);
+}
+
+/** The first directory of the tree this process may not empty, or null. */
+async function closedDirectory(dir: string): Promise<string | null> {
+  if (!(await mayEmpty(dir))) return dir;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const closed = entry.isDirectory() ? await closedDirectory(join(dir, entry.name)) : null;
+    if (closed !== null) return closed;
   }
-  await removeSiteDriver(slug);
-  await rm(workspaceDir(slug), { recursive: true, force: true });
+  return null;
+}
+
+const STICKY = 0o1000;
+
+/** May this process list the directory and unlink what is in it? In a sticky one, only its owner may. */
+async function mayEmpty(dir: string): Promise<boolean> {
+  const info = await stat(dir);
+  if ((info.mode & STICKY) !== 0 && info.uid !== process.getuid?.()) return false;
+  return access(dir, constants.R_OK | constants.W_OK | constants.X_OK).then(
+    () => true,
+    () => false,
+  );
 }
 
 /** Remove everything in the workspace except the file that makes it a site. */

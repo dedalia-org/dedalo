@@ -20,6 +20,7 @@
 
 import { chmodSync, existsSync, unlinkSync } from 'node:fs';
 import { bootSequence, daemonBootSteps, daemonShutdownSteps, shutdownSequence } from './boot';
+import { buildQueue } from './build/build_queue';
 import { sweepUnfinishedPromotes } from './build/publish';
 import { config } from './config';
 import { bootProbeClaudeCli } from './drivers/claude_code';
@@ -221,6 +222,7 @@ async function shutdown(signal: string): Promise<void> {
     daemonShutdownSteps({
       // FIRST, synchronously: no confined run connects from here on (src/boot.ts says why).
       policy: policyFromConfig,
+      buildQueue,
       drain: async () => {
         const live = server;
         if (!live) return;

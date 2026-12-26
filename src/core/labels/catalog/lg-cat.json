@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "Es rebutja l'adreça sortint sol·licitada",
 	"error_site_builder_agent_failed": "L'agent s'ha aturat amb un error. El que ha informat es mostra amb aquest missatge.",
 	"error_site_builder_auth": "El constructor de llocs ha rebutjat les credencials del servidor; contacteu amb l'administrador",
+	"error_site_builder_build_not_waiting": "Aquesta generació ja no està en espera: ha començat o ha acabat.",
+	"error_site_builder_build_queue_full": "Hi ha massa generacions en espera en aquest servidor. Torneu-ho a provar quan n'acabi alguna.",
 	"error_site_builder_busy": "El constructor de llocs està ocupat amb aquest lloc; torneu-ho a provar d'aquí a un moment",
 	"error_site_builder_capacity": "Hi ha massa torns d'agent en execució en aquest servidor. Torneu-ho a provar d'aquí a un moment.",
 	"error_site_builder_confinement_unavailable": "El constructor de llocs no pot executar el seu agent de manera segura en aquest servidor; contacteu amb l'administrador",

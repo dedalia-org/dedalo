@@ -221,6 +221,11 @@
   color: var(--color_info);
   font-size: 0.82rem;
 }
+.sb_cancel_build {
+  margin-left: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
 .sb_history_note {
   color: var(--fg_muted);
   font-style: italic;

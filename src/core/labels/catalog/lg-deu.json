@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "Die angeforderte ausgehende Adresse wird abgelehnt",
 	"error_site_builder_agent_failed": "Der Agent wurde mit einem Fehler beendet. Was er gemeldet hat, wird mit dieser Meldung angezeigt.",
 	"error_site_builder_auth": "Der Site-Builder hat die Zugangsdaten des Servers abgelehnt; wenden Sie sich an den Administrator",
+	"error_site_builder_build_not_waiting": "Diese Erstellung wartet nicht mehr: Sie hat begonnen oder ist beendet.",
+	"error_site_builder_build_queue_full": "Auf diesem Server warten zu viele Erstellungen. Versuchen Sie es erneut, wenn eine davon beendet ist.",
 	"error_site_builder_busy": "Der Site-Builder ist mit dieser Website beschäftigt; versuchen Sie es gleich noch einmal",
 	"error_site_builder_capacity": "Auf diesem Server laufen zu viele Agentendurchläufe. Versuchen Sie es gleich noch einmal.",
 	"error_site_builder_confinement_unavailable": "Der Site-Builder kann seinen Agenten auf diesem Server nicht sicher ausführen; wenden Sie sich an den Administrator",

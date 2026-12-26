@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "L'adresse sortante demandée est refusée",
 	"error_site_builder_agent_failed": "L'agent s'est arrêté sur une erreur. Ce qu'il a signalé est affiché avec ce message.",
 	"error_site_builder_auth": "Le constructeur de sites a rejeté les identifiants du serveur ; contactez l'administrateur",
+	"error_site_builder_build_not_waiting": "Cette génération n'est plus en attente : elle a commencé ou s'est terminée.",
+	"error_site_builder_build_queue_full": "Trop de générations sont en attente sur ce serveur. Réessayez quand l'une d'elles sera terminée.",
 	"error_site_builder_busy": "Le constructeur de sites est occupé avec ce site ; réessayez dans un instant",
 	"error_site_builder_capacity": "Trop de tours d'agent sont en cours sur ce serveur. Réessayez dans un instant.",
 	"error_site_builder_confinement_unavailable": "Le constructeur de sites ne peut pas exécuter son agent en toute sécurité sur ce serveur ; contactez l'administrateur",

@@ -1720,6 +1720,17 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// A cancel that came too late: only a build that waits in the queue can be cancelled
+	// (publication/site_builder/src/build/build_queue.ts).
+	'site_builder.build_not_waiting': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_site_builder_build_not_waiting',
+		message: 'This build is not waiting: it is running or has ended',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	'site_builder.no_build': {
 		category: 'conflict',
 		status: 409,
@@ -1788,6 +1799,15 @@ export const ERROR_REGISTRY = {
 		status: 429,
 		label_key: 'error_site_builder_capacity',
 		message: 'Too many agent turns are running on the site builder',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: true,
+	},
+	'site_builder.build_queue_full': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_site_builder_build_queue_full',
+		message: 'Too many builds are waiting on the site builder',
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: true,

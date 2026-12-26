@@ -45,13 +45,18 @@ export const CONFLICT_REASONS = Object.freeze([
   'public_api_url_missing',
   'webspace_unavailable',
   'no_build',
+  /** A cancel of a build that runs or has ended: only one that waits can be cancelled. */
+  'build_not_waiting',
   'preview_changed',
   'release_gone',
   'not_running',
 ] as const);
 
-/** A 429: a configured limit refused the work (MAX_SITES, SITE_DISK_QUOTA_MB, MAX_CONCURRENT_SESSIONS). */
-export const LIMIT_REASONS = Object.freeze(['max_sites', 'disk_quota', 'max_concurrent_sessions'] as const);
+/**
+ * A 429: a limit refused the work — a configured one (MAX_SITES, SITE_DISK_QUOTA_MB,
+ * MAX_CONCURRENT_SESSIONS) or the build queue's own (build/build_queue.ts).
+ */
+export const LIMIT_REASONS = Object.freeze(['max_sites', 'disk_quota', 'max_concurrent_sessions', 'max_waiting_builds'] as const);
 
 export type BusyReasonCode = (typeof BUSY_REASONS)[number];
 export type ConflictReason = (typeof CONFLICT_REASONS)[number];

@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "العنوان الصادر المطلوب مرفوض",
 	"error_site_builder_agent_failed": "توقف الوكيل بسبب خطأ. ما أبلغ عنه معروض مع هذه الرسالة.",
 	"error_site_builder_auth": "رفض منشئ المواقع بيانات اعتماد الخادم؛ اتصل بالمسؤول",
+	"error_site_builder_build_not_waiting": "لم تعد عملية الإنشاء هذه في الانتظار: لقد بدأت أو انتهت.",
+	"error_site_builder_build_queue_full": "عمليات إنشاء كثيرة جدًا في الانتظار على هذا الخادم. حاول مرة أخرى عند انتهاء إحداها.",
 	"error_site_builder_busy": "منشئ المواقع مشغول بهذا الموقع؛ حاول مرة أخرى بعد لحظة",
 	"error_site_builder_capacity": "تعمل أدوار وكيل كثيرة جدًا على هذا الخادم. حاول مرة أخرى بعد لحظة.",
 	"error_site_builder_confinement_unavailable": "لا يستطيع منشئ المواقع تشغيل وكيله بأمان على هذا الخادم؛ اتصل بالمسؤول",

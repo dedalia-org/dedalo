@@ -38,6 +38,8 @@
  * hands over what it alone owns (the preflight, the sweep, the listener, the drain).
  */
 
+import type { BuildQueue } from './build/build_queue';
+import { stopWaitingBuilds } from './build/builder';
 import { bootConfinementProblems, type ConfinementPolicy, daemonClaimProblem, reconcileAgentUnits, stopOpeningRuns } from './drivers/confinement';
 import { type ListenTarget, listenTargetHeld } from './instance/listen_target';
 
@@ -202,37 +204,51 @@ export function daemonBootSteps(deps: DaemonBootDeps): BootSteps {
  *
  *   1. REFUSE NEW RUNS — synchronously, before anything awaits: from here no confined run
  *      connects, because a socket-activated start of an agent unit (`BindsTo=` the daemon)
- *      would cancel the daemon's own stop job (drivers/confinement.ts stopOpeningRuns).
+ *      would cancel the daemon's own stop job (drivers/confinement.ts stopOpeningRuns). The build
+ *      queue stops with it: every waiting build ends now, and a slot that frees starts none.
  *   2. DRAIN — in-flight requests and SSE streams finish within the grace.
  *   3. INTERRUPT — whatever still runs is marked interrupted, never left 'running'.
- *   4. CLEAN UP — the socket, the exit.
+ *   4. RECORD — the builds that waited are on disk as stopped before they started; waited for a
+ *      moment only (`RECORD_GRACE_MS`), never for ever: the unit's stop timeout is near.
+ *   5. CLEAN UP — the socket, the exit.
  */
 export interface ShutdownSteps {
   readonly refuseNewRuns: () => void;
   readonly drain: () => Promise<void>;
   readonly interrupt: () => Promise<void>;
+  readonly recordStoppedBuilds: () => Promise<unknown>;
   readonly cleanup: () => void | Promise<void>;
 }
+
+/** How long the exit waits for those records: with the drain's 25 s, inside the unit's TimeoutStopSec=30. */
+const RECORD_GRACE_MS = 2_000;
 
 /** Run the shutdown steps in THE order. */
 export async function shutdownSequence(steps: ShutdownSteps): Promise<void> {
   steps.refuseNewRuns();
   await steps.drain();
   await steps.interrupt();
+  await steps.recordStoppedBuilds();
   await steps.cleanup();
 }
 
-/** The daemon's shutdown steps: its refusal is the confinement's, for THIS policy. */
+/** The daemon's shutdown steps: its refusal is the confinement's, for THIS policy, and the build queue's. */
 export function daemonShutdownSteps(deps: {
   readonly policy: () => ConfinementPolicy;
+  readonly buildQueue: BuildQueue;
   readonly drain: () => Promise<void>;
   readonly interrupt: () => Promise<void>;
   readonly cleanup: () => void | Promise<void>;
 }): ShutdownSteps {
+  let recorded = async (): Promise<unknown> => undefined;
   return {
-    refuseNewRuns: () => stopOpeningRuns(deps.policy()),
+    refuseNewRuns: () => {
+      stopOpeningRuns(deps.policy());
+      recorded = stopWaitingBuilds(deps.buildQueue);
+    },
     drain: deps.drain,
     interrupt: deps.interrupt,
+    recordStoppedBuilds: () => Promise.race([recorded(), Bun.sleep(RECORD_GRACE_MS)]),
     cleanup: deps.cleanup,
   };
 }

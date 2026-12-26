@@ -70,6 +70,7 @@ export const sitebuilder_controller = function(tool, nodes) {
 	this.can_publish	= false
 	this.stream_abort	= null
 	this.building		= new Set() // slugs with a build in flight
+	this.build_line		= null   // the line saying how the selected site's build goes
 }
 
 
@@ -287,6 +288,7 @@ sitebuilder_controller.prototype.select_site = async function(slug) {
 		self.toast(self.site_problem_text(problem))
 		return self.load_releases()
 	}
+	self.follow_build(slug)
 	await Promise.all([self.load_preview(), self.load_history(), self.load_releases()])
 }//end select_site
 
@@ -715,10 +717,11 @@ sitebuilder_controller.prototype.run_build = async function() {
 	const slug = self.selected
 	if (!slug || self.building.has(slug)) return
 	self.building.add(slug)
-	self.append_line('sb_build_status', self.label('sitebuilder_building', 'Building…'))
+	self.show_build_progress(slug)
 	const res = await self.request('build', { slug: slug })
 	if (request_failed(res)) {
 		self.building.delete(slug)
+		self.drop_build_progress(slug)
 		return self.report(res)
 	}
 	self.poll_build(slug, response_data(res)?.build_id)
@@ -746,19 +749,24 @@ sitebuilder_controller.prototype.poll_build = async function(slug, build_id) {
 	const res		= await self.request('get_build', { slug: slug, build_id: build_id })
 	const failed	= request_failed(res)
 	const record	= (!failed && response_data(res)) || {}
-	if (record.outcome === 'running' || (failed && may_pass(res.error))) {
+	const unfinished = record.outcome === 'running' || record.outcome === 'queued'
+	if (unfinished) {
+		self.note_build(slug, { ...record, id: build_id })
+		self.show_build_progress(slug, build_id, record)
+	}
+	if (unfinished || (failed && may_pass(res.error))) {
 		window.setTimeout(() => self.poll_build(slug, build_id), 1500)
 		return
 	}
-	self.building.delete(slug)
+	self.end_build_progress(slug, record)
 	if (failed) return self.report(res)
 	if (self.selected !== slug) {
-		self.toast(record.outcome === 'success'
-			? self.label('sitebuilder_other_built', 'The build of "{0}" finished.', slug)
-			: self.label('sitebuilder_other_build_failed', 'The build of "{0}" failed.', slug))
+		self.toast(self.other_build_text(slug, record.outcome))
 		return
 	}
-	if (record.outcome === 'success') {
+	if (record.outcome === 'cancelled') {
+		self.append_line('sb_build_status', self.label('sitebuilder_build_cancelled', 'The build was cancelled before it started.'))
+	} else if (record.outcome === 'success') {
 		self.append_line('sb_build_status', self.label('sitebuilder_built', '✓ Built. Open the draft to see it.'))
 		await self.load_preview()
 	} else {
@@ -767,6 +775,149 @@ sitebuilder_controller.prototype.poll_build = async function(slug, build_id) {
 		if (record.log) self.append_line('sb_agent_output', record.log)
 	}
 }//end poll_build
+
+
+
+/**
+ * OTHER_BUILD_TEXT
+ * How the build of a site that is not the selected one ended.
+ * @param {string} slug
+ * @param {string} outcome
+ * @returns {string}
+ */
+sitebuilder_controller.prototype.other_build_text = function(slug, outcome) {
+
+	const self = this
+	switch (outcome) {
+		case 'success':		return self.label('sitebuilder_other_built', 'The build of "{0}" finished.', slug)
+		case 'cancelled':	return self.label('sitebuilder_other_build_cancelled', 'The build of "{0}" was cancelled.', slug)
+		default:			return self.label('sitebuilder_other_build_failed', 'The build of "{0}" failed.', slug)
+	}
+}//end other_build_text
+
+
+
+/**
+ * SHOW_BUILD_PROGRESS
+ * One line in the selected site's conversation says how its build goes: that it runs, or its
+ * place while it waits for its turn (two builds run at once on a server), with the control that
+ * cancels the wait. The line is rewritten only when what it says changes, so the control keeps
+ * its focus between polls.
+ *
+ * @param {string} slug
+ * @param {string} [build_id]
+ * @param {Object} [record] - the build's status; without one the build was only just asked for
+ */
+sitebuilder_controller.prototype.show_build_progress = function(slug, build_id, record = {}) {
+
+	const self = this
+	if (self.selected !== slug || !self.chat_log) return
+	if (!self.build_line || !self.chat_log.contains(self.build_line)) {
+		self.append_line('sb_build_status', '')
+		self.build_line = self.chat_log.lastElementChild
+	}
+	const waits	= record.outcome === 'queued' && record.queue_position > 0
+	const text	= waits
+		? self.label('sitebuilder_build_waiting', 'Waiting for its turn to build: place {0}.', record.queue_position)
+		: self.label('sitebuilder_building', 'Building…')
+	if (self.build_line.firstChild?.nodeValue === text) return
+	self.build_line.replaceChildren(text, ...(waits ? [' ', self.cancel_build_control(slug, build_id)] : []))
+}//end show_build_progress
+
+
+
+/**
+ * CANCEL_BUILD_CONTROL
+ * The button that ends the wait of a build. The poll says the outcome: here only a refusal is
+ * reported (the build may have started meanwhile).
+ * @param {string} slug
+ * @param {string} build_id
+ * @returns {HTMLElement}
+ */
+sitebuilder_controller.prototype.cancel_build_control = function(slug, build_id) {
+
+	const self = this
+	const button = document.createElement('button')
+	button.type = 'button'
+	button.className = 'sb_cancel_build'
+	button.textContent = self.label('sitebuilder_cancel_build', 'Cancel build')
+	button.addEventListener('click', async () => {
+		button.disabled = true
+		const res = await self.request('cancel_build', { slug: slug, build_id: build_id })
+		if (!request_failed(res)) return // it stays disabled: the poll says it was cancelled
+		button.disabled = false
+		self.report(res)
+	})
+	return button
+}//end cancel_build_control
+
+
+
+/**
+ * DROP_BUILD_PROGRESS
+ * The build was refused, so there is none to follow: its line goes, and the next build of the
+ * site says how it goes in a line of its own.
+ * @param {string} slug
+ */
+sitebuilder_controller.prototype.drop_build_progress = function(slug) {
+
+	const self = this
+	if (self.selected !== slug) return
+	self.build_line?.remove()
+	self.build_line = null
+}//end drop_build_progress
+
+
+
+/**
+ * END_BUILD_PROGRESS
+ * The build of a site is over for this page: its line offers no Cancel, and the site's entry
+ * holds the outcome, so opening the site again does not follow it again.
+ * @param {string} slug
+ * @param {Object} record
+ */
+sitebuilder_controller.prototype.end_build_progress = function(slug, record) {
+
+	const self = this
+	self.building.delete(slug)
+	self.note_build(slug, record)
+	if (self.selected !== slug) return
+	self.build_line?.querySelector('button')?.remove()
+	self.build_line = null
+}//end end_build_progress
+
+
+
+/**
+ * NOTE_BUILD
+ * Keep in the site's entry what is known of its last build, so opening the site again says it.
+ * @param {string} slug
+ * @param {Object} record
+ */
+sitebuilder_controller.prototype.note_build = function(slug, record) {
+
+	const site = this.sites.find((entry) => entry.slug === slug)
+	if (site) site.last_build = record
+}//end note_build
+
+
+
+/**
+ * FOLLOW_BUILD
+ * A site whose last build had not ended when last heard of is followed from here: after a
+ * reload, or for a build somebody else started, the page still says how it goes. One already
+ * followed is only shown again: opening a site starts a new conversation pane.
+ * @param {string} slug
+ */
+sitebuilder_controller.prototype.follow_build = function(slug) {
+
+	const self = this
+	const last = self.sites.find((site) => site.slug === slug)?.last_build
+	if (last?.outcome !== 'running' && last?.outcome !== 'queued') return
+	if (self.building.has(slug)) return self.show_build_progress(slug, last.id, last)
+	self.building.add(slug)
+	self.poll_build(slug, last.id)
+}//end follow_build
 
 
 

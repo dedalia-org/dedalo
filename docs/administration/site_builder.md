@@ -252,7 +252,30 @@ What is worth knowing about the fields:
 - **`limits.*_timeout_ms`** are between 1000 and 2147483647 milliseconds, about 24 days, which is the
   longest a timer holds. There is no "no limit" value.
 - **`resources`** caps the daemon itself, not everything the museum runs. Each agent turn and each build
-  is a unit of its own, with up to 2 GB of memory and two cores. Allow for them when you size the host.
+  is a unit of its own, with up to 2 GB of memory and two cores.
+- **All the runs of a museum share a limit**, which nothing in the declaration changes: 6 GB of memory
+  and six cores (two builds and one agent turn), and never more than half of the machine's memory.
+  Under 12 GB of memory that half is the smaller limit. The runs use no swap. When the database or the
+  engine needs the processors too, they weigh twice as much as the runs of one museum. A run that asks
+  for more memory than is left may be stopped, and only a run: the daemon and the other services are
+  outside the limit.
+- **That limit is each museum's own, not the server's.** With one museum on the host, half of the
+  memory stays for the database, the engine and the web server. Two busy museums may together
+  hold all of it, and weigh as much as those services. To size a server that several museums share, count
+  for each one 6 GB (or half of the memory, if that is less) plus its `resources.memory_max`, and what
+  the database, the engine and the web server need. If the sum is more than the server has, add memory
+  or put fewer museums on it.
+- **Two builds of a museum run at once.** Up to eight more wait in order, and the tool shows the place
+  of each one. After that a build is refused until one ends.
+
+!!! note "An instance provisioned before the shared limit existed"
+    Run `provision apply` for it once the replaced copy is in place. Until then its daemon starts no
+    agent turn, no build and no git command, and its log names the limit that is missing. So no site
+    can be created either, and a site that has been built cannot be deleted: the delete is refused
+    and removes nothing. The published pages stay online.
+
+    `provision apply` restarts the daemon after a code update, which ends the agent sessions and the
+    builds that are open. Run it when nobody is working on a site.
 
 ### 2. Put the credentials where the declaration says
 

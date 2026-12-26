@@ -246,7 +246,7 @@ export async function renderAgentUnits(gate: GateInstance, systemdVersion: numbe
     // The UNIT files: the egress directories' tmpfiles.d declaration is `renderAgentTmpfiles`,
     // the turn's system gitconfig `renderTurnGitconfig`.
     if (artifact.path === gate.layout.agentTmpfilesPath) continue;
-    if (!/\.(socket|target|service)$/.test(String(artifact.path))) continue;
+    if (!/\.(socket|target|service|slice)$/.test(String(artifact.path))) continue;
     const name = String(artifact.path).split('/').pop() as string;
     files.set(name, {
       path: artifact.path,

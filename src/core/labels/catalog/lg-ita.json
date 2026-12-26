@@ -399,6 +399,8 @@
 	"error_security_ssrf_blocked": "L'indirizzo in uscita richiesto è rifiutato",
 	"error_site_builder_agent_failed": "L'agente si è fermato con un errore. Quanto ha segnalato è mostrato insieme a questo messaggio.",
 	"error_site_builder_auth": "Il costruttore di siti ha rifiutato le credenziali del server; contatta l'amministratore",
+	"error_site_builder_build_not_waiting": "Questa generazione non è più in attesa: è iniziata o è terminata.",
+	"error_site_builder_build_queue_full": "Ci sono troppe generazioni in attesa su questo server. Riprova quando ne termina una.",
 	"error_site_builder_busy": "Il costruttore di siti è occupato con questo sito; riprova tra un momento",
 	"error_site_builder_capacity": "Ci sono troppi turni dell'agente in esecuzione su questo server. Riprova tra un momento.",
 	"error_site_builder_confinement_unavailable": "Il costruttore di siti non può eseguire il suo agente in modo sicuro su questo server; contatta l'amministratore",

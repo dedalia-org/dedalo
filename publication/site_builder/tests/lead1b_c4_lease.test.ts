@@ -29,6 +29,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { BuildQueue } from '../src/build/build_queue';
 import { endBuild, tryBeginBuild } from '../src/workspace_activity';
 import { resetInstance, workspacePath } from './fixtures/instance';
 import {
@@ -1407,6 +1408,7 @@ describe('shutdown — the FIRST step refuses every new confined run: nothing co
     await shutdownSequence(
       daemonShutdownSteps({
         policy: () => host.policy as never,
+        buildQueue: new BuildQueue(),
         drain: async () => {
           const connectsAtSigterm = host.standIn.connects.length;
           // The live turn ends inside the drain…
@@ -1445,9 +1447,10 @@ describe('shutdown — the FIRST step refuses every new confined run: nothing co
       refuseNewRuns: () => void order.push('refuse'),
       drain: async () => void order.push('drain'),
       interrupt: async () => void order.push('interrupt'),
+      recordStoppedBuilds: async () => void order.push('record'),
       cleanup: () => void order.push('cleanup'),
     });
-    expect(order).toEqual(['refuse', 'drain', 'interrupt', 'cleanup']);
+    expect(order).toEqual(['refuse', 'drain', 'interrupt', 'record', 'cleanup']);
   });
 
   test('a run already past admission when the shutdown lands is refused AT THE CONNECT (asked again after every await), and its slot freed', async () => {

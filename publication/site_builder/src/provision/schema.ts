@@ -429,7 +429,7 @@ const limitsSchema = z
 
 /**
  * What the DAEMON's own unit may use, enforced by the kernel. Agent runs and builds are units of
- * their own, each under `AGENT_RUN_CAPS` and outside this one (RDA-860). Every
+ * their own, each under `AGENT_RUN_CAPS`, together under their slice, outside this one (RDA-860). Every
  * field is optional and an absent one means "the host's default", which is a truthful
  * absence: inventing a MemoryMax for a museum nobody sized would turn an unstated policy
  * into a silent OOM kill mid-build.
