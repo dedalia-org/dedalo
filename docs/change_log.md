@@ -433,6 +433,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Under maintenance the login page says so**
+
+    While the server was under maintenance, a user who logged in with the right password read "User does not exist or password is invalid". The page now says that the server is under maintenance. After an update, maintenance stays on until root turns it off.
+
+    Wire contract: `WC-2026-12-27-login-says-maintenance`.
+
 - **The list of indexations of a thesaurus term opens for a branch of any number of terms, and its pages reach every row.**
 
     In the thesaurus, the button with the arrow (`⇣U`) shows how many records are indexed with a term or with any term below it. A click on it opened the list, but it failed when the branch had more than 2,048 terms. It now opens for these branches too. The list also includes the records indexed with terms of another thesaurus that hang from the branch, which the number on the button already counted.
@@ -7622,7 +7628,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 255 entries"
+??? note "Wire contract — 256 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7879,6 +7885,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-26-publication-api-v1-id-and-order`
     - `WC-2026-12-26-publication-api-v2-restricted-passages`
     - `WC-2026-12-26-site-builder-build-queue`
+    - `WC-2026-12-27-login-says-maintenance`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -941,6 +941,9 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			String(options.auth ?? ''),
 			context.clientIp,
 		);
+		// The maintenance hold answers its own code: told "wrong password", staff who typed
+		// the right one start a password recovery the hold refuses too.
+		if (outcome.held === true) throw new DedaloError('auth.maintenance');
 		if (!outcome.ok) {
 			// The AMBIGUOUS refusal: `auth.login_failed`'s registry message IS
 			// LOGIN_FAILED_MESSAGE, and its disclosure is `operator`, so no call site

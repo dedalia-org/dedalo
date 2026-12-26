@@ -80,8 +80,16 @@ describe('RCX-290 — anonymous pre-auth writes are held under maintenance (deri
 
 	test('every pre-auth action: held ones answer auth.maintenance, open ones reach their handler', async () => {
 		setServerState({ maintenance_mode: true });
+		// login is tried under root's name: any other one its own handler holds (below)
+		const options = {
+			username: 'root',
+			auth: 'x',
+			identifier: 'zz-nobody',
+			code: 'x',
+			password: 'x',
+		};
 		for (const key of NO_LOGIN_ACTIONS) {
-			const code = await codeOf(key, null, { identifier: 'zz-nobody', code: 'x', password: 'x' });
+			const code = await codeOf(key, null, options);
 			expect([key, code === 'auth.maintenance']).toEqual([
 				key,
 				!anonymousOpenUnderMaintenance(key),
@@ -100,14 +108,15 @@ describe('RCX-290 — anonymous pre-auth writes are held under maintenance (deri
 });
 
 describe('RCX-292 — a non-root session keeps its own login and logout under maintenance', () => {
-	test('login reaches its handler (which decides maintenance itself)', async () => {
-		const token = createSession(CURATOR_ID, 'zz_curator', false);
-		setServerState({ maintenance_mode: true });
-		const code = await codeOf('dd_utils_api:login', token, {
-			username: 'zz-no-such-user-5521',
-			auth: 'x',
-		});
-		expect(code).not.toBe('auth.maintenance');
+	test('login: maintenance is said as maintenance, never as a wrong password', async () => {
+		const attempt = { username: 'zz-no-such-user-5521', auth: 'x' };
+		for (const token of [null, createSession(CURATOR_ID, 'zz_curator', false)]) {
+			setServerState({ maintenance_mode: true });
+			expect(await codeOf('dd_utils_api:login', token, attempt)).toBe('auth.maintenance');
+			// control: lifted, the same attempt gets the ambiguous login failure
+			setServerState({ maintenance_mode: false });
+			expect(await codeOf('dd_utils_api:login', token, attempt)).toBe('auth.login_failed');
+		}
 	});
 
 	test('quit ends the caller’s own session', async () => {
@@ -140,12 +149,12 @@ describe('RCX-292 — a non-root session keeps its own login and logout under ma
 			};
 		}
 		// Each member reached ITS OWN handler and did its own thing: the read/lang
-		// doors answer ok, quit ends the caller's session, login answers its own
-		// (ambiguous) refusal for a non-root username — never auth.maintenance.
+		// doors answer ok, quit ends the caller's session, login refuses a
+		// non-root username in its handler (its activity row and held bucket), as maintenance.
 		expect(outcomes).toEqual({
 			'dd_utils_api:change_lang': { ok: true, code: null, session_alive: true },
 			'dd_utils_api:get_login_context': { ok: true, code: null, session_alive: true },
-			'dd_utils_api:login': { ok: false, code: 'auth.login_failed', session_alive: true },
+			'dd_utils_api:login': { ok: false, code: 'auth.maintenance', session_alive: true },
 			'dd_utils_api:quit': { ok: true, code: null, session_alive: false },
 		});
 	});

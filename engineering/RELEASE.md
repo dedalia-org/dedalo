@@ -178,7 +178,9 @@ minor within the major, no skipping).
 
 4. **Bring the build checkout up to date**: `git fetch --tags` (and pull
    `master`) in `DEDALO_CODE_SERVER_GIT_DIR` — the panel reads LOCAL refs; a
-   tag that was never fetched does not exist for it.
+   tag that was never fetched does not exist for it. While installations of
+   7.0.0-beta.10 or earlier are served, `DEDALO_CORS_ALLOWED_ORIGINS` must admit
+   them: they ask for the manifest from the browser.
 
 5. **Deploy the master itself.** The rule (policy, owner 2026-10-15): the code
    server runs the newest STABLE release it publishes, or a prerelease /

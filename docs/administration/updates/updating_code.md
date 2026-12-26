@@ -284,7 +284,7 @@ that line the panel shows the running Bun and this tree's pin.
 
 4. Check for new settings.
 
-    Some code updates add or change configuration settings. Settings live in `../private/.env`: compare it against `install/sample.env` of the **new** code tree, or the [settings reference](../configuration/config.md), and add any new key(s). `../private/sample.env` is the copy the installer took at install time, so it lacks every key added since. A retired key stops the server at boot and names its replacement. See the [Configuration Administrator Guide](../configuration/administration.md).
+    Some code updates add or change configuration settings. Settings live in `../private/.env`: compare it against `install/sample.env` of the **new** code tree, or the [settings reference](../configuration/config.md), and add any new key(s). `../private/sample.env` is the copy the installer took at install time, so it lacks every key added since. A [retired key](../../install/upgrading.md#retired-configuration-keys) never stops the start: Dédalo adds its replacement with your value, or names the ignored line in the log. See the [Configuration Administrator Guide](../configuration/administration.md).
 
 5. Check how the run ended.
 
