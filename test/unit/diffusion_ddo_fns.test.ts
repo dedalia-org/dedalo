@@ -36,6 +36,8 @@ import { describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { resolveTagLocatorMediaPath } from '../../src/core/media/tag_locator.ts';
+import type { MetaValueIR } from '../../src/diffusion/parsers/types.ts';
+import { inMainLanguage } from '../../src/diffusion/resolve/main_language.ts';
 
 /** An allowing glyph access — the path GRAMMAR is what these legs judge. */
 const ALLOW = async () => true;
@@ -769,5 +771,61 @@ describe('get_diffusion_iconography — options + join semantics', () => {
 		expect(joinIconographyScenes([['X'], []], options)).toBe('X');
 		expect(joinIconographyScenes([[], []], options)).toBe(null);
 		expect(joinIconographyScenes([], options)).toBe(null);
+	});
+});
+
+describe('inMainLanguage — what a derived reference gives under calculated_references: "main_language"', () => {
+	const LANGS = ['lg-spa', 'lg-eng', 'lg-cat'];
+	const title = (lang: string | null, value: string, leafRecord = 'test3_1'): MetaValueIR => ({
+		kind: 'scalar',
+		value,
+		lang,
+		meta: { tipo: 'test17', leafRecord },
+	});
+	const values = (...atoms: MetaValueIR[]) =>
+		inMainLanguage(atoms, 'lg-spa', LANGS).map((atom) => [
+			'value' in atom ? atom.value : null,
+			atom.lang,
+		]);
+
+	test('one language per component: main, else neutral, else the first project language with text', () => {
+		const [cat, eng, neutral, spa] = [
+			title('lg-cat', 'Cap'),
+			title('lg-eng', 'Head'),
+			title(null, 'Kopf'),
+			title('lg-spa', 'Cabeza'),
+		];
+		expect(values(cat, eng, neutral, spa)).toEqual([['Cabeza', null]]);
+		expect(values(cat, eng, neutral)).toEqual([['Kopf', null]]);
+		expect(values(cat, eng)).toEqual([['Head', null]]);
+		expect(values(cat, title('lg-eng', ''))).toEqual([['Cap', null]]);
+		expect(values(title('lg-fra', 'Tête'))).toEqual([['Tête', null]]);
+	});
+
+	test('every value of the chosen language stays, and an empty one keeps its place', () => {
+		expect(values(title('lg-spa', 'a'), title('lg-spa', 'b'))).toEqual([
+			['a', null],
+			['b', null],
+		]);
+		expect(values(title(null, ''))).toEqual([['', null]]);
+	});
+
+	test('each record picks for itself: one with no main language is not lost beside another', () => {
+		expect(values(title('lg-spa', 'Cabeza'), title('lg-cat', 'Cap', 'test3_2'))).toEqual([
+			['Cabeza', null],
+			['Cap', null],
+		]);
+	});
+
+	test('the terms of a chain read below it too', () => {
+		const link = { sectionTipo: 'test3', sectionId: 1 };
+		const chain: MetaValueIR = {
+			kind: 'chain',
+			links: [{ ...link, term: { 'lg-spa': 'Cabeza', 'lg-eng': 'Head' } }, link],
+			lang: null,
+		};
+		expect(inMainLanguage([chain], 'lg-spa', LANGS)).toEqual([
+			{ ...chain, links: [{ ...link, term: { 'lg-nolan': 'Cabeza' } }, link] },
+		]);
 	});
 });

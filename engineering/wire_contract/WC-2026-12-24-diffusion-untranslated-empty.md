@@ -12,3 +12,10 @@
 - **Unchanged:** every column without the key; `empty_to_string` and `default_value` still apply.
 - **Reason:** a site that shows its own notice for a missing translation needs the empty cell.
 - **Gate reconciliation:** no fixture edit. Gates: `test/unit/diffusion_ddo_hop_native.test.ts` (`text_translated`, the refusal).
+
+## Addendum 2026-12-26 — a merged column stays empty as well
+
+A merged column whose sources are all empty in a language published the main-language text there.
+It publishes NULL when one of its sources declares `untranslated: "empty"`, also when that source is
+the field an alias put in the place of the named one. Gate:
+`test/unit/diffusion_ddo_hop_native.test.ts` (`only_untranslated`, `only_replaced`).

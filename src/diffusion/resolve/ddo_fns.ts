@@ -41,6 +41,7 @@ import {
 import { isJsonObject } from '../../core/concepts/guards.ts';
 import { hasDrawnFeatures } from '../../core/geo/drawn_features.ts';
 import { decodeHtmlEntities } from './default_value.ts';
+import { withholdEncodedMarkAddresses } from './encoded_marks.ts';
 import {
 	hasCoordinate,
 	isStudioDefault,
@@ -85,8 +86,10 @@ export async function parseTagValueToHtml(
 	// a throwaway one. `reachable` = the run's DIFF-C frontier (RCY-242 class): a
 	// glyph record the run's principal may not read is never read, src="".
 	const { storedEntities, ...renderOptions } = options;
+	// A mark stored encoded is judged BEFORE the render, whatever the entities option does later.
+	const judged = reachable === undefined ? raw : await withholdEncodedMarkAddresses(raw, reachable);
 	const rendered = await renderTagsWithResolvedSvg(
-		raw,
+		judged,
 		{ audience: 'published', frontier: reachable },
 		memo,
 		renderOptions,

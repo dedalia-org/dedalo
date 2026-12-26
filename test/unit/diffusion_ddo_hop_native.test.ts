@@ -111,6 +111,13 @@ const SECTION_P = 'zzdhp209'; // a publication, published or not, that names N r
 const P_PUBLICATION = 'zzdhp210';
 const PORTAL_PN = 'zzdhp211'; // P → N
 const PORTAL_P = 'zzdhp212'; // HOST → P
+const SECTION_D = 'zzdhp215'; // a record whose term is a name, a date and a number
+const D_NAME = 'zzdhp216';
+const D_DATE = 'zzdhp217';
+const D_NUMBER = 'zzdhp218';
+const PORTAL_D = 'zzdhp220'; // HOST → D
+const PORTAL_T3 = 'zzdhp221'; // HOST → T/3, whose four U hold two values
+const RENAMED = 'zzdhp999'; // no field: the merge source an alias replaced
 const RELATED_FIELDS = [
 	{ tipo: HOST_CODE, section_tipo: HOST, parent: RELATED },
 	{ tipo: HOST_TEXT, section_tipo: HOST, parent: RELATED },
@@ -129,6 +136,28 @@ const levelPath = (level: Record<string, unknown>, tail: Record<string, unknown>
 ];
 const U_NUMBER = [{ tipo: NUMBER_U, section_tipo: SECTION_U, parent: PORTAL_TU }];
 const U_TO_V = [{ tipo: PORTAL_UV, section_tipo: SECTION_U, parent: PORTAL_TU }];
+/** HOST → T/3 → its U, one record per target, `0` where one is empty. */
+const recordSlots = (
+	tipo: string,
+	name: string,
+	order: number,
+	emptySection: string,
+	links: Record<string, unknown>[],
+) =>
+	processField(tipo, name, order, PORTAL_T3, {
+		ddo_map: [{ tipo: PORTAL_T3, section_tipo: 'self', parent: 'self' }, ...links],
+		parser: [
+			{
+				id: 'a',
+				fn: 'parser_text::map_value',
+				options: {
+					map: [{ a: { [JSON.stringify({ section_tipo: emptySection, section_id: '0' })]: '0' } }],
+				},
+			},
+			...relatedMerge({}),
+		],
+		output_format: 'string',
+	});
 const LABEL_ID = 990_001; // a dd1706 label record of this gate
 
 // The v6-compatible projection (string ids) — the shape the migrated v6
@@ -256,11 +285,13 @@ const nestedField = (
 	order_number: order,
 });
 
+const HOST_LABEL = { 'lg-spa': 'zzdhp host', 'lg-eng': 'zzdhp host in English' };
+
 const SITUATION = situation({
 	name: 'zzdhp diffusion ddo hop keys',
 	tld: 'zzdhp',
 	nodes: [
-		{ tipo: HOST, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp host' } },
+		{ tipo: HOST, parent: 'test1', model: 'section', term: HOST_LABEL },
 		{
 			tipo: PORTAL_S,
 			parent: HOST,
@@ -332,6 +363,24 @@ const SITUATION = situation({
 			model: 'component_input_text',
 			is_translatable: false,
 			order_number: 12,
+		},
+		{
+			tipo: 'zzdhp222',
+			parent: HOST,
+			model: 'section_map',
+			properties: { thesaurus: { term: HOST_TEXT } },
+		},
+		{ tipo: PORTAL_D, parent: HOST, model: 'component_portal', order_number: 16 },
+		{ tipo: PORTAL_T3, parent: HOST, model: 'component_portal', order_number: 17 },
+		{ tipo: SECTION_D, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp D' } },
+		{ tipo: D_NAME, parent: SECTION_D, model: 'component_input_text', is_translatable: true },
+		{ tipo: D_DATE, parent: SECTION_D, model: 'component_date' },
+		{ tipo: D_NUMBER, parent: SECTION_D, model: 'component_number' },
+		{
+			tipo: 'zzdhp219',
+			parent: SECTION_D,
+			model: 'section_map',
+			properties: { thesaurus: { term: [D_NAME, D_DATE, D_NUMBER] } },
 		},
 		{ tipo: SECTION_N, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp N' } },
 		{ tipo: N_PUBLICATION, parent: SECTION_N, model: 'component_publication' },
@@ -644,6 +693,69 @@ const SITUATION = situation({
 				],
 			}),
 		),
+		processField('zzdhp223', 'dated_term', 36, PORTAL_D, {
+			ddo_map: [{ tipo: PORTAL_D, section_tipo: 'self', parent: 'self' }],
+			parser: parentsStep({}),
+			output_format: 'json',
+		}),
+		recordSlots('zzdhp224', 'record_slots', 37, SECTION_U, [
+			{
+				id: 'a',
+				tipo: PORTAL_TU,
+				section_tipo: SECTION_T,
+				parent: PORTAL_T3,
+				level: 'record',
+				empty_value: ['0'],
+			},
+			{ id: 'a', ...U_NUMBER[0] },
+		]),
+		recordSlots('zzdhp225', 'record_slots_below', 38, SECTION_V, [
+			{ tipo: PORTAL_TU, section_tipo: SECTION_T, parent: PORTAL_T3, level: 'record' },
+			{ id: 'a', ...U_TO_V[0], empty_value: ['0'] },
+			{ id: 'a', tipo: NUMBER_V, section_tipo: SECTION_V, parent: PORTAL_UV },
+		]),
+		...[
+			['zzdhp226', 'only_untranslated', 'zzdhp98'],
+			['zzdhp227', 'only_replaced', RENAMED],
+		].map(([tipo, name, source], index) =>
+			processField(tipo as string, name as string, 39 + index, HOST_AREA, {
+				parser: [{ fn: 'parser_global::merge_columns', options: { columns: [source] } }],
+			}),
+		),
+		...['row_language', 'main_language'].map((mode, index) =>
+			processField(`zzdhp${228 + index}`, `derived_terms_${mode}`, 41 + index, RELATED, {
+				ddo_map: [
+					{ tipo: RELATED, section_tipo: 'self', parent: 'self', calculated_references: mode },
+				],
+				parser: parentsStep({ merge: 'string', include_parents: false }),
+				output_format: 'string',
+			}),
+		),
+		processField('zzdhp230', 'derived_labels', 43, RELATED, {
+			ddo_map: [
+				{
+					tipo: RELATED,
+					section_tipo: 'self',
+					parent: 'self',
+					fn: 'map_locator_to_section_label',
+					calculated_references: 'main_language',
+				},
+			],
+			parser: JOIN,
+		}),
+		processField('zzdhp231', 'derived_without_main', 44, RELATED, {
+			ddo_map: [
+				{
+					tipo: RELATED,
+					section_tipo: 'self',
+					parent: 'self',
+					calculated_references: 'main_language',
+				},
+				{ tipo: HOST_AREA, section_tipo: HOST, parent: RELATED },
+			],
+			parser: relatedMerge({}),
+			output_format: 'string',
+		}),
 		// The refusals: one element, every field carries one defect.
 		{
 			tipo: BAD_ELEMENT,
@@ -792,6 +904,19 @@ const SITUATION = situation({
 						parser: [{ fn: 'parser_text::strip_html', options: { keep: '<img>' } }],
 					},
 				],
+				[
+					'point_fallback_misspelt',
+					{
+						ddo_map: [
+							{
+								tipo: HOST_TEXT,
+								section_tipo: 'self',
+								fn: 'get_geojson_data',
+								options: { point_fallback: 'none' },
+							},
+						],
+					},
+				],
 			] as const
 		).map(([name, process], index) =>
 			processField(`zzdhp${110 + index}`, name, 8 + index, MAIN_1, process, 'zzdhp64'),
@@ -865,6 +990,8 @@ const SITUATION = situation({
 					[PARENTS]: [1, 2].map((id) => locator(SECTION_N, id, PARENTS, { id, type: 'dd47' })),
 					[PORTAL_C]: [locator(SECTION_C, 1, PORTAL_C, { id: 1 })],
 					[PORTAL_P]: [1, 2].map((id) => locator(SECTION_P, id, PORTAL_P, { id })),
+					[PORTAL_D]: [locator(SECTION_D, 1, PORTAL_D, { id: 1 })],
+					[PORTAL_T3]: [locator(SECTION_T, 3, PORTAL_T3, { id: 1 })],
 					[PORTAL_TWO]: [
 						locator(SECTION_N, 1, PORTAL_TWO, { id: 2 }), // stored against the tipo order
 						locator(HOST, 2, PORTAL_TWO, { id: 1 }),
@@ -919,6 +1046,11 @@ const SITUATION = situation({
 						{ id: 1, lang: 'lg-spa', value: 'tres' },
 						{ id: 2, lang: 'lg-eng', value: 'three' },
 					],
+					// held in two languages, neither of them the main one
+					[HOST_AREA]: [
+						{ id: 1, lang: 'lg-cat', value: 'Cap' },
+						{ id: 2, lang: 'lg-fra', value: 'Tête' },
+					],
 				},
 				relation: {
 					[PARENTS]: [locator(SECTION_N, 2, PARENTS, { id: 1, type: 'dd47' })],
@@ -938,6 +1070,35 @@ const SITUATION = situation({
 				relation: {
 					[PORTAL_TU]: [21, 22, 23].map((id) => locator(SECTION_U, id, PORTAL_TU)),
 				},
+			},
+		},
+		{
+			section_tipo: SECTION_T,
+			section_id: 3,
+			columns: {
+				relation: {
+					[PORTAL_TU]: [21, 25, 23, 26].map((id) => locator(SECTION_U, id, PORTAL_TU)),
+				},
+			},
+		},
+		// no number of their own, nor on the V record they name (V/9 does not exist)
+		...[25, 26].map((id) => ({
+			section_tipo: SECTION_U,
+			section_id: id,
+			columns: { relation: { [PORTAL_UV]: [locator(SECTION_V, 9, PORTAL_UV)] } },
+		})),
+		{
+			section_tipo: SECTION_D,
+			section_id: 1,
+			columns: {
+				string: {
+					[D_NAME]: [
+						{ id: 1, lang: 'lg-spa', value: 'Guerra' },
+						{ id: 2, lang: 'lg-eng', value: 'War' },
+					],
+				},
+				date: { [D_DATE]: [{ id: 1, start: { year: 1936 } }] },
+				number: { [D_NUMBER]: [{ id: 1, value: 7 }] },
 			},
 		},
 		{
@@ -1050,7 +1211,13 @@ async function labelTable(): Promise<string> {
 let tree: VirtualDiffusionTree;
 let plan: PublicationPlan;
 
-async function run(): Promise<{
+/** The compiled plan with its section changed. */
+const planWith = (change: Partial<PublicationPlan['sections'][number]>): PublicationPlan => ({
+	...plan,
+	sections: plan.sections.map((section) => ({ ...section, ...change })),
+});
+
+async function run(runPlan: PublicationPlan = plan): Promise<{
 	columns: Record<string, string | null>;
 	byLang: Record<string, Record<string, string | null>>;
 	errors: FieldResolutionError[];
@@ -1058,7 +1225,7 @@ async function run(): Promise<{
 	let columns: Record<string, string | null> | null = null;
 	const byLang: Record<string, Record<string, string | null>> = {};
 	const errors: FieldResolutionError[] = [];
-	for await (const batch of resolvePublication(plan, {
+	for await (const batch of resolvePublication(runPlan, {
 		sectionTipo: HOST,
 		runStartedAt: 1_751_700_000,
 		tree,
@@ -1203,6 +1370,44 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 		]);
 	});
 
+	test('main_language also decides the terms and the section labels of a derived reference', () => {
+		// RED before: the hop reads no child, so 'dos - three' and the English label twice.
+		const cells = (name: string) =>
+			['lg-spa', 'lg-eng'].map((lang) => outcome.byLang[lang]?.[name]);
+		expect(cells('derived_terms_row_language')).toEqual(['dos - tres', 'dos - three']);
+		expect(cells('derived_terms_main_language')).toEqual(['dos - tres', 'dos - tres']);
+		const { 'lg-spa': main, 'lg-eng': english } = HOST_LABEL;
+		expect(cells('derived_labels')).toEqual([`${main} | ${main}`, `${english} | ${main}`]);
+	});
+
+	test('a derived text with no main language publishes one translation, never all joined', () => {
+		// RED before: 'Cap | Tête' in every row.
+		const held: Record<string, string> = { 'lg-cat': 'Cap', 'lg-fra': 'Tête' };
+		const first = [...plan.langPolicy.langs, 'lg-cat'].find((lang) => lang in held) as string;
+		for (const lang of ['lg-spa', 'lg-eng']) {
+			expect(outcome.byLang[lang]?.derived_without_main).toBe(held[first] as string);
+		}
+	});
+
+	test('a derived reference is named by the column, not queued for publication', async () => {
+		const fields = (plan.sections[0]?.fields ?? []).filter(
+			({ columnName }) => columnName === 'related_row',
+		);
+		expect(fields).toHaveLength(1);
+		const published: number[] = [];
+		for await (const batch of resolvePublication(planWith({ fields }), {
+			sectionTipo: HOST,
+			runStartedAt: 1_751_700_000,
+			tree,
+			maxLevels: 1,
+			sqo: { section_tipo: HOST, filter_by_locators: [{ section_tipo: HOST, section_id: '1' }] },
+		})) {
+			published.push(...batch.records.map(({ sectionId }) => Number(sectionId)));
+		}
+		// 2 is stored by the record; 3 only points at it.
+		expect(published.sort()).toEqual([1, 2]);
+	});
+
 	// WC-2026-12-25-diffusion-map-pairs-by-record
 	test('a map pairs the handles of one record, and an empty one stays empty', () => {
 		// RED before: paired by position, `24.5, b, 8, c` — U/21 took the code of U/22.
@@ -1232,6 +1437,18 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 		expect(outcome.columns.group_terms).toBe('01, Arse1 | Saguntum1 / 02, Arse2 | Saguntum2');
 	});
 
+	test("the placeholders of a level: 'record' hop, or of a hop below it, keep their own slots", () => {
+		// RED before: '24.5<br>0<br>0<br>8' — both placeholders carried the first hop's record.
+		expect(outcome.columns.record_slots).toBe('24.5<br>0<br>8<br>0');
+		expect(outcome.columns.record_slots_below).toBe('5<br>0<br>6<br>0');
+	});
+
+	test('a date and a number are parts of a term beside its name', () => {
+		const term = (lang: string) => JSON.parse(String(outcome.byLang[lang]?.dated_term));
+		expect(term('lg-spa')).toEqual(['Guerra, 1936, 7']);
+		expect(term('lg-eng')).toEqual(['War, 1936, 7']);
+	});
+
 	// WC-2026-12-24-diffusion-plain-text-values
 	test('get_plain_text drops marks and markup, and keeps the stored entities', () => {
 		expect(outcome.columns.text_only).toBe('uno&nbsp;dos');
@@ -1256,6 +1473,16 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 		expect(outcome.columns.text_translated).toContain('uno');
 		expect(outcome.byLang['lg-eng']?.text_translated ?? null).toBeNull();
 		expect(outcome.byLang['lg-eng']?.entities_stored).toContain('uno');
+	});
+
+	test("a merge of untranslated:'empty' columns only is empty in that language too", async () => {
+		// RED before: the English row published the Spanish text.
+		expect(outcome.columns.only_untranslated).toContain('uno');
+		expect(outcome.byLang['lg-eng']?.only_untranslated ?? null).toBeNull();
+		// …and when the source is the field that replaced the named one
+		const { byLang } = await run(planWith({ replacedFields: { [RENAMED]: 'zzdhp98' } }));
+		expect(byLang['lg-spa']?.only_replaced).toContain('uno');
+		expect(byLang['lg-eng']?.only_replaced ?? null).toBeNull();
 	});
 
 	// WC-2026-12-24-diffusion-external-image-address
@@ -1333,6 +1560,7 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 		expect(errors).toContain(
 			"option 'geometry' of 'get_geolocation_data' must be one of 'point', 'coordinates'",
 		);
+		expect(errors).toContain("option 'point_fallback' of 'get_geojson_data' must be one of ");
 		for (const message of [
 			'\'level\' must be one of group, record (got "groups")',
 			"declares 'level', which is honoured on a relation hop only",
@@ -1345,6 +1573,6 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 		]) {
 			expect(errors).toContain(message);
 		}
-		expect(report.errors.length).toBe(15);
+		expect(report.errors.length).toBe(16);
 	});
 });

@@ -30,6 +30,7 @@ import {
 	decodeHtmlEntities,
 	decodeMarkupKeptEntities,
 	defaultPublicationValue,
+	publicPublicationValue,
 } from '../../src/diffusion/resolve/default_value.ts';
 import { phpStripTags } from '../../src/diffusion/resolve/php_strip_tags.ts';
 import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
@@ -357,6 +358,116 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 	});
 });
 
+// A mark stored with its characters encoded is read as a mark by whoever reads the page: the
+// address it carries is judged like a literal one's (addendum 2026-12-26).
+describe('a mark stored encoded never publishes a refused address', () => {
+	const ADDRESS = "{'section_tipo':'test3','section_id':'7','component_tipo':'test17'}";
+	const person = (open: string, close: string, address = ADDRESS) =>
+		`${open}person-n-1-AB-data:${address}:data${close}`;
+	const ENCODED: Record<string, string> = {
+		decimal: person('&#91;', '&#93;'),
+		'decimal, zero-padded, no semicolon': person('&#0091', '&#093'),
+		hexadecimal: person('&#x5b;', '&#X5D;'),
+		named: person('&lbrack;', '&rbrack;'),
+		'named, short': person('&lsqb;', '&rsqb;'),
+		'open only': person('&#91;', ']'),
+		'close only': person('[', '&rsqb;'),
+		mixed: person('&#x5B;', '&rbrack;'),
+		'encoded twice': person('&amp;#91;', '&amp;amp;rsqb;'),
+		'quotes too': person('&#91;', '&#93;', ADDRESS.replaceAll("'", '&#x27;')),
+		'its word too': person('&#91;', '&#93;').replace('person', 'p&#101;rson'),
+		'a mark that need not carry one': person('&lbrack;', '&rbrack;').replace('person', 'geo'),
+	};
+	const step = (
+		fn: string,
+		options?: Record<string, unknown>,
+	): Extract<ResolveStep, { kind: 'component' }> => ({
+		kind: 'component',
+		tipo: 'test17',
+		model: 'component_text_area',
+		sectionTipo: 'test3',
+		fn,
+		...(options === undefined ? {} : { options }),
+	});
+	const recordWith = (value: string) =>
+		({
+			section_tipo: 'test3',
+			section_id: 1,
+			columns: { string: { test17: [{ id: 1, lang: 'lg-eng', value }] } },
+			rawText: {},
+		}) as unknown as MatrixRecord;
+	const firstValue = (atoms: { value?: unknown }[] | object[]): string =>
+		String((atoms[0] as { value?: unknown } | undefined)?.value ?? '');
+	const fnValue = async (
+		value: string,
+		allowed: boolean,
+		fn: string,
+		options?: Record<string, unknown>,
+	) =>
+		firstValue(
+			await resolveComponentFnAtoms(
+				{
+					langs: ['lg-eng'],
+					pairedGeolocationTipo: async () => null,
+					targetSectionTableOf: () => null,
+					svgTagPathMemo: createSvgTagPathMemo(),
+					targetAllowed: async () => allowed,
+				},
+				recordWith(value),
+				step(fn, options),
+			),
+		);
+	/** Every way a stored text area reaches the public tier. */
+	const DOORS: Record<string, (value: string, allowed: boolean) => Promise<string>> = {
+		'parse_tag_to_html, stored entities': (value, allowed) =>
+			fnValue(value, allowed, 'parse_tag_to_html', { entities: 'stored' }),
+		parse_tag_to_html: (value, allowed) => fnValue(value, allowed, 'parse_tag_to_html'),
+		get_plain_text: (value, allowed) => fnValue(value, allowed, 'get_plain_text'),
+		'no fn': async (value, allowed) =>
+			firstValue(
+				await publicPublicationValue(
+					recordWith(value),
+					'test17',
+					'component_text_area',
+					{ tipo: 'test17' },
+					async () => allowed,
+				),
+			),
+	};
+	/** The published text as a reader sees it, however deep it is encoded. */
+	const asRead = (html: string): string => {
+		let text = html;
+		for (let depth = 0; depth < 4; depth++)
+			text = decodeMarkupKeptEntities(decodeHtmlEntities(text));
+		return text;
+	};
+
+	for (const [door, publish] of Object.entries(DOORS)) {
+		for (const [form, mark] of Object.entries(ENCODED)) {
+			test(`${door}: ${form}`, async () => {
+				const published = await publish(`<p>uno&nbsp;&eacute; ${mark} dos</p>`, false);
+				expect(asRead(published)).not.toContain('section_tipo');
+				expect(published).not.toContain('test3');
+				expect(published).toContain('&eacute;');
+				expect(published).toContain('dos');
+			});
+		}
+	}
+
+	test('the stored text changes nowhere but in the payload, and only when refused', async () => {
+		const stored = `<p>uno&nbsp;&eacute; ${ENCODED.named} &#233;&amp;lt;</p>`;
+		const publish = DOORS['parse_tag_to_html, stored entities'] as (typeof DOORS)[string];
+		expect(await publish(stored, true)).toBe(stored);
+		expect(await publish(stored, false)).toBe(stored.replace(ADDRESS, ''));
+	});
+
+	test('get_plain_text takes the encoded marks out whole, readable address or not', async () => {
+		for (const mark of [...Object.values(ENCODED), '&#91;index-n-1&#93;', '&#91;TC_00:00:01_TC]']) {
+			expect(await fnValue(`<p>a&nbsp;${mark}b</p>`, true, 'get_plain_text')).toBe('a&nbsp;b');
+		}
+	});
+});
+
 // FOLD REVIEW #2: "every plain-text sink completes the decode" is a CENSUS, not a
 // sentence. Every strip call in src/diffusion (comments stripped) is a sink,
 // keyed by file + its normalized line; each is registered here as COMPLETES (a
@@ -378,7 +489,7 @@ describe('plain-text sink census over src/diffusion (RCX-041 fold review #2, RCY
 			'COMPLETES — mapCustom decodes a markupSafe item first (leg: a strip_tags map (mapCustom)…)',
 		'src/diffusion/parsers/parser_text.ts :: const stripped = phpStripTags(item.value, keep);':
 			'HTML OUT — strip_html publishes HTML text: the kept entities stay encoded, nothing is decoded after it',
-		'src/diffusion/resolve/resolver.ts :: const value = phpStripTags(deleteMarks(item.value));':
+		'src/diffusion/resolve/resolver.ts :: const value = phpStripTags(deleteEncodedMarks(deleteMarks(item.value)));':
 			'HTML OUT — get_plain_text publishes the entities as stored, nothing is decoded after it',
 		'src/diffusion/resolve/resolver.ts :: return phpStripTags(text);':
 			'HTML OUT — plainMergedText joins projected columns, their kept entities stay encoded',

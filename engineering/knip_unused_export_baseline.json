@@ -564,7 +564,7 @@
 		"src/core/resolve/structure_context.ts": 10,
 		"src/core/resolve/tm_filter.ts": 1,
 		"src/core/resolve/tr_mark_scan.ts": 1,
-		"src/core/resolve/tr_marks.ts": 2,
+		"src/core/resolve/tr_marks.ts": 1,
 		"src/core/resolve/truncate_html.ts": 3,
 		"src/core/retention/prune.ts": 1,
 		"src/core/retention/registry.ts": 5,
@@ -817,7 +817,7 @@
 		"src/diffusion/resolve/rdf_graph_ir.ts": 1,
 		"src/diffusion/resolve/record_ir.ts": 3,
 		"src/diffusion/resolve/resolver.ts": 27,
-		"src/diffusion/resolve/rewriters.ts": 2,
+		"src/diffusion/resolve/rewriters.ts": 1,
 		"src/diffusion/resolve/secret_value_refusal.ts": 1,
 		"src/diffusion/resolve/transform.ts": 1,
 		"src/diffusion/targets/mariadb/db.ts": 5,
@@ -907,7 +907,7 @@
 	},
 	"summary": {
 		"files": 902,
-		"total": 3854
+		"total": 3852
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -4128,7 +4128,7 @@
 		],
 		"src/core/resolve/tm_filter.ts": ["exports:secretFreeSnapshotText"],
 		"src/core/resolve/tr_mark_scan.ts": ["types:MarkTail"],
-		"src/core/resolve/tr_marks.ts": ["exports:INDEX_SHAPE", "exports:charsInfo"],
+		"src/core/resolve/tr_marks.ts": ["exports:charsInfo"],
 		"src/core/resolve/truncate_html.ts": [
 			"exports:isVoidElementTag",
 			"exports:openingTagName",
@@ -5364,10 +5364,7 @@
 			"types:RunContext",
 			"types:SkippedRecord"
 		],
-		"src/diffusion/resolve/rewriters.ts": [
-			"exports:UnsupportedRewriterError",
-			"exports:nodeTermForLang"
-		],
+		"src/diffusion/resolve/rewriters.ts": ["exports:UnsupportedRewriterError"],
 		"src/diffusion/resolve/secret_value_refusal.ts": ["exports:isSecretValueModel"],
 		"src/diffusion/resolve/transform.ts": ["exports:runFieldTransform"],
 		"src/diffusion/targets/mariadb/db.ts": [

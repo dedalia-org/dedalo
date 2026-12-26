@@ -38,10 +38,7 @@
  */
 
 import { config } from '../../config/config.ts';
-import {
-	mapDataText,
-	withholdRefusedTagAddresses,
-} from '../../core/components/component_text_area/tag_html.ts';
+import { mapDataText } from '../../core/components/component_text_area/tag_html.ts';
 import { getComponentModel, getFlatValueFamily } from '../../core/components/registry.ts';
 import { mediaTypeOf } from '../../core/concepts/media.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
@@ -52,6 +49,7 @@ import { getColumnNameByModel } from '../../core/ontology/resolver.ts';
 import { readComponentItems } from '../../core/resolve/component_data.ts';
 import { phpTrim } from '../parsers/php_string.ts';
 import type { MetaValueIR, ValueMeta } from '../parsers/types.ts';
+import { withholdMarkAddresses } from './encoded_marks.ts';
 import { hasCoordinate, isStudioDefault, toCoordinate } from './geo_coordinate.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 
@@ -368,9 +366,9 @@ export async function publicPublicationValue(
 	return gated;
 }
 
-/** `value` with every string in it (nested included) through withholdRefusedTagAddresses. */
+/** `value` with every string in it (nested included) through withholdMarkAddresses. */
 async function withholdInStrings(value: unknown, allowed: PublicTargetAllowed): Promise<unknown> {
-	if (typeof value === 'string') return withholdRefusedTagAddresses(value, allowed);
+	if (typeof value === 'string') return withholdMarkAddresses(value, allowed);
 	if (Array.isArray(value)) {
 		const out: unknown[] = [];
 		for (const entry of value) out.push(await withholdInStrings(entry, allowed));

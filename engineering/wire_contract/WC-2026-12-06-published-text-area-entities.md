@@ -129,3 +129,6 @@ the decode pass is skipped, so every entity goes out as written; nothing becomes
 `"decoded"` is the default; any other value refuses the compile. Code:
 `src/diffusion/resolve/ddo_fns.ts` (`storedEntities`). Gate: `diffusion_ddo_hop_native`
 (`entities_stored`, `entities_decoded`).
+
+**Addendum 2026-12-26:** with `entities: "stored"` a mark stored encoded is judged as a literal one:
+WC-2026-12-24-diffusion-plain-text-values, addendum 2026-12-26.

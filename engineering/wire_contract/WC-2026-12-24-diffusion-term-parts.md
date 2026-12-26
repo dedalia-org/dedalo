@@ -26,3 +26,12 @@
 - **Gate reconciliation:** no fixture edit. Gates: `test/unit/diffusion_term_record.test.ts`
   (rules), `test/unit/diffusion_ddo_hop_native.test.ts` (`term_path*`, the refusal). Repair on an
   install: publish again the elements with `parents` columns.
+
+## Addendum 2026-12-26 — numbers, and the marks of a text area
+
+- A number component of a term publishes its number. Stored as a JSON number it was dropped.
+- The tag marks of a text area used as a term keep an address only for a record the run may read and
+  publishes (WC-2026-12-24-diffusion-plain-text-values, addendum 2026-12-26).
+- Gates: `test/unit/diffusion_ddo_hop_native.test.ts` (`dated_term`),
+  `test/unit/diffusion_frontier_scope_native.test.ts` (LAW 6: a term that is a link, one rendered by
+  the core reader, one that is a text area).
