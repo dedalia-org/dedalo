@@ -526,7 +526,7 @@
 		"src/core/relations/datalist.ts": 5,
 		"src/core/relations/declared_order_reconcile.ts": 7,
 		"src/core/relations/filter_projects.ts": 7,
-		"src/core/relations/locator_source.ts": 2,
+		"src/core/relations/locator_source.ts": 1,
 		"src/core/relations/models/portal.ts": 1,
 		"src/core/relations/nested_admission.ts": 1,
 		"src/core/relations/order_locators.ts": 4,
@@ -907,7 +907,7 @@
 	},
 	"summary": {
 		"files": 902,
-		"total": 3855
+		"total": 3854
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -3976,10 +3976,7 @@
 			"exports:projectsScopeKey",
 			"types:AuthorizedProject"
 		],
-		"src/core/relations/locator_source.ts": [
-			"exports:modelHasCalculatedLocators",
-			"exports:storedLocatorSlice"
-		],
+		"src/core/relations/locator_source.ts": ["exports:storedLocatorSlice"],
 		"src/core/relations/models/portal.ts": ["exports:ownConfigSectionTipo"],
 		"src/core/relations/nested_admission.ts": ["exports:serverDerivesAt"],
 		"src/core/relations/order_locators.ts": [

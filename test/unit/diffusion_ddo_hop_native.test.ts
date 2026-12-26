@@ -50,8 +50,8 @@ import {
 	type VirtualDiffusionTree,
 } from '../../src/diffusion/plan/virtual_tree.ts';
 import {
+	__test,
 	type FieldResolutionError,
-	keepsUnpublishable,
 	leafMergeColumns,
 	resolvePublication,
 } from '../../src/diffusion/resolve/resolver.ts';
@@ -1113,13 +1113,13 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 
 	test('an index hop keeps its references whatever the column declares', () => {
 		for (const model of ['component_relation_parent', 'component_relation_children']) {
-			expect([keepsUnpublishable(model, false), keepsUnpublishable(model, true)]).toEqual([
-				true,
-				false,
-			]);
+			expect([
+				__test.keepsUnpublishable(model, false),
+				__test.keepsUnpublishable(model, true),
+			]).toEqual([true, false]);
 		}
-		expect(keepsUnpublishable('component_relation_index', true)).toBe(true);
-		expect(keepsUnpublishable('component_portal', false)).toBe(false);
+		expect(__test.keepsUnpublishable('component_relation_index', true)).toBe(true);
+		expect(__test.keepsUnpublishable('component_portal', false)).toBe(false);
 	});
 
 	test("a node named by a link publishes that record's term, part by part", () => {

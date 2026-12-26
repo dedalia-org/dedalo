@@ -28,7 +28,7 @@ export type UntranslatedRule = 'all' | 'first';
 export const UNTRANSLATED_RULES: ReadonlySet<unknown> = new Set<UntranslatedRule>(['all', 'first']);
 
 /** One stored text item of a term component. */
-export interface TermItem {
+interface TermItem {
 	lang: string;
 	value: string;
 }
@@ -81,20 +81,32 @@ export async function resolveTermRecord(
 	if (parts === null) return undefined;
 
 	const trail = new Set([...path, key]);
-	const langs = [...new Set([...deps.langs, ...(deps.mainLang === null ? [] : [deps.mainLang])])];
+	const langs = [...new Set([...deps.langs, ...mainLangOf(deps)])];
 	const slots = new Map<string, string[]>(langs.map((lang) => [lang, []]));
-	const targetSections: string[] = [];
 	for (const part of parts) {
 		const texts = await partTexts(part, langs, deps, trail);
-		if (part.kind === 'targets') {
-			targetSections.push(...part.targets.map((linked) => linked.sectionTipo));
-		}
 		for (const [lang, text] of texts) slots.get(lang)?.push(text);
 	}
+	const byLang = joinedSlots(slots);
+	return byLang === undefined ? undefined : { byLang, targetSections: linkedSections(parts) };
+}
+
+/** The sections the term's links point to, in part order. */
+const linkedSections = (parts: readonly TermPart[]): string[] =>
+	parts.flatMap((part) =>
+		part.kind === 'targets' ? part.targets.map((linked) => linked.sectionTipo) : [],
+	);
+
+/** The main language as a list: empty when there is none. */
+const mainLangOf = (deps: TermRecordDeps): string[] =>
+	deps.mainLang === null ? [] : [deps.mainLang];
+
+/** The parts of every language joined; undefined when no part gave any language a slot. */
+function joinedSlots(slots: ReadonlyMap<string, string[]>): Record<string, string> | undefined {
 	if ([...slots.values()].every((texts) => texts.length === 0)) return undefined;
 	const byLang: Record<string, string> = {};
 	for (const [lang, texts] of slots) byLang[lang] = texts.join(PART_SEPARATOR);
-	return { byLang, targetSections };
+	return byLang;
 }
 
 /** One part's text per language; a language it holds no SLOT for is absent. */
@@ -104,28 +116,52 @@ async function partTexts(
 	deps: TermRecordDeps,
 	trail: ReadonlySet<string>,
 ): Promise<Map<string, string>> {
-	if (part.kind === 'text') {
-		// A component that holds an item keeps its slot even when every item is
-		// empty: "Folguera Crespo et al., " is the published shape.
-		return part.items.length === 0
-			? new Map()
-			: new Map(langs.map((lang) => [lang, textInLang(part.items, lang, deps)]));
-	}
+	if (part.kind === 'text') return ownTexts(part.items, langs, deps);
+	if (part.kind === 'rendered') return renderedTexts(part.byLang, langs);
+	return linkedTexts(part.targets, langs, deps, trail);
+}
+
+/**
+ * A component that holds an item keeps its slot even when every item is
+ * empty: "Folguera Crespo et al., " is the published shape.
+ */
+function ownTexts(
+	items: readonly TermItem[],
+	langs: readonly string[],
+	deps: TermRecordDeps,
+): Map<string, string> {
+	if (items.length === 0) return new Map();
+	return new Map(langs.map((lang) => [lang, textInLang(items, lang, deps)]));
+}
+
+/** A part the core flat reader rendered: the languages it holds text in. */
+function renderedTexts(
+	byLang: Readonly<Record<string, string>>,
+	langs: readonly string[],
+): Map<string, string> {
 	const out = new Map<string, string>();
-	if (part.kind === 'rendered') {
-		for (const lang of langs) {
-			const text = part.byLang[lang] ?? '';
-			if (text !== '') out.set(lang, text);
-		}
-		return out;
+	for (const lang of langs) {
+		const text = byLang[lang] ?? '';
+		if (text !== '') out.set(lang, text);
 	}
+	return out;
+}
+
+/** A part that is a relation: its targets' terms. */
+async function linkedTexts(
+	targets: readonly TermTarget[],
+	langs: readonly string[],
+	deps: TermRecordDeps,
+	trail: ReadonlySet<string>,
+): Promise<Map<string, string>> {
 	const terms: TermRecord[] = [];
-	for (const linked of part.targets) {
+	for (const linked of targets) {
 		// A refused record is never read (RCY-242).
 		if (!(await deps.allowed(linked))) continue;
 		const term = await resolveTermRecord(linked, deps, trail);
 		if (term !== undefined) terms.push(term);
 	}
+	const out = new Map<string, string>();
 	for (const lang of langs) {
 		const texts = terms.map((term) => term.byLang[lang] ?? '').filter((text) => text !== '');
 		if (texts.length > 0) out.set(lang, texts.join(VALUE_SEPARATOR));
@@ -136,7 +172,7 @@ async function partTexts(
 /** The values of one component in `lang`, by the language order of the header. */
 function textInLang(items: readonly TermItem[], lang: string, deps: TermRecordDeps): string {
 	const stored = [...new Set(items.map((item) => item.lang))];
-	const order = [lang, ...(deps.mainLang === null ? [] : [deps.mainLang]), NOLAN, ...deps.langs];
+	const order = [lang, ...mainLangOf(deps), NOLAN, ...deps.langs];
 	for (const candidate of [...order, ...stored]) {
 		const values = items
 			.filter((item) => item.lang === candidate && item.value !== '')

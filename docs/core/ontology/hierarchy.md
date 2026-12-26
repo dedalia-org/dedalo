@@ -208,7 +208,7 @@ the install-time activation, the `tool_hierarchy` button, a repair script — go
 
 | function | module | purpose |
 | --- | --- | --- |
-| `getMainLang(sectionTipo)` *(private)* | `ts_object/term_resolver.ts` | Fixed `'lg-eng'` for `lg1`; otherwise a `matrix_hierarchy_main` jsonpath lookup of `hierarchy6`→`hierarchy8`, converted to `lg-xxx` via the lang record's ISO code, with a per-section fallback tail (`es1 → lg-spa`, `hierarchy1 → the configured data lang`, else `lg-eng`). **Not exported** — only reachable through `getTermByLocator()`/`getTermDataByLocator()`, which need it for the display-value fallback chain. |
+| `getMainLang(sectionTipo)` *(private)* | `ts_object/term_resolver.ts` | Fixed `'lg-eng'` for `lg1`; otherwise a `matrix_hierarchy_main` jsonpath lookup of `hierarchy6`→`hierarchy8`, converted to `lg-xxx` via the lang record's ISO code, with a per-section fallback tail (`es1 → lg-spa`, `hierarchy1 → the configured data lang`, else `lg-eng`). **Not exported** — only reachable through `getTermByLocator()`, which needs it for the display-value fallback chain. |
 | `getSectionMap(sectionTipo)` | `ontology/section_map.ts` | Returns the `section_map` element's `properties`, resolving to the real section when a virtual one has none. Cached. |
 | `getSectionMapValue(sectionTipo, scope, key)` | `ontology/section_map.ts` | Per-key scope-chain walk (`main → thesaurus → relation_list`, `SCOPE_FALLBACK`). |
 
@@ -314,7 +314,7 @@ trees; the rendering, mutation and resolution layers sit around them:
   [component_relation_children](../components/component_relation_children.md),
   [component_portal](../components/component_portal.md).
 - **Term resolution** — display values for a term locator are resolved by
-  `getTermByLocator()`/`getTermDataByLocator()` (`ts_object/term_resolver.ts`),
+  `getTermByLocator()` (`ts_object/term_resolver.ts`),
   not by anything on this page.
 
 ## Examples

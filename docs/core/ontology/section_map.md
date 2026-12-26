@@ -57,8 +57,8 @@ glue string used when joining multiple `term` values (default `', '`).
 - **Separator resolution** — `getFieldsSeparator()` (private to
   `ts_object/term_resolver.ts`, **not** in `section_map.ts`) returns the
   `fields_separator` from the same scope that supplied `term`.
-- **Term resolution entry points** — `getTermByLocator()` /
-  `getTermDataByLocator()` (`ts_object/term_resolver.ts`) read the `term` role
+- **Term resolution entry point** — `getTermByLocator()`
+  (`ts_object/term_resolver.ts`) reads the `term` role
   through the same `winningSectionMapScope()` walk. See
   [Where the term cache lives](#where-the-term-cache-lives).
 
@@ -224,7 +224,6 @@ takes the first item itself.
 | function | module | purpose |
 | --- | --- | --- |
 | `getTermByLocator(locator, lang, fromCache, scope)` | `ts_object/term_resolver.ts` | The human-readable string label, with the term cache. Called directly — there is no `section_map` delegate layer. |
-| `getTermDataByLocator(locator, scope)` | `ts_object/term_resolver.ts` | The merged raw data array across all `term` tipos of the resolved scope. Not cached. |
 
 ### Client mirror
 
@@ -341,7 +340,7 @@ const label = parts.join(get_fields_separator(section_map))
   ontology cache uses.
 - **`ts_object/term_resolver.ts`** consumes `getSectionMap()` (running its own
   scope walk for the `term` role) and **owns the term cache** that
-  `getTermByLocator()`/`getTermDataByLocator()` populate. See
+  `getTermByLocator()` populates. See
   [ts_object](ts_object.md).
 - **`hierarchy`** ([hierarchy](hierarchy.md)) leans on `getSectionMapValue()`
   for its tree configuration lookups.

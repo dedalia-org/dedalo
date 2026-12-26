@@ -2996,7 +2996,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'double_cast_baseline',
 		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170), S3 merge (170 -> 167). Lower it when the census shrinks.
-		totalCeiling: 154,
+		totalCeiling: 153,
 		baseline: 'engineering/double_cast_baseline.json',
 		gate: 'test/unit/double_cast_census.test.ts',
 		counts:
@@ -3021,7 +3021,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
 		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925).
-		totalCeiling: 3855,
+		totalCeiling: 3854,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

@@ -4,8 +4,13 @@
  * the compiler reads the rules without importing the resolver (lazy_scc_tripwire).
  */
 
+import { isValidName } from '../../core/security/name_grammar.ts';
+
 const isText = (value: unknown): boolean => typeof value === 'string';
 const isFlag = (value: unknown): boolean => typeof value === 'boolean';
+/** An HTML tag name: a lower-case identifier with no underscore. */
+const isTagName = (value: unknown): boolean =>
+	typeof value === 'string' && isValidName('lowerIdent', value) && isValidName('lowerAlnum', value);
 
 /** fn → option → the test of its value and what to say when it fails. */
 const RULES: Readonly<
@@ -19,9 +24,7 @@ const RULES: Readonly<
 	'parser_global::merge_columns': { plain_text: { ok: isFlag, must: 'true or false' } },
 	'parser_text::strip_html': {
 		keep: {
-			ok: (value) =>
-				Array.isArray(value) &&
-				value.every((name) => typeof name === 'string' && /^[a-z][a-z0-9]*$/.test(name)),
+			ok: (value) => Array.isArray(value) && value.every(isTagName),
 			must: 'a list of lower-case tag names',
 		},
 		trim: { ok: isFlag, must: 'true or false' },
@@ -35,19 +38,25 @@ const RULES: Readonly<
 /** Why a parser step's options cannot be honoured, or null. */
 export function parserOptionProblem(fn: string, raw: unknown): string | null {
 	const options = (raw ?? {}) as Record<string, unknown>;
+	return optionValueProblem(fn, options) ?? groupsSeparatorProblem(fn, options);
+}
+
+/** The first option whose value its rule refuses. */
+function optionValueProblem(fn: string, options: Record<string, unknown>): string | null {
 	for (const [name, rule] of Object.entries(RULES[fn] ?? {})) {
 		const value = options[name];
 		if (value === undefined || rule.ok(value)) continue;
 		return `option '${name}' of '${fn}' must be ${rule.must} (got ${JSON.stringify(value)})`;
 	}
-	// Groups are joined as text: only the one-string shapes can be joined.
-	if (options.groups_separator !== undefined) {
-		const style = options.merge ?? (fn === 'parser_locator::parents' ? 'string' : undefined);
-		if (style !== 'string') {
-			return `option 'groups_separator' of '${fn}' needs "merge": "string" (got ${JSON.stringify(style)})`;
-		}
-	}
 	return null;
+}
+
+/** Groups are joined as text: only the one-string shapes can be joined. */
+function groupsSeparatorProblem(fn: string, options: Record<string, unknown>): string | null {
+	if (options.groups_separator === undefined) return null;
+	const style = options.merge ?? (fn === 'parser_locator::parents' ? 'string' : undefined);
+	if (style === 'string') return null;
+	return `option 'groups_separator' of '${fn}' needs "merge": "string" (got ${JSON.stringify(style)})`;
 }
 
 /**

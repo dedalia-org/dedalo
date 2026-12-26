@@ -26,29 +26,34 @@ function metaOf(value: ValueIR): ValueMeta | undefined {
 	return (value as MetaValueIR).meta;
 }
 
-const pickedStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'picked'> =>
-	meta?.picked === true ? { picked: true } : {};
+const pickedStamp = (meta: ValueMeta): Pick<ParserItem, 'picked'> =>
+	meta.picked === true ? { picked: true } : {};
 
-const readPathStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'readPath'> =>
-	meta?.readPath === undefined ? {} : { readPath: meta.readPath };
+const readPathStamp = (meta: ValueMeta): Pick<ParserItem, 'readPath'> =>
+	meta.readPath === undefined ? {} : { readPath: meta.readPath };
+
+/** The provenance stamps an item carries; one the atom lacks is no key at all. */
+const provenanceStamps = (meta: ValueMeta): Partial<ParserItem> => ({
+	...(meta.leafRecord !== undefined ? { leafRecord: meta.leafRecord } : {}),
+	...(meta.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
+	...(meta.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
+	...(meta.markupSafe === true ? { markupSafe: true as const } : {}),
+	...(meta.placeholder === true ? { placeholder: true as const } : {}),
+	...pickedStamp(meta),
+	...readPathStamp(meta),
+});
 
 /** ValueIR[] → oracle-shaped items the ported parser bodies consume. */
 export function toItems(values: ValueIR[]): ParserItem[] {
 	return values.map((atom) => {
-		const meta = metaOf(atom);
+		const meta = metaOf(atom) ?? {};
 		const base = {
-			id: meta?.sourceId ?? null,
-			tipo: meta?.tipo ?? null,
+			id: meta.sourceId ?? null,
+			tipo: meta.tipo ?? null,
 			lang: atom.lang,
-			section_id: meta?.sectionId ?? null,
-			section_tipo: meta?.sectionTipo ?? null,
-			...(meta?.leafRecord !== undefined ? { leafRecord: meta.leafRecord } : {}),
-			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
-			...(meta?.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
-			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
-			...(meta?.placeholder === true ? { placeholder: true as const } : {}),
-			...pickedStamp(meta),
-			...readPathStamp(meta),
+			section_id: meta.sectionId ?? null,
+			section_tipo: meta.sectionTipo ?? null,
+			...provenanceStamps(meta),
 		};
 		if (atom.kind === 'chain') {
 			// Chains arrive fully resolved; project each link down to the oracle

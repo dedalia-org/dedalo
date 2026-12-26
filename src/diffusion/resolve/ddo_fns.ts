@@ -263,23 +263,33 @@ function flattenLayerFeatures(
 	if (!Array.isArray(features)) return [];
 	const points: GeolocationPoint[] = [];
 	for (const feature of features) {
-		// PHP isset($feature->geometry): present and not null.
-		const geometry = isJsonObject(feature) ? feature.geometry : undefined;
-		if (geometry === undefined || geometry === null) continue;
-		const type = (isJsonObject(geometry) ? geometry.type : undefined) ?? null;
-		const coordinates = isJsonObject(geometry) ? geometry.coordinates : undefined;
-		if (type === 'Point' || outline === 'coordinates') {
-			points.push({
-				type,
-				lon: (Array.isArray(coordinates) ? coordinates[0] : undefined) ?? null,
-				lat: (Array.isArray(coordinates) ? coordinates[1] : undefined) ?? null,
-			});
-			continue;
-		}
-		const point = representativePoint(type, coordinates);
-		points.push({ type, lon: point?.[0] ?? null, lat: point?.[1] ?? null });
+		const point = featurePoint(feature, outline);
+		if (point !== null) points.push(point);
 	}
 	return points;
+}
+
+/** One feature's published point; null when it has no geometry. */
+function featurePoint(feature: unknown, outline: GeolocationGeometry): GeolocationPoint | null {
+	// PHP isset($feature->geometry): present and not null.
+	const geometry = isJsonObject(feature) ? feature.geometry : undefined;
+	if (geometry === undefined || geometry === null) return null;
+	const shape = isJsonObject(geometry) ? geometry : {};
+	const type = shape.type ?? null;
+	const position = publishedPosition(type, shape.coordinates, outline);
+	return { type, lon: position[0] ?? null, lat: position[1] ?? null };
+}
+
+/** The lon/lat pair a geometry publishes: its own first two members, or its representative point. */
+function publishedPosition(
+	type: unknown,
+	coordinates: unknown,
+	outline: GeolocationGeometry,
+): readonly unknown[] {
+	if (type === 'Point' || outline === 'coordinates') {
+		return Array.isArray(coordinates) ? coordinates : [];
+	}
+	return representativePoint(type, coordinates) ?? [];
 }
 
 /** A GeoJSON position with numeric lon/lat (further members ignored). */

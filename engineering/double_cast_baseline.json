@@ -84,7 +84,7 @@
 		"src/diffusion/export/ndjson_stream.ts": 1,
 		"src/diffusion/export/selection_cursor.ts": 3,
 		"src/diffusion/jobs/queue.ts": 1,
-		"src/diffusion/resolve/resolver.ts": 3,
+		"src/diffusion/resolve/resolver.ts": 2,
 		"src/diffusion/runner.ts": 1,
 		"src/diffusion/targets/mediastore/media_copy_apply.ts": 1,
 		"src/server.ts": 2,
@@ -92,7 +92,7 @@
 	},
 	"summary": {
 		"files": 87,
-		"total": 154,
+		"total": 153,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -230,7 +230,7 @@
 		"src/diffusion/export/ndjson_stream.ts": ["367dbb5673f5"],
 		"src/diffusion/export/selection_cursor.ts": ["3e14bca1ab9e", "7b150b82943d", "bf74a157060c"],
 		"src/diffusion/jobs/queue.ts": ["354d39dd61f5"],
-		"src/diffusion/resolve/resolver.ts": ["00260970c207", "0a7c627c0860", "8c2b80873c56"],
+		"src/diffusion/resolve/resolver.ts": ["00260970c207", "8c2b80873c56"],
 		"src/diffusion/runner.ts": ["b1a24a46fe10"],
 		"src/diffusion/targets/mediastore/media_copy_apply.ts": ["a545d35f45be"],
 		"src/server.ts": ["1ef9d9c875de", "d3d301072e6d"],

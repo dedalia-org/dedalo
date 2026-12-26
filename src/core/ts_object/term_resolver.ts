@@ -484,30 +484,6 @@ export async function stringTermFragment(
 }
 
 /**
- * The merged raw item array across every `term` tipo of the scope (PHP
- * get_term_data_by_locator :95). No cache. Null when the locator is invalid or
- * the scope resolves no term tipos.
- */
-export async function getTermDataByLocator(
-	locator: TermLocator,
-	scope: string | null = 'thesaurus',
-): Promise<{ lang?: string; value?: unknown }[] | null> {
-	const sectionTipo = locator.section_tipo;
-	const sectionId = locator.section_id;
-	if (typeof sectionTipo !== 'string' || sectionTipo === '') return null;
-	const termTipos = await getTermTipos(sectionTipo, scope);
-	if (termTipos.length === 0 || sectionId === undefined || sectionId === null || sectionId === '') {
-		return null;
-	}
-	let merged: { lang?: string; value?: unknown }[] = [];
-	for (const tipo of termTipos) {
-		const items = await readComponentItems(sectionTipo, sectionId, tipo);
-		if (items.length > 0) merged = [...merged, ...items];
-	}
-	return merged;
-}
-
-/**
  * The display label for a locator in `lang` (PHP get_term_by_locator :188), with
  * the request-scope cache. When no term tipos resolve, returns the deterministic
  * locator-string fallback `${section_tipo}_${section_id}[_component_tipo[_tag_id]]`

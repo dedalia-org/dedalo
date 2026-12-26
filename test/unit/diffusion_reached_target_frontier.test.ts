@@ -686,14 +686,7 @@ function plantForeign(record: MatrixRecord, tipo: string): MatrixRecord {
 function spyCrossRecordReads(): { calls: () => string[]; restore: () => void } {
 	const calls: string[] = [];
 	const spies = [
-		...(
-			[
-				'getTermByLocator',
-				'getTermTextByLocator',
-				'getTermDataByLocator',
-				'getDdoValueByLocator',
-			] as const
-		).map((name) =>
+		...(['getTermByLocator', 'getTermTextByLocator', 'getDdoValueByLocator'] as const).map((name) =>
 			spyOn(termResolver, name).mockImplementation((async (...args: unknown[]) => {
 				calls.push(`${name}(${JSON.stringify(args[0])})`);
 				return null;

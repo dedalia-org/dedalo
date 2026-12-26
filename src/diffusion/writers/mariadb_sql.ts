@@ -164,21 +164,51 @@ function refusalRemedy(errno: number, field: FieldPlan | undefined, value: strin
 	if (errno !== 1406) {
 		return `The ontology declares ${declared}: the value does not match the column's type, range or charset — check the field's source data and model in the ontology, and that the live column has the declared type.`;
 	}
+	return tooLongRemedy(declared, declaredCapacity(declared, field), value);
+}
+
+/** What a declared type holds, in the unit MariaDB counts it by. */
+interface DeclaredCapacity {
+	/** null = the type declares no length. */
+	limit: number | null;
+	unit: 'characters' | 'bytes';
+	sizeOf: (value: string) => number;
+	/** The wider type the ontology offers, as the remedy names it. */
+	wider: string;
+}
+
+function declaredCapacity(declared: string, field: FieldPlan): DeclaredCapacity {
 	const varchar = /^VARCHAR\((\d+)\)$/.exec(declared);
-	const limit = varchar !== null ? Number(varchar[1]) : columnStorageBytes(field);
+	if (varchar !== null) {
+		return {
+			limit: Number(varchar[1]),
+			unit: 'characters',
+			sizeOf: (value) => [...value].length,
+			wider: '',
+		};
+	}
+	return {
+		limit: columnStorageBytes(field),
+		unit: 'bytes',
+		sizeOf: (value) => Buffer.byteLength(value, 'utf8'),
+		wider: ' to field_mediumtext',
+	};
+}
+
+/** The errno 1406 half of {@link refusalRemedy}: the value against its declared type. */
+function tooLongRemedy(declared: string, capacity: DeclaredCapacity, value: string | null): string {
+	const { limit, unit, wider } = capacity;
 	if (limit === null || value === null) {
 		return `The ontology declares ${declared}: check that the live column has that type.`;
 	}
-	const size = varchar !== null ? [...value].length : Buffer.byteLength(value, 'utf8');
+	const size = capacity.sizeOf(value);
 	if (size <= limit) {
 		return `The ontology declares ${declared}, so the live column is older and narrower: published columns are never retyped — ALTER it (or drop the table and re-publish).`;
 	}
-	const unit = varchar !== null ? 'characters' : 'bytes';
 	const excess = `The ontology declares ${declared}, which holds ${limit} ${unit}; this value has ${size}`;
 	if (declared === 'MEDIUMTEXT') {
 		return `${excess}: the ontology has no wider text field, so the field must publish less data.`;
 	}
-	const wider = varchar !== null ? '' : ' to field_mediumtext';
 	return `${excess}: widen the field there${wider}, ${THEN_ALTER}`;
 }
 

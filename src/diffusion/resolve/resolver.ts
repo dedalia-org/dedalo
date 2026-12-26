@@ -1040,7 +1040,7 @@ export function iriFrameLabelDepsOf(ctx: RunContext): IriFrameLabelDeps {
  * no longer beside the iri, so publishing the item alone lost it
  * (WC-2026-12-24-diffusion-raw-iri-title).
  */
-export function withIriTitles(
+function withIriTitles(
 	items: readonly unknown[],
 	titles: ReadonlyMap<string, string>,
 	viaParser: boolean,
@@ -2420,7 +2420,7 @@ const STRUCTURAL_HOP_MODELS: ReadonlySet<string> = new Set([
  * record's own relatives (WC-2026-12-24-diffusion-filter-unpublishable-relatives);
  * an index is a list of references, not of relatives, and keeps its rule.
  */
-export function keepsUnpublishable(model: string, filterUnpublishable: boolean): boolean {
+function keepsUnpublishable(model: string, filterUnpublishable: boolean): boolean {
 	if (!STRUCTURAL_HOP_MODELS.has(model)) return false;
 	return !filterUnpublishable || model === 'component_relation_index';
 }
@@ -3000,104 +3000,194 @@ function inMainLanguage(atoms: MetaValueIR[], mainLang: string | null): MetaValu
 	});
 }
 
+type RelationHop = Extract<ResolveStep, { kind: 'relation-hop' }>;
+
+/** What every locator of one hop on one record shares. */
+interface HopRun {
+	ctx: RunContext;
+	prepared: PreparedField;
+	hop: RelationHop;
+	level: number;
+	/** Is the record the hop starts from publishable? */
+	isPublishable: boolean;
+	visited: string[];
+	children: readonly ResolveStep[];
+	/** The sections the child ddos read (childSectionWhitelist); empty = any. */
+	whitelist: ReadonlySet<string>;
+	/** Does this hop start the field's chain? */
+	isFirstDdo: boolean;
+	/** The locators the component derived, not stored (`calculated_references`). */
+	calculated: ReadonlySet<StoredLocator>;
+}
+
+/** One locator of a hop, with the record it names. */
+interface HopTarget {
+	locator: StoredLocator;
+	sectionTipo: string;
+	sectionId: number | string;
+	key: string;
+	readLink: ReadLink;
+	/** The matrix row; null = none. */
+	record: MatrixRecord | null;
+	isPublishable: boolean;
+}
+
+/** What one locator gives: value atoms, or the link whose section label is the value. */
+interface HopYield {
+	atoms: MetaValueIR[];
+	labelLink?: ResolvedLink;
+}
+
+const NO_YIELD: Readonly<HopYield> = { atoms: [] };
+
 /** One relation hop on one record (PHP process_relation_component). */
 async function resolveHop(
 	ctx: RunContext,
 	prepared: PreparedField,
-	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	hop: RelationHop,
 	record: MatrixRecord,
 	level: number,
 	isPublishable: boolean,
 	visited: string[],
 ): Promise<MetaValueIR[]> {
+	const isFirstDdo = prepared.field.sourceChain[0] === hop;
 	// Custom hop fn: get_diffusion_iconography REPLACES the hop's resolution
 	// entirely (PHP get_diffusion_data fn dispatch :3274-3326 — the fn result
 	// is the value; no child recursion, no frontier queueing: an fn_terminal
 	// ddo yields a composed value, not locators the old engine could follow).
-	if (prepared.iconography !== null && prepared.field.sourceChain[0] === hop) {
+	if (prepared.iconography !== null && isFirstDdo) {
 		return iconographyAtoms(ctx, record, hop, prepared.iconography, {
 			isPublishable,
 			publishableOverride: prepared.field.policy.publishableOverride === true,
 		});
 	}
 
-	// Locator source dispatch: the diffusion node defines the chain, but WHERE
-	// a hop's locators come from is the model's storage contract — three models
-	// are COMPUTED (they store nothing under their tipo, so a stored-slice read
-	// yields [] and the field publishes NULL silently): relation_list = inverse
-	// references (ddo-filtered), component_relation_index = the inverse index,
-	// component_relation_children = derived dd48 children. Every other relation
-	// model reads its stored slice of the record. ONLY the source differs —
-	// queueing, gates and child recursion below treat all hops identically.
-	// The COMPONENT half of the dispatch is the core locator source's
-	// (relations/locator_source.ts locatorSourceOf, keyed on the descriptor's
-	// resolveData contract); this resolver only memoizes the computed ones per run.
-	let rawLocators: StoredLocator[];
-	if (hop.model === 'relation_list') {
-		rawLocators = await relationListLocators(ctx, record, hop);
-	} else {
-		const items = (await componentLocatorsOf(ctx, record, hop)) as readonly StoredLocator[];
-		rawLocators = items.filter(
-			(locator): locator is StoredLocator =>
-				locator !== null &&
-				typeof locator === 'object' &&
-				typeof locator.section_tipo === 'string' &&
-				locator.section_id !== undefined &&
-				locator.section_id !== null,
-		);
-	}
+	const { locators, calculated } = await hopLocators(ctx, hop, record);
+	const children = prepared.childrenByParent.get(hop.tipo) ?? [];
+	// External children: the hop's remote rows in ONE bounded fan-out (no-op
+	// without a component_external child; never throws).
+	await prefetchHopExternalRows(externalEnvOf(ctx, prepared), children, locators);
+	const run: HopRun = {
+		ctx,
+		prepared,
+		hop,
+		level,
+		isPublishable,
+		visited,
+		children,
+		whitelist: childSectionWhitelist(children),
+		isFirstDdo,
+		calculated,
+	};
 
-	// Root-node parent fallback (see rootHierarchyParentId): only when the
-	// component stored nothing, so a real parent always wins.
-	if (hop.model === 'component_relation_parent' && rawLocators.length === 0) {
-		const rootId = await rootHierarchyParentId(ctx, record.section_tipo, record.section_id);
-		if (rootId !== null) {
-			rawLocators = [
-				{
-					section_tipo: 'hierarchy1',
-					section_id: String(rootId),
-					from_component_tipo: hop.tipo,
-					type: 'dd47',
-				} as unknown as StoredLocator,
-			];
-		}
+	const groups: MetaValueIR[][] = [];
+	const labelLinks: ResolvedLink[] = [];
+	for (const [position, locator] of locators.entries()) {
+		const { atoms, labelLink } = await resolveHopLocator(run, locator, position);
+		groups.push(atoms);
+		if (labelLink !== undefined) labelLinks.push(labelLink);
 	}
+	// Before the section-label atoms below, which belong to no source group.
+	stampChainGroups(run, groups);
+	const atoms = groups.flat();
+	if (labelLinks.length > 0) {
+		atoms.push(...(await sectionLabelAtoms(ctx, labelLinks, hop.tipo, hop.ddoId)));
+	}
+	return atoms;
+}
+
+/**
+ * Locator source dispatch: the diffusion node defines the chain, but WHERE
+ * a hop's locators come from is the model's storage contract — three models
+ * are COMPUTED (they store nothing under their tipo, so a stored-slice read
+ * yields [] and the field publishes NULL silently): relation_list = inverse
+ * references (ddo-filtered), component_relation_index = the inverse index,
+ * component_relation_children = derived dd48 children. Every other relation
+ * model reads its stored slice of the record. ONLY the source differs —
+ * queueing, gates and child recursion treat all hops identically.
+ * The COMPONENT half of the dispatch is the core locator source's
+ * (relations/locator_source.ts locatorSourceOf, keyed on the descriptor's
+ * resolveData contract); this resolver only memoizes the computed ones per run.
+ */
+async function sourceLocators(
+	ctx: RunContext,
+	hop: RelationHop,
+	record: MatrixRecord,
+): Promise<StoredLocator[]> {
+	if (hop.model === 'relation_list') return relationListLocators(ctx, record, hop);
+	const items = (await componentLocatorsOf(ctx, record, hop)) as readonly StoredLocator[];
+	const locators = items.filter(
+		(locator): locator is StoredLocator =>
+			locator !== null &&
+			typeof locator === 'object' &&
+			typeof locator.section_tipo === 'string' &&
+			locator.section_id !== undefined &&
+			locator.section_id !== null,
+	);
+	// Root-node parent fallback: only when the component stored nothing, so a
+	// real parent always wins.
+	if (hop.model === 'component_relation_parent' && locators.length === 0) {
+		return rootParentLocators(ctx, hop, record);
+	}
+	return locators;
+}
+
+/** The hierarchy record a root node hangs from (see rootHierarchyParentId), or none. */
+async function rootParentLocators(
+	ctx: RunContext,
+	hop: RelationHop,
+	record: MatrixRecord,
+): Promise<StoredLocator[]> {
+	const rootId = await rootHierarchyParentId(ctx, record.section_tipo, record.section_id);
+	if (rootId === null) return [];
+	return [
+		{
+			section_tipo: 'hierarchy1',
+			section_id: String(rootId),
+			from_component_tipo: hop.tipo,
+			type: 'dd47',
+		},
+	];
+}
+
+/** The locators a hop walks, in order, and which of them the component derived. */
+async function hopLocators(
+	ctx: RunContext,
+	hop: RelationHop,
+	record: MatrixRecord,
+): Promise<{ locators: StoredLocator[]; calculated: ReadonlySet<StoredLocator> }> {
+	let locators = await sourceLocators(ctx, hop, record);
 
 	// A main-scoped dataframe hop (T2-DIF-3, frozen-v7 component_dataframe::
 	// get_diffusion_data): only the frames of its main component. A non-frame
 	// entry in the slot is never a frame of anything.
-	if (hop.mainComponentTipo !== undefined) {
-		const mainTipo = hop.mainComponentTipo;
-		rawLocators = rawLocators.filter(
-			(locator) =>
-				isDataframeEntry(locator) &&
-				(locator as { main_component_tipo?: unknown }).main_component_tipo === mainTipo,
+	const mainTipo = hop.mainComponentTipo;
+	if (mainTipo !== undefined) {
+		locators = locators.filter(
+			(locator) => isDataframeEntry(locator) && locator.main_component_tipo === mainTipo,
 		);
 	}
 
 	// `calculated_references`: what the component derives, after what it stores.
-	const storedCount = rawLocators.length;
+	let derived: StoredLocator[] = [];
 	if (hop.calculatedReferences !== undefined) {
-		const derived = await calculatedLocators(
+		derived = (await calculatedLocators(
 			{ sectionTipo: record.section_tipo, sectionId: record.section_id, columns: record.columns },
 			hop.tipo,
 			hop.model,
-		);
-		rawLocators = [...rawLocators, ...(derived as StoredLocator[])];
+		)) as StoredLocator[];
+		locators = [...locators, ...derived];
 	}
-	const calculated = new Set(rawLocators.slice(storedCount));
 
 	// ddo data_slice — array_slice over the hop's LOCATORS before any resolve.
 	if (hop.dataSlice !== undefined) {
-		const { offset, length } = hop.dataSlice;
-		rawLocators = phpArraySlice(rawLocators, offset, length);
+		locators = phpArraySlice(locators, hop.dataSlice.offset, hop.dataSlice.length);
 	}
+	return { locators, calculated: new Set(derived) };
+}
 
-	const children = prepared.childrenByParent.get(hop.tipo) ?? [];
-	// External children: the hop's remote rows in ONE bounded fan-out (no-op
-	// without a component_external child; never throws).
-	await prefetchHopExternalRows(externalEnvOf(ctx, prepared), children, rawLocators);
-	// Child section whitelist (chain_processor :237-243).
+/** Child section whitelist (chain_processor :237-243). */
+function childSectionWhitelist(children: readonly ResolveStep[]): Set<string> {
 	const whitelist = new Set<string>();
 	for (const child of children) {
 		// A degraded child declares no section (it never executes), so it
@@ -3105,256 +3195,276 @@ async function resolveHop(
 		if (child.kind === 'system' || child.kind === 'degraded') continue;
 		if (child.sectionTipo !== '') whitelist.add(child.sectionTipo);
 	}
-	const isFirstDdo = prepared.field.sourceChain[0] === hop;
+	return whitelist;
+}
 
-	const atoms: MetaValueIR[] = [];
-	const labelLinks: ResolvedLink[] = [];
+/** One locator of the hop: gates, frontier queueing, then its value. */
+async function resolveHopLocator(
+	run: HopRun,
+	locator: StoredLocator,
+	position: number,
+): Promise<HopYield> {
+	const { ctx, prepared, hop } = run;
+	const sectionTipo = locator.section_tipo as string;
+	const sectionId = locator.section_id as number | string;
+	const key = RECORD_KEY(sectionTipo, sectionId);
 
-	// v6 groups this field's output PER SOURCE LOCATOR (see ValueMeta.chainGroup).
-	// Only a relation_list hop that STARTS the chain defines those groups — the
-	// list it returns is get_diffusion_dato's, one entry per stored relation.
-	// ...and ONLY when the hop resolves something PER SOURCE. v6 groups in
-	// resolve_value, which loops the locator list and reads a TARGET COMPONENT on
-	// each (dd636: ww40 -> hierarchy40). A bare relation_list field with no child
-	// ddo (dd1756 dd_relations) never goes through resolve_value at all — it is
-	// relation_list::get_diffusion_value's `case 'dato'` (:889), a single flat
-	// list published as ONE array. Grouping those blew dd_relations up by 1552
-	// cells, measured.
-	// v6's resolve_value groups per source locator for ANY first component, not
-	// just relation_list: ref_publications_typology hops through a PORTAL
-	// (rsc368 -> rsc138) and still publishes ["28"] | ["20"].
-	// EXCEPT when the node declared output:'merged', which flattens every source
-	// into ONE array (:5283-5293) — those carry a merge parser after migration,
-	// so their presence is the marker to skip grouping.
-	const hasMergeParser = prepared.steps.some((step) => step.fn === 'parser_helper::merge');
+	// DIFF-C (RCY-242): a target the run's principal may not read is DROPPED
+	// before any read — no child value, no fallback locator (a later parser
+	// would resolve it to the target's term), no queueing — with the
+	// `[frontier] REFUSED` ledger line. The frontier row path's law, applied
+	// to the values a hop projects into its OWNER's row.
+	if (!(await frontierTargetAllowed(ctx, sectionTipo, sectionId))) return NO_YIELD;
+	// Load the target now: the gate and any child ddo both need the record.
+	const loaded = await loadRecords(ctx, sectionTipo, [sectionId]);
+	const record = loaded.get(key) ?? null;
+	const target: HopTarget = {
+		locator,
+		sectionTipo,
+		sectionId,
+		key,
+		readLink: readLinkOf(prepared, hop, position, key),
+		record,
+		// Linked-record publishability: section override wins, else live gate.
+		isPublishable: await hopTargetPublishable(ctx, sectionTipo, record),
+	};
+
+	queueHopTarget(run, target);
+	if (!publishesTarget(run, target)) return NO_YIELD;
+	if (childrenApply(run, target)) return { atoms: await childValueAtoms(run, target) };
+	// No child resolved: a whitelist-scoped hop drops foreign locators
+	// (:364-383 — relation_list / end-ddo section filters) — or, with a ddo
+	// empty_value, emits its placeholder in their place (T2-DIF-2).
+	if (run.whitelist.size > 0 && !run.whitelist.has(sectionTipo)) {
+		return { atoms: emptyValueAtoms(run, target) };
+	}
+	return locatorValue(run, target);
+}
+
+/**
+ * A. QUEUE for top-level publication (chain_processor :271-280): level
+ * budget, section must have a SectionPlan, unpublishable records queue
+ * too (writers must delete them). relation_list hops NEVER queue (:274).
+ * A calculated reference is an inverse one too: named here, published by its own run.
+ */
+function queueHopTarget(run: HopRun, target: HopTarget): void {
+	const { ctx, hop, level } = run;
+	if (level <= 0 || hop.model === 'relation_list') return;
+	if (run.calculated.has(target.locator) || !ctx.sectionPlans.has(target.sectionTipo)) return;
+	enqueueFrontier(ctx, level - 1, target.sectionTipo, target.sectionId);
+}
+
+/** Does the column publish this locator, given both records' publication state? */
+function publishesTarget(run: HopRun, target: HopTarget): boolean {
+	const { hop, children } = run;
+	const policy = run.prepared.field.policy;
+	// FIELD-LEVEL is_publishable OVERRIDE (v6 is_publicable). v6 reads it as
+	// `isset($args->is_publicable) ? (bool)$args->is_publicable : get_is_publicable($locator)`
+	// (diffusion_sql::resolve_value :5034-5040, count_data_elements :4396-4402): when the
+	// column declares it, the per-locator publication check is SKIPPED and every locator
+	// counts. v7 honoured is_publishable only on the table node, so the field-level override
+	// was dropped — publications.authors_count published 0 where v6 counted 1.
+	if (policy.publishableOverride === true) return true;
+	// An unpublishable parent leaves TRUE locators untouched (:266-270).
+	if (target.isPublishable) return run.isPublishable;
+
+	// Value skip for unpublishable locators (chain_processor :282-314):
+	// structural hops keep theirs; a value-source select/portal read
+	// THROUGH to deeper ddos (or add_parents) keeps them too.
+	// The value-source exemption does NOT apply to columns migrated from
+	// diffusion_sql::resolve_value: v6 filters there unconditionally.
+	const filterUnpublishable = policy.filterUnpublishable === true;
+	if (keepsUnpublishable(hop.model, filterUnpublishable)) return true;
+	const readsThrough = children.length > 0 || hop.addParents === true;
+	return !filterUnpublishable && readsThrough && VALUE_SOURCE_MODELS.has(hop.model);
+}
+
+/**
+ * B. Does the ddo_map define children for this locator's section (:316-341)?
+ * Explicit chains are NOT level-gated — depth is bounded by the ddo tree + the
+ * visited ancestor guard (PHP note :318).
+ *
+ * The recursed/fallback split mirrors PHP EXACTLY: resolve_chain returns
+ * one wrapper per child ddo MATCHING the locator's section — when a
+ * child executed (even to an empty value) the locator contributes its
+ * child values ONLY (no fallback, `$relation_values` gains nothing for
+ * an empty child); the raw-locator fallback fires only when NO child
+ * ddo applied (none defined / section mismatch / cycle-blocked).
+ */
+function childrenApply(run: HopRun, target: HopTarget): boolean {
+	const { whitelist, visited, children } = run;
+	if (whitelist.size > 0 && !whitelist.has(target.sectionTipo)) return false;
+	if (visited.includes(target.key)) return false;
+	return children.some(
+		(child) =>
+			child.kind !== 'system' &&
+			child.kind !== 'degraded' &&
+			(child.sectionTipo === '' || child.sectionTipo === target.sectionTipo),
+	);
+}
+
+/** The child ddos' values on the target, stamped with where they were read. */
+async function childValueAtoms(run: HopRun, target: HopTarget): Promise<MetaValueIR[]> {
+	const { hop, isFirstDdo } = run;
+	let atoms = await walkHopTarget(run, target);
+	// ddo empty_value (T2-DIF-2): this parent locator's children resolved
+	// nothing — ONE placeholder keeps the per-item alignment.
+	if (atoms.length === 0) return emptyValueAtoms(run, target);
+	if (hop.calculatedReferences === 'main_language' && run.calculated.has(target.locator)) {
+		atoms = inMainLanguage(atoms, run.ctx.parserCtx.mainLang);
+	}
+	if (isFirstDdo || hop.level === 'record') atoms = withSectionIdentity(atoms, target);
+	return readThrough(withLeafRecord(atoms, target.key, isFirstDdo), target.readLink);
+}
+
+/** The child ddos walked on the target's record. */
+async function walkHopTarget(run: HopRun, target: HopTarget): Promise<MetaValueIR[]> {
+	const { ctx, prepared, hop, level, visited } = run;
+	// No matrix row: an EXTERNAL record (a Zenon id has none by
+	// construction) is walked on an identity-only placeholder when an
+	// owned component_external child derives its value remotely (the
+	// read path's law, relation_core resolvePortalTarget — T1-42);
+	// otherwise the record is gone: PHP reads empty components (no
+	// fallback).
+	let walked = target.record;
+	if (walked === null && (await externalPlaceholderApplies(run.children, target.sectionTipo))) {
+		walked = externalTargetRecord(target.sectionTipo, target.sectionId);
+	}
+	if (walked === null) return [];
+	return walkChainLevel(ctx, prepared, walked, level - 1, target.isPublishable, hop.tipo, visited);
+}
+
+/**
+ * Stamp the parent locator's identity onto identity-less terminal
+ * atoms (:322-341) — merge/pipe grouping runs per FIRST-hop record.
+ */
+function withSectionIdentity(atoms: MetaValueIR[], target: HopTarget): MetaValueIR[] {
+	const { sectionId, sectionTipo } = target;
+	return atoms.map((atom) =>
+		atom.meta?.sectionTipo === undefined || atom.meta?.sectionTipo === null
+			? { ...atom, meta: { ...atom.meta, sectionId, sectionTipo } }
+			: atom,
+	);
+}
+
+/** The ddo's `empty_value` placeholder for a locator that gave nothing; none when undeclared. */
+function emptyValueAtoms(run: HopRun, target: HopTarget): MetaValueIR[] {
+	const { prepared, hop } = run;
+	if (hop.emptyValue === undefined) return [];
+	return readThrough(
+		[emptyValuePlaceholder(prepared, hop, target.sectionTipo, target.sectionId)],
+		target.readLink,
+	);
+}
+
+/** Fallback: the locator itself is the value (:385-423). */
+async function locatorValue(run: HopRun, target: HopTarget): Promise<HopYield> {
+	const { ctx, prepared, hop } = run;
+	const { sectionId, sectionTipo, readLink } = target;
+	const link = linkOfTarget(hop, target);
+	// map_locator_to_section_label: section-node terms, one atom per lang.
+	if (prepared.hopEmitsSectionLabels) return { atoms: [], labelLink: link };
+	const chain = prepared.needsAncestors
+		? await ancestorChainOf(ctx, link, prepared.untranslated)
+		: [];
+	const atom: MetaValueIR = {
+		kind: 'chain',
+		links: chain.length > 0 ? chain : [link],
+		lang: null,
+		meta: { sourceId: hop.ddoId, tipo: hop.tipo, sectionId, sectionTipo, readPath: [readLink] },
+	};
+	return { atoms: [atom] };
+}
+
+const isStoredText = (value: unknown): boolean => typeof value === 'string';
+const isStoredValue = (value: unknown): boolean => value !== undefined;
+const isIdKey = (value: unknown): boolean => typeof value === 'number' || typeof value === 'string';
+
+/** A stored locator key, the link field that carries it, and the values it accepts. */
+type LinkExtra = readonly [
+	stored: string,
+	field: keyof ResolvedLink,
+	accepts: (value: unknown) => boolean,
+];
+
+/**
+ * The inverse-index edge extras parseInverseEntry reconstructed.
+ * Without these the index_meta projection can only emit the address half
+ * of the edge, and a nine-key v6 indexation cell publishes as five.
+ */
+const EDGE_EXTRAS: readonly LinkExtra[] = [
+	['type', 'type', isStoredText],
+	['tag_id', 'tagId', isStoredValue],
+	['tag_type', 'tagType', isStoredText],
+	['component_tipo', 'componentTipo', isStoredText],
+	['section_top_id', 'sectionTopId', isStoredValue],
+	['section_top_tipo', 'sectionTopTipo', isStoredText],
+	['from_component_top_tipo', 'fromComponentTopTipo', isStoredText],
+];
+
+/**
+ * A dataframe frame carries its PAIRING (T2-DIF-3): the id_key joins it
+ * to the main item it extends, on the consumer side.
+ */
+const FRAME_EXTRAS: readonly LinkExtra[] = [
+	['id_key', 'idKey', isIdKey],
+	['main_component_tipo', 'mainComponentTipo', isStoredText],
+];
+
+/** The locator as a resolved link, with the extras it stores. */
+function linkOfTarget(hop: RelationHop, target: HopTarget): ResolvedLink {
+	const { locator, sectionTipo, sectionId } = target;
+	const link: ResolvedLink = {
+		sectionTipo,
+		sectionId,
+		fromComponentTipo: locator.from_component_tipo ?? hop.tipo,
+		model: hop.model,
+	};
+	const extras = isDataframeEntry(locator) ? [...EDGE_EXTRAS, ...FRAME_EXTRAS] : EDGE_EXTRAS;
+	for (const [stored, field, accepts] of extras) {
+		const value = locator[stored];
+		if (accepts(value)) Object.assign(link, { [field]: value });
+	}
+	return link;
+}
+
+/**
+ * Stamp every atom with the ordinal of the source locator it came from
+ * (ValueMeta.chainGroup), when this hop is the one that groups the field.
+ *
+ * v6 groups a field's output PER SOURCE LOCATOR, and ONLY when the hop resolves
+ * something PER SOURCE: resolve_value loops the locator list and reads a TARGET
+ * COMPONENT on each (dd636: ww40 -> hierarchy40). A bare relation_list field with
+ * no child ddo (dd1756 dd_relations) never goes through resolve_value at all — it
+ * is relation_list::get_diffusion_value's `case 'dato'` (:889), a single flat
+ * list published as ONE array. Grouping those blew dd_relations up by 1552
+ * cells, measured.
+ * v6's resolve_value groups per source locator for ANY first component, not
+ * just relation_list: ref_publications_typology hops through a PORTAL
+ * (rsc368 -> rsc138) and still publishes ["28"] | ["20"].
+ * EXCEPT when the node declared output:'merged', which flattens every source
+ * into ONE array (:5283-5293) — those carry a merge parser after migration,
+ * so their presence is the marker to skip grouping.
+ * A chain that declares its group level (`level: 'group'`) groups there instead,
+ * numbered across the whole field (ctx.nextGroup).
+ */
+function stampChainGroups(run: HopRun, groups: readonly MetaValueIR[][]): void {
+	const { ctx, prepared, hop } = run;
 	const declaresGroups = prepared.field.sourceChain.some(
 		(step) => step.kind === 'relation-hop' && step.level === 'group',
 	);
-	const stampsChainGroup = declaresGroups
-		? hop.level === 'group'
-		: isFirstDdo && children.length > 0 && !hasMergeParser;
-	// atoms.length at the START of each locator's expansion — the boundaries of
-	// its group. Recorded here (not stamped inline) because the loop body has
-	// several `continue` paths that would skip a trailing stamp.
-	const groupStarts: number[] = [];
-	for (const locator of rawLocators) {
-		groupStarts.push(atoms.length);
-		const sectionTipo = locator.section_tipo as string;
-		const sectionId = locator.section_id as number | string;
-		const key = RECORD_KEY(sectionTipo, sectionId);
-		const readLink = readLinkOf(prepared, hop, groupStarts.length - 1, key);
-
-		// DIFF-C (RCY-242): a target the run's principal may not read is DROPPED
-		// before any read — no child value, no fallback locator (a later parser
-		// would resolve it to the target's term), no queueing — with the
-		// `[frontier] REFUSED` ledger line. The frontier row path's law, applied
-		// to the values a hop projects into its OWNER's row.
-		if (!(await frontierTargetAllowed(ctx, sectionTipo, sectionId))) continue;
-		// Load the target now: the gate and any child ddo both need the record.
-		const loaded = await loadRecords(ctx, sectionTipo, [sectionId]);
-		const target = loaded.get(key) ?? null;
-
-		// Linked-record publishability: section override wins, else live gate.
-		const currentPublishable = await hopTargetPublishable(ctx, sectionTipo, target);
-
-		// A. QUEUE for top-level publication (chain_processor :271-280): level
-		// budget, section must have a SectionPlan, unpublishable records queue
-		// too (writers must delete them). relation_list hops NEVER queue (:274).
-		// A calculated reference is an inverse one too: named here, published by its own run.
-		if (
-			level > 0 &&
-			hop.model !== 'relation_list' &&
-			!calculated.has(locator) &&
-			ctx.sectionPlans.has(sectionTipo)
-		) {
-			enqueueFrontier(ctx, level - 1, sectionTipo, sectionId);
-		}
-
-		// FIELD-LEVEL is_publishable OVERRIDE (v6 is_publicable). v6 reads it as
-		// `isset($args->is_publicable) ? (bool)$args->is_publicable : get_is_publicable($locator)`
-		// (diffusion_sql::resolve_value :5034-5040, count_data_elements :4396-4402): when the
-		// column declares it, the per-locator publication check is SKIPPED and every locator
-		// counts. v7 honoured is_publishable only on the table node, so the field-level override
-		// was dropped — publications.authors_count published 0 where v6 counted 1.
-		const publishableOverride = prepared.field.policy.publishableOverride === true;
-
-		// An unpublishable parent leaves TRUE locators untouched (:266-270).
-		if (!publishableOverride && isPublishable === false && currentPublishable === true) continue;
-
-		// Value skip for unpublishable locators (chain_processor :282-314):
-		// structural hops keep theirs; a value-source select/portal read
-		// THROUGH to deeper ddos (or add_parents) keeps them too.
-		// The value-source exemption does NOT apply to columns migrated from
-		// diffusion_sql::resolve_value: v6 filters there unconditionally.
-		const isValueSource =
-			prepared.field.policy.filterUnpublishable !== true &&
-			(children.length > 0 || hop.addParents === true) &&
-			VALUE_SOURCE_MODELS.has(hop.model);
-		if (
-			!publishableOverride &&
-			(isPublishable === false || currentPublishable === false) &&
-			!keepsUnpublishable(hop.model, prepared.field.policy.filterUnpublishable === true) &&
-			!isValueSource
-		) {
-			continue;
-		}
-
-		// B. RECURSION into the linked record when the ddo_map defines children
-		// for it (:316-341). Explicit chains are NOT level-gated — depth is
-		// bounded by the ddo tree + the visited ancestor guard (PHP note :318).
-		//
-		// The recursed/fallback split mirrors PHP EXACTLY: resolve_chain returns
-		// one wrapper per child ddo MATCHING the locator's section — when a
-		// child executed (even to an empty value) the locator contributes its
-		// child values ONLY (no fallback, `$relation_values` gains nothing for
-		// an empty child); the raw-locator fallback fires only when NO child
-		// ddo applied (none defined / section mismatch / cycle-blocked).
-		let childAtoms: MetaValueIR[] = [];
-		let recursed = false;
-		const validated = whitelist.size === 0 ? true : whitelist.has(sectionTipo);
-		if (validated && !visited.includes(key)) {
-			const applicable = children.some(
-				(child) =>
-					child.kind !== 'system' &&
-					child.kind !== 'degraded' &&
-					(child.sectionTipo === '' || child.sectionTipo === sectionTipo),
-			);
-			if (applicable) {
-				recursed = true;
-				// No matrix row: an EXTERNAL record (a Zenon id has none by
-				// construction) is walked on an identity-only placeholder when an
-				// owned component_external child derives its value remotely (the
-				// read path's law, relation_core resolvePortalTarget — T1-42);
-				// otherwise the record is gone: PHP reads empty components (no
-				// fallback).
-				const walked =
-					target ??
-					((await externalPlaceholderApplies(children, sectionTipo))
-						? externalTargetRecord(sectionTipo, sectionId)
-						: null);
-				childAtoms =
-					walked === null
-						? []
-						: await walkChainLevel(
-								ctx,
-								prepared,
-								walked,
-								level - 1,
-								currentPublishable,
-								hop.tipo,
-								visited,
-							);
-			}
-		}
-
-		if (recursed) {
-			if (childAtoms.length === 0 && hop.emptyValue !== undefined) {
-				// ddo empty_value (T2-DIF-2): this parent locator's children resolved
-				// nothing — ONE placeholder keeps the per-item alignment.
-				atoms.push(
-					...readThrough([emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId)], readLink),
-				);
-				continue;
-			}
-			if (hop.calculatedReferences === 'main_language' && calculated.has(locator)) {
-				childAtoms = inMainLanguage(childAtoms, ctx.parserCtx.mainLang);
-			}
-			if ((isFirstDdo || hop.level === 'record') && childAtoms.length > 0) {
-				// Stamp the parent locator's identity onto identity-less terminal
-				// atoms (:322-341) — merge/pipe grouping runs per FIRST-hop record.
-				childAtoms = childAtoms.map((atom) =>
-					atom.meta?.sectionTipo === undefined || atom.meta?.sectionTipo === null
-						? { ...atom, meta: { ...atom.meta, sectionId, sectionTipo } }
-						: atom,
-				);
-			}
-			atoms.push(...readThrough(withLeafRecord(childAtoms, key, isFirstDdo), readLink));
-			continue;
-		}
-
-		// No child resolved: a whitelist-scoped hop drops foreign locators
-		// (:364-383 — relation_list / end-ddo section filters) — or, with a ddo
-		// empty_value, emits its placeholder in their place (T2-DIF-2).
-		if (whitelist.size > 0 && !whitelist.has(sectionTipo)) {
-			if (hop.emptyValue !== undefined) {
-				atoms.push(
-					...readThrough([emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId)], readLink),
-				);
-			}
-			continue;
-		}
-
-		// Fallback: the locator itself is the value (:385-423).
-		const link: ResolvedLink = {
-			sectionTipo,
-			sectionId,
-			fromComponentTipo: (locator.from_component_tipo as string | undefined) ?? hop.tipo,
-			model: hop.model,
-		};
-		if (typeof locator.type === 'string') link.type = locator.type;
-		// Carry the inverse-index edge extras parseInverseEntry reconstructed.
-		// Without these the index_meta projection can only emit the address half
-		// of the edge, and a nine-key v6 indexation cell publishes as five.
-		if (locator.tag_id !== undefined) link.tagId = locator.tag_id as string | number;
-		if (typeof locator.tag_type === 'string') link.tagType = locator.tag_type;
-		if (typeof locator.component_tipo === 'string') link.componentTipo = locator.component_tipo;
-		if (locator.section_top_id !== undefined) {
-			link.sectionTopId = locator.section_top_id as string | number;
-		}
-		if (typeof locator.section_top_tipo === 'string') {
-			link.sectionTopTipo = locator.section_top_tipo;
-		}
-		if (typeof locator.from_component_top_tipo === 'string') {
-			link.fromComponentTopTipo = locator.from_component_top_tipo;
-		}
-		// A dataframe frame carries its PAIRING (T2-DIF-3): the id_key joins it
-		// to the main item it extends, on the consumer side.
-		if (isDataframeEntry(locator)) {
-			const frame = locator as { id_key?: unknown; main_component_tipo?: unknown };
-			if (typeof frame.id_key === 'number' || typeof frame.id_key === 'string') {
-				link.idKey = frame.id_key;
-			}
-			if (typeof frame.main_component_tipo === 'string') {
-				link.mainComponentTipo = frame.main_component_tipo;
-			}
-		}
-		if (prepared.hopEmitsSectionLabels) {
-			// map_locator_to_section_label: section-node terms, one atom per lang.
-			labelLinks.push(link);
-			continue;
-		}
-		const links =
-			prepared.needsAncestors === true
-				? await ancestorChainOf(ctx, link, prepared.untranslated)
-				: [link];
-		atoms.push({
-			kind: 'chain',
-			links: links.length > 0 ? links : [link],
-			lang: null,
-			meta: { sourceId: hop.ddoId, tipo: hop.tipo, sectionId, sectionTipo, readPath: [readLink] },
-		});
+	if (!(declaresGroups ? hop.level === 'group' : groupsByFirstHop(run))) return;
+	for (const [index, atoms] of groups.entries()) {
+		const chainGroup = declaresGroups ? ctx.nextGroup : index;
+		for (const atom of atoms) atom.meta = { ...atom.meta, chainGroup };
+		if (declaresGroups) ctx.nextGroup += 1;
 	}
+}
 
-	if (stampsChainGroup) {
-		// Walk the recorded boundaries and stamp every atom with the ordinal of
-		// the source locator it came from. Done before the section-label atoms
-		// below, which belong to no source group.
-		const groupEnd = atoms.length;
-		for (let index = 0; index < groupStarts.length; index += 1) {
-			const start = groupStarts[index] as number;
-			const end = index + 1 < groupStarts.length ? (groupStarts[index + 1] as number) : groupEnd;
-			for (let position = start; position < end; position += 1) {
-				const atom = atoms[position] as MetaValueIR;
-				atom.meta = { ...(atom.meta ?? {}), chainGroup: declaresGroups ? ctx.nextGroup : index };
-			}
-			if (declaresGroups) ctx.nextGroup += 1;
-		}
-	}
-
-	if (labelLinks.length > 0) {
-		atoms.push(...(await sectionLabelAtoms(ctx, labelLinks, hop.tipo, hop.ddoId)));
-	}
-	return atoms;
+/** Without a declared level, the first hop groups when it reads children and nothing merges them. */
+function groupsByFirstHop(run: HopRun): boolean {
+	if (!run.isFirstDdo || run.children.length === 0) return false;
+	return !run.prepared.steps.some((step) => step.fn === 'parser_helper::merge');
 }
 
 // ---------------------------------------------------------------------------
@@ -4980,5 +5090,5 @@ function materializeHopPath(leaf: HopLink): Pick<ExportLeafAtom, 'hopOwners' | '
 	return { hopOwners: hopOwners.reverse(), indexVector: indexVector.reverse() };
 }
 
-/** For the publication-gate test only: the two record paths, each driven whole. */
-export const __test = { processRecord, processRdfRecord };
+/** For the gates only: the two record paths, each driven whole, and the relatives rule. */
+export const __test = { processRecord, processRdfRecord, keepsUnpublishable };

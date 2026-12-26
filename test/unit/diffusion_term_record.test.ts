@@ -11,7 +11,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	resolveTermRecord,
-	type TermItem,
 	type TermPart,
 	type TermRecordDeps,
 	type UntranslatedRule,
@@ -19,7 +18,7 @@ import {
 
 const text = (...items: [string, string][]): TermPart => ({
 	kind: 'text',
-	items: items.map(([lang, value]): TermItem => ({ lang, value })),
+	items: items.map(([lang, value]) => ({ lang, value })),
 });
 const linkTo = (...ids: number[]): TermPart => ({
 	kind: 'targets',

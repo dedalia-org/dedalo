@@ -48,7 +48,7 @@ Relative to neighbouring subsystems:
 | **`section_map`** | The role-to-component map (`term`/`parent`/`order`/`is_descriptor`/`is_indexable`/`model`). `ts_object.ts` and its helpers resolve roles through `ontology/section_map.ts`. |
 | **[`component_relation_parent`](../components/component_relation_parent.md) / [`component_relation_children`](../components/component_relation_children.md)** | The edge model: the *child* stores the parent locator; children are computed by querying who points at the parent (`src/core/relations/children.ts`, `parent.ts`). `ts_object.ts` only **reads** them — all writes go through `ts_api.ts`. |
 | **[`component_relation_index`](../components/component_relation_index.md)** | The "U" indexations icon: `getCountDataGroupBy()` counts indexations against the term via `countInverseReferences()` (`src/core/search/search_related.ts`) to build the icon value. |
-| **Diffusion / export / portals** | Consume `term_resolver.ts` through `getTermByLocator()` / `getTermDataByLocator()` — plain exported functions imported directly; there is no facade layer. |
+| **Diffusion / export / portals** | Consume `term_resolver.ts` through `getTermByLocator()` — plain exported functions imported directly; there is no facade layer. |
 
 !!! warning "`ts_object.ts` reads; it never mutates the tree"
     The module is **read-only**: it builds node data and counts. All tree
@@ -98,7 +98,7 @@ Relative to neighbouring subsystems:
 ```text
 src/core/ts_object/
 ├── ts_object.ts          server node builder (this subsystem's core) — buildNodeData, parseChildData, getChildrenData, getArElements, isIndexable, getPermissionsElement, getCountDataGroupBy, invalidateNode
-├── term_resolver.ts      term string/data resolution + the term cache (getTermByLocator, getTermDataByLocator, invalidateNode, clearTermCache)
+├── term_resolver.ts      term string/data resolution + the term cache (getTermByLocator, invalidateNode, clearTermCache)
 ├── node_repository.ts    batched raw matrix reads (N+1 killer), no per-component fallback (fetchNodeInfo, batchDescriptorFlags)
 ├── search.ts             tree search / ancestor-expansion (searchThesaurus, getHierarchyTermsSqo)
 └── ts_api.ts             the tree API: getNodeData, getChildrenData, addChild, updateParentData, saveOrder
@@ -314,7 +314,6 @@ Every caller (diffusion, export, portals, `ts_object.ts` itself) imports
 | function | module | purpose |
 | --- | --- | --- |
 | `getTermByLocator(locator, lang, fromCache, scope)` | `term_resolver.ts` | The string term for a locator. |
-| `getTermDataByLocator(locator, scope)` | `term_resolver.ts` | The merged raw component data across the scope's term tipos. |
 | `getComponentOrderTipo(sectionTipo)` | `relations/children.ts` | The order component tipo, resolved through the section map's `order` role under the `thesaurus` scope. |
 
 ### `ts_object.ts` — cache management
@@ -347,7 +346,6 @@ plain text.
 | --- | --- |
 | `getTermByLocator(locator, lang = DATA_LANG, fromCache = false, scope = 'thesaurus')` | Resolve the term **string**: gather the scope's term tipos, read each component value through the term language chain, join with the scope separator. Falls back to a locator-string id when no term map exists. Caches per scope + lang. |
 | `getTermTextByLocator(locator, lang = DATA_LANG, fromCache = false, scope = 'thesaurus')` | `getTermByLocator()` plus the `untranslated` flag: `{text, untranslated}`. For screens, which decorate after escaping. |
-| `getTermDataByLocator(locator, scope = 'thesaurus')` | Resolve the merged **raw** component data across the scope's term tipos. Not cached. |
 | `getDdoValueByLocator(locator, tipos, fieldsSeparator = ', ', lang = DATA_LANG)` | Resolve a locator's display string from an **explicit tipo list** instead of the section_map term scope — the `M` model badge. Same term language chain. Shares the cache under a `` `ddo:${tipos}` `` scope key. |
 | `invalidateNode(sectionTipo, sectionId)` | Evict all cache keys for one node (all langs/scopes) on the `` `${tipo}_${id}_` `` prefix. |
 | `clearTermCache()` | Full cache reset — registered with `clearOntologyDerivedCaches()`, so it runs automatically on any ontology write. |
