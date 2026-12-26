@@ -51,6 +51,16 @@
 # which records' files anyone may open NOW. It is derived (Maintenance → Rebuild media
 # index); a copy put back would open again the media of a record unpublished since.
 #
+# THE TEMPORARY UPLOADS ARE NOT COPIED. <media root>/<DEDALO_UPLOAD_TMP_SUBDIR> (default
+# upload/service_upload/tmp) holds chunks half written and files nobody has imported yet;
+# the engine sweeps it. That ONE folder is left out of the media store, by the path the
+# engine itself resolves (stagingBaseOf, src/core/media/ingest/add_file.ts) and anchored:
+# any other folder, whatever its name, is copied. A value the engine refuses — empty, `.`,
+# a way out of the media root, a media type folder — leaves NOTHING out, and so does one that
+# is, or holds, another folder the engine keeps there (OTHER_FOLDERS: `import` holds the logs
+# and sources of every completed import): to copy too much is the safe side. The run says
+# so, and every run names the folder it left out. Earlier generations keep what they hold.
+#
 # A LINKED MEDIA FOLDER IS COPIED AS WHAT IT HOLDS (RDA-600). The manual lets a media type
 # folder be a symbolic link to a directory on another volume. rsync --archive copies a link
 # as a link, so the generation held no original at all. In the media store every first-level
@@ -496,6 +506,87 @@ lost_type_folders() {
 		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && [ -n "$(newest_holding "$folder" holds_file)" ] && echo "$folder"
 	done
 }
+
+# <path> as the engine's resolve() writes it: absolute, without empty, `.` or `..` steps.
+# Lexical, like the engine's: a link on the way is not followed.
+lexical_path() (
+	set -f
+	IFS=/
+	path=''
+	for step in $1; do
+		case "$step" in
+		'' | .) ;;
+		..) path=${path%/*} ;;
+		*) path=$path/$step ;;
+		esac
+	done
+	printf '%s' "$path"
+)
+# What else the engine keeps in the media root, `[KEY]:<default folder>`: held equal to the
+# tree it makes (mediaTreeEntries, src/core/install/media_tree.ts) by
+# test/unit/tree_backup_upload_tmp_native.test.ts.
+OTHER_FOLDERS='DEDALO_HTML_FILES_FOLDER:html_files DEDALO_TOOL_EXPORT_FOLDER_PATH:export/files :import :import/history :import/files'
+UPLOAD_DEFAULT=/upload/service_upload/tmp # the engine's (src/config/catalog/media.ts)
+# Is </path below the root> one of them, or a folder that holds one? A folder above the default
+# upload folder holds more than uploads too. An export folder outside the root matches nothing.
+holds_other_folder() {
+	case "$UPLOAD_DEFAULT" in "$1"/*) return 0 ;; esac
+	case /.publication/ in "$1"/*) return 0 ;; esac
+	for pair in $OTHER_FOLDERS; do
+		folder=''
+		[ -z "${pair%%:*}" ] || folder=$(value_of "${pair%%:*}") || exit 1
+		folder=$(lexical_path "${folder:-${pair#*:}}")
+		case "${folder#"$root"}/" in "$1"/*) return 0 ;; esac
+	done
+	return 1
+}
+# The temporary upload folder, as /<path below the source>. Status 1: a value the engine
+# refuses; 2: it is, or holds, another folder of the engine; 3: a setting was refused.
+upload_tmp_path() {
+	case "$SOURCE" in
+	/*) root=$(lexical_path "$SOURCE") ;;
+	*) root=$(lexical_path "$(pwd)/$SOURCE") ;;
+	esac
+	case "$1" in
+	/*) below=$(lexical_path "$1") ;;
+	*) below=$(lexical_path "$root/$1") ;;
+	esac
+	case "$below" in
+	"$root"/?*) below=${below#"$root"} ;;
+	*) return 1 ;;
+	esac
+	printf '%s\n' "$TYPE_FOLDERS" | (
+		while IFS= read -r folder; do
+			[ -n "$folder" ] || continue
+			case "$below/" in "/$folder/"*) exit 1 ;; esac
+			case "/$folder/" in "$below/"*) exit 1 ;; esac
+		done
+	) || return 1
+	(holds_other_folder "$below")
+	case "$?" in
+	0) return 2 ;;
+	1) printf '%s' "$below" ;;
+	*) return 3 ;;
+	esac
+}
+UPLOAD_TMP=''
+if [ "$SOURCE_KEY" = MEDIA_PATH ]; then
+	subdir=$(config_value DEDALO_UPLOAD_TMP_SUBDIR)
+	code=$?
+	case "$code" in
+	0) ;;
+	3) subdir=${UPLOAD_DEFAULT#/} ;;
+	*) exit 1 ;;
+	esac
+	UPLOAD_TMP=$(upload_tmp_path "$subdir")
+	case "$?" in
+	0) echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: left out: the temporary uploads, $UPLOAD_TMP" ;;
+	1) echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: WARNING — DEDALO_UPLOAD_TMP_SUBDIR is not a folder below the media root and outside every media type folder. The engine takes no upload with that value; this run leaves nothing out" >&2 ;;
+	2) echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: WARNING — DEDALO_UPLOAD_TMP_SUBDIR is, or holds, a folder Dédalo keeps other files in; this run leaves nothing out. Give the uploads a folder of their own" >&2 ;;
+	*) exit 1 ;;
+	esac
+fi
+
 first_level_links() { find "$1/" -mindepth 1 -maxdepth 1 -type l 2>/dev/null | sed 's|.*/||'; }
 # The name of what a store writes, as a pattern: a generation, or a dump of that night.
 STAMPED='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -513,6 +604,7 @@ leads_inside() {
 }
 linked_outside() {
 	first_level_links "$SOURCE" | while IFS= read -r entry; do
+		[ "/$entry" != "$UPLOAD_TMP" ] || continue # never copied, so never asked
 		[ -f "$SOURCE/$entry" ] || leads_inside "$entry" || echo "$entry"
 	done
 }
@@ -595,13 +687,15 @@ backup_stores() {
 		done
 	done
 }
-# Those of them inside <directory>, as rsync patterns anchored there, one per line. rsync
-# reads a backslash as an escape only in a pattern that has a wildcard.
+# <path> (stdin, one per line) as an rsync pattern that means that path alone. rsync reads a
+# backslash as an escape only in a pattern that has a wildcard.
+as_pattern() { sed '/[[*?]/s/[][*?\\]/\\&/g'; }
+# Those of them inside <directory>, as rsync patterns anchored there, one per line.
 stores_inside() {
 	inside_of=$(real_path "$1")
 	backup_stores | sort -u | while IFS= read -r store; do
 		case "$store" in
-		"${inside_of%/}"/*) printf '%s\n' "${store#"${inside_of%/}"}" | sed '/[[*?]/s/[][*?\\]/\\&/g' ;;
+		"${inside_of%/}"/*) printf '%s\n' "${store#"${inside_of%/}"}" | as_pattern ;;
 		esac
 	done
 }
@@ -620,6 +714,13 @@ copy_into() {
 $own
 EOF
 	fi
+	case "$UPLOAD_TMP" in
+	'') ;;
+	"${into:+/$into}"/?*)
+		staged=${UPLOAD_TMP#"${into:+/$into}"}
+		set -- "$@" --exclude="$(printf '%s\n' "$staged" | as_pattern)"
+		;;
+	esac
 	markers=''
 	[ "$SOURCE_KEY" != MEDIA_PATH ] || markers=/.publication # RDA-902: never copied (header)
 	for pattern in $markers $EXCLUDES; do

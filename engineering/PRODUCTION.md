@@ -1384,6 +1384,10 @@ cannot even be attempted before step 1:
    (`--keep-dirlinks`: a type folder that is a link to another volume is a real
    directory in the generation (RDA-600), and must be restored THROUGH the link).
    Do not restore derivatives: step 5 rebuilds them once the engine runs.
+   A generation written since 2026-12-26 holds no temporary uploads
+   (`<media root>/<DEDALO_UPLOAD_TMP_SUBDIR>`): the engine makes that folder again when it
+   starts, and a file staged but never imported must be uploaded again. So
+   `diff -r <generation> $MEDIA_PATH` always names that folder and `/.publication`.
    The restore door does NOT copy media; this step is yours.
 5. **RECONCILE THE ID COUNTERS AGAINST THE MEDIA TREE** — the door's
    `POST_RESTORE_PLAN` already APPLIED `counters_media` (raise-only) against

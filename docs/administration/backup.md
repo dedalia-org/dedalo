@@ -404,6 +404,17 @@ Maintenance ([Media protection](configuration/media_protection.md#the-media_cont
 it writes the markers again from the publication databases. Until then published
 media stays closed to visitors.
 
+**Temporary uploads are not in the copy.** The nightly copy leaves out one more directory,
+the one where uploads are assembled and wait for their import
+([`DEDALO_UPLOAD_TMP_SUBDIR`](configuration/config.md#defining-the-upload-staging-directory),
+`upload/service_upload/tmp` by default). Any other directory is copied, whatever its name.
+After a restore Dédalo makes the directory again, and a file that was uploaded but never
+imported must be uploaded again. If the value is one Dédalo refuses (empty, outside the
+media directory, or inside a media type directory), or it is or holds another directory
+Dédalo uses (`import`, `upload`, `html_files`, `export/files`), the backup copies
+everything and says so in the journal. Every run names the directory it left out. Generations made before this rule keep what they hold until `--keep`
+removes them.
+
 A media type directory (`image`, `av`…) that is a symbolic link to another
 volume is copied as what it holds. `--keep-dirlinks` keeps such a link in the
 media directory you restore into; without it, the link is replaced by a
@@ -438,12 +449,13 @@ dated `rsync --link-dest` generations, or filesystem snapshots.
 You can use rsync with a cron or other backup solution to create a incremental script.
 
 ```shell
-rsync -avzui --human-readable --copy-dirlinks --exclude=/media/.publication --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
+rsync -avzui --human-readable --copy-dirlinks --exclude=/media/.publication --exclude=/media/upload/service_upload/tmp --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
 ```
 
 `--copy-dirlinks` copies what a linked media directory holds. Without it the
 backup keeps only the link. `--exclude=/media/.publication` leaves out the files
 that say what is public now: restoring old ones opens unpublished media again.
+The second `--exclude` leaves out the temporary uploads.
 
 !!! note "ssh access to backup host"
     If you want to run the script automatically, maybe you will need to create a ssh keys access to backup system to log it directly without password. You can set it following this [instructions](https://help.ubuntu.com/community/SSH/OpenSSH/Keys) or [this](https://www.digitalocean.com/community/tutorials/how-to-set-up-ssh-keys-on-rocky-linux-8).
